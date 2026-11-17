@@ -2446,3 +2446,43 @@ lifetime defects first and masked this one. The rule it violates is the plan's
 Step 6 rule - one materialiser, one authority, load at use - and the general
 lesson is that a live registration is a DISPLACEMENT, so it must be undone and
 not evicted.
+
+## 0.3y — what the identity fix unblocked, and the next defect it exposed
+
+After 0.3x, `src/crypto/ecdh` type-checks clean and `make -C ../morly build`
+runs ~124 members into the closure (peak 1001MB in the 2G box) before it dies in
+the `net` package, member `(*Resolver).goLookupIP`, with a nil-pointer panic in
+`SafeUnderlying` (tc_types.mx:612). The core is unambiguous:
+
+```
+#6 SafeUnderlying(t=...)           t = {typecode = <*Named itab>, value = 0x3}
+#7 hasUntyped / sameRecvType
+#8 … the caller's type walk
+```
+
+`value = 0x3` - a Type interface whose DATA word is a small integer, not a
+pointer, so `n.Underlying()` reads through 0x3 and faults. Two callers reached it
+in two runs (r117: `hasUntyped` from `checkAssignable`; r119: `sameRecvType`
+from the receiver-write walk), which says the corrupt value is *stored*, not
+manufactured by either reader.
+
+The 0.3t/0.3u classes are the same shape (a nil `SSAUnOp.X`, an `extractvalue
+{…} null`): an SSA-side value read from memory that no longer holds a valid
+pointer. The remaining work is to find who writes a `Type` interface with a
+non-pointer data word - a struct-layout/offset mismatch, a stale
+`*SSAParameter`/`*SSAFunction` read after its arena was reset, or a hashmap
+value whose size/offset is wrong - and the repro is now seconds:
+`mxc build -a ./src/net` (panic at nf=115) or `./src/crypto/ecdh`.
+
+**One negative result worth keeping.** Building the classification bodies into
+the CURRENT member arena and dropping them again (a variant tried after 0.3x)
+makes it WORSE: `src/crypto/ecdh`, which the package-lifetime classification
+arena handled cleanly, panics too - in `sameRecvType` at the walk's own callee
+lookup. So the bodies the walk inspects must be alive for the whole package, and
+the arena design in 0.3x is the one to keep. `git checkout -- _mxc_stage4/`
+restores it (the variant was not committed).
+
+Also seen once and not reproduced: legacy/moxie building the compiler failed with
+`linker could not find symbol runtime.codecEscapeOccurred.257` and succeeded on
+the identical retry - a flake in the legacy parallel link path, recorded because
+it is exactly the kind of thing that looks like a code defect later.
