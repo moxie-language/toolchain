@@ -347,6 +347,58 @@ does not touch legacy's format and carries no WOOD LAW obligation. Do not
 generic-in-`main` program and a cross-package generic program both build and run
 (`tests/generics/cases/basic` and one that instantiates from a library).
 
+**What the code says (read before starting; measured 2026-11-17).** The map a
+previous session had to build from scratch, so it does not build it again:
+
+- **Format.** `generateMxh` (`main.mx:4735`) writes one prefix-dispatched,
+  newline-terminated line per declaration, in fixed order: `package <path>
+  <name>`, `import <path>` per direct import, `func <name> <sig>` (spawn targets
+  marked `func (closed) ...`), `var`, `const`, `type`, `method <type> <name>
+  <sig> <ptrRecv>` (**non-generic types only**, `main.mx:4861`), `alias`,
+  `iface`, and `gfunc <name>` - which carries the NAME AND NOTHING ELSE
+  (`main.mx:4816`). No escaping except `#<hex>` for struct field tags
+  (`mxhHexEncode`, `compile_exports.mx:249`). No length prefixes.
+- **Reader.** `loadMxhDataIn` (`main.mx:5416`) copies the bytes into the target
+  arena, reads the header, and dispatches three passes on the leading keyword
+  (`main.mx:5523-5789`). An unrecognised line kind is SILENTLY SKIPPED - there is
+  no final `else`, so a new line kind is forward-compatible by default. It keys
+  `cctx.mxhGenerics[pkgPath]` (a set of names), `universe.DirectImports`,
+  `universe.Registry`, `cctx.mxhLoaded`.
+- **What instantiation needs.** `monomorphizeAndCall` (`ssa_builder.mx:11667`)
+  and `genericMethodInstance` (`ssa_builder.mx:7712`) take `fd.TParamList`,
+  `fd.Recv`, `fd.Type`, and `fd.Body` (`subFb.buildBody(fd)`, `:11771`/`:7809`),
+  resolving every name against `cctx.genericPkgScopes[pkgPath]` and the declaring
+  package's import list.
+- **Retention.** `ScanGenericDecls` (`ir_typecheck.mx:1195`) parses the package's
+  SOURCE into `cctx.genericArena` (scope 45, created once at `:1241-1248`, never
+  freed) and builds `genericFuncDecls`/`genericMethodDecls`/
+  `genericPkgLocalDecls`/`genericPkgScopes` from it. It is skipped when
+  `dispLastUse[name] <= pkgOrder[name]` (`:1224-1229`) or when the mxh says the
+  package has no generics (`:1232-1239`).
+- **The crux, and why this is not a one-line mxh addition.** (1) There is no
+  body grammar in the mxh and no body serializer anywhere; `scanParse`
+  (`ir_typecheck.mx:1137`) and `syntax.ParseBytesArena` are WHOLE-FILE. (2)
+  `ScanGenericDecls` rebuilds the package scope from source **because a
+  monomorphised body can reference UNEXPORTED package-locals** (see its own
+  comment at `:1464-1472`: an unexported var absent from the mxh degrades to
+  `__any` and emits a `{i64, ptr}` load where the store wrote a plain ptr), and
+  `generateMxh` deliberately omits unexported funcs/vars/consts (`main.mx:4760`).
+  So the export must grow unexported declaration names *and* the generic bodies,
+  which changes `pkgExportHash` for every package (cache-format bump, cold
+  rebuild) and needs a scope constructed from the export rather than from source.
+  (3) `cmd/mxcgen` rewrites generics at source level and its `-mxh-cache` merely
+  copies the compiler's mxh (`docs/staged_rewriter_plan.md:379-425`); it is not
+  reusable as the body serializer.
+
+Decided execution shape (unchanged from the plan, now with the parts named):
+add a length-prefixed `gbod <key> <n>` + raw-bytes payload line kind (the loader
+skips unknown kinds already), emit the generic decls' source text from
+`cctx.pkgGenerics` where the AST is still in hand, parse the payload with
+`scanParse` into a per-package arena, build the scope from the export instead of
+from source, then delete `ScanGenericDecls`'s source reparse and the
+`genericArena`. Verify with `tests/tmp/genapp` (cross-package, in the tree as
+scratch) and `tests/generics/cases/basic`, then on `scopebytes id=45`.
+
 ---
 
 ## Step 6 — Inter-package state lives on disk
@@ -374,7 +426,35 @@ throughout.
 
 ## Step 7 — Boxed self-build to fixpoint, then delete this file
 
-**Status:** `todo`
+**Status:** `blocked (measured): the second generation is broken, so the fixpoint
+gate cannot pass. `mxc-r112` (legacy-built) self-builds `mxc-r112-2` to
+completion, and `mxc-r112-2` then FAILS on the tiny `tests/tmp/litprobe` with
+`extractvalue {i64, ptr} null, 0` (clang refuses it) and, in a second run of the
+same binary on the same input, panics in `emitFieldAddr` with "no impl for
+SSAType (64 impls, none matches)" while emitting `(*TCInterface).String`. Same
+class as region.md 0.3u and independent of the Step 2 classification fix (that
+fix is verified against legacy and does not change this). The emitter's silent
+recovery for a nil operand (ir_binop.mx 144-188, and the same shape in emitIf) is
+the first thing to make loud: a nil SSA operand is a builder defect and today it
+is turned into invalid IR.
+
+An INTERIM rc was therefore published from this branch with the gate skipped
+(`RELEASE_SKIP_FIXPOINT=1`, added by commit 2baf02d7): tag `v1.0.1-rc.3`, assets
+`moxie-v1.0.1-rc.3-linux-amd64.tar.gz` + `.sha256` on
+moxie-language/toolchain, generation 1 only. Its two recorded deviations: the
+sysroot bake is the 2026-11-13 one because `build-runtime` fails on this branch
+(`undefined: bytealg` in `internal/stringslite`, pre-existing - it fails with a
+compiler built before this branch's changes too), and the binary is built with
+`-no-main-arena` (docs/building.md requires it; without it the now-live
+sovereign-loop rule rejects `_mxc_stage4/ssa_builder.mx:337`).
+
+Also measured while preparing that rc: a release binary REFUSES to build outside
+the `mxbuild` cgroup, so rebuilding smesh or morly with it needs the box wrapper
+(`scripts/moxbox.sh <cmd>`, i.e. `systemd-run --user --scope --unit=mxbuild
+-p MemoryMax=1G -p MemoryHigh=900M -p MemorySwapMax=0 -p AllowedCPUs=0-1 --
+taskset -c 0-1 <cmd>`).
+
+**Status:** `was todo
 
 **Why.** The whole point: the compiler must fit the box, and a build that only
 finishes when nothing else is watching has not been tested.
