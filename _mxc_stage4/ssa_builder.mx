@@ -11,6 +11,14 @@ import (
 
 func asType(t Type) (tv Type) { return t }
 
+// ynB is a temporary diagnostic helper (remove before merge).
+func ynB(b bool) (s string) {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
 // ssaConstEqual compares two SSAConst values for equality.
 // Used to fold constant switch cases at SSA build time.
 func ssaConstEqual(a, b *SSAConst) (eq bool) {
@@ -2852,6 +2860,42 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T Type, what string) {
 			}
 		}
 		return
+	}
+	// Diagnostic (remove before merge): the same-type split (region.md 0.2w)
+	// prints two identical names, so name the objects themselves.
+	{
+		va, vb := V, T
+		if pa, isP := SafeUnderlying(va).(*Pointer); isP {
+			va = pa.Base
+		}
+		if pb, isP := SafeUnderlying(vb).(*Pointer); isP {
+			vb = pb.Base
+		}
+		na, okA := va.(*Named)
+		nb, okB := vb.(*Named)
+		msg := "XASX v=" | V.String() | " t=" | T.String() | " what=" | what
+		if okA {
+			msg = msg | " namedA=" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(na))))
+			if na.Obj != nil {
+				msg = msg | " objA=" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(na.Obj))))
+				if na.Obj.Pkg != nil {
+					msg = msg | " pkgA=" | na.Obj.Pkg.Path | "@" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(na.Obj.Pkg))))
+				}
+			}
+		}
+		if okB {
+			msg = msg | " namedB=" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(nb))))
+			if nb.Obj != nil {
+				msg = msg | " objB=" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(nb.Obj))))
+				if nb.Obj.Pkg != nil {
+					msg = msg | " pkgB=" | nb.Obj.Pkg.Path | "@" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(nb.Obj.Pkg))))
+				}
+			}
+		}
+		if okA && okB {
+			msg = msg | " sameNamed=" | ynB(na == nb) | " sameObj=" | ynB(na.Obj == nb.Obj)
+		}
+		mxutil.WriteStr(2, "  " | msg | "\n")
 	}
 	addCompileError(fb.errPos() | "cannot use value of type " | V.String() | " as " | T.String() | " in " | what)
 }
