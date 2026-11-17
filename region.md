@@ -2394,3 +2394,55 @@ inside a loop in a self-mutating method is not allowed` (the older, stricter
 loop rule) while compiling `moxielang.dev/pkg/mxutil`. So the older compiler is
 not an escape hatch, and the rule parity the rc.3 fix restored is what makes the
 current helper-shaped loops legal.
+
+## 0.3x — an import path had TWO authorities, and that is what blocked the apps
+
+**Symptom.** `mxc build -a ./src/crypto/ecdh` (seconds) and therefore every
+application build: `cannot use value of type
+*crypto/internal/fips140/ecdh.PublicKey as *crypto/internal/fips140/ecdh.PublicKey
+in return statement` (`src/crypto/ecdh/nist.mx:107,109`). Same-type errors with
+identical printed names are a type-IDENTITY failure, not a spelling one.
+
+**Diagnosis.** `checkAssignable` was instrumented to name the objects (committed
+in `d4291efa`): two `*TCPackage` for `crypto/internal/fips140/ecdh`
+(`pkgA@…338640` vs `pkgB@…420912`), each with its own `TypeName`/`Named` for the
+same declaration, `sameNamed=0 sameObj=0`. Then `MOXIE_REGTRACE=<path>` was added
+at every place the registry entry changes, printing the event, the object and the
+registry's CURRENT occupant. The sequence for one path, in one process:
+
+```
+new-load   @…067536  reg=@…067536     <- pre-pass (dispatch index) materialises it
+del-retain @…067536  reg=@…067536     <- retainGraphsOnly(nil) at the compile loop
+new-load   @…141584  reg=@…141584     <- B, the authority bindings are made against
+new-live   @…904160  reg=@…904160     <- C, the package's OWN compile displaces B
+del-live   @…904160  reg=@…904160     <- …and then DELETES the key: path now has none
+new-load   @…223856  reg=@…223856     <- D, loaded again for the next consumer
+```
+
+The failure is B against D. `loadMxhDataIn` dedupes only against
+`universe.Registry[pkgPath]` (and replaces a `Synthetic` placeholder), so with
+the key deleted it re-materialises a second copy of the whole graph while every
+binding made against B is still live. The code's own comment at main.mx:5487
+predicts exactly this - "a second load allocates a second copy of the whole graph
+in the root arena, which is never released, and leaves two authorities for one
+package" - and the delete after the live compile is what re-opens the door.
+
+Also measured: `MOXIE_KEEP_GRAPHS=1` (keep every materialised graph for the whole
+build) does NOT fix it, because the split is not the release path but the
+DISPLACEMENT of a live entry by the package's own compile.
+
+**Fix (this branch).** `regRestoreLive(name, prev)`: the live registration saves
+the entry it displaced, and every exit path restores THAT entry (marking
+`mxhLoaded`) instead of deleting the key. An import path then has one authority
+for the life of the build; the live graph is used only inside its own compile,
+which is the one place it must be. All four exit paths in `CompileToIR` patched.
+Measured after the fix: `src/crypto/ecdh` type-checks clean - the only remaining
+error on a library target is `ld.lld: undefined symbol: main.main`.
+
+**Why this was never caught.** Every gate so far built programs whose closure
+never compared a type resolved from a *displaced* graph with the same type
+resolved later; the compiler's own self-build (package `main`) hit the graph
+lifetime defects first and masked this one. The rule it violates is the plan's
+Step 6 rule - one materialiser, one authority, load at use - and the general
+lesson is that a live registration is a DISPLACEMENT, so it must be undone and
+not evicted.

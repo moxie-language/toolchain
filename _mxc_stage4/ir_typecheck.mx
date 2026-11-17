@@ -1765,10 +1765,14 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	// again before this arena is freed, so a later package loads the export
 	// from disk at use like any other.
 	regLive := false
+	prevReg := (*TCPackage)(nil)
 	if pkg != nil && cctx.universe != nil && cctx.universe.Registry != nil {
 		saveReg := runtime.CurrentArena()
 		runtime.SetCurrentArena(runtime.RootArena())
-		cctx.universe.Registry[rootCopyStr(name)] = pkg
+		keyReg := rootCopyStr(name)
+		prevReg = cctx.universe.Registry[keyReg]
+		cctx.universe.Registry[keyReg] = pkg
+		regTrace("new-live", name, pkg)
 		runtime.SetCurrentArena(saveReg)
 		regLive = true
 	}
@@ -1796,7 +1800,8 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		resCopy := []byte{:len(res)}
 		copy(resCopy, res)
 		if regLive {
-			delete(cctx.universe.Registry, name)
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
@@ -1844,7 +1849,8 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		resCopy := []byte{:len(res)}
 		copy(resCopy, res)
 		if regLive {
-			delete(cctx.universe.Registry, name)
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
@@ -1888,7 +1894,8 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		resCopy := []byte{:len(res)}
 		copy(resCopy, res)
 		if regLive {
-			delete(cctx.universe.Registry, name)
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
@@ -1909,7 +1916,8 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 
 	// Bulk reclaim: reset arena for next compilation.
 	if regLive {
-		delete(cctx.universe.Registry, name)
+		regTrace("del-live", name, pkg)
+		regRestoreLive(name, prevReg)
 	}
 	runtime.ArenaFree(arena)
 	cctx.compileArena = nil

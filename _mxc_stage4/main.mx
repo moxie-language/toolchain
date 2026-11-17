@@ -5336,6 +5336,49 @@ func graphReloadable(key string) (ok bool) {
 	return ok
 }
 
+// regRestoreLive puts back the entry that a package's live registration
+// displaced. Deleting the key outright left the import path with NO authority,
+// so the next use loaded the export a second time and one declaration ended up
+// with two Named identities (measured: crypto/internal/fips140/ecdh, two
+// *TCPackage, and "cannot use value of type X as X" inside crypto/ecdh). The
+// displaced entry is what every binding made before the compile resolved
+// against, so it is what has to remain the authority.
+func regRestoreLive(name string, prev *TCPackage) {
+	if prev != nil && cctx != nil && cctx.universe != nil {
+		save := runtime.CurrentArena()
+		runtime.SetCurrentArena(runtime.RootArena())
+		key := rootCopyStr(name)
+		cctx.universe.Registry[key] = prev
+		if cctx.mxhLoaded != nil {
+			cctx.mxhLoaded[key] = true
+		}
+		runtime.SetCurrentArena(save)
+		return
+	}
+	delete(cctx.universe.Registry, name)
+}
+
+// regTrace names every materialisation and removal of ONE package path, so a
+// duplicate *TCPackage for one import path can be attributed to its creator.
+// Diagnostic: MOXIE_REGTRACE=<path>. Region.md 0.3x.
+func regTrace(op, path string, p *TCPackage) {
+	want := getenv("MOXIE_REGTRACE")
+	if want == "" || want != path {
+		return
+	}
+	ptr := int64(0)
+	if p != nil {
+		ptr = int64(uintptr(unsafe.Pointer(p)))
+	}
+	cur := int64(0)
+	if cctx != nil && cctx.universe != nil {
+		if e := cctx.universe.Registry[path]; e != nil {
+			cur = int64(uintptr(unsafe.Pointer(e)))
+		}
+	}
+	mxutil.WriteStr(2, "REGTRACE " | op | " " | path | " @" | mxutil.SimpleItoa64(ptr) | " reg=@" | mxutil.SimpleItoa64(cur) | "\n")
+}
+
 func retainGraphsOnly(needed []string) {
 	// EXPERIMENT (env-gated, default off): a graph released here while a
 	// retained scope still names it is re-materialised later as a SECOND
@@ -5388,6 +5431,7 @@ func retainGraphsOnly(needed []string) {
 	}
 	for _, k := range done {
 		copyGenericsToRoot(k)
+		regTrace("del-retain", k, cctx.universe.Registry[k])
 		delete(cctx.universe.Registry, k)
 		delete(cctx.mxhLoaded, k)
 		// Clear the caches for THIS package only. They used to be emptied
@@ -5803,6 +5847,7 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 	runtime.SetCurrentArena(runtime.RootArena())
 	rootKey2 := rootCopyStr(pkgPath)
 	cctx.universe.Registry[rootKey2] = pkg
+	regTrace("new-load", pkgPath, pkg)
 	runtime.SetCurrentArena(saveArena2)
 	saveArena4 := runtime.CurrentArena()
 	runtime.SetCurrentArena(runtime.RootArena())
@@ -6441,6 +6486,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods map[string]b
 	for _, pkg := range pkgs {
 		// Names recorded from the mxh text must survive the arena that held it.
 		copyGenericsToRoot(dispPkgKey(pkg))
+		regTrace("del-disp", dispPkgKey(pkg), nil)
 		delete(cctx.universe.Registry, dispPkgKey(pkg))
 	}
 	runtime.ArenaFree(arena)
