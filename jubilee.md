@@ -485,6 +485,17 @@ back in service; the only artifact left from the deploy is the new static tree
 change. The old binary is kept at `/usr/local/bin/morly.prev-20261117-204924`
 and the new one at `/usr/local/bin/morly.bad-*` on the box.
 
+**The new static tree was verified, not assumed.** smesh's own suite (selenium +
+Firefox, relay on 127.0.0.1:23334, static from `web/static`) against the new
+`app.wasm`: `test/test_smoke.py` 8/8, and `test/test_app.py` 7 passed before the
+suite stopped on `test_seeded_notes_render_in_feed` (a TimeoutException), which
+then PASSED when run in isolation with `-k`: 3 passed. So the app boots in the
+browser (`wait_wasm_ready` and the `data-version` attribute are among the
+passing checks), renders, shows the login screen and renders seeded notes from
+the relay; the one failure is a firefox-on-two-CPUs timing flake, not a defect.
+Static served from the VPS: `/` 200, `/app.wasm` 3819045 bytes (the new build),
+`/relay-proxy.wasm` 469566, `/wasm-host.mjs` says v0.6.48.
+
 **Status:** `was todo
 
 **Why.** The whole point: the compiler must fit the box, and a build that only
