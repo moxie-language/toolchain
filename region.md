@@ -2508,3 +2508,70 @@ OBJECT, not the reader: dump the composite (`*Pointer`/`*Slice`/`*Signature`)
 whose component field holds it and ask `sovFindContainingArena` for its arena -
 the 0.3s/0.3t instrument already exists for that. The repro is seconds:
 `mxc build -a ./src/net` (or ./src/crypto/ecdh, which is clean up to the link).
+
+## 0.3z — the garbage Type was a generic type ARGUMENT stored in package state
+
+The 0.3y defect is closed: a generic instantiation's signature is package state,
+but the type arguments substituted into it were taken straight from the caller's
+SSA values, whose types live in the per-member arena. The signature therefore
+pointed into an arena the next member resets.
+
+**How the object was found.** The 0.3y note said to get the object, not the
+reader, and gdb on an unstripped `mxc` gave both halves cheaply: catching the
+no-match dispatch in the `{String,Underlying}` thunk gave the full chain
+(`SafeUnderlying` <- `hasUntyped` <- `ConcreteAssignTypes` <- `checkAssignable`
+<- `buildStore` <- ... <- `EnsureRecvBodies` <- `emitArenaPrologue`), and the
+corrupt value was `{typecode=3, data=0}` — the first sixteen bytes of a
+zero-length slice header, i.e. memory that had been reused, not a bad store.
+Temporary diagnostics (since removed) then named the site:
+
+```
+CHKASSIGN member=(*Resolver).LookupAddr var=filteredNames Tshape=[][]byte
+          Vshape=[][]<bad>  valArena=scope=46
+BADTYPE hasUntyped.Slice.Elem tc=3 data=0 slot=… scope=43 off=181984
+```
+
+so: the VALUE's type was `[][]byte`, its outer Slice was created during the
+classification build (arena 46), and its `Elem` — the inner `[]byte` — was a
+`*Slice` object in the per-member arena (scope 43) whose `Elem` slot now held
+`{3,0}`. `filteredNames := [][]byte{:0:len(names)}` then
+`mxutil.Ensure(filteredNames, 1)` in `(*Resolver).LookupAddr` is the site.
+
+**The mechanism.** `inferTypeArgsFromFunc` binds `T` to `m.Elem` of the
+argument's SSA type — a pointer into the member arena. `monomorphizeAndCall`
+then takes `durableBegin()`, so `resolveSignatureWithSubst` creates the
+instantiated `[]T` in the PACKAGE arena, but `substTypeIn` returns the bound
+argument AS IS. One durable outer Slice holding a per-member inner Slice. The
+clone's signature is cached in `targetPkg.Members[mangledName]` and read by
+later bodies; after the member's arena reset, the inner Slice is whatever the
+next member allocated at that offset. The read was `checkAssignable`'s walk of
+the value's type during the *receiver-write classification* rebuild of
+`(*Resolver).LookupAddr` at member nf=115 (see below for why it rebuilds).
+
+**Fix.** `durableType`/`durableTypeArgs` (ssa_builder.mx) copy a generic type
+argument's ANONYMOUS structure (Pointer, Slice, Array, TCMap, TCChan) into the
+package arena before it enters `typeSubst`, called right after `durableBegin` in
+`monomorphizeAndCall` and again for `genericMethodInstance`'s receiver
+arguments. Named types, Basic types and type parameters are NOT copied: they are
+package-lifetime singletons whose identity is what makes them comparable
+(`sameRecvType` compares `*Named` pointers). Copying a Named would create a
+second authority for one name — the 0.3x defect class.
+`runtime.FindContainingArena` is exported for that check; a Type is perishable
+when its arena's scope is 43 (per member) or 46 (receiver classification, freed
+at the end of the package's emit).
+
+**Verified.** `mxc build -a ./src/net` now runs to the linker and fails only
+with `ld.lld: error: undefined symbol: main.main` (a library target), where it
+used to panic in seconds; `crypto/ecdh` stays clean. `go`-side reasoning is not
+the evidence — the numbers below are.
+
+**One more defect found on the way, not fixed.** `ssaIsSovereignNamedType` has
+no cache: every member's `emitArenaPrologue` asks it again, and
+`ensureRecvBodies` cannot distinguish "never built" from "built and dropped by
+an earlier emit", so later members REBUILD the already-emitted methods of their
+receiver type (the panic happened in such a rebuild: member nf=115, rebuilding
+`(*Resolver).LookupAddr`). That is quadratic work per package and it is what
+made the stale type reachable. Caching the sovereignty answer per Named
+(`e.sovereignTypes` already exists for the emitter) is the obvious next step;
+it was left alone here because the durable-argument fix addresses the memory
+defect itself rather than the path that read it.

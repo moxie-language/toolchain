@@ -19,6 +19,103 @@ func ynB(b bool) (s string) {
 	return "0"
 }
 
+// ifaceWordPair is a non-empty interface as the ABI lays it out: the typecode
+// (itab pointer) first, the data word second.
+type ifaceWordPair struct {
+	typecode uintptr
+	data     uintptr
+}
+
+// typeArenaOf returns the arena that physically holds a Type object, or nil.
+func typeArenaOf(t Type) (a *runtime.Arena) {
+	if t == nil {
+		return nil
+	}
+	tt := t
+	data := (*ifaceWordPair)(unsafe.Pointer(&tt)).data
+	if data == 0 {
+		return nil
+	}
+	return runtime.FindContainingArena(data)
+}
+
+// typeDurable reports whether a Type object lives in an arena that outlives a
+// member. The per-member arena (scope 43) and the receiver-classification
+// arena (scope 46, freed at the end of the package's emit) do not.
+func typeDurable(t Type) (ok bool) {
+	a := typeArenaOf(t)
+	if a == nil {
+		return true
+	}
+	sc := runtime.ArenaScopeOf(a)
+	return sc != 43 && sc != 46
+}
+
+// durableType returns t with its ANONYMOUS structure copied into the arena that
+// is current - the package arena, because every caller is inside durableBegin.
+//
+// A generic instantiation's signature and receiver type are PACKAGE state, but
+// the arguments substituted into them are inferred from the caller's values,
+// whose types are built in the member's arena. Storing those raw made the
+// signature point into an arena the next member's reset reclaims: `[][]byte`
+// was created durably with Elem pointing at a per-member `[]byte`, and reading
+// it back after the reset gave a Slice whose Elem was the first sixteen bytes
+// of whatever was allocated there next (region.md 0.3y: net's
+// (*Resolver).LookupAddr, `filteredNames`).
+//
+// Only anonymous containers are copied. Named types, Basic types and type
+// parameters are package-lifetime singletons whose identity is what makes them
+// comparable (sameRecvType compares Named pointers), so they are returned as
+// they are - a copy of a Named would be a second authority for one name, which
+// is region.md 0.3x all over again.
+func durableType(t Type, memo map[Type]Type) (out Type) {
+	if t == nil {
+		return nil
+	}
+	if v, hit := memo[t]; hit {
+		return v
+	}
+	if typeDurable(t) {
+		memo[t] = t
+		return t
+	}
+	var r Type
+	switch u := t.(type) {
+	case *Pointer:
+		r = NewPointer(durableType(u.Base, memo))
+	case *Slice:
+		r = NewSlice(durableType(u.Elem, memo))
+	case *Array:
+		r = NewArray(durableType(u.Elem, memo), u.Len)
+	case *TCMap:
+		r = NewTCMap(durableType(u.Key, memo), durableType(u.Elem, memo))
+	case *TCChan:
+		r = NewTCChan(u.Dir, durableType(u.Elem, memo))
+	default:
+		// Named/Basic/TypeParam are identities. A Signature, Tuple, Struct or
+		// Interface built in a per-member arena is not a generic type argument
+		// this compiler infers, so it is left alone: copying it would invent a
+		// second structural authority, and the call sites compare structurally.
+		return t
+	}
+	memo[t] = r
+	return r
+}
+
+// durableTypeArgs maps each inferred type argument to its durable form. Called
+// AFTER durableBegin, so every copy is allocated in the package arena.
+func durableTypeArgs(ts []Type) (out []Type) {
+	if len(ts) == 0 {
+		return ts
+	}
+	out = []Type{:len(ts)}
+	memo := map[Type]Type{}
+	for i := int32(0); i < int32(len(ts)); i++ {
+		out[i] = durableType(ts[i], memo)
+	}
+	return out
+}
+
 // ssaConstEqual compares two SSAConst values for equality.
 // Used to fold constant switch cases at SSA build time.
 func ssaConstEqual(a, b *SSAConst) (eq bool) {
@@ -7788,6 +7885,12 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *Named, methodName string)
 	// so the resolution and everything it creates are allocated in the package
 	// arena, not in the per-function arena the build is running in.
 	saveDurable := durableBegin()
+	// The instantiated receiver's arguments are package state once the clone's
+	// signature is; copy any that were built in a per-member arena first.
+	dmemo := map[Type]Type{}
+	for k, v := range typeSubst {
+		typeSubst[k] = durableType(v, dmemo)
+	}
 	sig = resolveMethodSigWithSubst(fd, typeSubst, srcScope)
 	cctx.sigDeclPkgImports = savedImports
 	if sig == nil || sig.Recv == nil {
@@ -11729,6 +11832,10 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	// hashmapContentSet -> hash32 while emitting the member after
 	// strconv.initPow10, hashing a 32-byte key out of the arena just reset.
 	saveDurable := durableBegin()
+	// The inferred arguments come from the caller's SSA types, which live in
+	// the member's arena; the clone's signature is package state, so the
+	// arguments are copied into the package arena before use.
+	typeArgs = durableTypeArgs(typeArgs)
 	mangledName := mangleGenericName(plainName, typeArgs)
 	if srcPkgPath != "" {
 		// Two generic funcs with the same name from different packages can
