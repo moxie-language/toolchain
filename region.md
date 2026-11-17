@@ -2486,3 +2486,25 @@ Also seen once and not reproduced: legacy/moxie building the compiler failed wit
 `linker could not find symbol runtime.codecEscapeOccurred.257` and succeeded on
 the identical retry - a flake in the legacy parallel link path, recorded because
 it is exactly the kind of thing that looks like a code defect later.
+
+**Two more negative results on the 0.3y defect (r120, r121).**
+
+- r120: building the classification bodies under `durableBegin()` (so every
+  type they create lands in the PACKAGE arena instead of the classification
+  arena) - `src/crypto/ecdh` stays clean, `src/net` still panics at the SAME
+  address (0x43f981). So the garbage Type is not a type created by a
+  classification-only build.
+- r121: a probe walked V and T at the `checkAssignable` failure point, printing
+  any `Type` interface whose data word is not a plausible pointer, with the
+  component path and the containing arena (`sovFindContainingArena` +
+  `ArenaScopeOf`). It printed NOTHING before the panic, and the panic moved to a
+  different member (`(*Resolver).LookupCNAME`, 0x43f9d1): the corrupt value is
+  read from more than one place, and the one that fires is whichever member the
+  walk reaches first. Both probes were reverted; the tree is the 0.3x design.
+
+Next step for whoever picks this up: the corrupt value is a `Type` interface
+whose data word is a small integer, read as if it were a `*Named`. Get the
+OBJECT, not the reader: dump the composite (`*Pointer`/`*Slice`/`*Signature`)
+whose component field holds it and ask `sovFindContainingArena` for its arena -
+the 0.3s/0.3t instrument already exists for that. The repro is seconds:
+`mxc build -a ./src/net` (or ./src/crypto/ecdh, which is clean up to the link).
