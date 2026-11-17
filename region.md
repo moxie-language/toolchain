@@ -2575,3 +2575,44 @@ made the stale type reachable. Caching the sovereignty answer per Named
 (`e.sovereignTypes` already exists for the emitter) is the obvious next step;
 it was left alone here because the durable-argument fix addresses the memory
 defect itself rather than the path that read it.
+
+## 0.3aa — the same class again, in an interface-impl signature (wasm emit)
+
+With 0.3z fixed, `morly` builds and runs, and smesh's `app.wasm` builds. The
+next target, `web/wasm/relay-proxy` (wasm), dies deterministically while
+EMITTING the runtime package's `codecFrameDecode`:
+
+```
+panic: runtime error at 0x47b79a: caught signal SIGSEGV
+#0 main.namedTParams (n=0x7fffee182840)      _mxc_stage4/ir_types.mx:25
+#1 (*irEmitter).llvmTypeInner                 _mxc_stage4/ir_types.mx:91
+#2 (*irEmitter).llvmType
+#3 (*irEmitter).emitInvoke                    _mxc_stage4/ir_iface.mx:1871
+#4 emitInstr -> emitBlockOf -> emitFunctionOf -> emitBuiltMember -> emitAllFunctions
+```
+
+`namedTParams` reads `n.Obj.Typ.(*Named)` and the `*Named` it was handed is in
+reclaimed memory (its `Obj` field is garbage). The type arrives from
+`e.llvmType(...)` on the PARAMETER and RESULT types of interface-IMPLEMENTATION
+signatures (`impl.fn.Signature`, `impl.extSig`) while the invoke arm list is
+filtered — i.e. a signature that lives in package state but whose Named came
+from an arena that has since been reset.
+
+**It is arena-reuse dependent, not a code path that is simply wrong.** The SAME
+runtime member (`codecFrameDecode`, nf=336) compiles fine in the `app.wasm`
+closure (rss 214MB there, 109MB here); only the relay-proxy closure's allocation
+history overwrites the stale slot. The member is deterministic in a given
+closure, at a fixed address.
+
+**Not a regression from 0.3z**: r117 (before the durable-type-args fix) crashes
+in the same function (`0x47aeaa`), so the escape has been there all along. The
+installed rc.3 compiler builds the same target cleanly, which is how the
+deployed relay-proxy.wasm was produced.
+
+Next step: the candidates' signatures are `ifaceImpl.fn.Signature` /
+`ifaceImpl.extSig` from the dispatch provider tables (`dispTier2Arena`,
+`dispProviders`, `dispMethodsByPkg`) — the one place in the emitter that holds
+signatures from other packages' graphs. Find which arena those were built in
+and whether the same "copy the anonymous structure into package state" rule
+(0.3z) is missing there; `dispMethodsByPkg`/`dispProviders` also outlive
+`retainGraphsOnly(nil)`, which is the 0.3x subject again.
