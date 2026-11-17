@@ -467,10 +467,23 @@ impls, none matches)" while emitting package main, member nf≈1300, rss 711MB
 in g2 - a codegen hunt, not a source hunt - and the fixpoint gate stays
 skipped until it is found.
 
-**Deployment status (same commit):** morly now builds with generation 1 and is
-deployed to the VPS; smesh's `app.wasm` builds with it, and its
-`relay-proxy.wasm` is built by the installed rc.3 because generation 1 still
-dies emitting that closure (region.md 0.3aa).
+**Deployment status (same commit):** morly now BUILDS with generation 1, which
+it did not before - that is the compiler milestone. smesh's `app.wasm` builds
+with it too, and its `relay-proxy.wasm` was built by the installed rc.3 because
+generation 1 still dies emitting that closure (region.md 0.3aa).
+
+The new morly BINARY was deployed and then rolled back the same night: it
+started, served `/health` and `/__version` (200), and within ~7 minutes stopped
+accepting (listen backlog 40, `/health` timing out, memory climbing to 330MB)
+while the previous binary on the same data and same source had run for two days.
+That is the opened store/compaction stall in morly's own `issues.md` (2026-11-13
+entries: "the cache cascade is correct; the drain's global backoff is the
+stall", "the root arena was the sweep scratch"), not a compiler defect - the
+binary was reproduced working on a fresh data dir locally. The Nov 11 binary is
+back in service; the only artifact left from the deploy is the new static tree
+(app.wasm 0.6.48 + relay-proxy.wasm), which the rolled-back relay serves without
+change. The old binary is kept at `/usr/local/bin/morly.prev-20261117-204924`
+and the new one at `/usr/local/bin/morly.bad-*` on the box.
 
 **Status:** `was todo
 
