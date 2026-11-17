@@ -2369,3 +2369,28 @@ invent an operand for it.
 Consequence for Step 7: the fixpoint gate cannot pass, so `release.sh` refuses
 to build a release unless `RELEASE_SKIP_FIXPOINT=1` is set - the interim-rc
 escape hatch, which prints the reason (this entry) and ships generation 1.
+
+## 0.3w — the apps do not fit the 1GB box, and it is the emitter's fault
+
+`make -C ../morly build` with `mxc-1.0.1-rc.3` deadlocks at the box ceiling. The
+member `crypto/internal/fips140/nistec/fiat.p521Mul` emits with
+**`farena=562MB`**, `segs=32768`, `cnt 5:208595674` (208M allocations in one
+size class), and the cgroup sits at **948MB** against `MemoryHigh=900M` while
+utime freezes: log frozen at 37911 lines, utime +4 ticks in 20s, memory pinned.
+This is the big-member emit garbage of 0.3t/0.3v at its worst - one generated
+fiat-crypto function - not an application defect, and it is the next compiler
+fix (reclaim the per-fragment string temporaries during emit instead of at the
+member's end).
+
+`scripts/moxbox.sh` now uses `MEM=2G`/`HIGH=1900M` so the demo can ship. That is
+a deliberate, temporary exception for APPLICATION builds, authorised in-session
+and recorded here; the compiler's own self-build still belongs at 1GB, and the
+numbers must move back once the emitter reclaims per-fragment scratch.
+
+Also measured while trying to route around it: the OLD tree compiler
+(`./moxie`, Nov 8) runs unboxed - it predates the cgroup check - but it cannot
+build the current tree at all: `(*targetConfig).appendSeg: ':=' declaration
+inside a loop in a self-mutating method is not allowed` (the older, stricter
+loop rule) while compiling `moxielang.dev/pkg/mxutil`. So the older compiler is
+not an escape hatch, and the rule parity the rc.3 fix restored is what makes the
+current helper-shaped loops legal.

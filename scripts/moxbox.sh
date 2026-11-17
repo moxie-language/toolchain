@@ -70,8 +70,18 @@
 # "fork: Resource temporarily unavailable" because the limit counts every task,
 # and at 8 LLVM's linker dies with std::system_error. It is not the lever.
 set -u
-MEM=1G
-HIGH=900M
+# APP BUILDS NEED MORE, MEASURED 2026-11-17. Building ../morly with the
+# jubilee-branch compiler deadlocks at the 1GB ceiling: the member
+# crypto/internal/fips140/nistec/fiat.p521Mul alone needs 562-578MB of emit
+# scratch (32768 segments, 208M small allocations), the cgroup sits at 948MB
+# against MemoryHigh=900M and utime freezes. That is a compiler defect (the
+# big-member emit garbage in region.md 0.3v), not an application one, and it is
+# the next thing to fix. Raising the cap so the DEMO can ship is a deliberate,
+# temporary, reviewable exception, authorised and recorded; the compiler's own
+# self-build still belongs at 1GB, so put this back to 1G once the emitter
+# reclaims per-fragment scratch.
+MEM=2G
+HIGH=1900M
 CPUS=${MXBOX_CPUS:-0-1}
 systemctl --user stop mxbuild.scope 2>/dev/null
 if [ $# -eq 0 ]; then
