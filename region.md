@@ -2616,3 +2616,39 @@ signatures from other packages' graphs. Find which arena those were built in
 and whether the same "copy the anonymous structure into package state" rule
 (0.3z) is missing there; `dispMethodsByPkg`/`dispProviders` also outlive
 `retainGraphsOnly(nil)`, which is the 0.3x subject again.
+
+## 0.3ab — the fixpoint: generation 2 builds, generation 3 still dies in emitFieldAddr
+
+Measured after 0.3z with the box at 2G:
+
+```
+scripts/moxbox.sh mxc-r123   build -a -no-main-arena -o mxc-r123-g2 ./_mxc_stage4   # OK
+scripts/moxbox.sh mxc-r123-g2 build -a -no-main-arena -o mxc-r123-g3 ./_mxc_stage4  # dies
+```
+
+`mxc-r123-g2` (sha256 e0fcd602f57e75bd114d871d6e1f8bb75c47fe929819b8a6dfee2792c828365f)
+completes. Generation 3 aborts at nf≈1300 while emitting package main:
+
+```
+EAF nf=1299 … rss=711MB cau=208MB cac=224MB acct=792MB na=338702k …
+    W segs=8192 text=63KB farena=3MB … cnt 5:244418643 …
+panic: runtime error at 0x459a9f: interface dispatch: no impl for SSAType (64 impls, none matches)
+```
+
+`addr2line` puts 0x459a9f in `main.(*irEmitter).emitFieldAddr`: an SSA VALUE
+interface whose typecode word matches none of the 64 implementations of
+`SSAValue`. That is the 0.3u signature (garbage interface word) again, now one
+generation later.
+
+The important asymmetry: generation 1 compiles the same source cleanly, so the
+corruption is introduced by code that generation 1 EMITS (g1 miscompiles
+something in g2), not by a source-level lifetime rule that both generations
+share. The hunt is therefore a codegen comparison: dump the emitted IR of
+`emitFieldAddr` and of the builder paths that write an `SSAFieldAddr` with each
+generation (`-print-ir` on package main) and diff.
+
+Still open from 0.3u and worth doing first: the emitter's silent recovery for a
+nil operand (ir_binop.mx 144-188, and the same shape in emitIf) turns a nil
+SSA operand into invalid IR instead of naming the builder defect. That recovery
+is the reason a bad value reaches clang as `extractvalue {i64, ptr} null, 0`
+instead of a loud stop.

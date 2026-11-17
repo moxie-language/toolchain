@@ -454,6 +454,24 @@ the `mxbuild` cgroup, so rebuilding smesh or morly with it needs the box wrapper
 -p MemoryMax=1G -p MemoryHigh=900M -p MemorySwapMax=0 -p AllowedCPUs=0-1 --
 taskset -c 0-1 <cmd>`).
 
+**2026-11-18 status — the fixpoint moved one generation forward.** The
+garbage-Type defect of Step 2's wake (region.md 0.3y) was a generic type
+argument stored in package state while living in the per-member arena; with
+`durableType`/`durableTypeArgs` (commit a52a80f1, region.md 0.3z) generation 2
+now BUILDS TO COMPLETION (`mxc-r123-g2`, sha256 e0fcd602...). That is new: the
+record below says the second generation was broken outright. Generation 3 is
+still broken, at the same class as 0.3u: `mxc-r123-g2` compiling the compiler
+dies in `emitFieldAddr` with "interface dispatch: no impl for SSAType (64
+impls, none matches)" while emitting package main, member nf≈1300, rss 711MB
+(region.md 0.3ab). Generation 1 is fine, so this is g1 miscompiling something
+in g2 - a codegen hunt, not a source hunt - and the fixpoint gate stays
+skipped until it is found.
+
+**Deployment status (same commit):** morly now builds with generation 1 and is
+deployed to the VPS; smesh's `app.wasm` builds with it, and its
+`relay-proxy.wasm` is built by the installed rc.3 because generation 1 still
+dies emitting that closure (region.md 0.3aa).
+
 **Status:** `was todo
 
 **Why.** The whole point: the compiler must fit the box, and a build that only
