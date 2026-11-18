@@ -2911,3 +2911,68 @@ comment at the call site keeps the reason and the numbers.
 What is left is a ~270ms constant per member in the BUILD half of `TIME`
 (`BuildBody` + the per-body checks), which is the next thing to name; it is
 independent of member size and of package position.
+
+## 0.3af — the image 502s are a vendored-parser defect: cryptobyte hands out subslices of its own dying frame
+
+The sovereign leak is fixed (0.3ae) and the relay that carries the fix is
+healthier than the Nov 11 one - `comp` climbs (0 / 3845), `pend=0`, `gcap` 5MB
+instead of 33MB and rising, RSS 176MB at 16 minutes where the old binary sat at
+469MB. It still cannot be deployed, because every proxied image fails, and the
+failure is not the leak:
+
+    first /proxy request in a fresh process   200, 244636 bytes
+    every later /proxy request in that process 502, body:
+      proxy: tls: tls: failed to verify certificate:
+      x509: certificate is valid for <garbage or blanks>, not i.nostr.build
+
+Reproduced twice on two builds (`morly-r129`, pre-leak-fix, and `morly-r131`) and
+in production within 15 minutes of a restart: it is not the leak fix, not
+memory pressure, and not the certificate. The count of SAN entries is right; the
+BYTES are recycled memory.
+
+**The chain, each link verified in the source:**
+
+- `src/crypto/x509/parser.mx:404 forEachSAN` reads each name with
+  `der.ReadAnyASN1(&san, &tag)` and stores `sanEntry{data: san}`.
+- `cryptobyte/asn1.mx:863 readASN1` -> `asn1.mx:925 s.ReadBytes((*[]byte)(out), len)`
+  -> `string.mx:205 ReadBytes` -> `string.mx:70 readOK`, and `readOK` builds the
+  view with `viewOf(*s, n)`.
+- `viewOf` is a SUBSLICE. In Moxie a subslice allocates and copies, so its
+  backing is in `viewOf`'s frame arena. The return protocol relocates it up one
+  call (readOK -> ReadBytes -> readASN1), but `readASN1` then does
+  `*out = v`, and `out` is the CALLER's variable. A callee cannot allocate in the
+  caller's arena, so the moment `readASN1` returns, `san` names a frame arena the
+  runtime has released. This is W10's class, stated in the language notes:
+  "a callee that stores a pointer to its OWN frame through a parameter hands the
+  caller a dangling pointer the moment it returns".
+
+Why the first request works and later ones never do: on the first parse the
+released block still holds the bytes (nothing has reused it yet), so the
+subslice reads correctly. On the second the block has been recycled and the
+names read as whatever is there now - garbage for one cert, 13 zeroed names for
+another. That is the production 502 exactly.
+
+**Two fixes, one immediate and one root.**
+
+Immediate, in the consumer: copy the bytes in `forEachSAN` before anything else
+runs (`d := []byte{:len(san)}; copy(d, san)`), and audit every other
+`ReadASN1`/`ReadBytes` consumer in `src/crypto/x509`, `encoding/asn1` and
+`crypto/tls` for the same shape. It is correct only because no allocation lands
+between the return and the copy, which is exactly the kind of invariant that
+rots.
+
+Root: the parser needs an arena that outlives the callee chain. Moxie already has
+that mechanism and uses it in the compiler: `ManualArenaEnter` makes every
+nested allocation land in the phase arena (`loadMxhDataIn` relies on it). So the
+certificate parse and its verification belong inside one manual phase arena
+owned by the TLS handshake, released when verification is done. The vendored
+`cryptobyte.String` cannot express a zero-copy view at all - `String` is `[]byte`
+and every slice of it copies - so any API whose shape is "read into out *String"
+is broken in this language by construction and should be an offsets API.
+
+**The compiler hole this exposes.** The pattern is decidable locally: a slice
+that this frame allocated (a subslice of a parameter, an element of a local
+`[]byte{:n}`) stored through a pointer parameter. That is exactly the check the
+language notes ask a static tool to make, and the compiler is the tool that has
+the walk. A fail-loud diagnostic here would have caught this on the day the
+vendored parser was ported.
