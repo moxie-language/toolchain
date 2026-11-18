@@ -2769,3 +2769,19 @@ a `durableType` that HANDLES every Type shape (Signature, Tuple, Struct,
 Interface, Named) - and the identity question (sameRecvType's pointer equality)
 should be resolved by switching that comparison to `Identical`, which is what
 "same receiver type" actually means.
+
+### 0.3ac: why the WASM app builds are the ones that trip it
+
+`_mxc_stage4/main.mx:1309` names the bake per target: `sysroot/runtime_go.bc`
+for native and `sysroot/runtime_go_wasm.bc` for wasm. The wasm file does not
+exist and `moxie build-runtime` cannot produce it on this branch
+(`undefined: bytealg` in internal/stringslite), so EVERY wasm app build compiles
+the runtime package from source - which is the condition this defect needs. That
+is why relay-proxy.wasm crashes (and why it was built with the installed rc.3
+for the deployment) while a native app in its own module links the native bake
+and builds fine. The app.wasm build succeeded by allocation-order luck, not
+because it took a different path.
+
+Making the wasm bake build again would remove the trigger for every wasm app
+build without fixing 0.3ac; that is the highest-value workaround, and building
+it is a prerequisite for a release that claims working wasm output.
