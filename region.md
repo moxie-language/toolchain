@@ -2976,3 +2976,42 @@ that this frame allocated (a subslice of a parameter, an element of a local
 language notes ask a static tool to make, and the compiler is the tool that has
 the walk. A fail-loud diagnostic here would have caught this on the day the
 vendored parser was ported.
+
+### 0.3ag — the second 502, and what the compiler binaries tell us
+
+The SAN copy (0.3af) cleared the first failure; the relay then failed the SAME
+way one layer deeper: `certificate signed by unknown authority` on every fetch
+after the first. That is the system root pool, and it is W10's class again but
+at a package global: `loadSystemRoots` builds the pool in its own frame, then
+`initSystemRoots` stores it in `systemRoots`, and a global store is not
+relocated - the pool and every certificate byte dangle the moment the frame
+returns. First verification works, later ones read recycled roots. Fixed by
+building the pool under `SovereignSetArena(RootArena())` (the same trick
+`time/zoneinfo` uses for its lazy global: a pointer into root outlives every
+frame and the codec keeps its identity).
+
+Both fixes follow prior art already in the tree - `331153e4` (processExtensions
+returns a copy rather than writing through `*Certificate`) and zoneinfo's
+root-arena lazy cache - which is the method that pays here: look for the fix
+that already landed before re-deriving it.
+
+**The compiler state that blocks shipping.** The relay needs a compiler that can
+build 166 packages. Two independent defects sit in the way, and neither has a
+later fix to cherry-pick:
+
+- `mxc-r123` (0.3aa, 00:32) built morly in **13 minutes** but crashes in the
+  emit phase (`sovTrackArenaGroup`/`typeDescNameInner`/`hash32`), the open
+  "garbage Type" defect 0.3y/0.3aa/0.3ab - one clean run, then a deterministic
+  SIGSEGV at the same address every attempt. r123 predates `a52a80f1`
+  (durableType), the partial fix.
+- `mxc-r129`/`r131` (with `a52a80f1`) built morly (r131 in 3h09m; r129 earlier)
+  but are ~15x slower and still crash nondeterministically, because the
+  "garbage Type" defect is only partially fixed (0.3ab: generation 3 still dies
+  in emitFieldAddr).
+
+So the choice is fast-but-crashy (r123) or fixed-but-slow-and-still-crashy
+(r131), and the real work - not a cherry-pick - is the two open items: the
+emit-phase type corruption and the build-cost regression between 0.3aa and
+HEAD. A one-line stdlib fix also costs a full 166-package rebuild because the
+object cache key still folds in the dispatch/link set, so any source change
+invalidates the world.
