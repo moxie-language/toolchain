@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"bytes"
+	"runtime"
 )
 
 const (
@@ -31,6 +32,18 @@ func (c *Certificate) systemVerify(opts *VerifyOptions) (chains [][]*Certificate
 }
 
 func loadSystemRoots() (rcertPool *CertPool, rerr error) {
+	// The pool is stored in a PACKAGE GLOBAL by initSystemRoots, and a global
+	// store is not relocated by any codec: the pool, every certificate and every
+	// byte slice inside it must outlive this frame. Push the root arena as the
+	// current arena while it is built, so every nested allocation - the pool's
+	// maps, each parsed certificate, every Raw/DNSNames/signature byte slice -
+	// lands where the domain lives, not in this transient frame. This is W10's
+	// class, the same rule parser.mx:processExtensions documents. Measured
+	// without it: the first TLS verification succeeded (the pool's bytes had
+	// not been recycled yet) and every later one failed "certificate signed by
+	// unknown authority".
+	runtime.SovereignSetArena(runtime.RootArena())
+
 	roots := NewCertPool()
 
 	files := _certFiles()
@@ -76,9 +89,10 @@ func loadSystemRoots() (rcertPool *CertPool, rerr error) {
 	}
 
 	if roots.len() > 0 || firstErr == nil {
+		runtime.SovereignRestoreArena(runtime.RootArena())
 		return roots, nil
 	}
-
+	runtime.SovereignRestoreArena(runtime.RootArena())
 	return nil, firstErr
 }
 

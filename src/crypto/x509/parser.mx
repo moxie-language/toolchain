@@ -401,6 +401,20 @@ type sanEntry struct {
 // forEachSAN returns every subject alternative name in der. It returns a slice
 // rather than taking a callback because a callback would have to capture the
 // caller's frame, which Moxie does not allow.
+//
+// Every entry's bytes are COPIED here, and that is not belt-and-braces: the
+// cryptobyte reader hands the name back through a pointer parameter, and the
+// subslice it stores there was allocated in the reader's OWN frame arena, which
+// is released when the reader returns (readASN1 -> ReadBytes -> readOK ->
+// viewOf). So `san` names recycled memory before this function has looked at
+// it. The copy has to happen before any allocation can recycle that block
+// again, which is why it is the first thing done with the value and why it is
+// not deferred into a helper.
+//
+// Measured without it: the FIRST certificate parsed in a process verified (the
+// released block still held its bytes) and every later one produced garbage SAN
+// names - "certificate is valid for <recycled bytes>, not i.nostr.build" - so
+// every proxied image returned 502 after the first (region.md 0.3af).
 func forEachSAN(der cryptobyte.String) (rentries []sanEntry, rerr error) {
 	if !der.ReadASN1(&der, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: invalid subject alternative names")
@@ -411,8 +425,10 @@ func forEachSAN(der cryptobyte.String) (rentries []sanEntry, rerr error) {
 		if !der.ReadAnyASN1(&san, &tag) {
 			return nil, errors.New("x509: invalid subject alternative name")
 		}
+		data := []byte{:len(san)}
+		copy(data, san)
 		rentries = mxutil.Ensure(rentries, 1)
-		rentries = push(rentries, sanEntry{tag: int32(tag ^ 0x80), data: san})
+		rentries = push(rentries, sanEntry{tag: int32(tag ^ 0x80), data: data})
 	}
 
 	return rentries, nil
