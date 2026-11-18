@@ -91,15 +91,52 @@ func durableType(t Type, memo map[Type]Type) (out Type) {
 		r = NewTCMap(durableType(u.Key, memo), durableType(u.Elem, memo))
 	case *TCChan:
 		r = NewTCChan(u.Dir, durableType(u.Elem, memo))
+	case *Signature:
+		// A signature is anonymous structure, but it was left out of the copy
+		// below; a method signature stored as package state (an interface
+		// impl's extSig) can carry Named parameter types whose home arena has
+		// been released, and that is the 0.3aa/0.3ac crash. Copy the signature
+		// and its tuples; Named members stay by identity (see the note above),
+		// which the sameRecvType/Identical change no longer depends on.
+		r = NewSignature(durableVar(u.Recv, memo), durableTuple(u.Params, memo), durableTuple(u.Results, memo), u.Variadic)
+		if sig, ok := r.(*Signature); ok {
+			sig.TargetDeclared = u.TargetDeclared
+		}
+	case *Tuple:
+		r = durableTuple(u, memo)
 	default:
-		// Named/Basic/TypeParam are identities. A Signature, Tuple, Struct or
-		// Interface built in a per-member arena is not a generic type argument
-		// this compiler infers, so it is left alone: copying it would invent a
-		// second structural authority, and the call sites compare structurally.
+		// Named/Basic/TypeParam are identities. A Struct or Interface built in a
+		// per-member arena is not a generic type argument this compiler infers,
+		// so it is left alone: copying it would invent a second structural
+		// authority, and the call sites compare structurally.
 		return t
 	}
 	memo[t] = r
 	return r
+}
+
+// durableVar copies one *TCVar with its type made durable, keeping its name,
+// package and flags. Used by durableType for signature receivers.
+func durableVar(v *TCVar, memo map[Type]Type) (out *TCVar) {
+	if v == nil {
+		return nil
+	}
+	return NewTCVar(v.Pkg, v.Name, durableType(v.Typ, memo))
+}
+
+// durableTuple copies one *Tuple, recursing into each var's type.
+func durableTuple(t *Tuple, memo map[Type]Type) (out *Tuple) {
+	if t == nil {
+		return nil
+	}
+	out = NewTuple()
+	if len(t.Vars) > 0 {
+		out.Vars = []*TCVar{:len(t.Vars)}
+		for i := int32(0); i < int32(len(t.Vars)); i++ {
+			out.Vars[i] = durableVar(t.Vars[i], memo)
+		}
+	}
+	return out
 }
 
 // durableTypeArgs maps each inferred type argument to its durable form. Called

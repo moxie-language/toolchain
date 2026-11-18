@@ -3015,3 +3015,29 @@ emit-phase type corruption and the build-cost regression between 0.3aa and
 HEAD. A one-line stdlib fix also costs a full 166-package rebuild because the
 object cache key still folds in the dispatch/link set, so any source change
 invalidates the world.
+
+### 0.3ah — the emit crash is reproducible; the safe half of the recommended fix moves it, not clears it
+
+`/tmp/p1` (a 9-line `select { case <-shutdown: ... } println(1)` main) reproduces
+the 0.3aa/0.3ac crash deterministically under `setarch x86_64 -R`: r131 dies in
+`main.namedTParams` (ir_types.mx:25) reached from `llvmTypeInner` on an interface
+impl's `extSig` while emitting `codecFrameEncode`/`codecFrameDecode`.
+
+Applied the two SAFE halves of 0.3ac's recommended step:
+
+- `durableType` now also copies `*Signature` and `*Tuple` (anonymous structural
+  containers) instead of leaving them, and recurses into receiver/param/result
+  vars. Named/Basic/TypeParam stay identities (second-authority risk).
+- `sameRecvType` compares with `types.Identical` instead of pointer equality:
+  "same receiver type" is structural, and a receiver copied across a durable
+  boundary is the same type by structure but not address.
+
+Result, measured on the same input: the crash MOVED from `namedTParams`
+(0x47ba03) to `runtime.hash32` (0x2be900) - the same corrupt Type surfacing at a
+different reader. This is the documented "any diagnostic perturbs it" behaviour,
+and it confirms what 0.3ac already concluded: the escape is not one shape, so a
+per-constructor copy cannot close it. What remains is the root cause 0.3ac named
+under "Next probes": a graph arena reloaded into a reset arena while a signature
+taken from the earlier load survives, or a pre-pass stub still named after
+retainGraphsOnly(nil) and re-materialised as a different object - the package-
+state boundary itself, not one write through it.
