@@ -10152,6 +10152,15 @@ func cmdBuildRuntime() {
 	// whole closure into the bake (not just the two root packages - the
 	// app link resolves runtime's references to math/bits etc. against
 	// this file, and the app's own closure does not include them).
+	var bcFiles []string
+	// A package's compile resolves imported names through the export blobs on
+	// disk, exactly as the `build` loop does: the whole closure is type-checked
+	// AND EXPORTED first, then each package materialises its imports before it
+	// is compiled. Without the export half the bake died at internal/stringslite
+	// with twelve `undefined: bytealg`: the closure had been typed but never
+	// written out, and nothing put a sibling's names in the registry.
+	cacheBase := pkgCacheDir()
+	byPath := map[string]*pkgInfo{}
 	var rtClosure []*pkgInfo
 	{
 		var all []*pkgInfo
@@ -10176,16 +10185,20 @@ func cmdBuildRuntime() {
 				compilePath = dp.name
 			}
 			src := concatSources(dp.dir, dp.files)
-			TypeCheckOnly(src, compilePath, "", dp.dir)
+			mkdirAll(mxutil.JoinPath(cacheBase, safeName(dp.path)), 0755)
+			TypeCheckOnly(src, compilePath, cachedMxhPath(cacheBase, dp), dp.dir)
+			byPath[dp.path] = dp
 			push(rtClosure, dp)
 		}
 	}
-	var bcFiles []string
 	for _, dp := range rtClosure {
 		mxutil.WriteStr(2, "  compile " | dp.path | "\n")
 		compilePath := dp.path
 		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(compilePath, "../") {
 			compilePath = dp.name
+		}
+		for _, imp := range dp.imports {
+			ensurePkgLoaded(imp, byPath, cacheBase)
 		}
 		src := concatSources(dp.dir, dp.files)
 		ir := compileSource(src, compilePath, triple, dp.dir)

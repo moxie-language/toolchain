@@ -35,6 +35,15 @@ type irEmitter struct {
 	pkg        *SSAPackage
 	valName    map[SSAValue]string
 	nextReg    int32
+	// emitBlk counts emitted basic blocks across the whole package, so the
+	// sovereign-compaction groom runs on a fixed amount of ACCUMULATED GARBAGE
+	// rather than once per block. The drain is not free: it marks the queued
+	// sovereign groups, and in the compiler each queued table runs to millions
+	// of records. Measured on the morly build, per-block draining cost ~530ms a
+	// block - 9s for a 22-block function, 38s for a 70-block one - and it was
+	// the whole of the build's time (55 minutes for 11 packages at ~4s per
+	// function, and a single member's emit inside the runtime bake's closure).
+	emitBlk    int32
 	extDecls   map[string]string
 	extGlobals map[string]string
 	strConst     []string
@@ -2582,9 +2591,18 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		}
 		// Between two blocks the emitter's group has no live frame (each e.*
 		// call borrows and pops), so what the block abandoned is reclaimable
-		// here. Without this the group is drained once per function, and a
-		// function is where `strconv` spent 3.3 GB.
-		runtime.SovDrainCompactions(8)
+		// here. It is NOT affordable per block: a drain marks every queued
+		// sovereign group, and in the compiler those tables hold millions of
+		// records, so one drain is ~530ms and the emit loop was paying it once
+		// per basic block (measured: 9s for a 22-block function, 38s for a
+		// 70-block one; the build averaged ~4s per function and 55 minutes for
+		// 11 packages). What the drain reclaims is the garbage emitted since
+		// the last one, so run it on that accumulation: eight blocks' worth is
+		// still a fraction of one per-function arena.
+		e.emitBlk++
+		if e.emitBlk%8 == 0 {
+			runtime.SovDrainCompactions(8)
+		}
 	}
 	e.hoisted = nil
 	e.hoistAllocaText(fnBodyStart)

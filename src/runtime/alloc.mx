@@ -1250,11 +1250,23 @@ func SovDrainCompactions(budget int32) (n int32) {
 	// for 64 turns - measured as 4096 drain calls examining ~63 groups and
 	// `comp` frozen at 21 while `pend` grew by 2 per event.
 	refused := int32(0)
+	// One lap is enough. A refusal moves its group to the tail, so the next
+	// visit in the SAME call is that group examined again with the same answer -
+	// and a refusal pays the whole liveness mark and external-reference walk.
+	// With a single queued group (the relay's Server while idle) the 64-refusal
+	// bound made that 64 full scans per select, which is the cost this loop was
+	// documented to avoid.
+	first := sovPendingHead
+	scanned := false
 	for n < budget {
 		g := sovPendingHead
 		if g == nil {
 			break
 		}
+		if scanned && g == first {
+			break
+		}
+		scanned = true
 		if refused >= 64 {
 			break
 		}
@@ -1281,8 +1293,11 @@ func SovDrainCompactions(budget int32) (n int32) {
 			continue
 		}
 		if sovGroupHeld(g) {
+			// The dequeue above cleared `queued`, so this is the re-link: it
+			// lands at the tail, which is what "rotate this group" means now
+			// that it is no longer the head. It stays queued for the next safe
+			// point - dropping it here is what made a held group grow forever.
 			sovQueueCompact(g)
-			sovRotatePending(g)
 			refused++
 			continue
 		}
@@ -1304,7 +1319,13 @@ func SovDrainCompactions(budget int32) (n int32) {
 			// connection table does that) from also keeping every dead tail
 			// allocation and every burst region it ever grew.
 			sovTrimTail(g)
-			sovRotatePending(g)
+			// Re-queue: the dequeued group is still under pressure and still
+			// has an exterior holder, so it is retried at the next safe point.
+			// Rotating the head here instead was a silent no-op - g had already
+			// been unlinked - and the group lost its queue entry on every
+			// refusal, so the tail trim documented above ran once per ratchet
+			// misfire instead of once per drain.
+			sovQueueCompact(g)
 			refused++
 			continue
 		}
@@ -1823,16 +1844,27 @@ func sovDequeuePending(g *sovGroup) {
 
 // sovRotatePending moves the head group to the tail. Used for a group that
 // cannot be compacted right now, so the groups behind it still progress.
+//
+// The two fields that decide whether a group is ever reclaimed again are
+// `queued` and its place in this list, and they are one fact: a group is
+// queued exactly while it is linked. Rotating a ONE-ELEMENT queue is the
+// identity, so it must leave the group linked; unlinking it instead leaves
+// `queued` set with no list entry, and sovQueueCompact refuses to re-queue a
+// group that is already flagged - so the group is never examined again for the
+// rest of the domain's life. Measured on the relay's idle event loop: the
+// largest group stayed `topq=1 pend=0 comp=0` while `retained` grew ~1.4MB/s
+// with no clients connected.
 func sovRotatePending(g *sovGroup) {
 	if g == nil || sovPendingHead != g {
 		return
 	}
-	sovPendingHead = g.pendingNext
-	if sovPendingHead == nil {
-		sovPendingTail = nil
-		g.pendingNext = nil
+	if g.pendingNext == nil {
+		// It was the only queued group; rotating leaves it queued.
+		sovPendingHead = g
+		sovPendingTail = g
 		return
 	}
+	sovPendingHead = g.pendingNext
 	sovPendingTail.pendingNext = g
 	sovPendingTail = g
 	g.pendingNext = nil

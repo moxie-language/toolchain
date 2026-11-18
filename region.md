@@ -2828,3 +2828,86 @@ new static at `/home/mleku/morly/static.broken-042105`.
 sovereign leak stands: it does not merely consume memory, it makes the relay
 answer wrongly. Fixing the leak (the `comp=0` idle growth with no clients) is
 now the critical path for production, ahead of any remaining compiler work.
+
+## 0.3ae — the idle leak: a queued compaction group was orphaned by its own rotation
+
+The `comp=0 pend=0 topq=1` line from 0.3ad was the whole defect, in two places in
+`src/runtime/alloc.mx`, and the second is what made the first permanent.
+
+**`sovRotatePending` unlinked a one-element queue.** Rotation means "move the
+head to the tail"; with a single queued group that is the identity, but the code
+set `sovPendingHead = nil` and returned, leaving the group linked nowhere while
+`sovGroup.queued` stayed THROWN. `sovQueueCompact` refuses a group that is
+already flagged (`if g.queued { return }`), so from that moment the group could
+never re-enter the queue and `SovDrainCompactions` never looked at it again. The
+first examination of the very first queued group hit a transient `held` (the
+ratchet fires in `codecSovereignEndCall`, i.e. while the group is borrowed, and
+the drain's first look can land before that borrow is released), and `comp`
+stayed 0 for the rest of the domain's life. That is `topq=1 pend=0 comp=0`.
+
+**The refusal paths dequeued without re-linking.** The drain unlinks the head
+before testing it, and the external-reference branch then called
+`sovRotatePending(g)` - a silent no-op, because `g` was no longer the head - so a
+group refused for an exterior holder lost its queue entry on every refusal and
+the tail trim the comment relies on ran once per ratchet misfire instead of once
+per drain. The `held` branch had already learnt this and re-queued; the
+external-ref branch had not.
+
+**And the loop is now bounded by one lap.** A refusal now leaves its group
+linked, so `sovPendingHead` can return to where the scan started; without a lap
+test the 64-refusal bound would examine that same group 64 times per select,
+each time paying a full `sovFullMark` + `sovExternalRef` walk. That is the cost
+the backoff comment records taking the event loop down once already. The drain
+stops when the scan comes back around to its first group.
+
+Invariant restored and stated where it is maintained: a group is queued EXACTLY
+while it is linked, and every path that clears `queued` unlinks.
+
+**Why `build-runtime` had to be fixed first.** The fix lives in
+`src/runtime/alloc.mx`, which reaches a native application only through the bake
+(`sysroot/runtime_go.bc`, an input, baked 2026-11-13). `moxie build-runtime`
+could not produce a bake on this branch - `undefined: bytealg` in
+`internal/stringslite` - so no runtime change could reach any app. Two things
+were missing in `cmdBuildRuntime` (`_mxc_stage4/main.mx`), relative to the
+`build` loop: the closure was type-checked but never EXPORTED (it passed `""` as
+the mxh path, so no sibling's names were ever written), and each package was
+compiled without its imports materialised. It now type-checks the closure with
+`cachedMxhPath` and calls `ensurePkgLoaded` for each import before compiling a
+package. The bake then completes and the runtime fix is linkable.
+
+### 0.3ae addendum — the second reason builds took an hour: the drain was per BLOCK
+
+The 55-minute morly build and the ~45-minute runtime bake are not the same bug as
+the relay leak, and the box is not the cause: the SAME build run with no memory
+cap and no cpu pin (a scope named `mxbuild-open`, user-authorised, memory tracked
+every 5s) peaked at **176MB and was SLOWER** than under the 2G box (errors.nf14
+emit 23.5s vs 14.6s). Memory was never the constraint.
+
+The constraint was `runtime.SovDrainCompactions(8)` in `emitFunctionOf`'s block
+loop, once per BASIC BLOCK. Correlating the per-function `TIME` lines with the
+`blocks=` count in the same member's `EAF` line gives a flat **~530ms per
+block**, independent of package or function size:
+
+    (*decimal).set        70 blocks   37912ms   542ms/block
+    (*parser).parseClass  71 blocks   37674ms   531ms/block
+    FMA                   39 blocks   30328ms   778ms/block
+    blocks<=5 (median)                1107ms
+    blocks>=10 (median)               9190ms
+
+A drain marks every queued sovereign group (`sovFullMark`, O(records)) and then
+walks every other live frame arena for a pointer into it (`sovExternalRef`,
+O(live bytes)). In the compiler both are huge: the queued tables run to millions
+of records (`na=35791k` allocations counted, `pend=94` groups queued) and the
+live arena set is 650MB. So one drain is ~half a second, and the emit loop was
+paying it once per block: 9s for a 22-block function, 38s for a 70-block one,
+~4s per function, and that is the whole build.
+
+The fix is in the CALLER, because the caller is the only party that knows what a
+drain costs it: `emitFunctionOf` now counts blocks across the package and drains
+every 8th one. Measured on the same `./src/strconv -a` target with the fixed
+compiler (mxc-r131): emit per function **0-574ms**, from 500-38000ms. The
+comment at the call site keeps the reason and the numbers.
+
+What is left is a ~270ms constant per member in the BUILD half of `TIME`
+(`BuildBody` + the per-body checks), which is the next thing to name; it is
+independent of member size and of package position.
