@@ -2785,3 +2785,46 @@ because it took a different path.
 Making the wasm bake build again would remove the trigger for every wasm app
 build without fixing 0.3ac; that is the highest-value workaround, and building
 it is a prerequisite for a release that claims working wasm output.
+
+## 0.3ad — the image 502s: the leak corrupts the certificate SAN parse (server side)
+
+After the 2026-11-18 redeploy every image on smesh.lol failed with HTTP 502 from
+`/proxy/<host>/<path>`. The relay's own body names the reason:
+
+```
+proxy: tls: tls: failed to verify certificate: x509: certificate is valid for
+        <blank>        , not i.nostr.build
+```
+
+The certificate's DNSNames are parsed as BLANK (right count, empty content), so
+hostname verification fails for every proxied host. It is not the client: the
+page asks the relay for the image and the relay refuses.
+
+**It is not a codegen regression and not a bad certificate.** The SAME binary
+(`mxc-r129` build of morly) proxies that exact URL successfully on a fresh
+process (HTTP 200, 244,636 bytes), and it starts returning the identical
+502/111-byte TLS error once its sovereign leak has grown: locally
+mem=117MB proxy=200, mem=727MB proxy=502, mem=995MB proxy=502, `/health` 200
+throughout. So the leak is not just capacity - past a threshold it CORRUPTS
+live data, and the TLS/x509 path is where it shows first.
+
+**Measured difference between the builds.** The Nov 11 binary served
+`/proxy/` at 200 with 1.1 GB and 2.8 GB resident; the current build corrupts at
+~700 MB. Whether that gap is the compiler or the Nov 13 runtime bake is open -
+the probe to settle it is a parse of one certificate with SANs, and the reason
+it is not answered here is that a probe with the crypto/x509 closure did not
+finish building inside 30 minutes (crypto/elliptic emitted at 1.2M allocations
+per member under the branch's EAF/ledger diagnostics, 99% CPU, killed).
+
+**State left in production:** static rolled back to the pre-deploy tree
+(app.wasm 30c1e672, relay-proxy ea3b64d8, wasm-host v0.6.47) and the relay
+binary rolled back to the Nov 11 build (`/usr/local/bin/morly.prev-20261117-204924`).
+Verified after the rollback: `https://smesh.lol/health` 200 and
+`https://smesh.lol/proxy/i.nostr.build/...` 200 with 244,636 bytes. The new
+binary is kept for debugging at `/usr/local/bin/morly.x509bug-042220` and the
+new static at `/home/mleku/morly/static.broken-042105`.
+
+**Consequence for the release.** The current build cannot be deployed while the
+sovereign leak stands: it does not merely consume memory, it makes the relay
+answer wrongly. Fixing the leak (the `comp=0` idle growth with no clients) is
+now the critical path for production, ahead of any remaining compiler work.

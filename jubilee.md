@@ -513,6 +513,15 @@ VPS backups: `/usr/local/bin/morly.prev-20261117-204924` (Nov 11 binary),
 `/usr/local/bin/morly.prev-20261118-034725` (yesterday's build), and
 `/home/mleku/morly/static.prev-*` / `static.swapout-034804`.
 
+**2026-11-18, rolled back again: the new build corrupts TLS on the way to OOM.**
+Every proxied image returned 502 with `x509: certificate is valid for <blank>`
+once the relay's sovereign leak had grown; the same binary on a fresh process
+proxies the same URL at 200, and corruption begins around 700 MB resident
+(region.md 0.3ad). The static tree and the relay binary are both back on the
+previous, working pair, verified through Caddy (health 200, /proxy 200 with
+244,636 bytes). The leak - idle growth with zero clients, comp=0 - is now the
+critical path for production, not a background defect.
+
 **The new static tree was verified, not assumed.** smesh's own suite (selenium +
 Firefox, relay on 127.0.0.1:23334, static from `web/static`) against the new
 `app.wasm`: `test/test_smoke.py` 8/8, and `test/test_app.py` 7 passed before the
