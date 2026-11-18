@@ -498,6 +498,21 @@ back in service; the only artifact left from the deploy is the new static tree
 change. The old binary is kept at `/usr/local/bin/morly.prev-20261117-204924`
 and the new one at `/usr/local/bin/morly.bad-*` on the box.
 
+**2026-11-18, redeployed on request.** The morly binary now running on the box
+is built from the current tree (`mxc-r129`, i.e. with the fail-loud nil-operand
+stops); it is BYTE-IDENTICAL to the 2026-11-17 build (sha256 bb3476e3...), which
+confirms the compiler change is diagnostics only and does not alter emitted
+code. The static tree was re-staged from the same sources with `mxc-r129`:
+`app.wasm` came out byte-identical to the r123 build (md5 893c68ff..., 3,819,045
+bytes), and `relay-proxy.wasm` is still the current-source module built by the
+installed rc.3 because HEAD cannot emit it (region.md 0.3aa/0.3ac). Redirect:
+the relay still exhibits the sovereign-arena leak - it OOM-killed once overnight
+on the PREVIOUS (Nov 11) binary too, and the new one grows ~1.4 MB/s under
+current traffic - so it will keep cycling until morly's issues.md work is done.
+VPS backups: `/usr/local/bin/morly.prev-20261117-204924` (Nov 11 binary),
+`/usr/local/bin/morly.prev-20261118-034725` (yesterday's build), and
+`/home/mleku/morly/static.prev-*` / `static.swapout-034804`.
+
 **The new static tree was verified, not assumed.** smesh's own suite (selenium +
 Firefox, relay on 127.0.0.1:23334, static from `web/static`) against the new
 `app.wasm`: `test/test_smoke.py` 8/8, and `test/test_app.py` 7 passed before the
