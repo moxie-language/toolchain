@@ -2721,3 +2721,51 @@ first item: a nil SSA operand is a builder defect and must not become invalid IR
 It immediately named the builder site in the second-generation runs
 (`BUILDER nil operand: member=codecEncodeValue ... site=emitLoad`), and that
 run-to-run variation is the same allocation-order dependence recorded above.
+
+### 0.3ac addendum — deterministic under ASLR off, and what the corruption looks like
+
+**Determinism trick.** The failure member moves between runs because the bug is
+ADDRESS dependent (ASLR): the same corruption lands on different memory when the
+mappings move. With ASLR off the run is REPRODUCIBLE to the address:
+
+```
+scripts/moxbox.sh setarch x86_64 -R mxc build -o /tmp/x /tmp/p1
+```
+
+two runs give the same DEADNAMED line and the same panic address
+(0x47bdea, `namedTParams`). That is the only way to debug this class.
+
+**The corrupt value is a Type interface whose data word points into reused
+class-arena memory.** Reading the report's `*Named` as raw words gave
+self-consistent garbage - obj=0x216468 (an itab-like binary address),
+underTC==underData, nMethods==nTParams==0x216468, nTArgs<0 - i.e. the pointer is
+not a Named at all, it is a slot of the CURRENT package's classification arena
+(scope 46, off ~1.59 MB) that an earlier build's object once occupied. The
+`extSig` reported by `ir_iface.emitInvoke` for `DecodeFrom` / `EncodeTo` (the
+promoted method of an embedded interface, `findEmbedIfaceMethod` or
+`m.Signature()` on a foreign `*TCFunc`) carries it, and the emitter dies in
+`namedTParams` when it lays the signature out.
+
+**Any diagnostic perturbs it.** Adding the instantiation-site print
+(`NAMEDINST`) moved the corruption again: the next run crashed in
+`(*runtime.RawType).Kind` (typekind.mx:118) and never reached the DEADNAMED
+path. That is why this cannot be traced by adding prints before the site, and
+why the fix has to remove the ESCAPE rather than check for it: the write that
+matters is the one that stores a perishable Type into package state.
+
+**One hypothesis tested and rejected as a single fix.** `durableType` (0.3z)
+leaves `*Named` by reference for identity; a Named instantiated inside a
+classification/member build is therefore still perishable. Copying a perishable
+Named durably (Obj shared, Under and TArgs durable) did NOT fix the probe: it
+crashed at a different site anyway (0x4df6da). So the escape is not one shape -
+signatures, Tuples, structs and interfaces built in perishable arenas can all
+carry it - and the next attempt should be a single rule at the boundary that
+stores package state, not a per-constructor copy.
+
+**Recommended next step.** Make the package-state boundary explicit: every
+assignment into `cctx`-owned state (clone signatures, generic interface
+instantiations, local type registry entries, member entries) should copy through
+a `durableType` that HANDLES every Type shape (Signature, Tuple, Struct,
+Interface, Named) - and the identity question (sameRecvType's pointer equality)
+should be resolved by switching that comparison to `Identical`, which is what
+"same receiver type" actually means.
