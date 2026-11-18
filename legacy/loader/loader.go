@@ -598,6 +598,17 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 			fileErrs = append(fileErrs, err)
 			continue
 		}
+		// Dot and blank imports are removed from Moxie: a dot import binds the
+		// package's every exported name into the file scope (namespace clutter),
+		// and a blank import is a side-effect import with no Moxie purpose
+		// (axiom 1: no hidden state). Reject both so legacy and stage4 agree
+		// before type-checking.
+		for _, spec := range f.Imports {
+			if spec.Name != nil && (spec.Name.Name == "." || spec.Name.Name == "_") {
+				fileErrs = append(fileErrs, fmt.Errorf("%s: dot and blank imports are not supported: import %s",
+					p.program.fset.Position(spec.Pos()), spec.Path.Value))
+			}
+		}
 		files = append(files, f)
 	}
 

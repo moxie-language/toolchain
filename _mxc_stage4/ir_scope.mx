@@ -1005,11 +1005,7 @@ func importNamesOf(f *syntax.File) (names []string) {
 		if im.LocalPkgName != nil {
 			localName = im.LocalPkgName.Value
 		}
-		if localName == "." {
-			names = appendExportedNames(names, imported.Scope)
-			continue
-		}
-		if localName == "" || localName == "_" {
+		if localName == "" {
 			continue
 		}
 		names = mxutil.Ensure(names, 1)
@@ -1018,27 +1014,8 @@ func importNamesOf(f *syntax.File) (names []string) {
 	return names
 }
 
-// appendExportedNames appends the exported names of a package scope. Only
-// exported ones: Scope.Names() also holds unexported helpers and the
-// __moxie_* builtins injected into the imported package itself, and a dot
-// import brings in neither.
-func appendExportedNames(names []string, sc *Scope) (out []string) {
-	out = names
-	if sc == nil {
-		return out
-	}
-	for _, n := range sc.Names() {
-		if !isExportedName(n) {
-			continue
-		}
-		out = mxutil.Ensure(out, 1)
-		out = push(out, n)
-	}
-	return out
-}
-
-// isExportedName reports whether a package-scope name is one a dot import
-// injects. Only the first byte decides it, as in Go.
+// isExportedName reports whether a package-scope name begins with an
+// uppercase letter.
 func isExportedName(n string) (ok bool) {
 	if len(n) == 0 {
 		return false
@@ -1097,26 +1074,11 @@ func (pb *ssaPkgBuilder) checkImportConflicts(files []*syntax.File) {
 	}
 }
 
-// importedNamesOf returns the names one import binds. A dot import binds no
-// single name: it binds every exported name of the imported package, so each
-// of those is returned. Returning nothing for a dot import (as the old check
-// did) made every name it injects invisible to the conflict rule.
+// importedNamesOf returns the one name an import binds: its alias, or the
+// imported package's own name when the import is unaliased.
 func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names []string) {
-	if !imp.dot {
-		names = mxutil.Ensure(names, 1)
-		names = push(names, imp.local)
-		return names
-	}
-	if imp.target == nil || imp.target.Scope == nil {
-		return names
-	}
-	for _, n := range imp.target.Scope.Names() {
-		if !isExportedName(n) {
-			continue
-		}
-		names = mxutil.Ensure(names, 1)
-		names = push(names, n)
-	}
+	names = mxutil.Ensure(names, 1)
+	names = push(names, imp.local)
 	return names
 }
 

@@ -570,11 +570,6 @@ type segImport struct {
 	seg   int32
 	path  string
 	local string
-	dot   bool
-	// target is the imported package. A dot import binds no name, so the
-	// check has to look for the package's own members in the file; the other
-	// forms only need the name they bind.
-	target *TCPackage
 }
 
 // checkUnusedImports reports an imported package whose name never appears in
@@ -616,17 +611,6 @@ func (pb *ssaPkgBuilder) checkUnusedImports() {
 		// error: a bare `"unsafe" imported and not used` in a 339-line package
 		// with two js/wasm files meant bisecting by hand, twice (round 327).
 		prefix := "line:" | simpleItoa(startLine) | ": "
-		if im.dot {
-			// A dot import is used when one of the package's exported names
-			// appears in the file. go/types reports an unused dot import the
-			// same way it reports a named one ("path" imported and not used);
-			// stage4 did not, which was the last gap in this check.
-			if dotImportMentioned(body, im.target) {
-				continue
-			}
-			addCompileError(prefix | "\"" | im.path | "\" imported and not used")
-			continue
-		}
 		if identAppearsOutsideImports(body, im.local) {
 			continue
 		}
@@ -646,29 +630,6 @@ func (pb *ssaPkgBuilder) checkUnusedImports() {
 		}
 		addCompileError(prefix | msg)
 	}
-}
-
-// dotImportMentioned reports whether a dot import's package contributes any
-// name to the file. An unresolved package counts as mentioned: without its
-// scope there is nothing to look for, and reporting an import the file may
-// well use would refuse valid code.
-func dotImportMentioned(body string, target *TCPackage) (ok bool) {
-	if target == nil || target.Scope == nil {
-		return true
-	}
-	names := target.Scope.Names()
-	for i := int32(0); i < int32(len(names)); i++ {
-		n := names[i]
-		if len(n) == 0 || n[0] < 'A' || n[0] > 'Z' {
-			// Unexported names cannot be reached through a dot import, and
-			// matching them would only hide a genuinely unused one.
-			continue
-		}
-		if identAppearsOutsideImports(body, n) {
-			return true
-		}
-	}
-	return false
 }
 
 // segStartLine returns the 1-based line one source file's body starts at, or 0
@@ -841,17 +802,6 @@ func (pb *ssaPkgBuilder) buildImportSegScopes() {
 				continue
 			}
 			alias := importSpecAlias(spec)
-			if alias == "." {
-				// A dot import binds the package's members in the file scope
-				// rather than a name, so the check looks for the members. The
-				// target is still resolved, so an unresolved one is treated as
-				// used below rather than reported.
-				push(pb.segImports, segImport{seg: si, path: path, local: ".", dot: true, target: pb.resolveImportTarget(path)})
-				continue
-			}
-			if alias == "_" {
-				continue
-			}
 			target := pb.resolveImportTarget(path)
 			if target == nil {
 				continue
@@ -1001,9 +951,6 @@ func (pb *ssaPkgBuilder) registerImport(d *syntax.ImportDecl) {
 		if localName == "" {
 			localName = path
 		}
-	}
-	if localName == "." || localName == "_" {
-		return
 	}
 	// Track all direct imports regardless of local-name collisions.
 	tcp := pb.pkg.Pkg
