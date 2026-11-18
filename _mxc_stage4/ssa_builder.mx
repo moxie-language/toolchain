@@ -2152,6 +2152,9 @@ func (fb *ssaFuncBuilder) emitAlloc(typ Type, pos int32) (s *SSAAlloc) {
 }
 
 func (fb *ssaFuncBuilder) emitStore(addr SSAValue, val SSAValue) {
+	if addr == nil || val == nil {
+		fb.failNilOperand("emitStore")
+	}
 	val = fb.coerceStored(addr, val)
 	fb.emit(&SSAStore{Addr: addr, Val: val})
 }
@@ -2192,7 +2195,31 @@ func (fb *ssaFuncBuilder) coerceStored(addr SSAValue, val SSAValue) (s SSAValue)
 	return c
 }
 
+// failNilOperand stops on a builder defect instead of letting a nil operand
+// through. Every later stage assumes an instruction's operands are set, and the
+// emitter's recovery for a nil operand (ir_binop.mx's OpMul re-bind, the
+// aggregate-null extractvalue, the zero register) turns it into invalid IR or a
+// silent wrong value - clang reports `extractvalue {i64, ptr} null, 0`, or the
+// emitter dies inside an interface dispatch thunk naming neither the member nor
+// the node. Name the member and the line; the builder is what has to be fixed.
+// (region.md 0.3ab)
+func (fb *ssaFuncBuilder) failNilOperand(what string) {
+	m := "?"
+	if fb.fn != nil {
+		m = fb.fn.name
+	}
+	line := int32(0)
+	if fb.curLine > 0 {
+		line = fb.curLine
+	}
+	mxutil.WriteStr(2, "BUILDER nil operand: member=" | m | " line=" | mxutil.SimpleItoa(line) | " site=" | what | "\n")
+	panic("nil SSA operand in " | m | " at " | what)
+}
+
 func (fb *ssaFuncBuilder) emitLoad(addr SSAValue, typ Type) (s SSAValue) {
+	if addr == nil {
+		fb.failNilOperand("emitLoad")
+	}
 	u := &SSAUnOp{Op: OpMul, X: addr}
 	u.typ = typ
 	u.name = fb.nextName()
@@ -8331,6 +8358,9 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		return nil
 	}
 	if fieldIdx >= 0 {
+		if addr == nil {
+			fb.failNilOperand("selectorAddr." | e.Sel.Value)
+		}
 		fa := &SSAFieldAddr{X: addr, Field: fieldIdx}
 		fa.typ = NewPointer(fb.fieldType(structType, fieldIdx))
 		fa.name = fb.nextName()

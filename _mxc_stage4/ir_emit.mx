@@ -3861,7 +3861,30 @@ func (e *irEmitter) resolveFieldAddrBase(f *SSAFieldAddr) (s string) {
 	return baseType
 }
 
+// failNilOperandEmit is emitFieldAddr's named stop for a nil operand.
+func (e *irEmitter) failNilOperandEmit(what string, node SSAValue) {
+	m := "?"
+	if e.curFunc != nil {
+		m = e.curFunc.name
+	}
+	n := "?"
+	if node != nil {
+		n = node.SSAName()
+	}
+	mxutil.WriteStr(2, "EMIT nil operand: member=" | m | " node=" | n | " site=" | what | "\n")
+	panic("nil SSA operand in " | m | " at " | what)
+}
+
 func (e *irEmitter) emitFieldAddr(f *SSAFieldAddr) {
+	// A nil operand here is a BUILDER defect: the emitter used to walk into
+	// uop.X.SSAType() and die in an interface dispatch thunk that named neither
+	// the member nor the node (region.md 0.3ab). Stop loud instead.
+	if f.X == nil {
+		e.failNilOperandEmit("fieldaddr.X", f)
+	}
+	if uop, isU := f.X.(*SSAUnOp); isU && uop != nil && uop.X == nil {
+		e.failNilOperandEmit("fieldaddr.X.unop.X", f)
+	}
 	reg := e.regName(f)
 	baseType := e.resolveFieldAddrBase(f)
 	base := e.operand(f.X)

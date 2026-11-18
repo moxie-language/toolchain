@@ -426,6 +426,19 @@ throughout.
 
 ## Step 7 — Boxed self-build to fixpoint, then delete this file
 
+**2026-11-18, second pass — the silent recovery is now a named stop.** Step 7's
+own first item is landed: `failNilOperand` (ssa_builder.mx) and
+`emitFieldAddr`'s `failNilOperandEmit` stop with the member, the concatenated
+line and the site the moment a builder hands an instruction a nil operand,
+instead of letting ir_binop's OpMul re-bind / aggregate-null extractvalue /
+zero register turn it into invalid IR or an unnamed thunk crash. Generation 2
+still builds with them in place (mxc-r129-g2), so the stops are not false
+positives on a large build, and the app path was validated separately (morly).
+What they found in the second generation is recorded in region.md 0.3ac: the
+nil operand's site moves between runs (emitStore in one member, emitLoad in
+another), i.e. the corruption is allocation-order dependent, which is the same
+signature as the cold-build crash that 0.3ac reproduces in one minute.
+
 **Status:** `blocked (measured): the second generation is broken, so the fixpoint
 gate cannot pass. `mxc-r112` (legacy-built) self-builds `mxc-r112-2` to
 completion, and `mxc-r112-2` then FAILS on the tiny `tests/tmp/litprobe` with
