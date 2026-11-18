@@ -2652,3 +2652,72 @@ nil operand (ir_binop.mx 144-188, and the same shape in emitIf) turns a nil
 SSA operand into invalid IR instead of naming the builder defect. That recovery
 is the reason a bad value reaches clang as `extractvalue {i64, ptr} null, 0`
 instead of a loud stop.
+
+## 0.3ac — a clean-tree native app build crashes (the same defect as 0.3aa)
+
+The 0.3aa crash is not a relay-proxy or wasm problem. A MINIMAL native app
+reproduces it in about a minute, from any generation-1 compiler of this branch:
+
+```
+mkdir -p /tmp/p1 && printf 'package main\n\nfunc main() {\n\tselect {\n\tcase <-shutdown:\n\t\treturn\n\tdefault:\n\t}\n\tprintln(1)\n}\n' > /tmp/p1/main.mx
+scripts/moxbox.sh mxc build -o /tmp/p1-bin /tmp/p1        # SIGSEGV while emitting runtime
+```
+
+`./tests/generics/cases/basic` crashes the same way, so it is not the
+package's contents and not the location. The failing member is the runtime
+package's `codecFrameEncode`/`codecFrameDecode`; the fault is in
+`ir_types.namedTParams` (ir_types.mx:25) reached from `llvmTypeInner` on the
+signature of an interface implementation while `emitInvoke` filters dispatch
+arms.
+
+**Why the compiler build itself and morly do not crash.** Native apps link the
+baked runtime from `sysroot/runtime_go.bc` and never compile the runtime
+package; a package inside the toolchain module, and every wasm app (there is no
+wasm bake in `sysroot/`), compiles the runtime FROM SOURCE, and that is when the
+crash appears. So 0.3aa and this are one defect, and the boundary is "runtime in
+the build closure".
+
+**Evidence from temporary instrumentation (since removed).** The arm that dies
+has an `extSig` - the promoted-method signature `findEmbedIfaceMethod` returns
+for a type that embeds an interface - containing a `*Named` whose `*TypeName`
+declaration record is not in any live arena:
+
+```
+STALENAMED invoke=DecodeFrom extsig | member=codecFrameDecode namedArena=scope=46 off=1589424 objArena=DEAD
+```
+
+and with `MOXIE_KEEP_GRAPHS=1` (which disables the release in
+retainGraphsOnly) it still happens, with the instance in the COMPILE arena:
+
+```
+STALENAMED invoke=EncodeTo extsig | member=codecFrameEncode namedArena=scope=41 off=20922160 objArena=DEAD
+```
+
+So the release in `retainGraphsOnly` is not the whole story: either the
+declaration record was already dead when the signature was materialised, or a
+graph arena is RESET and reloaded in place while a signature from the previous
+load survives. The instance being durable (scope 41) means the caller copied a
+stale `*Named` into package state - the 0.3z shape, except `durableType`
+deliberately does NOT copy Named objects because their pointer identity is what
+makes them comparable. That decision is now in question for a Named that came
+from a relocatable graph.
+
+**Not a 0.3z regression.** r117 (before durableType) crashes on the same input
+with a different corruption (`codec default bad size`), so the cold-build defect
+predates the fix. Its symptom varies with allocation history, which is why the
+member and the address move between runs.
+
+**Next probes.** (1) Log every `loadMxhDataIn` that writes into a key whose graph
+arena already exists - a reload into a reset arena would invalidate every
+signature taken from the earlier load. (2) Check whether the pre-pass stubs
+(`ExternalFunc` members recorded while the pre-pass had the graphs live) are
+still named by the compile pass after `retainGraphsOnly(nil)` at
+buildPkgsSerial's start (main.mx:9002) and reloaded as different type objects.
+
+**What was landed from this session instead of a fix.** The emitter's silent
+recovery for a nil operand is now a named stop (`failNilOperand` in
+ssa_builder.mx; `emitFieldAddr`'s `failNilOperandEmit`), which is Step 7's own
+first item: a nil SSA operand is a builder defect and must not become invalid IR.
+It immediately named the builder site in the second-generation runs
+(`BUILDER nil operand: member=codecEncodeValue ... site=emitLoad`), and that
+run-to-run variation is the same allocation-order dependence recorded above.
