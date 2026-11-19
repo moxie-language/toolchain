@@ -169,20 +169,35 @@ reuse is safe — the checks are readers). The divergence is a latent
 miscompilation in `mxc-q1`'s codegen that compiling the dot-imported compiler
 source first exercises.
 
-Minimal-repro attempts, all compiled and run with BOTH compilers:
-- return of `*Holder{m map[string]int32}` and read after return → `OK` on both
-  (return protocol / deep-copy is NOT the divergence);
-- `import . "moxielang.dev/pkg/mxutil"` then `SimpleItoa(42) == "42"` → `OK` on
-  both (basic dot-import function resolution is NOT the divergence).
+**ROOT CAUSE FOUND (2026-11-19): the return relocation of an interface-keyed map.**
+A minimal repro compiles to `BAD` on `mxc-q1` and `OK` on legacy:
 
-So the divergence is more specific than those: a dot-imported *type* used in a
-signature/field/declaration, or a particular SSA construct the compiler source
-alone exercises. The repro harness lives at `~/mxc-builds/{ret-test,dot-test}/`
-(compile with `-o` and run boxed). Next step: extend the dot-test to a
-dot-imported type annotation (e.g. `types.Type` parameter) and diff `legacy` vs
-`mxc-q1` SSA/IR for the first divergence, or bisect the compiler source to the
-miscompiled function. The re-bootstrap stops at `mxc-q2`; fixpoint is not
-reached.
+    type K interface{ Key() (s string) }
+    type KK struct{ n string }
+    func (k *KK) Key() (s string) { return k.n }
+    type H struct{ m map[K]int32 }
+    func mk(k K) (h *H) { h = &H{m: map[K]int32{}}; h.m[k] = 7; return h }
+    func main() { k := &KK{n:"kk"}; h := mk(k); if h.m[k] == 7 { "OK" } else { "BAD" } }
+
+Scope, each compiled and run on both compilers:
+- `map[string]int32` returned in a struct → `OK` on both (plain map return fine);
+- `map[string]V` (string key, interface *value*) returned → `OK` on both;
+- `map[K]int32` (interface *key*, int value) returned → **`BAD` on mxc-q1**, `OK` on legacy.
+
+So `mxc-q1` miscompiles the **return-protocol deep-copy of a map whose KEY is an
+interface**: the key is not relocated, so the entry is lost after the return. That
+is exactly `fb.vars map[Object]SSAValue` (interface key) built by
+`newSSAFuncBuilder`; the corrupt map then yields the `nil SSA operand` in
+`buildIdent` (`dbg=key`/`dbg=data` captured by instrumenting `failNilOperand`).
+The defect is a stage4-only codegen divergence in the map-relocation path (legacy
+relocates interface-keyed maps correctly); it was latent until the dot-import
+re-enable made the compiler self-build again.
+
+The repro harness lives at `~/mxc-builds/retifif-test/` (interface→interface map)
+and `~/mxc-builds/scopeA/` (`map[K]int32`, the minimal case). Next step: find where
+stage4's return/map relocation emits the interface-key deep-copy and compare with
+legacy — the divergence is the missing key relocation. The re-bootstrap stops at
+`mxc-q2`; fixpoint is not reached.
 
 ## 1. What the manual mode actually did (two effects)
 
