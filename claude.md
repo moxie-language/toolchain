@@ -454,6 +454,57 @@ Five laws. Five elements. One generative cycle. One destructive cycle. Every arc
 - Do not introduce abstractions "for future flexibility"
 - Do not modify build configuration without approval
 
+## Cross-Repo Protocol Code: smesh, morly, nostr, musiquay
+
+The relay (morly), the clients (smesh, musiquay) and the shared protocol package (nostr) are
+one system and must converge on one implementation. They have not converged. Attend to it; do
+not pretend it is done.
+
+- **State, measured 2026-11.** `nostr/pkg` is 155 files / ~16.7k lines, imported by morly (34
+  files) and musiquay (29). `smesh/web/common` carries its own crypto, codec, mls, marmot,
+  contextvm and relay copies; 15 filenames overlap `nostr/pkg`; exactly one file in smesh
+  imports `git.smesh.lol/nostr`.
+- **The copies have drifted.** `chacha20.XOR(key [32]byte, nonce [12]byte, ...)` in nostr vs
+  `XOR(key, nonce, data []byte)` in smesh; `nip44` differs too. A fix landed in one copy is a
+  silent regression in the other. Drift is the defect, not a merge conflict for later.
+- **The dependency direction is wrong, and it is the first thing to fix.** `nostr/pkg/core/event.mx`,
+  `core/sig/sig.mx` and `crypto/nip44/nip44.mx` import
+  `git.smesh.lol/musiquay/web/common/helpers` and `.../jsbridge/schnorr`. The shared layer must
+  not depend on a client's JS bridge. Put that behind a per-target implementation before
+  adding anything else to `nostr/pkg`.
+- **No new copies.** A codec, crypto primitive, event/filter codec or wire type needed on both
+  sides goes to one package compiled for both targets. Target-neutral logic gets no per-target
+  variant: no `if isServer`, no build tags, no "client version".
+- **Order when attended to:** (1) break the client import out of `nostr/pkg`; (2) point smesh at
+  `nostr/pkg` and delete `web/common/crypto` and the codec copies; (3) delete the duplicates;
+  (4) run the conformance vectors against the relay artefact and the wasm artefact, both
+  passing.
+- **When to do it:** with the next change that touches the shared surface, not as a standalone
+  refactor. Touching one copy without collapsing the other is how the drift happened.
+- **Do not claim it externally until then.** "One codebase, two targets" is false today; the
+  true statement is one language, no build tags, and copies that have drifted.
+
+### Cross-references
+
+This section is the delegation clause for the app repos: moxie is the centre, and these rules
+govern how it is used. A rule for shared protocol code belongs here, not in a client's notes.
+
+- `docs/README.md` -- the whole normative document set, and the statement that a document outside
+  it is not a rule. `claude.md` is that set in rule form; this section is where the app repos'
+  protocol rules live.
+- `docs/memory.md` -- arenas, ownership, the return protocol. It is why codec and crypto logic has
+  no target in it: nothing in those functions touches an arena policy, so nothing in them needs a
+  per-target copy.
+- `docs/compiler.md` -- per-package arenas, the disk cache, the type database. Read it before
+  making one package serve two targets.
+- `docs/plan-manual-arena-recursion.md` -- the manual-arena inventory and the identifier lint gate.
+  Same shape of rule as this one: the constraint is a grep, not a paragraph.
+- `../smesh/CLAUDE.md` -- the client's rule file. Its `## Repositories` section defers here for
+  anything shared with the relay; its `pkg/`-vs-`web/` split is where the copies live.
+- `../morly` -- the relay. No rule file of its own, so this section is it.
+- `../musiquay` -- the second client, 29 importers of `nostr/pkg`. Same rules apply.
+- `../nostr` -- the shared package, and the one home for unified protocol code.
+
 ## Source Files
 
 Moxie source files use the `.mx` extension. The compiler does **not** read `.go`
@@ -653,6 +704,9 @@ Before writing any code in a new session:
 2. Read the directory structure to understand layout
 3. Read the file you're about to modify, completely
 4. Check imports and calling patterns before assuming interfaces
+5. If the work touches a package shared with smesh, morly, musiquay or nostr, read
+   `## Cross-Repo Protocol Code` before editing -- there may be two copies, and the one you found
+   may not be the one that is loaded.
 
 Do not assume project structure from convention. Read the actual code.
 
@@ -1003,3 +1057,7 @@ class at all, which is what `tests/phase0c_coldcache.sh` exists for.
 - Never add server endpoints without explicit approval
 - Never send client-side data to the server for logging, processing, or routing
 - Never assume the server needs to know about client state
+- Never copy a codec, crypto primitive, event/filter codec or wire type between `smesh`, `morly`,
+  `nostr` and `musiquay`. Shared logic goes to one package compiled for both targets (see
+  Cross-Repo Protocol Code)
+- Never let `nostr/pkg` import a client's `jsbridge` or `helpers`, or any other per-target shim
