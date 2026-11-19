@@ -1196,6 +1196,57 @@ func dupCertBytes(c *Certificate) (o *Certificate) {
 	o.IssuingCertificateURL = dupBytesN(c.IssuingCertificateURL)
 	o.OCSPServer = dupBytesN(c.OCSPServer)
 	o.CRLDistributionPoints = dupBytesN(c.CRLDistributionPoints)
+	// SAN IP entries are pushed as the raw cryptobyte view (unlike DNS and
+	// email, which go through string()), so they are views into the input DER.
+	o.IPAddresses = dupIPs(c.IPAddresses)
+	// The policy OIDs are the worst case of the same bug: OID.der wraps the
+	// cryptobyte slice, so the bytes belong to the buffer the certificate was
+	// parsed out of. policiesValid keys its graph maps by exactly those bytes
+	// (policies[string(policy.der)] = true) and hashes them on every insert, so
+	// a cert parsed out of a released buffer faults inside hashmapContentSet -
+	// the media proxy's SIGSEGV in crypto/x509.policiesValid.
+	o.Policies = dupOIDs(c.Policies)
+	o.PolicyMappings = dupPolicyMappings(c.PolicyMappings)
+	return o
+}
+
+// dupIPs copies the SAN IP list, whose elements are views into the input DER.
+func dupIPs(ips []net.IP) (o []net.IP) {
+	if len(ips) == 0 {
+		return ips
+	}
+	o = []net.IP{:len(ips)}
+	for i := int32(0); i < int32(len(ips)); i++ {
+		o[i] = dupBytes(ips[i])
+	}
+	return o
+}
+
+// dupOIDs copies the policy identifier list so its DER bytes stop being views.
+func dupOIDs(oids []OID) (o []OID) {
+	if len(oids) == 0 {
+		return oids
+	}
+	o = []OID{:len(oids)}
+	for i := int32(0); i < int32(len(oids)); i++ {
+		o[i] = OID{der: dupBytes(oids[i].der)}
+	}
+	return o
+}
+
+// dupPolicyMappings copies both sides of every policy mapping: the same DER
+// view as the policy identifier list.
+func dupPolicyMappings(ms []PolicyMapping) (o []PolicyMapping) {
+	if len(ms) == 0 {
+		return ms
+	}
+	o = []PolicyMapping{:len(ms)}
+	for i := int32(0); i < int32(len(ms)); i++ {
+		o[i] = PolicyMapping{
+			IssuerDomainPolicy:  OID{der: dupBytes(ms[i].IssuerDomainPolicy.der)},
+			SubjectDomainPolicy: OID{der: dupBytes(ms[i].SubjectDomainPolicy.der)},
+		}
+	}
 	return o
 }
 
