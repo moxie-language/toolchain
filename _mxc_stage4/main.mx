@@ -5213,41 +5213,19 @@ func mxhPkgKey(data []byte) (key string) {
 // protocol and cannot be relocated, which is what a handle needs. Same rule as
 // durableBegin's save in ssa_builder.mx.
 func graphArenaFor(key string, hint int32) (a uintptr) {
-	if key == "" {
-		return uintptr(unsafe.Pointer(runtime.RootArena()))
-	}
-	if cctx.dispTier2Arena == nil {
-		// Root arena, written through the field: cctx is a package pointer, and
-		// neither a map literal nor a store through a pointer is relocated onto
-		// a durable arena (only method receivers are tracked for store-back).
-		// Built in a frame, this map's header died with it and every later
-		// lookup returned a garbage *Arena that ArenaAllocTD then indexed.
-		rootArenaMap(&cctx.dispTier2Arena)
-	}
-	av := cctx.dispTier2Arena[key]
-	if av == nil {
-		sz := uintptr(hint) * 24
-		if sz < 256*1024 {
-			sz = 256 * 1024
-		}
-		if sz > 4*1024*1024 {
-			sz = 4 * 1024 * 1024
-		}
-		// Scope 42 names a package graph arena in the attribution reports. The
-		// graph is product, but its capacity is a reservation decision, and the
-		// report is how a reservation and a live-data cost stop looking alike.
-		prevScope := runtime.SetArenaScope(42)
-		av = runtime.ArenaNew(sz)
-		runtime.SetArenaScope(prevScope)
-		save := runtime.CurrentArena()
-		if cctx.buildArena != nil {
-			runtime.SetCurrentArena(cctx.buildArena)
-		}
-		// The key is a package path carved out of the mxh bytes in this frame.
-		cctx.dispTier2Arena[keepStr(key)] = av
-		runtime.SetCurrentArena(save)
-	}
-	return uintptr(unsafe.Pointer(av))
+	// Type declarations (TypeName/Named) materialised here are read across
+	// package boundaries - an interface-dispatch signature, an embedded-method
+	// lookup, a generic instantiation - long after the package that owns them
+	// has been released. A per-package arena freed by retainGraphsOnly left a
+	// *Named's Obj (*TypeName) pointing into unmapped memory: the 0.3aa/0.3ac
+	// garbage-Type SIGSEGV (region.md 0.3y..0.3ah). Declarations therefore
+	// belong in the one arena that outlives every package: the root arena.
+	// The graph arena (scope 42) mechanism is retired: the working-set release
+	// it enabled was exactly the release that dangled these pointers, and the
+	// store rule it leaned on cannot see dispatch/embed reach.
+	_ = key
+	_ = hint
+	return uintptr(unsafe.Pointer(runtime.RootArena()))
 }
 
 // ensurePkgLoaded materialises one package graph if it is not in the registry.
@@ -5315,27 +5293,6 @@ func resetParseScope() {
 // predecessor unsafe when the rule was last-use. It costs a re-parse for a
 // package that a later package needs again - the mxh is on disk, and that is
 // what the registry is a cache of.
-// graphReloadable reports whether a released package's exports can be read back
-// from disk: the file must exist AND carry content. The length check is the
-// load-bearing half, because the build's `mxhOk` test is only FileExists - an
-// empty file passes it and loads nothing.
-func graphReloadable(key string) (ok bool) {
-	if cctx.graphReloadOK == nil {
-		cctx.graphReloadOK = map[string]bool{}
-	}
-	if v, seen := cctx.graphReloadOK[key]; seen {
-		return v
-	}
-	ok = false
-	if pi := cctx.pkgByPath[key]; pi != nil {
-		if data, read := mxutil.ReadFile(cachedMxhPath(cctx.graphCacheBase, pi)); read && len(data) > 0 {
-			ok = true
-		}
-	}
-	cctx.graphReloadOK[key] = ok
-	return ok
-}
-
 // regRestoreLive puts back the entry that a package's live registration
 // displaced. Deleting the key outright left the import path with NO authority,
 // so the next use loaded the export a second time and one declaration ended up
@@ -5390,68 +5347,13 @@ func retainGraphsOnly(needed []string) {
 	if getenv("MOXIE_KEEP_GRAPHS") != "" {
 		return
 	}
-	if cctx.dispTier2Arena == nil {
-		return
-	}
-	keep := map[string]bool{}
-	for _, k := range needed {
-		keep[k] = true
-	}
-	var done []string
-	kept := int32(0)
-	for k := range cctx.dispTier2Arena {
-		if keep[k] {
-			continue
-		}
-		if !graphReloadable(k) {
-			// A release is a cache eviction only if the entry can be read again.
-			// An absent or EMPTY mxh means this graph is the only copy of those
-			// exports, so it stays. Without this, a writer that produced an
-			// empty file turned a release into data loss: measured as
-			// `undefined: bits` with a 0-byte pkg/math_bits/*.mxh on disk.
-			kept++
-			continue
-		}
-		push(done, k)
-	}
-	if kept > 0 && getenv("MOXIE_GRAPH_LOG") != "" {
-		mxutil.WriteStr(2, "  keepgraph unreadable-mxh n=" | simpleItoa(kept) | "\n")
-	}
-	if len(done) > 0 {
-		// ByName is keyed by package NAME (pkg/types/tc_universe.mx:78), not by
-		// path, so a released graph cannot be removed from it by key: several
-		// paths can claim one name, and the entry holds a *TCPackage that lives
-		// in the arena being freed. A dangling TCPackage there has no Scope, so
-		// a qualifier resolved through it reports `undefined: <name>` - which is
-		// exactly the failure the compile-loop release produced, and it also
-		// faults when the arena is unmapped. Emptying the cache is safe because
-		// it is a cache of resolved lookups: the next lookup rebuilds it from
-		// the registry.
-		cctx.universe.ByName = map[string]*TCPackage{}
-	}
-	for _, k := range done {
-		copyGenericsToRoot(k)
-		regTrace("del-retain", k, cctx.universe.Registry[k])
-		delete(cctx.universe.Registry, k)
-		delete(cctx.mxhLoaded, k)
-		// Clear the caches for THIS package only. They used to be emptied
-		// wholesale before every release, because there was no way to know which
-		// package an entry belonged to while every graph could be dropped at any
-		// time - and a wholesale clear is not neutral: it also removes the
-		// entries of the packages that are RETAINED, whose graphs are not
-		// re-parsed and therefore never put them back. That is what made `math`
-		// report `undefined: bits` when this function ran in the compile loop:
-		// math/bits was retained, its graph still named its scope and imports,
-		// but every path-keyed cache that resolves a package qualifier had been
-		// emptied for it. Per-key clear is what makes the release safe to apply
-		// in a loop that keeps a working set.
-		delete(cctx.universe.DirectImports, k)
-		runtime.ArenaFree(cctx.dispTier2Arena[k])
-		delete(cctx.dispTier2Arena, k)
-		if getenv("MOXIE_GRAPH_LOG") != "" {
-			mxutil.WriteStr(2, "  dropgraph " | k | "\n")
-		}
-	}
+	// graphArenaFor now materialises every type graph on the root arena, so a
+	// graph outlives every package by construction. There is no graph arena to
+	// free - freeing the root arena would corrupt the whole build - and no
+	// reason to evict a durable graph from the registry: eviction only forces a
+	// re-parse that duplicates its declarations, the "two authorities for one
+	// import path" defect (region.md 0.3x). Nothing to release.
+	return
 }
 
 // graphNeedsInit computes the per-package graph working set once, before the
