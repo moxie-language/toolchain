@@ -1,16 +1,16 @@
 # Plan: eliminate manual arenas, convert recursion to iteration/goto
 
-Status: EXECUTING. Review corrections applied: the identifier list is NINE
-names and is literal; R2 uses the names the tree actually has; the
-`SetCurrentArena` claim in Bucket 3 is split from the `ManualArenaEnter` bug it
-was conflated with; §4.1 no longer claims the asn1 parser is 90% done (it is
-not); a measured pre-change baseline is recorded in §5; the deletion inventory
-includes the debug-ring events and the `SovereignMarkScratch` semantic change;
-and §0.1 adds a stop rule and per-phase exit criteria.
+Status: EXECUTING. Review corrections applied (nine-name literal identifier
+list, real R2 names, the `SetCurrentArena`/`ManualArenaEnter` bug split, the
+asn1 "90%" claim removed, `evEnter`/`evExit` + `SovereignMarkScratch` in the
+deletion inventory, §0.1 stop rule, §5 baseline, 124-row Appendix A).
 
-A prerequisite (P0) was discovered while starting phase 1 and is complete: the
-compiler source used dot imports the compiler itself had stopped accepting, so
-no stage4 self-build was possible at HEAD. See §4 P0.
+P0 (dot-import self-build break) and phase 1 (asn1 iterative parse) are
+**committed**. The next gate — a boxed stage4 cold build — is blocked by a
+pre-existing SSA/emit blow-up that §0.2 now documents with measurements and a
+sanctioned segmented-build / cache-relaxation divert path. The tree is
+bootstrappable via `legacy/moxie` throughout; nothing below depends on the
+stage4 gate to be committed.
 
 ## 0. Invariants this plan obeys
 
@@ -60,6 +60,47 @@ A 1 GB kill is a finding, not an inconvenience: record the command, the input,
 `MemoryPeak` (`systemctl --user show mxbuild.scope -p MemoryPeak` while it
 throttles) and which process died (`journalctl -k | grep -i oom`). Do not raise
 the cap.
+
+### 0.2 The gate is blocked by a pre-existing SSA/emit blow-up (measured)
+
+The §0.1 criteria cannot be met today, because the boxed stage4 cold build
+blows up superlinearly in the emit phase. `mxc-r140` (built before this work)
+reproduces it on the same sources, so it is pre-existing, not caused by P0 or
+phase 1.
+
+Measurements, boxed, cold closure build (any closure that includes `runtime`):
+
+- one-line functions grow ~5× each: `LeadingZeros` 7 ms → `LeadingZeros16`
+  12.7 s → `LeadingZeros32` 215 s (`TIME nf=7..9`), `build` wall time.
+- the per-function arena pushed by `ManualArenaEnter(fnArena)` reads
+  **`used=0MB`** at both EAFU and EAF (`fb=0MB`): it is not capturing
+  allocations at all.
+- the sovereign arena retains **130–136 MB per tiny package**
+  (`SOVDOMAIN … ci-ssa math/bits members=73 fn=58 bodies=58
+  retained=136021216`), i.e. ~2.3 MB per one-line body.
+- the compile arena doubles per function (`cau` 39→66→120 MB) and the member
+  lookup `SSAPackage.Func(name)` grows 13.9→27.8 MB per call (`fsel`).
+
+Root cause: `ssaFuncBuilder` is a self-mutating (sovereign) type. Its lowering
+methods (`buildExpr`, `buildStore`, …) allocate scratch directly into the
+receiver's sovereign arena, which is keyed by receiver *address* in a root
+hashmap and never freed. The receiver is a stack local created per function at
+the same address, so its sovereign arena is reused and accumulates across every
+function in the package — the exact "authoring rule: helper functions for
+scratch" violation this plan exists to enforce. This is Bucket 3 / R3 work.
+
+**Sanctioned divert (user directive 2026-11-19).** The proper fix is to move the
+SSA builder's scratch into free helpers (a freed-at-return frame arena) and
+write only the product back. That is large and cannot be verified incrementally
+while the gate is down. If a *segmented building mechanism* makes a build
+produce objects successfully instead — relax the cache so a new compiler binary
+reuses a prior binary's warm objects (`moxieCacheDir()` keys on
+`compilerHash`/`compilerBuildID`, so every rebuild is cold), or build one
+member/package per process so the sovereign arena is bounded and reclaimed at
+segment exit — divert there. Such a build is explicitly allowed to **break
+other things** (cache soundness, incremental invalidation) as a temporary
+unblock: get a working self-built stage4 first, then restore correctness and
+come back to the real arena fix. Record whichever route works in `region.md`.
 
 ## 1. What the manual mode actually did (two effects)
 
@@ -188,19 +229,22 @@ loop-body slice literal at `ssa_builder.mx:479` that the sovereign-scratch rule
 rejects). Verified: `legacy/moxie build -a ./_mxc_stage4` exits 0 in 144 s and
 produces `mxc-q1`; the full q-chain is §5.
 
-1. **Finish the asn1 parser.** All four recursive edges are still live —
-   `asn1.mx:705` (`parseSequenceOfUnsafe` → `parseFieldUnsafe`), `1004`
-   (struct field), `1015` (slice element), `1130` (entry) — and the two
-   functions are mutually recursive. The Effect-A arena threading is landed in
-   the working tree: `makeZero`/`arenaBytes`/`arenaInts`/`makeSliceOf` take an
-   explicit `*runtime.Arena` and `parseFieldUnsafe` threads it. What remains is
-   the explicit stack. Verify `mxc build -c ./src/encoding/asn1`.
+1. **Finish the asn1 parser — DONE (`f882323a`).** `parseFieldUnsafe` is now a
+   dispatch loop over an explicit `parseFrame` stack; `parseFrameInit` does one
+   value up to its first descent; `parseSeqSetup` is the non-recursive body of
+   the old `parseSequenceOfUnsafe`. No `ManualArenaEnter/Exit` remains in the
+   package. Verified through `legacy/moxie build -a ./src/encoding/asn1`
+   (typechecks and compiles to the link stage; only the expected `no main.main`
+   for a library). The stage4 `-c` gate is blocked by §0.2.
 2. **Parser (R1)** → iterative descent. Verify the compiler still compiles
    itself (legacy build), then round-trips real sources.
 3. **Type graph (Bucket 2 + R2)** → explicit `ArenaAlloc` + iterative walks.
    This unblocks manual-arena removal for the compiler (the previous
    retarget-only attempt crashed here: map keys pointed into a released frame).
-4. **Emit/SSA/deepcopy (Bucket 3 + R3)** → scratch + copy-out + iterative.
+4. **Emit/SSA/deepcopy (Bucket 3 + R3) — BLOCKS THE GATE, do first.** The
+   `ssaFuncBuilder` sovereign-arena accumulation of §0.2. Either the proper
+   scratch-in-free-helpers fix, or the §0.2 segmented-build / cache-relaxation
+   divert. This phase must land before any stage4 `-c` gate can pass.
 5. **net/http (Bucket 3)** → scratch + copy-out, keeping no-accumulation.
 6. **Delete the runtime machinery (Bucket 1) + collapse the codec checks.**
    Last: it can only compile once every caller is converted.
