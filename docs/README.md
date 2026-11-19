@@ -28,10 +28,17 @@ a rule.
 | 15 | [agent-skill.md](agent-skill.md) | the condensed rule sheet for an AI agent working in this tree |
 | 16 | [wasm-hub.md](wasm-hub.md) | the wasm domain hub protocol: three planes, id scheme, reaping |
 | 17 | [memory-budget.md](memory-budget.md) | where the compiler's bytes go: the per-phase ceiling table, measured, biggest path first |
+| 18 | [dark-patterns.md](dark-patterns.md) | the impedance principle: a dark pattern is a boundary crossed without impedance; the removed mechanisms, the measurement that found each one, and the limit of the metaphor |
+| 19 | [plan-manual-arena-recursion.md](plan-manual-arena-recursion.md) | the working plan for this change: delete manual arenas, convert recursion to loops and explicit stacks; inventory, sequencing, gates |
 
 `claude.md` at the repository root is the same normative content as 1-6 in rule
 form, for an agent that must act without reading the set. Where it disagrees
 with 2-6, the docs are the record and `claude.md` is the bug.
+
+18 is normative: it states the rule that new code is measured against. 19 is a
+working plan, listed because `claude.md` cites it and a citation to an unlisted
+document is a dangling reference; it binds the sequencing of one change, not the
+language, and it leaves this list when the change lands.
 
 ## What the language enforces, and what it hands back
 
