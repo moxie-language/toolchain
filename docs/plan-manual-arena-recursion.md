@@ -1,0 +1,390 @@
+# Plan: eliminate manual arenas, convert recursion to iteration/goto
+
+Status: EXECUTING. Review corrections applied: the identifier list is NINE
+names and is literal; R2 uses the names the tree actually has; the
+`SetCurrentArena` claim in Bucket 3 is split from the `ManualArenaEnter` bug it
+was conflated with; §4.1 no longer claims the asn1 parser is 90% done (it is
+not); a measured pre-change baseline is recorded in §5; the deletion inventory
+includes the debug-ring events and the `SovereignMarkScratch` semantic change;
+and §0.1 adds a stop rule and per-phase exit criteria.
+
+A prerequisite (P0) was discovered while starting phase 1 and is complete: the
+compiler source used dot imports the compiler itself had stopped accepting, so
+no stage4 self-build was possible at HEAD. See §4 P0.
+
+## 0. Invariants this plan obeys
+
+1. **No manual mode, under any name.** The nine identifiers to delete are
+   `ManualArenaEnter`, `ManualArenaExit`, `manualArena`, `manualFrame`,
+   `manualStack`, `manualTop`, `codecInManualArena`, `codecInManualFrame`,
+   `ManualFrameDepth`. ("pinned", "phase", "durable", "compile arena" are all
+   the same lie under another name.) No `SetCurrentArena` retargeting to claim
+   a lifetime.
+2. **Automatic features only**: per-function frame arena, spawn/main arena,
+   sovereign arena (borrow + stable registration), and explicit
+   `ArenaAlloc`/`ArenaOwning` threading for cross-frame objects.
+3. **Recursion is either a loop or a stack.** A tail call is spelled `goto`
+   (reassign the loop variables, jump back). Everything else gets an explicit
+   work stack/queue and one dispatch loop.
+4. **A loop body shares one frame arena.** Per-iteration scratch must be
+   *reused*, not re-allocated: re-zero the same buffer, reset the cursor, or
+   use a small scratch arena that is released each pass. Only *results*
+   accumulate, and they are written into the destination arena (explicit
+   `ArenaAlloc`), never into the loop's own frame. The compiler enforces this
+   for self-mutating methods: `':=' of a slice literal inside a loop in a
+   self-mutating method allocates in the receiver's sovereign arena on every
+   iteration` is a hard error (see P0's `ssa_builder.mx:479` fix).
+5. **Wood law**: any runtime/ABI/codegen change lands legacy-first,
+   stage4-second, in the same or immediately adjacent commit.
+6. **Box discipline**: every build/run through `scripts/moxbox.sh`, `-j 1`,
+   read the exit code (137 OOM / 139 SIGSEGV / 134 panic).
+
+### 0.1 Stop rule and per-phase exit criteria
+
+A phase is done only when **all** of these hold, in this order:
+
+1. `scripts/moxbox.sh mxc build -c <the phase's packages>` exits 0;
+2. the boxed self-build `stage4 build -a -no-main-arena ./_mxc_stage4` exits 0
+   (compiler/runtime phases only), and the q-chain reaches a fixpoint
+   (`sha256sum stageN stageN+1` matches, or the documented `s2 == s3 == s4`
+   arrival);
+3. no step of the phase was a 1 GB kill.
+
+A phase that fails criterion 1 or 2 in **three** attempts is **parked**: restore
+the last green q-binary, append the failing command, exit code (137/139/134)
+and the log path to `region.md`, and move to the next lower phase. The tree must
+never be left unbootstrappable between phases — P0 is the standing proof that a
+tree which only a stale binary can build is a tree one `-a` away from dead.
+
+A 1 GB kill is a finding, not an inconvenience: record the command, the input,
+`MemoryPeak` (`systemctl --user show mxbuild.scope -p MemoryPeak` while it
+throttles) and which process died (`journalctl -k | grep -i oom`). Do not raise
+the cap.
+
+## 1. What the manual mode actually did (two effects)
+
+`ManualArenaEnter(a)` did exactly two things. Each gets a *replacement*, not a
+rename.
+
+- **Effect A — "helpers allocate into the phase arena".** It set a global so
+  `FnArenaPush`/`FnArenaPop` became no-ops; every nested helper's `&T{}` /
+  `[]T{}` / map literal therefore landed in `a` instead of a transient frame.
+  *Replacement:* **explicit arena threading**. Constructors that build
+  cross-frame objects (`NewTypeName`, `NewNamed`, `NewScope`, `NewTCFunc`,
+  `NewTypeParam`, `Scope.Insert`, map creation, string copies) take the
+  destination `*Arena` and allocate through `runtime.ArenaAlloc(a, size)` +
+  manual init — exactly the pattern already landed in
+  `src/encoding/asn1/typeinfo.mx` (`makeZero`/`arenaBytes`/`makeSliceOf`).
+
+- **Effect B — "phase-arena pointers are stable (alias, don't copy)".**
+  `codecInManualArena`/`codecInManualFrame` made the return protocol alias
+  pointers into the phase arena. *Replacement depends on the arena:*
+  - **Root arena**: the codec already aliases root pointers
+    (`codecIsStableArenaAddr` root check, codec.mx:227). Nothing to do — the
+    manual-arena codec effect was redundant for root phases.
+  - **Sovereign-owned data**: already aliased by the sovereign machinery
+    (`SovereignRegStable`, `codecSovDataAlias`).
+  - **Scratch/probe arenas** (probe parse, check arena, per-request arenas):
+    these must *not* be stable — they must die. Build in scratch, copy the
+    result into the destination, free the scratch. No stability needed.
+
+### 1.1 The two experiments that failed were different bugs
+
+- `measureDispFingerprint` (main.mx:7765) uses `SetCurrentArena` and **that is
+  the working shape**: save → `SetCurrentArena(scratch)` → build → copy result
+  out → restore → `ArenaFree`. The earlier attempt wrapped the same body in
+  `ManualArenaEnter`/`Exit`; `ManualArenaExit` set the global `manualArena` to
+  nil when there had been none, leaving later passes with no arena at all. That
+  is a manual-mode defect, not evidence against `SetCurrentArena`.
+- The type-graph retarget (`SetCurrentArena(graphArena)` across package
+  boundaries) failed for a different reason: map keys pointed into a released
+  frame. That is an Effect-A threading problem, solved by allocating the graph
+  in a persistent arena, not by the arena-switch mechanism.
+
+## 2. Manual-arena call-site inventory (10 files, 124 references)
+
+Per-file counts (verified against the tree):
+
+| file | refs | bucket |
+| --- | --- | --- |
+| `src/runtime/alloc.mx` | 50 | 1: delete |
+| `src/runtime/codec.mx` | 20 | 1: collapse to root + sovereign checks |
+| `_mxc_stage4/ir_typecheck.mx` | 20 | 2: explicit `ArenaAlloc` |
+| `_mxc_stage4/ssa_builder.mx` | 13 | 3: scratch + copy-out |
+| `_mxc_stage4/ir_emit.mx` | 6 | 3: thread `fnArena` explicitly |
+| `src/net/http/chanpool.mx` | 4 | 3: per-request scratch + copy-out |
+| `_mxc_stage4/main.mx` | 4 | 2: explicit `ArenaAlloc` |
+| `pkg/types/tc_universe.mx` | 3 | 2: explicit `ArenaAlloc` |
+| `src/net/http/chanpath.mx` | 2 | 3: per-request scratch + copy-out |
+| `_mxc_stage4/ir_deepcopy.mx` | 2 | 3: scratch + copy-out |
+
+Appendix A lists all 124 sites with their disposition.
+
+**Bucket 1 deletion inventory is nine names plus three mechanisms that are not
+names.** Besides the identifiers, deleting the mode must also handle:
+
+- `evEnter`/`evExit` (alloc.mx:657–658) and their `curEvNote` calls
+  (alloc.mx:4975, 5015): the debug ring's kind encoding. Renumber the remaining
+  kinds deliberately, or leave the two values as documented holes.
+- `SovereignMarkScratch`'s guard `if domainRoot == nil || manualArena != nil {
+  return }` (alloc.mx:548). Removing the mode makes scratch marking
+  **unconditional**. That is a semantic change, not a deletion: it changes
+  which frames the codec treats as transient during a store-back. It needs its
+  own verification, not a mechanical edit.
+- `manualFrame` is currently set by `SovereignSetArena` (alloc.mx:4376) as well
+  as by `ManualArenaEnter`. That marking folds into `fnBorrow`, which is the
+  real "this slot is a borrow" signal.
+
+## 3. Recursion inventory and conversion strategy
+
+**R1 — the parser** (`pkg/syntax/`, 4840 lines) is the flagship: mutually
+recursive descent — `expr → binaryExpr → unaryExpr → operand → pexpr →
+complitexpr`, `type_ ↔ typeOrNil ↔ typeInstance`, `stmtList → stmtOrNil`, the
+whole `parse_*.mx` family. Convert to an **explicit parse-frame stack + one
+dispatch loop** (a trampoline). Each `Parser` method becomes a pushed frame
+{kind, node, sub-cursor, continuation}; the loop pops and steps until the stack
+drains. Precedence-climbing `binaryExpr` is already a loop; only the *descent*
+becomes explicit. Node allocation already goes through `p.Arena`
+(`nodeAlloc`), so results land in the parse arena directly — no change there.
+
+**R2 — type walks** (`pkg/types/tc_*.mx`, `_mxc_stage4/ir_typecheck.mx`). The
+names are: `Assignable` (`pkg/types/tc_assign.mx:214`), `untypedAssignable`
+(tc_assign.mx:336), the per-type `Underlying()` methods plus `SafeUnderlying`
+(tc_types.mx:602), `ObjectType` (tc_object.mx:20), `isStructType`
+(tc_expr.mx:7). `type1`, `isAssignableTo` and a function named `resolve` do not
+exist anywhere in the tree; they were go/types vocabulary, not this compiler.
+Bounded structural descent over a type descriptor (depth = type depth, not
+input) stays as a loop; descent over *expression trees* (unbounded) becomes an
+explicit stack.
+
+**R3 — SSA + IR emit** (`ssa_builder.mx` 12 124 lines, `ir_emit.mx` 4841,
+`ir_deepcopy.mx`, `ir_scope.mx`, `ir_iface.mx`): expression/statement lowering
+recurses over the AST. Convert to explicit work stacks, one frame per lowering
+pass, scratch reused. `ir_deepcopy` (encode/decode graph walk) becomes an
+explicit stack with a seen-set (it already has one for cycles).
+
+**Memory rule for every converted loop** (the shared-frame hazard): a `goto`
+loop cannot give each "iteration" its own scope the way recursion did. So the
+body reuses scratch: one cursor buffer re-zeroed each pass, one element buffer
+reused, results appended into the destination arena only. Growth inside the
+loop goes through a *free function* (its own frame arena dies each call) or is
+pre-sized, per the buffer-growth discipline. The loop frame's arena stays flat;
+only the result structure grows.
+
+## 4. Sequencing and current state
+
+**P0 — restore the bootstrap (done, prerequisite).** Commit `8d9a6a3e`
+("remove dot and blank import support") asserted neither was used anywhere in
+the tree. That was false: 21 files of `_mxc_stage4` imported
+`. "moxielang.dev/pkg/types"`, and the compiler's own typechecker rejected them.
+At HEAD no stage4 could build the compiler (`; dot and blank imports are not
+supported: import moxielang.dev/pkg/types` followed by hundreds of
+`; undefined: Type|Scope|TCPackage|...`; exit 1), and only a pre-`8d9a6a3e`
+`legacy/moxie` could produce a binary at all. Fixed by qualifying all 3 042
+references to the 198 exported `pkg/types` names (21 files, +2359/−2355 lines),
+adding the ordinary `"moxielang.dev/pkg/types"` import, and repairing two
+scanner misses (`ssa_types.mx:103` interface method `String()`, and a
+loop-body slice literal at `ssa_builder.mx:479` that the sovereign-scratch rule
+rejects). Verified: `legacy/moxie build -a ./_mxc_stage4` exits 0 in 144 s and
+produces `mxc-q1`; the full q-chain is §5.
+
+1. **Finish the asn1 parser.** All four recursive edges are still live —
+   `asn1.mx:705` (`parseSequenceOfUnsafe` → `parseFieldUnsafe`), `1004`
+   (struct field), `1015` (slice element), `1130` (entry) — and the two
+   functions are mutually recursive. The Effect-A arena threading is landed in
+   the working tree: `makeZero`/`arenaBytes`/`arenaInts`/`makeSliceOf` take an
+   explicit `*runtime.Arena` and `parseFieldUnsafe` threads it. What remains is
+   the explicit stack. Verify `mxc build -c ./src/encoding/asn1`.
+2. **Parser (R1)** → iterative descent. Verify the compiler still compiles
+   itself (legacy build), then round-trips real sources.
+3. **Type graph (Bucket 2 + R2)** → explicit `ArenaAlloc` + iterative walks.
+   This unblocks manual-arena removal for the compiler (the previous
+   retarget-only attempt crashed here: map keys pointed into a released frame).
+4. **Emit/SSA/deepcopy (Bucket 3 + R3)** → scratch + copy-out + iterative.
+5. **net/http (Bucket 3)** → scratch + copy-out, keeping no-accumulation.
+6. **Delete the runtime machinery (Bucket 1) + collapse the codec checks.**
+   Last: it can only compile once every caller is converted.
+7. **Forbid the vocabulary**: a build-time check (`tests/restrictions/`) that
+   greps the tree for the nine identifiers and fails if any reappear. The word
+   `arena` itself stays — it names the automatic features
+   `ArenaAlloc`/`ArenaNew`/`ArenaOwning` and the sovereign arena.
+8. **Re-bootstrap + verify**: legacy → stage4 → fixpoint
+   (`stageN == stageN+1`), bake runtime, rebuild morly + smesh wasm, load-test.
+   Measure peak RSS and arena accounting — the point is to *see* the
+   allocator's real behaviour without manual mode and recursion masking it.
+
+Each phase repeats the wood-law check before it is called done: "does
+`legacy/compiler/compiler.go` implement the same behaviour?" For P0 the answer
+is yes by construction (the legacy loader already rejects dot imports, and
+qualification is source-level).
+
+## 5. Baseline (pre-change, measured 2026-11-19)
+
+Recorded so §6's numbers have a scale. `mxc-r140` is the last stage4 built
+before this work.
+
+**Box cap caveat.** `scripts/moxbox.sh` currently sets `MemoryMax=2G` /
+`MemoryHigh=1900M`, a recorded temporary exception for app builds (the emitter's
+per-fragment scratch, region.md 0.3v). The plan's "1 GB kill" is therefore a
+**2 GB** kill today. The self-build belongs at 1 GB: when this plan's emit work
+lands, restore `MEM=1G`/`HIGH=900M` and re-measure, because a self-build that
+only fits in 2 GB is a finding about the emitter, not a baseline.
+
+| measurement | value |
+| --- | --- |
+| `mxc-r140 build -c ./src/encoding/asn1` (boxed) | exit 0, 448 s cold, 41 packages / 48 objects, RSS 265 MB at `built`, root 81/97 MB |
+| `mxc-r140 build -a -no-main-arena ./_mxc_stage4` (boxed) | **exit 1**, `dot and blank imports are not supported` + N × `undefined:`; the pre-P0 tree could not self-build |
+| `legacy/moxie build -a -o mxc-q1 ./_mxc_stage4` (unboxed, the bootstrap exception) | exit 0, 144 s, 12 154 752-byte binary |
+| stage4 self-build `mxc-q1 build -a -no-main-arena -o mxc-q2` (boxed) | see the q-chain log; fixpoint is the gate |
+| relay under load (morly, region.md 0.3ai) | ~110 MB RSS, `/proxy/` HTTP 200 sustained |
+
+There is no older self-build number to compare against: the last tree that
+self-built predates `8d9a6a3e`, so "the compiler used to take X minutes/RSS"
+would be recollection, not measurement.
+
+## 6. Verification gates (Reporting Completion)
+
+- Each phase: `scripts/moxbox.sh mxc build -c <pkg>` exits 0; runtime/compiler
+  phases additionally pass the boxed self-build.
+- Bootstrap fixpoint: `sha256sum mxc-stage4-N mxc-stage4-N+1` matches (or the
+  documented `s2 == s3 == s4` arrival).
+- morly + smesh build and run; relay load test; record `MemoryPeak` and the
+  arena totals **against §5**, not against a feeling.
+- A 1 GB kill is a finding (which arena grew), not an excuse to raise the cap.
+- The vocabulary gate of §4.7 exits non-zero if any of the nine identifiers
+  reappears.
+
+## Appendix A — per-site disposition (124 sites)
+
+`delete` = Bucket 1 runtime machinery; `thread (ArenaAlloc)` = Effect-A
+replacement by explicit arena parameter; `thread fnArena` = the arena is
+already explicit at the call site and only the mode switch goes away;
+`scratch+copy-out` = build in a scratch arena, copy the result into the
+destination, free the scratch.
+
+| site | source line | disposition |
+| --- | --- | --- |
+| `_mxc_stage4/ir_deepcopy.mx:261` | runtime.ManualArenaEnter(cctx.recvClassArena) | scratch+copy-out |
+| `_mxc_stage4/ir_deepcopy.mx:269` | runtime.ManualArenaExit(cctx.recvClassArena) | scratch+copy-out |
+| `_mxc_stage4/ir_emit.mx:1022` | runtime.ManualArenaEnter(fnArena) | thread fnArena |
+| `_mxc_stage4/ir_emit.mx:1024` | runtime.ManualArenaExit(fnArena) | thread fnArena |
+| `_mxc_stage4/ir_emit.mx:1056` | runtime.ManualArenaEnter(fnArena) | thread fnArena |
+| `_mxc_stage4/ir_emit.mx:1069` | m0 := runtime.ManualFrameDepth() | thread fnArena |
+| `_mxc_stage4/ir_emit.mx:1086` | m1 := runtime.ManualFrameDepth() | thread fnArena |
+| `_mxc_stage4/ir_emit.mx:1221` | runtime.ManualArenaExit(fnArena) | thread fnArena |
+| `_mxc_stage4/ir_typecheck.mx:1216` | // ManualArenaEnter, not SetCurrentArena: FnArenaPush ignores the current | comment: delete or reword |
+| `_mxc_stage4/ir_typecheck.mx:1218` | runtime.ManualArenaEnter(runtime.RootArena()) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1220` | runtime.ManualArenaExit(runtime.RootArena()) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1269` | runtime.ManualArenaEnter(scan) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1272` | runtime.ManualArenaExit(scan) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1291` | runtime.ManualArenaEnter(cctx.genericArena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1292` | defer runtime.ManualArenaExit(cctx.genericArena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1611` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1618` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1649` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1745` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1775` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1785` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1788` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1806` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1840` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1857` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1859` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1885` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/ir_typecheck.mx:1901` | runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/main.mx:5378` | runtime.ManualArenaEnter(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/main.mx:5379` | defer runtime.ManualArenaExit(arena) | thread (ArenaAlloc) |
+| `_mxc_stage4/main.mx:7786` | // attempt used ManualArenaEnter/Exit, and ManualArenaExit sets the global | comment: delete or reword |
+| `_mxc_stage4/main.mx:7787` | // manualArena to nil when there was none before, leaving later passes with | comment: delete or reword |
+| `_mxc_stage4/ssa_builder.mx:224` | // member's slot, the member's own ManualArenaExit found a different arena ... | comment: delete or reword |
+| `_mxc_stage4/ssa_builder.mx:279` | runtime.ManualArenaEnter(cctx.compileArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:314` | runtime.ManualArenaExit(cctx.compileArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:365` | runtime.ManualArenaExit(a) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:367` | runtime.ManualArenaEnter(a) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:372` | // the ManualArenaEnter immediately before each check: one frame per check, so | comment: delete or reword |
+| `_mxc_stage4/ssa_builder.mx:377` | runtime.ManualArenaExit(a) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:484` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:487` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:490` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:493` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:496` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `_mxc_stage4/ssa_builder.mx:508` | runtime.ManualArenaEnter(checkArena) | scratch+copy-out |
+| `src/net/http/chanpath.mx:436` | runtime.ManualArenaEnter(arena) | scratch+copy-out |
+| `src/net/http/chanpath.mx:438` | runtime.ManualArenaExit(arena) | scratch+copy-out |
+| `src/net/http/chanpool.mx:283` | runtime.ManualArenaEnter(arena) | scratch+copy-out |
+| `src/net/http/chanpool.mx:289` | runtime.ManualArenaExit(arena) | scratch+copy-out |
+| `src/net/http/chanpool.mx:296` | runtime.ManualArenaExit(arena) | scratch+copy-out |
+| `src/net/http/chanpool.mx:319` | runtime.ManualArenaExit(arena) | scratch+copy-out |
+| `src/runtime/alloc.mx:53` | // manualFrame has bit i set when fnStack[i] was pushed by ManualArenaEnter, | comment: delete or reword |
+| `src/runtime/alloc.mx:55` | // rather than through the single `manualArena` global. The two can disagree | comment: delete or reword |
+| `src/runtime/alloc.mx:57` | // manualArena != fnStack[fnTop]), and when they do, every pointer into the | comment: delete or reword |
+| `src/runtime/alloc.mx:59` | manualFrame []uint64 | delete |
+| `src/runtime/alloc.mx:67` | manualStack []*Arena // stack of previous manual arenas for nested manual p... | delete |
+| `src/runtime/alloc.mx:68` | manualTop int32 | delete |
+| `src/runtime/alloc.mx:354` | // manualArena is the current manual compile arena (set by ManualArenaEnter, | comment: delete or reword |
+| `src/runtime/alloc.mx:360` | var manualArena *Arena | delete |
+| `src/runtime/alloc.mx:445` | dr.manualFrame = rawSliceU64(p, (fnStackMax+63)/64) | delete |
+| `src/runtime/alloc.mx:449` | dr.manualStack = rawSliceArena(p, fnStackMax) | delete |
+| `src/runtime/alloc.mx:505` | if manualArena != nil { | delete |
+| `src/runtime/alloc.mx:506` | return manualArena | delete |
+| `src/runtime/alloc.mx:524` | if manualArena != nil { | delete |
+| `src/runtime/alloc.mx:528` | // ManualArenaExit or SovereignRestoreArena. Popping one here means the | comment: delete or reword |
+| `src/runtime/alloc.mx:533` | if domainRoot.manualFrame[domainRoot.fnTop>>6]&(1<<(domainRoot.fnTop&63)) !... | delete |
+| `src/runtime/alloc.mx:548` | if domainRoot == nil | delete |
+| `src/runtime/alloc.mx:597` | // FnStackDepth reports the function arena stack's depth, and ManualFrameDepth | comment: delete or reword |
+| `src/runtime/alloc.mx:628` | func ManualFrameDepth() (n int32) { | delete |
+| `src/runtime/alloc.mx:632` | return domainRoot.manualTop | delete |
+| `src/runtime/alloc.mx:657` | evEnter = 1 // ManualArenaEnter: manual frame pushed | delete |
+| `src/runtime/alloc.mx:658` | evExit = 2 // ManualArenaExit: manual frame popped | delete |
+| `src/runtime/alloc.mx:1407` | if manualArena == a { | delete |
+| `src/runtime/alloc.mx:3007` | for i := int32(0); i < domainRoot.manualTop; i++ { | delete |
+| `src/runtime/alloc.mx:3008` | if codecArenaContains(domainRoot.manualStack[i], p) { | delete |
+| `src/runtime/alloc.mx:3012` | if codecArenaContains(manualArena, p) { | delete |
+| `src/runtime/alloc.mx:3921` | if manualArena == oldData { | delete |
+| `src/runtime/alloc.mx:3922` | manualArena = nd | delete |
+| `src/runtime/alloc.mx:3924` | for i := int32(0); i < domainRoot.manualTop; i++ { | delete |
+| `src/runtime/alloc.mx:3925` | if domainRoot.manualStack[i] == oldData { | delete |
+| `src/runtime/alloc.mx:3926` | domainRoot.manualStack[i] = nd | delete |
+| `src/runtime/alloc.mx:4376` | domainRoot.manualFrame[i>>6] | delete |
+| `src/runtime/alloc.mx:4399` | domainRoot.manualFrame[i>>6] &^= 1 << (i & 63) | delete |
+| `src/runtime/alloc.mx:4961` | // ManualArenaEnter routes an entire phase (including nested helper calls) ... | comment: delete or reword |
+| `src/runtime/alloc.mx:4966` | func ManualArenaEnter(a *Arena) { | delete |
+| `src/runtime/alloc.mx:4977` | // Mark the slot: manualFrame is "this slot was pushed by ManualArenaEnter", | comment: delete or reword |
+| `src/runtime/alloc.mx:4978` | // and codecInManualFrame answers stability from it. Without the bit a phase | comment: delete or reword |
+| `src/runtime/alloc.mx:4984` | domainRoot.manualFrame[i>>6] | delete |
+| `src/runtime/alloc.mx:4985` | if domainRoot.manualTop < int32(len(domainRoot.manualStack)) { | delete |
+| `src/runtime/alloc.mx:4986` | domainRoot.manualStack[domainRoot.manualTop] = manualArena | delete |
+| `src/runtime/alloc.mx:4987` | domainRoot.manualTop++ | delete |
+| `src/runtime/alloc.mx:4989` | manualArena = a | delete |
+| `src/runtime/alloc.mx:4992` | // ManualArenaExit leaves manual-arena mode and pops the phase frame. | comment: delete or reword |
+| `src/runtime/alloc.mx:4993` | func ManualArenaExit(a *Arena) { | delete |
+| `src/runtime/alloc.mx:5006` | if domainRoot.manualFrame[i>>6]&(1<<(i&63)) == 0 | delete |
+| `src/runtime/alloc.mx:5009` | // Every ManualArenaExit caller passes the arena it entered, so a different | comment: delete or reword |
+| `src/runtime/alloc.mx:5017` | domainRoot.manualFrame[i>>6] &^= 1 << (i & 63) | delete |
+| `src/runtime/alloc.mx:5019` | if domainRoot.manualTop > 0 { | delete |
+| `src/runtime/alloc.mx:5020` | domainRoot.manualTop-- | delete |
+| `src/runtime/alloc.mx:5021` | manualArena = domainRoot.manualStack[domainRoot.manualTop] | delete |
+| `src/runtime/alloc.mx:5023` | manualArena = nil | delete |
+| `src/runtime/codec.mx:163` | // codecInManualArena reports whether p lives in the arena `manualArena` na... | comment: delete or reword |
+| `src/runtime/codec.mx:164` | func codecInManualArena(p uintptr) (ok bool) { | delete |
+| `src/runtime/codec.mx:165` | if domainRoot == nil | delete |
+| `src/runtime/codec.mx:168` | return codecArenaContains(manualArena, p) | delete |
+| `src/runtime/codec.mx:171` | // codecInManualFrame reports whether p lives in any frame that ManualArena... | comment: delete or reword |
+| `src/runtime/codec.mx:173` | // phase because ManualArenaExit releases it and that is not a return. Such an | comment: delete or reword |
+| `src/runtime/codec.mx:177` | // This is a property of the SLOT, not of the `manualArena` global. The two... | comment: delete or reword |
+| `src/runtime/codec.mx:179` | // printed manualArena != fnStack[fnTop] on 137 of 137 encodes, so pointers... | comment: delete or reword |
+| `src/runtime/codec.mx:190` | func codecInManualFrame(p uintptr) (ok bool) { | delete |
+| `src/runtime/codec.mx:191` | if domainRoot == nil | delete |
+| `src/runtime/codec.mx:195` | if domainRoot.manualFrame[i>>6]&(1<<(i&63)) == 0 { | delete |
+| `src/runtime/codec.mx:230` | if codecInManualFrame(p) { | delete |
+| `src/runtime/codec.mx:597` | if !codecIsStableAddr(uintptr(p)) && !codecInManualArena(uintptr(p)) { | delete |
+| `src/runtime/codec.mx:600` | return codecInManualArena(uintptr(p)) | delete |
+| `src/runtime/codec.mx:665` | if !codecIsStableAddr(uintptr(it.value)) && !codecInManualArena(uintptr(it.... | delete |
+| `src/runtime/codec.mx:668` | if codecInManualArena(uintptr(it.value)) { | delete |
+| `src/runtime/codec.mx:1196` | // return inside the phase releases it (ManualArenaExit does, and that is | comment: delete or reword |
+| `src/runtime/codec.mx:1203` | !(sl.length > 0 && !codecInManualFrame(uintptr(unsafe.Pointer(sl.ptr))) && | delete |
+| `src/runtime/codec.mx:1250` | // the whole phase arena lives until ManualArenaExit, which is not a | comment: delete or reword |
+| `src/runtime/codec.mx:1254` | if codecInManualArena(uintptr(p)) | delete |
+| `pkg/types/tc_universe.mx:145` | // first package that reached IR emit. ManualArenaEnter is the mechanism, | comment: delete or reword |
+| `pkg/types/tc_universe.mx:148` | runtime.ManualArenaEnter(runtime.RootArena()) | thread (ArenaAlloc) |
+| `pkg/types/tc_universe.mx:150` | runtime.ManualArenaExit(runtime.RootArena()) | thread (ArenaAlloc) |

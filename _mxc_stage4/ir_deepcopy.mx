@@ -3,7 +3,7 @@ package main
 import (
 	"runtime"
 	"moxielang.dev/pkg/mxutil"
-	. "moxielang.dev/pkg/types"
+	"moxielang.dev/pkg/types"
 )
 
 // typeAccess classifies how a value of type t is named, which is what decides
@@ -25,34 +25,34 @@ import (
 // return path treats it as nothing to relocate, the channel path as something
 // that must be. That divergence is deliberate and predates this function; what
 // this removes is the second switch, which disagreed about chan and func.
-func typeAccess(t Type) (raw, handle, known bool) {
+func typeAccess(t types.Type) (raw, handle, known bool) {
 	return typeAccessDepth(t, 0)
 }
 
-func typeAccessDepth(t Type, depth int32) (raw, handle, known bool) {
+func typeAccessDepth(t types.Type, depth int32) (raw, handle, known bool) {
 	if t == nil || depth > 20 {
 		return false, false, false
 	}
-	u := SafeUnderlying(t)
+	u := types.SafeUnderlying(t)
 	if u == nil {
 		return false, false, false
 	}
 	switch tt := u.(type) {
-	case *Pointer:
+	case *types.Pointer:
 		return true, false, true
-	case *Slice:
+	case *types.Slice:
 		return true, false, true
-	case *Basic:
-		return tt.Kind == TCString || tt.Kind == UntypedString, false, true
-	case *TCMap:
+	case *types.Basic:
+		return tt.Kind == types.TCString || tt.Kind == types.UntypedString, false, true
+	case *types.TCMap:
 		return true, false, true
-	case *TCChan:
+	case *types.TCChan:
 		return false, true, true
-	case *Signature:
+	case *types.Signature:
 		return false, true, true
-	case *TCInterface:
+	case *types.TCInterface:
 		return true, false, true
-	case *TCStruct:
+	case *types.TCStruct:
 		r, h := false, false
 		for i := int32(0); i < tt.NumFields(); i++ {
 			fr, fh, fk := typeAccessDepth(tt.Field(i).Typ, depth+1)
@@ -63,7 +63,7 @@ func typeAccessDepth(t Type, depth int32) (raw, handle, known bool) {
 			h = h || fh
 		}
 		return r, h, true
-	case *Array:
+	case *types.Array:
 		return typeAccessDepth(tt.Elem, depth+1)
 	}
 	return false, false, false
@@ -72,7 +72,7 @@ func typeAccessDepth(t Type, depth int32) (raw, handle, known bool) {
 // typeNeedsCodec reports whether the return protocol must relocate a value of
 // type t: it names memory that can move, or it is a handle whose word is
 // carried through the codec unchanged.
-func typeNeedsCodec(t Type) (ok bool) {
+func typeNeedsCodec(t types.Type) (ok bool) {
 	raw, handle, known := typeAccess(t)
 	if !known {
 		return false
@@ -114,22 +114,22 @@ func (e *irEmitter) funcNeedsCodec(f *SSAFunction) (ok bool) {
 // declared receiver may be a value (a named slice/map, passed as a reference),
 // while Params[0] is always *T; unwrapping the PARAM keeps the sovereign
 // classification identical for both receiver spellings.
-func (e *irEmitter) recvNamedType() (named *Named) {
+func (e *irEmitter) recvNamedType() (named *types.Named) {
 	if e.curFunc == nil || e.curFunc.Signature == nil || e.curFunc.Signature.Recv == nil || len(e.curFunc.Params) == 0 {
 		return nil
 	}
 	t := e.curFunc.Signature.Recv.Typ
-	if p, isP := SafeUnderlying(t).(*Pointer); isP {
+	if p, isP := types.SafeUnderlying(t).(*types.Pointer); isP {
 		t = p.Base
 	}
-	n, isN := t.(*Named)
+	n, isN := t.(*types.Named)
 	if !isN {
 		return nil
 	}
 	return n
 }
 
-func (e *irEmitter) isSovereignNamedType(named *Named) (ok bool) {
+func (e *irEmitter) isSovereignNamedType(named *types.Named) (ok bool) {
 	return ssaIsSovereignNamedType(e.pkg, named)
 }
 
@@ -181,12 +181,12 @@ func recvMethodName(mname, tname string) (ok bool) {
 }
 
 // recvNamedOf returns the named type a method's receiver names, or nil.
-func recvNamedOf(fn *SSAFunction) (named *Named) {
+func recvNamedOf(fn *SSAFunction) (named *types.Named) {
 	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil {
 		return nil
 	}
-	if ptr, okp := SafeUnderlying(fn.Signature.Recv.Typ).(*Pointer); okp {
-		if n, okn := ptr.Base.(*Named); okn {
+	if ptr, okp := types.SafeUnderlying(fn.Signature.Recv.Typ).(*types.Pointer); okp {
+		if n, okn := ptr.Base.(*types.Named); okn {
 			return n
 		}
 	}
@@ -220,7 +220,7 @@ func recvProvisional(mname string) (ok bool) {
 
 // ensureRecvBodies builds every method of named that has a declared body and no
 // live one, into the classification arena.
-func ensureRecvBodies(p *SSAPackage, named *Named) {
+func ensureRecvBodies(p *SSAPackage, named *types.Named) {
 	if p == nil || p.b == nil || named == nil || named.Obj == nil || cctx == nil || cctx.recvClassBusy {
 		return
 	}
@@ -339,7 +339,7 @@ func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
 // introduces no new type - and the runtime then roots compaction at the
 // receiver value itself (sovFullMark/sovRebaseRoots). The syntax package and
 // the compiler's main package are excluded (mirrors the legacy compiler).
-func ssaIsSovereignNamedType(p *SSAPackage, named *Named) (ok bool) {
+func ssaIsSovereignNamedType(p *SSAPackage, named *types.Named) (ok bool) {
 	if named == nil || named.Obj == nil {
 		return false
 	}
@@ -544,16 +544,16 @@ func ssaCallHasReceiverWrite(call *SSACall, recvParam SSAValue, localStore map[S
 
 // sameRecvType reports whether a receiver parameter's type names the same
 // object type as the callee's receiver parameter, ignoring the pointer.
-func sameRecvType(recvType Type, calleeParams []*SSAParameter) (ok bool) {
+func sameRecvType(recvType types.Type, calleeParams []*SSAParameter) (ok bool) {
 	if recvType == nil || len(calleeParams) == 0 || calleeParams[0] == nil {
 		return false
 	}
 	a := recvType
-	if pa, isP := SafeUnderlying(a).(*Pointer); isP {
+	if pa, isP := types.SafeUnderlying(a).(*types.Pointer); isP {
 		a = pa.Base
 	}
 	b := calleeParams[0].SSAType()
-	if pb, isP := SafeUnderlying(b).(*Pointer); isP {
+	if pb, isP := types.SafeUnderlying(b).(*types.Pointer); isP {
 		b = pb.Base
 	}
 	// Pointer identity is the wrong test here: a receiver type that was copied
@@ -561,7 +561,7 @@ func sameRecvType(recvType Type, calleeParams []*SSAParameter) (ok bool) {
 	// the same type by STRUCTURE but not by address, and the address test then
 	// answers "different receiver" for one object type. Identical is what "same
 	// receiver type" means (region 0.3ac's recommended step).
-	return Identical(a, b)
+	return types.Identical(a, b)
 }
 
 // recvWalkItem is one node of the receiver-derivation walk with its depth, so
@@ -635,7 +635,7 @@ func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore map[SSAValue]SSAVa
 // only, silenced by -no-sov-notes, never an error, and it emits no IR.
 // Mirrors legacy compiler.go noteSovereignMutating; the text is identical, so
 // the two compilers name the same methods in the same words.
-func (e *irEmitter) noteSovereignMutating(named *Named) {
+func (e *irEmitter) noteSovereignMutating(named *types.Named) {
 	if bst != nil && bst.noSovNotes {
 		return
 	}
@@ -1228,34 +1228,34 @@ func (e *irEmitter) emitRetWithCodec(llvmType string, val string) {
 }
 
 // emitCodecEncode generates code to encode a value into the CodecBuf.
-func (e *irEmitter) collectAllTypeDescs(t Type, seen map[string]bool) {
+func (e *irEmitter) collectAllTypeDescs(t types.Type, seen map[string]bool) {
 	if t == nil { return }
-	u := SafeUnderlying(t)
+	u := types.SafeUnderlying(t)
 	if u == nil { return }
 	tail := e.typeDescName(t)
 	if seen[tail] { return }
 	seen[tail] = true
-	if e.pendTypeDescs == nil { e.pendTypeDescs = map[string]Type{} }
+	if e.pendTypeDescs == nil { e.pendTypeDescs = map[string]types.Type{} }
 	e.pendTypeDescs[tail] = t
 	switch tt := u.(type) {
-	case *Pointer:
+	case *types.Pointer:
 		e.collectAllTypeDescs(tt.Base, seen)
-	case *Slice:
+	case *types.Slice:
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *TCMap:
+	case *types.TCMap:
 		e.collectAllTypeDescs(tt.Key, seen)
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *TCChan:
+	case *types.TCChan:
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *TCStruct:
+	case *types.TCStruct:
 		for i := int32(0); i < tt.NumFields(); i++ {
 			e.collectAllTypeDescs(tt.Field(i).Typ, seen)
 		}
-	case *TCInterface:
+	case *types.TCInterface:
 	}
 }
 
-func (e *irEmitter) emitCodecEncode(reg string, t Type, cb string, ss string) {
+func (e *irEmitter) emitCodecEncode(reg string, t types.Type, cb string, ss string) {
 	if t == nil || !typeNeedsCodec(t) {
 		return
 	}
@@ -1271,7 +1271,7 @@ func (e *irEmitter) emitCodecEncode(reg string, t Type, cb string, ss string) {
 	e.declareRuntime("runtime.codecEncodeValue", "void", "ptr, ptr, ptr, ptr")
 }
 
-func (e *irEmitter) emitCodecDecode(reg string, t Type, cb string, ds string) (newReg string) {
+func (e *irEmitter) emitCodecDecode(reg string, t types.Type, cb string, ds string) (newReg string) {
 	if t == nil || !typeNeedsCodec(t) {
 		return reg
 	}
@@ -1288,12 +1288,12 @@ func (e *irEmitter) emitCodecDecode(reg string, t Type, cb string, ds string) (n
 	return res
 }
 
-func isStringLike(t Type) (ok bool) {
+func isStringLike(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, isB := t.(*Basic); isB {
-		return b.Kind == TCString || b.Kind == UntypedString
+	if b, isB := t.(*types.Basic); isB {
+		return b.Kind == types.TCString || b.Kind == types.UntypedString
 	}
 	return false
 }
