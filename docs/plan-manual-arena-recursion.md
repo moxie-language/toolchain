@@ -145,17 +145,44 @@ Go bootstrap compiler is the one box exception, and its in-process link thrashes
 Go's GC against `MemoryMax=2G` if boxed), and `mxc-q1` self-builds to `mxc-q2`
 (exit 0, 264 s, peak 517 MB).
 
-**Next blocker (measured): non-deterministic nil SSA operand.** The second
-self-build (`mxc-q2 → mxc-q3`) panics in `ssaFuncBuilder.failNilOperand`:
-`nil SSA operand in <member> at emitLoad/emitStore`. The member changes on every
-run — full build: `atanh` (emitStore); `mxc-q2 build -a -c ./src/math` three runs:
-`SimpleItoa`, `Ensure__byte`, `Ensure__ImportSeg`; `mxc-q2 build -a -c ./pkg/mxutil`
-three runs: `SovReleaseDead`, `Ensure__string`, `(*joinError).Error`. It fails even
-compiling `mxutil` in isolation, and crosses packages (`errors`, `mxutil`, `math`).
-This is global, order/data-dependent corruption of the SSA operand stream, not a
-single source construct — the signature of the sovereign-lifetime / use-after-free
-defect in `ssaFuncBuilder`, not the deterministic `blocks=0` P0 regression. The
-re-bootstrap stops at `mxc-q2`; fixpoint is not reached.
+**Next blocker (measured): non-deterministic nil SSA operand from a
+deterministic codegen divergence.** The second self-build (`mxc-q2 → mxc-q3`)
+panics in `ssaFuncBuilder.failNilOperand`: `nil SSA operand in <member> at
+emitLoad/emitStore`. The member changes on every run — full build: `atanh`
+(emitStore); `mxc-q2 build -a -c ./src/math` three runs: `SimpleItoa`,
+`Ensure__byte`, `Ensure__ImportSeg`; `mxc-q2 build -a -c ./pkg/mxutil` three runs:
+`SovReleaseDead`, `Ensure__string`, `(*joinError).Error`. It fails even compiling
+`mxutil` in isolation, and crosses packages (`errors`, `mxutil`, `math`).
+
+Two measurements pin the cause:
+- `mxc-q1 build -a -c ./pkg/mxutil` ×5 → **exit 0 every time** (35 s). `mxc-q1` is
+  correct; `mxc-q2` is broken.
+- `mxc-q1 build -a -no-main-arena -o mxc-q2 ./_mxc_stage4` twice →
+  **identical sha256 (`04682894…`)**. `mxc-q1`'s output is deterministic.
+
+So `mxc-q1` *deterministically* miscompiles some construct, producing an `mxc-q2`
+that reads **uninitialized memory** (the garbage varies with ASLR, hence a
+different failing member each run). The whole `_mxc_stage4` diff against the
+known-good `f7be4192` is 163 added lines, all of them correct (dot-import
+machinery byte-identical to the pre-removal `312e469e`; the `one[0]=f` check
+reuse is safe — the checks are readers). The divergence is a latent
+miscompilation in `mxc-q1`'s codegen that compiling the dot-imported compiler
+source first exercises.
+
+Minimal-repro attempts, all compiled and run with BOTH compilers:
+- return of `*Holder{m map[string]int32}` and read after return → `OK` on both
+  (return protocol / deep-copy is NOT the divergence);
+- `import . "moxielang.dev/pkg/mxutil"` then `SimpleItoa(42) == "42"` → `OK` on
+  both (basic dot-import function resolution is NOT the divergence).
+
+So the divergence is more specific than those: a dot-imported *type* used in a
+signature/field/declaration, or a particular SSA construct the compiler source
+alone exercises. The repro harness lives at `~/mxc-builds/{ret-test,dot-test}/`
+(compile with `-o` and run boxed). Next step: extend the dot-test to a
+dot-imported type annotation (e.g. `types.Type` parameter) and diff `legacy` vs
+`mxc-q1` SSA/IR for the first divergence, or bisect the compiler source to the
+miscompiled function. The re-bootstrap stops at `mxc-q2`; fixpoint is not
+reached.
 
 ## 1. What the manual mode actually did (two effects)
 
