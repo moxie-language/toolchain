@@ -83,9 +83,12 @@ arena-policy question, and it must be found and fixed before any §0.1 gate can
 pass.
 
 The sovereign-lifetime observation stands as a *separate* hypothesis about
-`ssaFuncBuilder` (the authoring-rule violation this plan exists to enforce),
-but it is not what is blocking the gate today. The blocking defect is the P0
-regression.
+`ssaFuncBuilder` (the authoring-rule violation this plan exists to enforce).
+As of 2026-11-19, after reverting P0 (`e6a163e2`) and fixing the LLVM blocker
+(`61e61584`), the gate is blocked by a non-deterministic `nil SSA operand` (see
+§0.3): the failing member changes on every run, across packages, even compiling
+`mxutil` in isolation. That is the signature of the sovereign-lifetime /
+use-after-free defect — now measured as the live blocker, not a hypothesis.
 
 **Sanctioned divert (user directive 2026-11-19).** The proper fix is to move the
 SSA builder's scratch into free helpers (a freed-at-return frame arena) and
@@ -130,16 +133,29 @@ cannot recur. When `_mxc_stage4` is dot-import-free again, delete
 `toolchainPackage`, the dot-import machinery re-enabled here, and re-apply the
 blank-import-only rejection.
 
-**Verification is currently blocked by a separate pre-existing defect**, not by
-this re-enable: the vendored `tinygo.org/x/go-llvm` purego binding calls
-`LLVMConstExtractValue`, which LLVM 15 removed from the C API (LLVM 22 exposes
-only the instruction form `LLVMBuildExtractValue`). The legacy bootstrap
-panics `purego: fn is nil` in `MergeAppendingGlobals` (llvmutil/llvm.go:245)
-when a link produces stray suffixed appending globals. The re-enable is
-typecheck- and SSA-verified (legacy builds `_mxc_stage4` to the emit phase);
-the remaining fix is to replace `ConstExtractValue` with the opaque-pointer
-equivalent (`LLVMConstGEP2` + `LLVMConstLoad2`) or skip the merge when no
-strays exist.
+**LLVM blocker FIXED (2026-11-19, commit `61e61584`).** The vendored
+`tinygo.org/x/go-llvm` purego binding called `LLVMConstExtractValue`, which LLVM
+15 removed from the C API (LLVM 22 exposes only the instruction form
+`LLVMBuildExtractValue`); `MergeAppendingGlobals` (llvmutil/llvm.go) panicked
+`purego: fn is nil` when a link produced stray suffixed appending globals. The
+fix binds the opaque-pointer replacement `LLVMGetAggregateElement` (still
+exported by LLVM 22) and reads each `[N x ptr]` element through it. Verified:
+legacy self-builds `_mxc_stage4` to `mxc-q1` (exit 0, 149 s unboxed — the legacy
+Go bootstrap compiler is the one box exception, and its in-process link thrashes
+Go's GC against `MemoryMax=2G` if boxed), and `mxc-q1` self-builds to `mxc-q2`
+(exit 0, 264 s, peak 517 MB).
+
+**Next blocker (measured): non-deterministic nil SSA operand.** The second
+self-build (`mxc-q2 → mxc-q3`) panics in `ssaFuncBuilder.failNilOperand`:
+`nil SSA operand in <member> at emitLoad/emitStore`. The member changes on every
+run — full build: `atanh` (emitStore); `mxc-q2 build -a -c ./src/math` three runs:
+`SimpleItoa`, `Ensure__byte`, `Ensure__ImportSeg`; `mxc-q2 build -a -c ./pkg/mxutil`
+three runs: `SovReleaseDead`, `Ensure__string`, `(*joinError).Error`. It fails even
+compiling `mxutil` in isolation, and crosses packages (`errors`, `mxutil`, `math`).
+This is global, order/data-dependent corruption of the SSA operand stream, not a
+single source construct — the signature of the sovereign-lifetime / use-after-free
+defect in `ssaFuncBuilder`, not the deterministic `blocks=0` P0 regression. The
+re-bootstrap stops at `mxc-q2`; fixpoint is not reached.
 
 ## 1. What the manual mode actually did (two effects)
 
