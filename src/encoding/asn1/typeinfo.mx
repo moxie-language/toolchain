@@ -6,6 +6,7 @@ package asn1
 
 import (
 	"array"
+	"runtime"
 	"unsafe"
 )
 
@@ -262,52 +263,73 @@ func (t *_rawType) typeName() (r0 []byte) {
 	return unsafe.Slice(nameArr.Index(0), n)
 }
 
-// makeZero allocates a zeroed value of the given type and returns a pointer to it.
-func makeZero(t *_rawType) (r0 unsafe.Pointer) {
-	sz := t.size()
-	buf := []byte{:sz}
-	return unsafe.Pointer(&buf[0])
+// The parser builds its result in ONE arena: the arena that owns the
+// destination the caller handed to Unmarshal. Every allocation below therefore
+// takes that arena explicitly. Allocating implicitly would put the value in the
+// frame of whichever parse helper happened to run, and a frame is popped as the
+// recursion unwinds - the parsed fields would point into recycled memory before
+// Unmarshal even returned.
+
+// zeroBytes clears n bytes at p. Arena memory is only zeroed when it is mapped,
+// and these helpers allocate from arenas that have been used before.
+func zeroBytes(p unsafe.Pointer, n uintptr) {
+	for i := uintptr(0); i < n; i++ {
+		*(*byte)(unsafe.Add(p, i)) = 0
+	}
 }
 
-// makeSliceOf creates a new slice with the given element type, length, and capacity.
-// Returns a pointer to the slice header.
-func makeSliceOf(elemType *_rawType, length, capacity int32) (r0 unsafe.Pointer) {
-	elemSize := elemType.size()
-	buf := []byte{:elemSize*uintptr(capacity)}
+// makeZero allocates a zeroed value of the given type in a and returns a pointer
+// to it.
+func makeZero(a *runtime.Arena, t *_rawType) (r0 unsafe.Pointer) {
+	sz := uintptr(t.size())
+	p := runtime.ArenaAlloc(a, sz)
+	zeroBytes(p, sz)
+	return p
+}
+
+// arenaBytes allocates len(src) bytes in a and copies src into them, so the
+// result survives the frame that produced src.
+func arenaBytes(a *runtime.Arena, src []byte) (dst []byte) {
+	n := len(src)
+	if n == 0 {
+		return nil
+	}
+	p := runtime.ArenaAlloc(a, uintptr(n))
+	dst = unsafe.Slice((*byte)(p), n)
+	memcpy(unsafe.Pointer(&dst[0]), unsafe.Pointer(&src[0]), uintptr(n))
+	return dst
+}
+
+// arenaInts copies an int32 slice into a, exactly sized.
+func arenaInts(a *runtime.Arena, src []int32) (dst []int32) {
+	n := len(src)
+	if n <= 0 {
+		return nil
+	}
+	p := runtime.ArenaAlloc(a, uintptr(n)*4)
+	dst = unsafe.Slice((*int32)(p), n)
+	for i := int32(0); i < n; i++ {
+		dst[i] = src[i]
+	}
+	return dst
+}
+
+// makeSliceOf creates a new slice with the given element type, length, and capacity,
+// allocated in a. Returns a pointer to the slice header, which is also in a so the
+// header cannot die before the slice does.
+func makeSliceOf(a *runtime.Arena, elemType *_rawType, length, capacity int32) (r0 unsafe.Pointer) {
+	elemSize := uintptr(elemType.size())
+	n := elemSize * uintptr(capacity)
 	var dataPtr unsafe.Pointer
-	if len(buf) > 0 {
-		dataPtr = unsafe.Pointer(&buf[0])
+	if n > 0 {
+		dataPtr = runtime.ArenaAlloc(a, n)
+		zeroBytes(dataPtr, n)
 	}
-	p := &_sliceHeader{data: dataPtr, len: length, cap: capacity}
-	return unsafe.Pointer(p)
-}
-
-// sliceAppend grows a slice by one element (zeroed) and returns the
-// updated slice header pointer. elemType is the element type.
-func sliceAppend(slicePtr unsafe.Pointer, elemType *_rawType) (r0 unsafe.Pointer) {
-	hdr := (*_sliceHeader)(slicePtr)
-	elemSize := elemType.size()
-	if hdr.len >= hdr.cap {
-		// Grow: double capacity or set to 4 minimum.
-		newCap := hdr.cap * 2
-		if newCap < 4 {
-			newCap = 4
-		}
-		newBuf := []byte{:elemSize*uintptr(newCap)}
-		var newData unsafe.Pointer
-		if len(newBuf) > 0 {
-			newData = unsafe.Pointer(&newBuf[0])
-		}
-		// Copy old data.
-		oldData := hdr.data
-		if oldData != nil && hdr.len > 0 {
-			memcpy(newData, oldData, elemSize*uintptr(hdr.len))
-		}
-		hdr.data = newData
-		hdr.cap = newCap
-	}
-	hdr.len++
-	return slicePtr
+	hdr := (*_sliceHeader)(runtime.ArenaAlloc(a, uintptr(unsafe.Sizeof(_sliceHeader{}))))
+	hdr.data = dataPtr
+	hdr.len = length
+	hdr.cap = capacity
+	return unsafe.Pointer(hdr)
 }
 
 // sliceIndex returns a pointer to the i-th element of a slice.
