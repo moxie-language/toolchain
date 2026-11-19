@@ -185,13 +185,21 @@ Scope, each compiled and run on both compilers:
 - `map[K]int32` (interface *key*, int value) returned → **`BAD` on mxc-q1**, `OK` on legacy.
 
 So `mxc-q1` miscompiles the **return-protocol deep-copy of a map whose KEY is an
-interface**: the key is not relocated, so the entry is lost after the return. That
-is exactly `fb.vars map[Object]SSAValue` (interface key) built by
-`newSSAFuncBuilder`; the corrupt map then yields the `nil SSA operand` in
-`buildIdent` (`dbg=key`/`dbg=data` captured by instrumenting `failNilOperand`).
-The defect is a stage4-only codegen divergence in the map-relocation path (legacy
-relocates interface-keyed maps correctly); it was latent until the dot-import
-re-enable made the compiler self-build again.
+interface**: the entry is lost after the return. That is exactly
+`fb.vars map[Object]SSAValue` (interface key) built by `newSSAFuncBuilder`; the
+corrupt map then yields the `nil SSA operand` in `buildIdent` (`dbg=key`/`dbg=data`
+captured by instrumenting `failNilOperand`).
+
+**Refined by instrumentation (2026-11-20).** Temporary debug prints in
+`src/runtime/codec.mx` proved the codec and type descriptor are *identical and
+correct* in both compilers for `map[K]int32`: `keySize=16`, `valSz=4`,
+`alg=2` (interface), and the key slot's `{typecode,data}` pointers are both
+non-null at encode time. So the defect is NOT the codec's raw-copy of the
+interface key (its pointers are stable across the return). The divergence is
+deeper, in the **compiler-emitted** map/interface codegen — map creation,
+`hashmapInsert`, `hashmapLookup`, or the `*KK → K` interface boxing — where
+stage4 emits something legacy does not. Next step: diff stage4 vs legacy
+emitted IR for the minimal repro's map insert/lookup/boxing.
 
 The repro harness lives at `~/mxc-builds/retifif-test/` (interface→interface map)
 and `~/mxc-builds/scopeA/` (`map[K]int32`, the minimal case). Next step: find where
