@@ -5,7 +5,7 @@ import (
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/token"
-	"moxielang.dev/pkg/types"
+	. "moxielang.dev/pkg/types"
 )
 
 // checkUseAfterFree: no-op in arena model.
@@ -69,6 +69,30 @@ func isUserPackagePath(path string) (ok bool) {
 		}
 	}
 	return false
+}
+
+// toolchainPackage reports whether an import path names the compiler, the
+// standard library or the toolchain's own infrastructure, the packages allowed
+// to use dot imports. The toolchain is too large to qualify every reference
+// (the migration out is a recorded TODO, docs/plan-manual-arena-recursion.md
+// §0.3); user code must name its imports. `main` is the compiler when it
+// builds itself, and a user program's entry package the rest of the time - the
+// same name, and dot imports are a convenience either way, so it is allowed.
+func toolchainPackage(path string) (ok bool) {
+	if path == "main" || path == "command-line-arguments" {
+		return true
+	}
+	if mxutil.HasPrefix(path, "moxielang.dev/") || mxutil.HasPrefix(path, "golang.org/x/") {
+		return true
+	}
+	// stdlib packages (fmt, os, math/bits) carry no dot; external repos
+	// (git.smesh.lol/..., github.com/...) do.
+	for i := int32(0); i < int32(len(path)); i++ {
+		if path[i] == '.' {
+			return false
+		}
+	}
+	return true
 }
 
 // hasSlashPkgSegment reports whether path contains the "/pkg/" segment that
@@ -337,7 +361,7 @@ func ssaGlobalRoot(v SSAValue, depth int32) (s string) {
 			if x.object != nil && x.object.Typ != nil {
 				declTyp = x.object.Typ
 			}
-			if _, isPtr := types.SafeUnderlying(declTyp).(*types.Pointer); isPtr {
+			if _, isPtr := SafeUnderlying(declTyp).(*Pointer); isPtr {
 				return ""
 			}
 		}
@@ -466,7 +490,7 @@ func scanWasmSpawnTarget(p *SSAPackage, f *SSAFunction) {
 					continue
 				}
 				bi, ok3 := c.Call.Value.(*SSABuiltin)
-				if !ok3 || bi.id != types.BuiltinSpawn || len(c.Call.Args) == 0 {
+				if !ok3 || bi.id != BuiltinSpawn || len(c.Call.Args) == 0 {
 					continue
 				}
 				target, ok4 := c.Call.Args[0].(*SSAFunction)
@@ -480,7 +504,7 @@ func scanWasmSpawnTarget(p *SSAPackage, f *SSAFunction) {
 				if target.Signature != nil && target.Signature.Params != nil {
 					for i := int32(0); i < target.Signature.Params.Len(); i++ {
 						pt := target.Signature.Params.At(i).Typ
-						if _, isChan := types.SafeUnderlying(pt).(*types.TCChan); isChan {
+						if _, isChan := SafeUnderlying(pt).(*TCChan); isChan {
 							push(t.chanParamIdx, i)
 						} else {
 							push(t.scalarIdx, i)
@@ -533,9 +557,9 @@ func checkSovereignLoopDeclOf(p *SSAPackage, fn *SSAFunction) {
 	if !recvWritesReceiver(p, fn) {
 		return
 	}
-	var named *types.Named
-	if ptr, okp := types.SafeUnderlying(fn.Signature.Recv.Typ).(*types.Pointer); okp {
-		if n, okn := ptr.Base.(*types.Named); okn {
+	var named *Named
+	if ptr, okp := SafeUnderlying(fn.Signature.Recv.Typ).(*Pointer); okp {
+		if n, okn := ptr.Base.(*Named); okn {
 			named = n
 		}
 	}
@@ -739,7 +763,7 @@ func shDeclare(w *shadowWalker, name string) {
 	if name == "" || name == "_" {
 		return
 	}
-	if inNameList(w.outer, name) || types.Universe.Lookup(name) != nil {
+	if inNameList(w.outer, name) || Universe.Lookup(name) != nil {
 		shadowErr(w.fn, name)
 	} else {
 		for i := 0; i < len(w.scopes)-1; i++ {
@@ -1005,13 +1029,36 @@ func importNamesOf(f *syntax.File) (names []string) {
 		if im.LocalPkgName != nil {
 			localName = im.LocalPkgName.Value
 		}
-		if localName == "" {
+		if localName == "." {
+			names = appendExportedNames(names, imported.Scope)
+			continue
+		}
+		if localName == "" || localName == "_" {
 			continue
 		}
 		names = mxutil.Ensure(names, 1)
 		names = push(names, localName)
 	}
 	return names
+}
+
+// appendExportedNames appends the exported names of a package scope. Only
+// exported ones: Scope.Names() also holds unexported helpers and the
+// __moxie_* builtins injected into the imported package itself, and a dot
+// import brings in neither.
+func appendExportedNames(names []string, sc *Scope) (out []string) {
+	out = names
+	if sc == nil {
+		return out
+	}
+	for _, n := range sc.Names() {
+		if !isExportedName(n) {
+			continue
+		}
+		out = mxutil.Ensure(out, 1)
+		out = push(out, n)
+	}
+	return out
 }
 
 // isExportedName reports whether a package-scope name begins with an
@@ -1074,11 +1121,26 @@ func (pb *ssaPkgBuilder) checkImportConflicts(files []*syntax.File) {
 	}
 }
 
-// importedNamesOf returns the one name an import binds: its alias, or the
-// imported package's own name when the import is unaliased.
+// importedNamesOf returns the names one import binds. A dot import binds no
+// single name: it binds every exported name of the imported package, so each
+// of those is returned. Returning nothing for a dot import (as the old check
+// did) made every name it injects invisible to the conflict rule.
 func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names []string) {
-	names = mxutil.Ensure(names, 1)
-	names = push(names, imp.local)
+	if !imp.dot {
+		names = mxutil.Ensure(names, 1)
+		names = push(names, imp.local)
+		return names
+	}
+	if imp.target == nil || imp.target.Scope == nil {
+		return names
+	}
+	for _, n := range imp.target.Scope.Names() {
+		if !isExportedName(n) {
+			continue
+		}
+		names = mxutil.Ensure(names, 1)
+		names = push(names, n)
+	}
 	return names
 }
 
@@ -1610,7 +1672,7 @@ func checkDuplicateCasesOf(p *SSAPackage, f *SSAFunction) {
 	dupCaseStmts(d.Body.List, p.Pkg.Scope)
 }
 
-func dupCaseStmts(list []syntax.Stmt, scope *types.Scope) {
+func dupCaseStmts(list []syntax.Stmt, scope *Scope) {
 	for _, s := range list {
 		switch st := s.(type) {
 		case *syntax.BlockStmt:
@@ -1643,7 +1705,7 @@ func dupCaseStmts(list []syntax.Stmt, scope *types.Scope) {
 	}
 }
 
-func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
+func dupCaseClauses(clauses []*syntax.CaseClause, scope *Scope) {
 	seen := map[string]bool{}
 	for _, cc := range clauses {
 		if cc == nil {
@@ -1677,8 +1739,8 @@ func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
 // legacy's go/types flags: it accepts duplicate string and bool cases (e.g.
 // `case "a", "a":`), so reporting those would be stricter than the reference
 // compiler.
-func dupCaseKey(cv types.ConstVal) (k string) {
-	if c, ok := cv.(*types.ConstInt); ok {
+func dupCaseKey(cv ConstVal) (k string) {
+	if c, ok := cv.(*ConstInt); ok {
 		return "i" | irItoa64(c.V)
 	}
 	return ""

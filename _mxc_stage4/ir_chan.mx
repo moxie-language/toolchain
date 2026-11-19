@@ -2,7 +2,7 @@ package main
 
 import (
 	"moxielang.dev/pkg/mxsrc"
-	"moxielang.dev/pkg/types"
+	. "moxielang.dev/pkg/types"
 )
 
 func (e *irEmitter) chanPanicStr() (s string) {
@@ -14,7 +14,7 @@ func (e *irEmitter) chanPanicStr() (s string) {
 }
 
 
-func (e *irEmitter) chanElemType(chanType types.Type) (elemT string) {
+func (e *irEmitter) chanElemType(chanType Type) (elemT string) {
 	if elem := ssaChanElemType(chanType); elem != nil {
 		et := e.llvmType(elem)
 		if et != "void" && et != "" {
@@ -25,7 +25,7 @@ func (e *irEmitter) chanElemType(chanType types.Type) (elemT string) {
 }
 
 // chanElemTType returns the element Type of a chan type (not its LLVM string).
-func (e *irEmitter) chanElemTType(chanType types.Type) (t types.Type) {
+func (e *irEmitter) chanElemTType(chanType Type) (t Type) {
 	return ssaChanElemType(chanType)
 }
 
@@ -40,7 +40,7 @@ func (e *irEmitter) chanElemTType(chanType types.Type) (t types.Type) {
 // back to the canonical shape in that case: whether a chan op routes through
 // the codec path must not depend on which packages happen to be in the
 // registry.
-func (e *irEmitter) codecIface() (t *types.TCInterface) {
+func (e *irEmitter) codecIface() (t *TCInterface) {
 	for _, pkg := range cctx.universe.Registry {
 		if pkg == nil || pkg.Scope == nil {
 			continue
@@ -49,12 +49,12 @@ func (e *irEmitter) codecIface() (t *types.TCInterface) {
 		if obj == nil {
 			continue
 		}
-		ot := types.ObjectType(obj)
-		if iface, ok := ot.(*types.TCInterface); ok {
+		ot := ObjectType(obj)
+		if iface, ok := ot.(*TCInterface); ok {
 			return iface
 		}
-		if named, ok := ot.(*types.Named); ok {
-			if iface, ok2 := types.SafeUnderlying(named).(*types.TCInterface); ok2 {
+		if named, ok := ot.(*Named); ok {
+			if iface, ok2 := SafeUnderlying(named).(*TCInterface); ok2 {
 				return iface
 			}
 		}
@@ -69,7 +69,7 @@ func (e *irEmitter) codecIface() (t *types.TCInterface) {
 //
 // io is always registered when a package can declare these methods (the
 // signatures name it), and error lives in the universe.
-func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
+func (e *irEmitter) synthCodecIface() (iface *TCInterface) {
 	ioPkg := cctx.universe.LookupByName("io")
 	if ioPkg == nil || ioPkg.Scope == nil {
 		return nil
@@ -79,22 +79,22 @@ func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
 	if wObj == nil || rObj == nil || cctx.universe.Error == nil {
 		return nil
 	}
-	wT := types.ObjectType(wObj)
-	rT := types.ObjectType(rObj)
-	errT := types.ObjectType(cctx.universe.Error)
+	wT := ObjectType(wObj)
+	rT := ObjectType(rObj)
+	errT := ObjectType(cctx.universe.Error)
 	if wT == nil || rT == nil || errT == nil {
 		return nil
 	}
-	encSig := types.NewSignature(nil,
-		types.NewTuple(types.NewTCVar(nil, "w", wT)),
-		types.NewTuple(types.NewTCVar(nil, "", errT)), false)
-	decSig := types.NewSignature(nil,
-		types.NewTuple(types.NewTCVar(nil, "r", rT)),
-		types.NewTuple(types.NewTCVar(nil, "", errT)), false)
-	methods := []*types.IfaceMethod{:0:2}
-	methods = push(methods, types.NewTCIfaceMethod("EncodeTo", encSig))
-	methods = push(methods, types.NewTCIfaceMethod("DecodeFrom", decSig))
-	iface = types.NewTCInterface(methods, nil)
+	encSig := NewSignature(nil,
+		NewTuple(NewTCVar(nil, "w", wT)),
+		NewTuple(NewTCVar(nil, "", errT)), false)
+	decSig := NewSignature(nil,
+		NewTuple(NewTCVar(nil, "r", rT)),
+		NewTuple(NewTCVar(nil, "", errT)), false)
+	methods := []*IfaceMethod{:0:2}
+	methods = push(methods, NewTCIfaceMethod("EncodeTo", encSig))
+	methods = push(methods, NewTCIfaceMethod("DecodeFrom", decSig))
+	iface = NewTCInterface(methods, nil)
 	iface.Complete()
 	return iface
 }
@@ -102,25 +102,25 @@ func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
 // elemImplementsCodec reports whether the chan element type (or *T) satisfies
 // moxie.Codec. Mirrors the legacy elemTypeImplementsCodec: value- and
 // pointer-receiver method sets both count.
-func (e *irEmitter) elemImplementsCodec(t types.Type) (implements bool) {
-	if ch, ok := types.SafeUnderlying(t).(*types.TCChan); ok {
+func (e *irEmitter) elemImplementsCodec(t Type) (implements bool) {
+	if ch, ok := SafeUnderlying(t).(*TCChan); ok {
 		t = ch.Elem
 	}
 	codec := e.codecIface()
 	if codec == nil {
 		return false
 	}
-	if types.Implements(t, codec) {
+	if Implements(t, codec) {
 		return true
 	}
-	return types.Implements(types.NewPointer(t), codec)
+	return Implements(NewPointer(t), codec)
 }
 
 // emitCodecIface builds a moxie.Codec interface value {*T typecode, &v} and
 // returns the LLVM register holding it. valPtr must already be a T* alloca.
-func (e *irEmitter) emitCodecIface(elemType types.Type, valPtr string) (reg string) {
+func (e *irEmitter) emitCodecIface(elemType Type, valPtr string) (reg string) {
 	ity := e.ifaceType()
-	typeid := e.typeIDHash(types.NewPointer(elemType))
+	typeid := e.typeIDHash(NewPointer(elemType))
 	e.nextReg++
 	t1 := "%codec" | irItoa(e.nextReg)
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" undef, ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(typeid) ; e.w(", 0\n")
@@ -183,7 +183,7 @@ func (e *irEmitter) emitExtentChanRecv(u *SSAUnOp) {
 }
 
 // chanElemType returns the element type of a channel's static type.
-func chanElemType(t types.Type) (tv types.Type) {
+func chanElemType(t Type) (tv Type) {
 	return ssaChanElemType(t)
 }
 
@@ -206,7 +206,7 @@ func chanElemType(t types.Type) (tv types.Type) {
 // memory inside an arena. A handle element (chan, func) does not - its bytes
 // are the handle - and a static element is the extent. One classification, in
 // typeAccess, answers this and the return protocol's question.
-func elemNeedsReloc(t types.Type) (ok bool) {
+func elemNeedsReloc(t Type) (ok bool) {
 	raw, _, known := typeAccess(t)
 	if !known {
 		return true
@@ -216,7 +216,7 @@ func elemNeedsReloc(t types.Type) (ok bool) {
 
 // emitTypeDescFor emits the address of t's type-descriptor global, the *RawType
 // the structural codec walks.
-func (e *irEmitter) emitTypeDescFor(t types.Type) (reg string) {
+func (e *irEmitter) emitTypeDescFor(t Type) (reg string) {
 	e.collectTypeDesc(t)
 	tn := e.reflectTypeName(t)
 	e.nextReg++
@@ -745,8 +745,8 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	reg := e.regName(m)
 	ipt := e.intptrType()
 	elemType := "i8"
-	var elem types.Type
-	if ch, ok := types.SafeUnderlying(m.SSAType()).(*types.TCChan); ok && ch.Elem != nil {
+	var elem Type
+	if ch, ok := SafeUnderlying(m.SSAType()).(*TCChan); ok && ch.Elem != nil {
 		et := e.llvmType(ch.Elem)
 		if et != "void" && et != "" {
 			elemType = et
@@ -776,7 +776,7 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 		// size the ring. A constant over the ceiling is caught here; a computed
 		// one is caught by the send's frame-budget check.
 		if c, ok := m.Budget.(*SSAConst); ok {
-			if ci, ok2 := c.val.(*types.ConstInt); ok2 && ci.V > 16<<20 {
+			if ci, ok2 := c.val.(*ConstInt); ok2 && ci.V > 16<<20 {
 				reportCompileError("spawn: channel frame budget is over the 16MB maximum")
 			}
 		}
@@ -814,7 +814,7 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 // leaf); an unstated dimension is one memory page. The value sizes the shared
 // ring a spawn channel carries, so a dimension that cannot be bounded at all
 // (channel, interface, function, type parameter) is an error, never a guess.
-func (e *irEmitter) frameBudget(t types.Type, dims []int64, di int32) (n int32) {
+func (e *irEmitter) frameBudget(t Type, dims []int64, di int32) (n int32) {
 	n = e.frameBudgetDepth(t, dims, di, 0)
 	// The ring must hold whichever representation the element uses: the
 	// compact structural encoding, or the offset frame (a memory image plus a
@@ -829,42 +829,42 @@ func (e *irEmitter) frameBudget(t types.Type, dims []int64, di int32) (n int32) 
 // offsetEligibleType reports whether a value of t can cross as an offset frame:
 // scalars and string/[]byte, or a struct of only those.
 // offsetScalarOrText reports a scalar (integer, float, bool) or text.
-func offsetScalarOrText(b *types.Basic) (ok bool) {
-	return b.Info&types.IsString != 0 || b.Info&types.IsInteger != 0 || b.Info&types.IsFloat != 0 || b.Kind == types.Bool
+func offsetScalarOrText(b *Basic) (ok bool) {
+	return b.Info&IsString != 0 || b.Info&IsInteger != 0 || b.Info&IsFloat != 0 || b.Kind == Bool
 }
 
 // offsetBytesType reports Moxie text. The type model spells string/[]byte as
 // either a Basic with IsString or a slice of byte, so both test the same way
 // the runtime's KindBytes does.
-func offsetBytesType(t types.Type) (ok bool) {
-	u := types.SafeUnderlying(t)
-	if b, isB := u.(*types.Basic); isB {
-		return b.Info&types.IsString != 0
+func offsetBytesType(t Type) (ok bool) {
+	u := SafeUnderlying(t)
+	if b, isB := u.(*Basic); isB {
+		return b.Info&IsString != 0
 	}
-	if sl, isS := u.(*types.Slice); isS {
-		if eb, isE := types.SafeUnderlying(sl.Elem).(*types.Basic); isE {
-			return eb.Kind == types.Uint8
+	if sl, isS := u.(*Slice); isS {
+		if eb, isE := SafeUnderlying(sl.Elem).(*Basic); isE {
+			return eb.Kind == Uint8
 		}
 	}
 	return false
 }
 
-func offsetIsStruct(u types.Type) (ok bool) {
-	_, ok = u.(*types.TCStruct)
+func offsetIsStruct(u Type) (ok bool) {
+	_, ok = u.(*TCStruct)
 	return
 }
 
-func offsetEligibleType(t types.Type) (ok bool) {
-	u := types.SafeUnderlying(t)
+func offsetEligibleType(t Type) (ok bool) {
+	u := SafeUnderlying(t)
 	switch tt := u.(type) {
-	case *types.Basic:
+	case *Basic:
 		return offsetScalarOrText(tt)
-	case *types.Slice:
+	case *Slice:
 		return offsetBytesType(tt)
-	case *types.TCStruct:
+	case *TCStruct:
 		for i := int32(0); i < tt.NumFields(); i++ {
-			fu := types.SafeUnderlying(tt.Field(i).Typ)
-			fb, isB := fu.(*types.Basic)
+			fu := SafeUnderlying(tt.Field(i).Typ)
+			fb, isB := fu.(*Basic)
 			if isB {
 				if !offsetScalarOrText(fb) {
 					return false
@@ -884,12 +884,12 @@ func offsetEligibleType(t types.Type) (ok bool) {
 // magic, the value's in-memory extent, and every string/[]byte field's data at
 // its cap (4096 for an unstated dimension). Unknown values of the size walk
 // under-count, so this mirrors frameBudget's over-estimate policy.
-func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
+func (e *irEmitter) offsetFrameMax(t Type, dims []int64) (n int32) {
 	if !offsetEligibleType(t) {
 		return 0
 	}
 	n = 4 + typeDescSize(t)
-	u := types.SafeUnderlying(t)
+	u := SafeUnderlying(t)
 	if !offsetIsStruct(u) {
 		if offsetBytesType(u) {
 			c := budgetDim(dims, 0)
@@ -900,12 +900,12 @@ func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
 		}
 		return n
 	}
-	st, isS := u.(*types.TCStruct)
+	st, isS := u.(*TCStruct)
 	if !isS {
 		return 0
 	}
 	for i := int32(0); i < st.NumFields(); i++ {
-		fu := types.SafeUnderlying(st.Field(i).Typ)
+		fu := SafeUnderlying(st.Field(i).Typ)
 		if !offsetBytesType(fu) {
 			continue
 		}
@@ -921,20 +921,20 @@ func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
 // frameBudgetDepth is frameBudget with a recursion bound. A type graph with a
 // cycle (a struct pointing at itself) would otherwise recurse until the stack
 // dies; past the bound the walk counts one page, which can only over-estimate.
-func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth int32) (n int32) {
+func (e *irEmitter) frameBudgetDepth(t Type, dims []int64, di int32, depth int32) (n int32) {
 	if depth > 48 {
 		return 4096
 	}
 	if t == nil {
 		return 4096
 	}
-	u := types.SafeUnderlying(t)
+	u := SafeUnderlying(t)
 	if u == nil {
 		u = t
 	}
 	switch ut := u.(type) {
-	case *types.Basic:
-		if ut.Info&types.IsString != 0 {
+	case *Basic:
+		if ut.Info&IsString != 0 {
 			c := budgetDim(dims, di)
 			if c == 0 {
 				c = 4096
@@ -944,27 +944,27 @@ func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth
 		}
 		// A basic value is written raw: no tag byte.
 		return budgetBasicWidth(ut.Kind)
-	case *types.Slice:
+	case *Slice:
 		if c := budgetDim(dims, di); c > 0 {
 			return int32(1 + 10 + c*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
 		}
 		return 1 + 10 + 4096
-	case *types.Array:
+	case *Array:
 		return int32(1 + 10 + ut.Len*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
-	case *types.Pointer:
+	case *Pointer:
 		return 1 + e.frameBudgetDepth(ut.Base, dims, di, depth+1)
-	case *types.TCMap:
+	case *TCMap:
 		if c := budgetDim(dims, di); c > 0 {
 			return int32(1 + 5 + c*int64(e.frameBudgetDepth(ut.Key, nil, 0, depth+1)+e.frameBudgetDepth(ut.Elem, nil, 0, depth+1)))
 		}
 		return 1 + 5 + 4096
-	case *types.TCStruct:
+	case *TCStruct:
 		n = 1 + 5
 		for i := int32(0); i < ut.NumFields(); i++ {
 			n += e.frameBudgetDepth(ut.Field(i).Typ, budgetTagCounts(ut.Tag(i)), 0, depth+1)
 		}
 		return n
-	case *types.TCChan, *types.TCInterface, *types.Signature, *types.TypeParam:
+	case *TCChan, *TCInterface, *Signature, *TypeParam:
 		// Not sizeable, and not legal in a spawn frame either: the spawn
 		// validator refuses those types by name, so the budget is not the
 		// gate. Counting one page keeps the number an over-estimate instead of
@@ -982,13 +982,13 @@ func budgetDim(dims []int64, di int32) (n int64) {
 	return 0
 }
 
-func budgetBasicWidth(k types.BasicKind) (n int32) {
+func budgetBasicWidth(k BasicKind) (n int32) {
 	switch k {
-	case types.Bool, types.Int8, types.Uint8:
+	case Bool, Int8, Uint8:
 		return 1
-	case types.Int16, types.Uint16:
+	case Int16, Uint16:
 		return 2
-	case types.Int32, types.Uint32, types.Float32:
+	case Int32, Uint32, Float32:
 		return 4
 	}
 	return 8
@@ -1048,27 +1048,27 @@ func budgetParseCount(s []byte) (n int64) {
 // tag that sizes it, or "unstated (4096)" when no tag is present. The text is
 // carried on the channel and appears in the panic that fires when an encoding
 // overruns its budget, so it must name the declaration a programmer changes.
-func (e *irEmitter) frameNote(t types.Type, path, tag string) (s string) {
+func (e *irEmitter) frameNote(t Type, path, tag string) (s string) {
 	return e.frameNoteDepth(t, path, tag, 0)
 }
 
-func (e *irEmitter) frameNoteDepth(t types.Type, path, tag string, depth int32) (s string) {
+func (e *irEmitter) frameNoteDepth(t Type, path, tag string, depth int32) (s string) {
 	if depth > 48 {
 		return ""
 	}
 	if t == nil {
 		return ""
 	}
-	u := types.SafeUnderlying(t)
+	u := SafeUnderlying(t)
 	if u == nil {
 		u = t
 	}
 	switch ut := u.(type) {
-	case *types.Basic:
-		if ut.Info&types.IsString != 0 {
+	case *Basic:
+		if ut.Info&IsString != 0 {
 			return capNoteEntry(path, tag)
 		}
-	case *types.Slice:
+	case *Slice:
 		if mxsrc.LIndex(tag, []byte("cap:\"")) >= 0 || budgetElemIsByte(ut.Elem) {
 			return capNoteEntry(path, tag)
 		}
@@ -1076,13 +1076,13 @@ func (e *irEmitter) frameNoteDepth(t types.Type, path, tag string, depth int32) 
 			return capNoteEntry(path, tag) | "; " | sub
 		}
 		return capNoteEntry(path, tag)
-	case *types.Array:
+	case *Array:
 		return e.frameNoteDepth(ut.Elem, path, tag, depth+1)
-	case *types.Pointer:
+	case *Pointer:
 		return e.frameNoteDepth(ut.Base, path, tag, depth+1)
-	case *types.TCMap:
+	case *TCMap:
 		return capNoteEntry(path, tag)
-	case *types.TCStruct:
+	case *TCStruct:
 		if path == "" {
 			path = t.String()
 		}
@@ -1114,13 +1114,13 @@ func capNoteEntry(path, tag string) (s string) {
 	return path | " unstated (4096)"
 }
 
-func budgetElemIsByte(t types.Type) (ok bool) {
-	u := types.SafeUnderlying(t)
+func budgetElemIsByte(t Type) (ok bool) {
+	u := SafeUnderlying(t)
 	if u == nil {
 		return false
 	}
-	b, isB := u.(*types.Basic)
-	return isB && b.Kind == types.Uint8
+	b, isB := u.(*Basic)
+	return isB && b.Kind == Uint8
 }
 
 // emitMakeEdge lowers the declared ownership pair (section 4, D19): two rings
@@ -1130,8 +1130,8 @@ func budgetElemIsByte(t types.Type) (ok bool) {
 // produces no SSA value.
 func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 	ipt := e.intptrType()
-	var inElem, outElem types.Type
-	if st, ok := types.SafeUnderlying(instantiatedUnder(m.Edges)).(*types.TCStruct); ok && st.NumFields() == 3 {
+	var inElem, outElem Type
+	if st, ok := SafeUnderlying(instantiatedUnder(m.Edges)).(*TCStruct); ok && st.NumFields() == 3 {
 		inElem = ssaChanElemType(st.Field(0).Typ)
 		outElem = ssaChanElemType(st.Field(1).Typ)
 	}

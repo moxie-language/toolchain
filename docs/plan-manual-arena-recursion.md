@@ -100,6 +100,47 @@ other things** (cache soundness, incremental invalidation) as a temporary
 unblock: get a working self-built stage4 first, then restore correctness and
 come back to the real arena fix. Record whichever route works in `region.md`.
 
+### 0.3 Dot imports: toolchain-internal, user code must name imports
+
+STRONG NOTE (user directive 2026-11-19). The dot-import removal of `8d9a6a3e`
+was based on the false premise "neither is used anywhere in the tree"; the
+compiler's own 21 files of `_mxc_stage4` import `. "moxielang.dev/pkg/types"`.
+The qualification rewrite that replaced them (P0, `e6a163e2`) was reverted: it
+compiled but produced a stage4 binary that miscompiled its own SSA lowering
+(empty bodies, `blocks=0`), and the mechanical qualification was too large to
+prove correct. Dot imports are therefore **re-enabled as a toolchain-internal
+convenience** — the compiler and stdlib are too large to qualify every
+reference by hand.
+
+The restriction, enforced in stage4 (`toolchainPackage`, ir_scope.mx) and
+relaxed-but-unchecked in the legacy bootstrap loader:
+
+- **Blank imports (`_ "pkg")** remain rejected everywhere (axiom 1: no hidden
+  state).
+- **Dot imports (`. "pkg")** are allowed only for toolchain packages —
+  `main` (the compiler), `moxielang.dev/*`, `golang.org/x/*` (vendored), and
+  stdlib packages whose path carries no dot (`fmt`, `os`, `math/bits`).
+  External user repos (`git.smesh.lol/*`, `github.com/*`) are rejected with
+  `dot imports are not supported in user code`.
+
+**Migration out is required, not optional.** The toolchain's dot imports must
+be qualified one file at a time and each verified by a self-build before the
+next, so the regression class P0 hit (a mechanical rewrite that miscompiles)
+cannot recur. When `_mxc_stage4` is dot-import-free again, delete
+`toolchainPackage`, the dot-import machinery re-enabled here, and re-apply the
+blank-import-only rejection.
+
+**Verification is currently blocked by a separate pre-existing defect**, not by
+this re-enable: the vendored `tinygo.org/x/go-llvm` purego binding calls
+`LLVMConstExtractValue`, which LLVM 15 removed from the C API (LLVM 22 exposes
+only the instruction form `LLVMBuildExtractValue`). The legacy bootstrap
+panics `purego: fn is nil` in `MergeAppendingGlobals` (llvmutil/llvm.go:245)
+when a link produces stray suffixed appending globals. The re-enable is
+typecheck- and SSA-verified (legacy builds `_mxc_stage4` to the emit phase);
+the remaining fix is to replace `ConstExtractValue` with the opaque-pointer
+equivalent (`LLVMConstGEP2` + `LLVMConstLoad2`) or skip the merge when no
+strays exist.
+
 ## 1. What the manual mode actually did (two effects)
 
 `ManualArenaEnter(a)` did exactly two things. Each gets a *replacement*, not a

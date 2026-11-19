@@ -598,14 +598,15 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 			fileErrs = append(fileErrs, err)
 			continue
 		}
-		// Dot and blank imports are removed from Moxie: a dot import binds the
-		// package's every exported name into the file scope (namespace clutter),
-		// and a blank import is a side-effect import with no Moxie purpose
-		// (axiom 1: no hidden state). Reject both so legacy and stage4 agree
-		// before type-checking.
+		// Blank imports are removed from Moxie: a blank import is a side-effect
+		// import with no Moxie purpose (axiom 1: no hidden state). Dot imports
+		// are kept for the toolchain (the compiler and stdlib are too large to
+		// qualify every reference; the migration out is recorded in
+		// docs/plan-manual-arena-recursion.md §0.3). go/types handles dot
+		// imports natively; stage4 enforces the toolchain-only restriction.
 		for _, spec := range f.Imports {
-			if spec.Name != nil && (spec.Name.Name == "." || spec.Name.Name == "_") {
-				fileErrs = append(fileErrs, fmt.Errorf("%s: dot and blank imports are not supported: import %s",
+			if spec.Name != nil && spec.Name.Name == "_" {
+				fileErrs = append(fileErrs, fmt.Errorf("%s: blank imports are not supported: import %s",
 					p.program.fset.Position(spec.Pos()), spec.Path.Value))
 			}
 		}

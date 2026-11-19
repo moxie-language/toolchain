@@ -1,13 +1,13 @@
 package main
 
 import (
-	"moxielang.dev/pkg/types"
+	. "moxielang.dev/pkg/types"
 )
 
 func (e *irEmitter) emitRange(r *SSARange) {
 	reg := e.regName(r)
 	ipt := e.intptrType()
-	if _, ok := types.SafeUnderlying(r.X.SSAType()).(*types.TCMap); ok {
+	if _, ok := SafeUnderlying(r.X.SSAType()).(*TCMap); ok {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca [48 x i8]\n")
 		e.w("  call void @llvm.memset.p0." | ipt | "(ptr ") ; e.w(reg) ; e.w(", i8 0, " | ipt | " 48, i1 false)\n")
 		e.declareRuntime("llvm.memset.p0." | ipt, "void", "ptr, i8, " | ipt | ", i1")
@@ -23,21 +23,21 @@ func (e *irEmitter) emitNext(n *SSANext) {
 	rangeInstr := n.Iter.(*SSARange)
 	iterPtr := e.regName(rangeInstr)
 	collVal := e.operand(rangeInstr.X)
-	if mt, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.TCMap); ok {
+	if mt, ok := SafeUnderlying(rangeInstr.X.SSAType()).(*TCMap); ok {
 		e.emitNextMap(reg, iterPtr, collVal, mt, n)
 		return
 	}
-	if arr, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Array); ok && arr.Len >= 0 {
+	if arr, ok := SafeUnderlying(rangeInstr.X.SSAType()).(*Array); ok && arr.Len >= 0 {
 		e.emitNextArray(reg, iterPtr, collVal, arr, n)
 		return
 	}
-	if p, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Pointer); ok {
-		if ar, ok2 := types.SafeUnderlying(p.Base).(*types.Array); ok2 && ar.Len >= 0 {
+	if p, ok := SafeUnderlying(rangeInstr.X.SSAType()).(*Pointer); ok {
+		if ar, ok2 := SafeUnderlying(p.Base).(*Array); ok2 && ar.Len >= 0 {
 			e.emitNextPtrArray(reg, iterPtr, collVal, ar, n)
 			return
 		}
 	}
-	if bt, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Basic); ok && bt.Info&types.IsInteger != 0 {
+	if bt, ok := SafeUnderlying(rangeInstr.X.SSAType()).(*Basic); ok && bt.Info&IsInteger != 0 {
 		e.emitNextInt(reg, iterPtr, collVal, rangeInstr.X, bt, n)
 		return
 	}
@@ -58,7 +58,7 @@ func (e *irEmitter) emitNext(n *SSANext) {
 // iterations, so the bound is sign-extended and compared signed; unsigned
 // bounds zero-extend. Iterating an integer used to emit `ok = false`, which
 // silently ran the body zero times.
-func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt *types.Basic, n *SSANext) {
+func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt *Basic, n *SSANext) {
 	ipt := e.intptrType()
 	keyLLVM := e.llvmType(bt)
 	idx := e.nextReg2("rn")
@@ -68,7 +68,7 @@ func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt
 	if valType != ipt {
 		lim = e.nextReg2("rn")
 		op := "sext"
-		if bt.Info&types.IsUnsigned != 0 {
+		if bt.Info&IsUnsigned != 0 {
 			op = "zext"
 		}
 		srcBits := e.intBits(valType)
@@ -124,7 +124,7 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	// blob GET/HEAD answered 404) and net/url rejected "http://host:8080".
 	elemType := "i32"
 	loadType := elemType
-	if sl, ok2 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Slice); ok2 {
+	if sl, ok2 := SafeUnderlying(rangeInstr.X.SSAType()).(*Slice); ok2 {
 		elemType = e.llvmType(sl.Elem)
 		loadType = elemType
 	} else if e.isStringLike(rangeInstr.X.SSAType()) {
@@ -161,7 +161,7 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t2) ; e.w(", ") ; e.w(elemType) ; e.w(" ") ; e.w(elem) ; e.w(", 2\n")
 }
 
-func (e *irEmitter) emitNextArray(reg, iterPtr, collVal string, arr *types.Array, n *SSANext) {
+func (e *irEmitter) emitNextArray(reg, iterPtr, collVal string, arr *Array, n *SSANext) {
 	ipt := e.intptrType()
 	arrLen := arr.Len
 	elemType := e.llvmType(arr.Elem)
@@ -202,7 +202,7 @@ func (e *irEmitter) emitNextArray(reg, iterPtr, collVal string, arr *types.Array
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t2) ; e.w(", ") ; e.w(elemType) ; e.w(" ") ; e.w(elem) ; e.w(", 2\n")
 }
 
-func (e *irEmitter) emitNextPtrArray(reg, iterPtr, collVal string, arr *types.Array, n *SSANext) {
+func (e *irEmitter) emitNextPtrArray(reg, iterPtr, collVal string, arr *Array, n *SSANext) {
 	ipt := e.intptrType()
 	arrLen := arr.Len
 	elemType := e.llvmType(arr.Elem)
@@ -239,7 +239,7 @@ func (e *irEmitter) emitNextPtrArray(reg, iterPtr, collVal string, arr *types.Ar
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t2) ; e.w(", ") ; e.w(elemType) ; e.w(" ") ; e.w(elem) ; e.w(", 2\n")
 }
 
-func (e *irEmitter) emitNextMap(reg, iterPtr, collVal string, mt *types.TCMap, n *SSANext) {
+func (e *irEmitter) emitNextMap(reg, iterPtr, collVal string, mt *TCMap, n *SSANext) {
 	keyType := e.llvmType(mt.Key)
 	valType := e.llvmType(mt.Elem)
 	keyAlloca := e.nextReg2("mn")

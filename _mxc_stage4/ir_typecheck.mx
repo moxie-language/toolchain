@@ -7,7 +7,7 @@ import (
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/token"
-	"moxielang.dev/pkg/types"
+	. "moxielang.dev/pkg/types"
 )
 
 func silentErrh(err error) {}
@@ -56,7 +56,7 @@ type compileCtx struct {
 	// 137-million-allocation walk recorded in 22.4e: `codecEncodeValue`
 	// recursing until the stack ran out. Publishing through the context makes
 	// the boundary a field store, so nothing graph-shaped crosses a return.
-	tcPkg       *types.TCPackage
+	tcPkg       *TCPackage
 	// Fork C's attribution instrument: how much of the package arena's growth
 	// per member comes from durable scopes (the state a body creates that must
 	// outlive it) as opposed to the emitter's accumulators. Printed and zeroed
@@ -92,10 +92,10 @@ type compileCtx struct {
 	// bytes and randomPoint retried forever. The clone's own signature already
 	// carries the substituted receiver; this keeps it reachable from the arm
 	// scan, which only has member names to go on.
-	genericMethodInsts map[string]types.Type
+	genericMethodInsts map[string]Type
 	mxhGenerics          map[string]map[string]bool // pkgPath -> generic decl names (from mxh)
 	pkgGenerics          []string                   // generic decl names collected for the current package
-	genericPkgScopes     map[string]*types.Scope
+	genericPkgScopes     map[string]*Scope
 	// sigDeclPkgImports: the import list of the package whose generic signature
 	// is being resolved. A qualified type in that signature must resolve through
 	// THESE imports. The package being compiled is not in Universe.Registry (only
@@ -103,9 +103,9 @@ type compileCtx struct {
 	// first attempt at this was inert. crypto/ecdsa imports
 	// crypto/internal/fips140/ecdsa, also named `ecdsa`, and the global
 	// LookupByName map then decided between them by map iteration order.
-	sigDeclPkgImports    []*types.TCPackage
+	sigDeclPkgImports    []*TCPackage
 	typeDescPkgPath      string
-	parseTypePkgScope    *types.Scope
+	parseTypePkgScope    *Scope
 	genManifestPath      string
 	genManifestBuf       []byte
 	genManifestN         int32
@@ -198,7 +198,7 @@ type compileCtx struct {
 	// materialised on when the build wants it releasable rather than resident
 	// for the whole link. nil means the root arena, i.e. today's behaviour.
 	loadArena            *runtime.Arena
-	universe             *types.UniverseState
+	universe             *UniverseState
 	irOutputFile         string
 	curPkgPath           string
 	lastMxhData          string
@@ -220,7 +220,7 @@ type compileCtx struct {
 	// internal/trace did not compile at all ("use of undefined value
 	// '@reflect/types.type:slice:named:trace.perP'"). Entries live in
 	// cctx.compileArena, so reading them at module tail is safe.
-	localTypeReg         map[string]types.Type
+	localTypeReg         map[string]Type
 	// localTypeTag gives each function-local type declaration a unique
 	// discriminator ("#1", "#2", ...) keyed by its TypeName. A local type's
 	// Obj.Name is only "T", so two declarations named T in one package were
@@ -230,7 +230,7 @@ type compileCtx struct {
 	// "cannot use value of type []main.T as []main.T in assignment". The tag
 	// goes in the tail and the mangled symbol only - Obj.Name stays T, so
 	// diagnostics keep the name the source used.
-	localTypeTag         map[*types.TypeName]string
+	localTypeTag         map[*TypeName]string
 	localTypeSeq         int32
 }
 
@@ -261,13 +261,13 @@ func initCompileCtx() {
 // -gen-manifest. It is the compiler's own inference result: explicit and
 // inferred calls both arrive here with concrete type arguments, which is why a
 // source rewriter must not try to infer them a second time.
-func manifestTypeName(t types.Type) (s string) {
+func manifestTypeName(t Type) (s string) {
 	switch x := t.(type) {
 	case nil:
 		return "?"
-	case *types.Basic:
+	case *Basic:
 		return x.Name
-	case *types.Named:
+	case *Named:
 		if x.Obj == nil {
 			return "?"
 		}
@@ -275,22 +275,22 @@ func manifestTypeName(t types.Type) (s string) {
 			return x.Obj.Pkg.Path | "." | x.Obj.Name
 		}
 		return x.Obj.Name
-	case *types.Pointer:
+	case *Pointer:
 		return "*" | manifestTypeName(x.Elem())
-	case *types.Slice:
+	case *Slice:
 		return "[]" | manifestTypeName(x.Elem)
-	case *types.Array:
+	case *Array:
 		return "[" | irItoa64(x.Len) | "]" | manifestTypeName(x.Elem)
-	case *types.TCMap:
+	case *TCMap:
 		return "map[" | manifestTypeName(x.Key) | "]" | manifestTypeName(x.Elem)
-	case *types.TCChan:
+	case *TCChan:
 		return "chan " | manifestTypeName(x.Elem)
-	case *types.TypeParam:
+	case *TypeParam:
 		if x.Obj == nil {
 			return "?"
 		}
 		return x.Obj.Name
-	case *types.Signature:
+	case *Signature:
 		return "func"
 	}
 	return "?"
@@ -305,7 +305,7 @@ func genSiteString(pos token.Pos) (s string) {
 	return f | ":" | simpleItoa(l) | ":" | simpleItoa(int32(pos.Col()))
 }
 
-func recordGen(kind, pkg, decl, method, caller string, args []types.Type, site token.Pos) {
+func recordGen(kind, pkg, decl, method, caller string, args []Type, site token.Pos) {
 	initCompileCtx()
 	if cctx.genManifestPath == "" {
 		return
@@ -733,26 +733,46 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if dd.LocalPkgName != nil {
 				localName = dd.LocalPkgName.Value
 			}
-			if localName == "." || localName == "_" {
-				addCompileError("dot and blank imports are not supported: import " | path)
+			if localName == "_" {
+				addCompileError("blank imports are not supported: import " | path)
 				continue
 			}
-			scope.Insert(types.NewPkgName(pkg, localName, imported))
+			if localName == "." {
+				// Dot imports are a toolchain-internal convenience: the
+				// compiler and stdlib are too large to qualify every reference,
+				// and the migration out is a recorded TODO (see
+				// docs/plan-manual-arena-recursion.md §0.3). User code must
+				// name its imports.
+				if !toolchainPackage(name) {
+					addCompileError("dot imports are not supported in user code: import " | path)
+					continue
+				}
+				if imported.Scope != nil {
+					for _, n := range imported.Scope.Names() {
+						obj := imported.Scope.Lookup(n)
+						if obj != nil {
+							scope.Insert(obj)
+						}
+					}
+				}
+				continue
+			}
+			scope.Insert(NewPkgName(pkg, localName, imported))
 		case *syntax.VarDecl:
 			for _, n := range dd.NameList {
-				scope.Insert(types.NewTCVar(pkg, n.Value, nil))
+				scope.Insert(NewTCVar(pkg, n.Value, nil))
 			}
 		case *syntax.FuncDecl:
 			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
-				scope.Insert(types.NewTCFunc(pkg, dd.Name.Value, nil))
+				scope.Insert(NewTCFunc(pkg, dd.Name.Value, nil))
 			}
 		case *syntax.TypeDecl:
-			tn := types.NewTypeName(pkg, dd.Name.Value, nil)
+			tn := NewTypeName(pkg, dd.Name.Value, nil)
 			scope.Insert(tn)
-			types.NewNamed(tn, nil)
+			NewNamed(tn, nil)
 		case *syntax.ConstDecl:
 			for _, n := range dd.NameList {
-				scope.Insert(types.NewTCConst(pkg, n.Value, nil, nil))
+				scope.Insert(NewTCConst(pkg, n.Value, nil, nil))
 			}
 		}
 	}
@@ -773,11 +793,11 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			continue
 		}
 		obj := scope.Lookup(td.Name.Value)
-		tn, ok2 := obj.(*types.TypeName)
+		tn, ok2 := obj.(*TypeName)
 		if !ok2 || tn == nil {
 			continue
 		}
-		named, ok3 := tn.Typ.(*types.Named)
+		named, ok3 := tn.Typ.(*Named)
 		if !ok3 || named == nil {
 			continue
 		}
@@ -788,7 +808,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if namedTParam(named, tp.Name.Value) != nil {
 				continue
 			}
-			push(named.TParams, types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil))
+			push(named.TParams, NewTypeParam(NewTypeName(pkg, tp.Name.Value, nil), nil))
 		}
 	}
 
@@ -809,7 +829,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
-			tn, ok2 := obj.(*types.TypeName)
+			tn, ok2 := obj.(*TypeName)
 			if !ok2 || tn == nil {
 				continue
 			}
@@ -817,7 +837,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if target == nil {
 				continue
 			}
-			if _, isIface := types.SafeUnderlying(target).(*types.TCInterface); isIface {
+			if _, isIface := SafeUnderlying(target).(*TCInterface); isIface {
 				continue
 			}
 			tn.Typ = target
@@ -835,8 +855,8 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
-			if tn, ok2 := obj.(*types.TypeName); ok2 && tn != nil {
-				if n, ok3 := tn.Typ.(*types.Named); ok3 && n != nil && n.Under == nil {
+			if tn, ok2 := obj.(*TypeName); ok2 && tn != nil {
+				if n, ok3 := tn.Typ.(*Named); ok3 && n != nil && n.Under == nil {
 					if td.Type != nil {
 						under := resolveTypeExprWithSubst(td.Type, nil, scope)
 						if under != nil {
@@ -895,16 +915,16 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if typ == nil && valExpr != nil {
 					typ = tcInferConstTypeFromExpr(valExpr, scope)
 				}
-				var val types.ConstVal
+				var val ConstVal
 				if valExpr != nil {
 					val = tcEvalConstExpr(valExpr, scope, iotaVal)
 				}
 				if typ == nil && val != nil {
-					typ = types.UntypedTypeOfCV(val)
+					typ = UntypedTypeOfCV(val)
 				}
 				for _, n := range cd.NameList {
 					if val != nil {
-						if ci, ok2 := val.(*types.ConstInt); ok2 {
+						if ci, ok2 := val.(*ConstInt); ok2 {
 							// The map is read later by ScanGenericDecls of
 							// OTHER packages (array lengths resolving
 							// through tcEvalConstExpr), so its buckets must
@@ -921,7 +941,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					}
 					obj := scope.Lookup(n.Value)
 					if obj != nil {
-						if c, ok3 := obj.(*types.TCConst); ok3 {
+						if c, ok3 := obj.(*TCConst); ok3 {
 							if constPass == 0 || c.Val == nil {
 								// Apply the declared type NOW, not when the SSA member is built.
 								// Keeping the untyped value made every later constant expression
@@ -930,7 +950,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 								// absoluteToInternal + internalToUnix` folded in float64 and
 								// time.Date/time.Parse were wrong by 2^8 at ~9.2e18.
 								if typ != nil && val != nil {
-									val = types.ConvertConstLocal(val, typ)
+									val = ConvertConstLocal(val, typ)
 								}
 								c.Typ = typ
 								c.Val = val
@@ -953,19 +973,19 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			tScope := scope
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
-				if tn, ok2 := obj.(*types.TypeName); ok2 {
-					named, ok3 := tn.Typ.(*types.Named)
+				if tn, ok2 := obj.(*TypeName); ok2 {
+					named, ok3 := tn.Typ.(*Named)
 					if ok3 {
 						if len(td.TParamList) > 0 {
-							tScope = types.NewScope(scope)
+							tScope = NewScope(scope)
 							for _, tp := range td.TParamList {
 								if tp.Name != nil && tp.Name.Value != "" {
 									tpv := namedTParam(named, tp.Name.Value)
 									if tpv == nil {
-										tpv = types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil)
+										tpv = NewTypeParam(NewTypeName(pkg, tp.Name.Value, nil), nil)
 										push(named.TParams, tpv)
 									}
-									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv))
+									tScope.Insert(NewTypeName(pkg, tp.Name.Value, tpv))
 								}
 							}
 						}
@@ -996,9 +1016,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
-				if tn, ok2 := obj.(*types.TypeName); ok2 {
-					if named, ok3 := tn.Typ.(*types.Named); ok3 {
-						if iface, ok4 := named.Underlying().(*types.TCInterface); ok4 && len(iface.Embeds) > 0 {
+				if tn, ok2 := obj.(*TypeName); ok2 {
+					if named, ok3 := tn.Typ.(*Named); ok3 {
+						if iface, ok4 := named.Underlying().(*TCInterface); ok4 && len(iface.Embeds) > 0 {
 							iface.Completed = false
 							iface.AllMethods = nil
 							iface.Complete()
@@ -1013,9 +1033,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		switch dd := d.(type) {
 		case *syntax.VarDecl:
 			typ := tcResolveNameInline(dd.Type, scope)
-			if arr, ok := typ.(*types.Array); ok && arr.Len < 0 && dd.Values != nil {
+			if arr, ok := typ.(*Array); ok && arr.Len < 0 && dd.Values != nil {
 				if cl, ok2 := dd.Values.(*syntax.CompositeLit); ok2 {
-					typ = types.NewArray(arr.Elem, int64(len(cl.ElemList)))
+					typ = NewArray(arr.Elem, int64(len(cl.ElemList)))
 				}
 			}
 			if typ == nil && dd.Values != nil {
@@ -1024,7 +1044,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			for _, n := range dd.NameList {
 				obj := scope.Lookup(n.Value)
 				if obj != nil {
-					if v, ok := obj.(*types.TCVar); ok {
+					if v, ok := obj.(*TCVar); ok {
 						v.Typ = typ
 					}
 				}
@@ -1047,7 +1067,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				reportUndefinedSignatureTypes(dd.Type, scope)
 				obj := scope.Lookup(dd.Name.Value)
 				if obj != nil {
-					if fn, ok := obj.(*types.TCFunc); ok && sig != nil {
+					if fn, ok := obj.(*TCFunc); ok && sig != nil {
 						fn.Typ = sig
 					}
 				}
@@ -1081,14 +1101,14 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				// in this scope, where they are indistinguishable from a typo.
 				reportUndefinedSignatureTypes(fd.Type, scope)
 			}
-			fn := types.NewTCFunc(pkg, fd.Name.Value, sig)
+			fn := NewTCFunc(pkg, fd.Name.Value, sig)
 			isPtr := false
-			var named *types.Named
-			if pt, ok2 := recvType.(*types.Pointer); ok2 {
-				named, _ = pt.Base.(*types.Named)
+			var named *Named
+			if pt, ok2 := recvType.(*Pointer); ok2 {
+				named, _ = pt.Base.(*Named)
 				isPtr = true
 			} else {
-				named, _ = recvType.(*types.Named)
+				named, _ = recvType.(*Named)
 			}
 			if named != nil {
 				// A universe type's method set is fixed by pkg/types: a
@@ -1115,7 +1135,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if obj == nil {
 					continue
 				}
-				v, ok2 := obj.(*types.TCVar)
+				v, ok2 := obj.(*TCVar)
 				if !ok2 || v.Typ != nil {
 					continue
 				}
@@ -1199,10 +1219,10 @@ func rootFuncDeclMap(out *map[string]*syntax.FuncDecl) {
 	runtime.SovereignRestoreArena(prev)
 }
 
-func rootScopeMap(out *map[string]*types.Scope) {
+func rootScopeMap(out *map[string]*Scope) {
 	prev := runtime.CurrentArena()
 	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]*types.Scope{}
+	*out = map[string]*Scope{}
 	runtime.SovereignRestoreArena(prev)
 }
 
@@ -1323,11 +1343,26 @@ func ScanGenericDecls(src []byte, name string) {
 			if id.LocalPkgName != nil {
 				localName = id.LocalPkgName.Value
 			}
-			if localName == "." || localName == "_" {
+			if localName == "_" {
+				continue
+			}
+			if localName == "." {
+				if !toolchainPackage(name) {
+					addCompileError("dot imports are not supported in user code: import " | path)
+					continue
+				}
+				if imported.Scope != nil {
+					for _, n := range imported.Scope.Names() {
+						obj := imported.Scope.Lookup(n)
+						if obj != nil && scope.Lookup(n) == nil {
+							scope.Insert(obj)
+						}
+					}
+				}
 				continue
 			}
 			if scope.Lookup(localName) == nil {
-				scope.Insert(types.NewPkgName(thePkg, localName, imported))
+				scope.Insert(NewPkgName(thePkg, localName, imported))
 			}
 		}
 	}
@@ -1374,7 +1409,7 @@ func ScanGenericDecls(src []byte, name string) {
 					if ro := regScopeLookup(regPkg,dd.Name.Value); ro != nil {
 						scope.Insert(ro)
 					} else {
-						scope.Insert(types.NewTCFunc(thePkg, dd.Name.Value, nil))
+						scope.Insert(NewTCFunc(thePkg, dd.Name.Value, nil))
 					}
 				}
 			}
@@ -1385,8 +1420,8 @@ func ScanGenericDecls(src []byte, name string) {
 					scope.Insert(ro)
 					continue
 				}
-				tn := types.NewTypeName(thePkg, dd.Name.Value, nil)
-				named := types.NewNamed(tn, nil)
+				tn := NewTypeName(thePkg, dd.Name.Value, nil)
+				named := NewNamed(tn, nil)
 				if dd.Type != nil {
 					under := resolveTypeExprWithSubst(dd.Type, nil, scope)
 					if under != nil {
@@ -1394,8 +1429,8 @@ func ScanGenericDecls(src []byte, name string) {
 					}
 				}
 				scope.Insert(tn)
-			} else if tn, ok := existing.(*types.TypeName); ok {
-				if n, ok2 := tn.Typ.(*types.Named); ok2 && n.Under == nil {
+			} else if tn, ok := existing.(*TypeName); ok {
+				if n, ok2 := tn.Typ.(*Named); ok2 && n.Under == nil {
 					if dd.Type != nil {
 						under := resolveTypeExprWithSubst(dd.Type, nil, scope)
 						if under != nil {
@@ -1448,22 +1483,22 @@ func ScanGenericDecls(src []byte, name string) {
 			if typ == nil && valExpr != nil {
 				typ = tcInferConstTypeFromExpr(valExpr, scope)
 			}
-			var val types.ConstVal
+			var val ConstVal
 			if valExpr != nil {
 				val = tcEvalConstExpr(valExpr, scope, iotaVal)
 			}
 			if typ == nil && val != nil {
-				typ = types.UntypedTypeOfCV(val)
+				typ = UntypedTypeOfCV(val)
 			}
 			if typ != nil && val != nil {
-				val = types.ConvertConstLocal(val, typ)
+				val = ConvertConstLocal(val, typ)
 			}
 			for _, cn := range dd.NameList {
 				if scope.Lookup(cn.Value) == nil {
 					if ro := regScopeLookup(regPkg,cn.Value); ro != nil {
 						scope.Insert(ro)
 					} else {
-						scope.Insert(types.NewTCConst(thePkg, cn.Value, typ, val))
+						scope.Insert(NewTCConst(thePkg, cn.Value, typ, val))
 					}
 				}
 			}
@@ -1476,7 +1511,7 @@ func ScanGenericDecls(src []byte, name string) {
 			// nil-typed synthetic object and degrade to the __any
 			// interface, emitting a {i64, ptr} load where the store wrote
 			// a plain ptr.
-			var declType types.Type
+			var declType Type
 			if dd.Type != nil {
 				declType = resolveTypeExprWithSubst(dd.Type, nil, scope)
 			}
@@ -1485,9 +1520,9 @@ func ScanGenericDecls(src []byte, name string) {
 					if ro := regScopeLookup(regPkg, vn.Value); ro != nil {
 						scope.Insert(ro)
 					} else if declType != nil {
-						scope.Insert(types.NewTCVar(thePkg, vn.Value, declType))
+						scope.Insert(NewTCVar(thePkg, vn.Value, declType))
 					} else {
-						scope.Insert(types.NewTCVar(thePkg, vn.Value, nil))
+						scope.Insert(NewTCVar(thePkg, vn.Value, nil))
 					}
 				}
 			}
@@ -1567,7 +1602,7 @@ func genericRecvTypeName(t syntax.Expr) (name string) {
 	return ""
 }
 
-func regScopeLookup(regPkg *types.TCPackage, n string) (o types.Object) {
+func regScopeLookup(regPkg *TCPackage, n string) (o Object) {
 	if regPkg == nil || regPkg.Scope == nil {
 		return nil
 	}
@@ -1757,7 +1792,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	// again before this arena is freed, so a later package loads the export
 	// from disk at use like any other.
 	regLive := false
-	prevReg := (*types.TCPackage)(nil)
+	prevReg := (*TCPackage)(nil)
 	if pkg != nil && cctx.universe != nil && cctx.universe.Registry != nil {
 		saveReg := runtime.CurrentArena()
 		runtime.SetCurrentArena(runtime.RootArena())
@@ -1919,20 +1954,20 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	return result
 }
 
-func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
+func tcInferTypeFromExpr(e syntax.Expr, scope *Scope) (t Type) {
 	switch ex := e.(type) {
 	case *syntax.BasicLit:
 		switch ex.Kind {
 		case token.StringLit:
-			return types.Typ[types.TCString]
+			return Typ[TCString]
 		case token.IntLit:
-			return types.Typ[types.Int32]
+			return Typ[Int32]
 		case token.FloatLit:
-			return types.Typ[types.Float64]
+			return Typ[Float64]
 		}
 	case *syntax.Name:
 		if ex.Value == "true" || ex.Value == "false" {
-			return types.Typ[types.Bool]
+			return Typ[Bool]
 		}
 		return tcResolveNameInline(ex, scope)
 	case *syntax.CallExpr:
@@ -1943,13 +1978,13 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		return tcResolveFuncReturn(ex.Fun, scope)
 	case *syntax.CompositeLit:
 		tt := tcResolveNameInline(ex.Type, scope)
-		if arr, ok := tt.(*types.Array); ok && arr.Len < 0 {
-			return types.NewArray(arr.Elem, int64(len(ex.ElemList)))
+		if arr, ok := tt.(*Array); ok && arr.Len < 0 {
+			return NewArray(arr.Elem, int64(len(ex.ElemList)))
 		}
 		return tt
 	case *syntax.Operation:
 		if ex.Y == nil && ex.Op == token.And {
-			return types.NewPointer(tcInferTypeFromExpr(ex.X, scope))
+			return NewPointer(tcInferTypeFromExpr(ex.X, scope))
 		}
 	}
 	return nil
@@ -1960,17 +1995,17 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 // the default int32 became a typed constant that beat a typed sibling, so
 // `BlockSize - remainder` (remainder uint64) was int32 and could not pass to a
 // uint64 parameter. Untyped constants take the type their context gives them.
-func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
+func tcInferConstTypeFromExpr(e syntax.Expr, scope *Scope) (t Type) {
 	if bl, ok := e.(*syntax.BasicLit); ok {
 		switch bl.Kind {
 		case token.IntLit:
-			return types.Typ[types.UntypedInt]
+			return Typ[UntypedInt]
 		case token.FloatLit:
-			return types.Typ[types.UntypedFloat]
+			return Typ[UntypedFloat]
 		}
 	}
 	if n, ok := e.(*syntax.Name); ok && (n.Value == "true" || n.Value == "false") {
-		return types.Typ[types.UntypedBool]
+		return Typ[UntypedBool]
 	}
 	// A reference to another constant takes THAT constant's recorded type. The
 	// declared type is applied when the declaration is processed (see c.Typ =
@@ -1985,7 +2020,7 @@ func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) 
 	// typed and rejected against int32, and before it even depth 1 was lost.
 	if n, ok2 := e.(*syntax.Name); ok2 && scope != nil {
 		if _, obj := scope.LookupParent(n.Value); obj != nil {
-			if c, isC := obj.(*types.TCConst); isC && c.Typ != nil {
+			if c, isC := obj.(*TCConst); isC && c.Typ != nil {
 				return c.Typ
 			}
 		}
@@ -2031,18 +2066,18 @@ func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) 
 
 // constTypeIsTyped reports whether an inferred constant type is a real type
 // rather than an untyped constant kind or an unknown.
-func constTypeIsTyped(t types.Type) (ok bool) {
+func constTypeIsTyped(t Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, isB := types.SafeUnderlying(t).(*types.Basic); isB && b.Info&types.IsUntyped != 0 {
+	if b, isB := SafeUnderlying(t).(*Basic); isB && b.Info&IsUntyped != 0 {
 		return false
 	}
 	return true
 }
 
-func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
-	var obj types.Object
+func tcResolveFuncReturn(e syntax.Expr, scope *Scope) (t Type) {
+	var obj Object
 	switch ex := e.(type) {
 	case *syntax.Name:
 		if scope != nil {
@@ -2055,7 +2090,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 		if scope != nil {
 			_, pkgObj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn, ok2 := pkgObj.(*PkgName); ok2 && pn.Imported != nil {
 				obj = pn.Imported.Scope.Lookup(ex.Sel.Value)
 			}
 		}
@@ -2068,20 +2103,20 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	if obj == nil {
 		return nil
 	}
-	if c, okc := obj.(*types.TCConst); okc {
+	if c, okc := obj.(*TCConst); okc {
 		if c.Typ != nil {
 			return c.Typ
 		}
 		if c.Val != nil {
-			return types.UntypedTypeOfCV(c.Val)
+			return UntypedTypeOfCV(c.Val)
 		}
 		return nil
 	}
-	fn, ok := obj.(*types.TCFunc)
+	fn, ok := obj.(*TCFunc)
 	if !ok {
 		return nil
 	}
-	sig, ok := fn.Typ.(*types.Signature)
+	sig, ok := fn.Typ.(*Signature)
 	if !ok || sig.Results == nil || sig.Results.Len() == 0 {
 		return nil
 	}
@@ -2099,7 +2134,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			return nil
 		}
 	}
-	return types.NewTuple(sig.Results.Vars...)
+	return NewTuple(sig.Results.Vars...)
 }
 
 func compileTargetArch() (s string) {
@@ -2267,13 +2302,13 @@ func resolveLocalConst(src []byte, off int32, cmap map[string]int64) (n int64) {
 
 // tcConstExprBasic resolves the basic type of a constant expression in the
 // emitter's scope-based evaluator, mirroring Checker.constExprBasic.
-func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
+func tcConstExprBasic(e syntax.Expr, scope *Scope) (b *Basic) {
 	switch ex := e.(type) {
 	case *syntax.Name:
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
-			if k, ok := obj.(*types.TCConst); ok && k.Typ != nil {
-				if bb, ok2 := types.SafeUnderlying(k.Typ).(*types.Basic); ok2 {
+			if k, ok := obj.(*TCConst); ok && k.Typ != nil {
+				if bb, ok2 := SafeUnderlying(k.Typ).(*Basic); ok2 {
 					return bb
 				}
 			}
@@ -2282,12 +2317,12 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 		return tcConstExprBasic(ex.X, scope)
 	case *syntax.CallExpr:
 		if t := tcResolveNameInline(ex.Fun, scope); t != nil {
-			if bb, ok := types.SafeUnderlying(t).(*types.Basic); ok {
+			if bb, ok := SafeUnderlying(t).(*Basic); ok {
 				return bb
 			}
 		}
 	case *syntax.Operation:
-		if bb := tcConstExprBasic(ex.X, scope); bb != nil && bb.Info&types.IsUntyped == 0 {
+		if bb := tcConstExprBasic(ex.X, scope); bb != nil && bb.Info&IsUntyped == 0 {
 			return bb
 		}
 		if ex.Y != nil {
@@ -2297,26 +2332,26 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 	return nil
 }
 
-func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.ConstVal) {
+func tcEvalConstExpr(e syntax.Expr, scope *Scope, iotaVal int64) (c ConstVal) {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
 	case *syntax.BasicLit:
-		return types.EvalBasicLitLocal(ex)
+		return EvalBasicLitLocal(ex)
 	case *syntax.Name:
 		if ex.Value == "iota" && iotaVal >= 0 {
-			return &types.ConstInt{V:iotaVal}
+			return &ConstInt{V:iotaVal}
 		}
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
-			if k, ok := obj.(*types.TCConst); ok && k.Val != nil {
+			if k, ok := obj.(*TCConst); ok && k.Val != nil {
 				return k.Val
 			}
 		}
 		if cctx.constValMap != nil {
 			if v, ok := cctx.constValMap[ex.Value]; ok {
-				return &types.ConstInt{V:v}
+				return &ConstInt{V:v}
 			}
 		}
 	case *syntax.Operation:
@@ -2325,11 +2360,11 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 			if xr == nil {
 				return nil
 			}
-			r := types.EvalUnaryLocal(ex.Op, xr)
+			r := EvalUnaryLocal(ex.Op, xr)
 			// Mask ^x to the typed operand's width (see evalConstOp).
 			if r != nil && ex.Op == token.Xor {
 				if b := tcConstExprBasic(ex.X, scope); b != nil {
-					r = types.MaskConstToBasic(r, b)
+					r = MaskConstToBasic(r, b)
 				}
 			}
 			return r
@@ -2339,7 +2374,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		if xr2 == nil || yr == nil {
 			return nil
 		}
-		br, cerr := types.EvalBinaryChecked(ex.Op, xr2, yr)
+		br, cerr := EvalBinaryChecked(ex.Op, xr2, yr)
 		if cerr != "" {
 			reportConstOverflow(cctx.curPkgPath, cerr)
 		}
@@ -2349,21 +2384,21 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 	case *syntax.CallExpr:
 		if id, ok := ex.Fun.(*syntax.Name); ok && id.Value == "len" && len(ex.ArgList) == 1 {
 			if lit, ok2 := ex.ArgList[0].(*syntax.BasicLit); ok2 && lit.Kind == token.StringLit {
-				lv := types.EvalBasicLitLocal(lit)
-				if cs, ok3 := lv.(*types.ConstStr); ok3 {
-					return &types.ConstInt{V:int64(len(cs.S))}
+				lv := EvalBasicLitLocal(lit)
+				if cs, ok3 := lv.(*ConstStr); ok3 {
+					return &ConstInt{V:int64(len(cs.S))}
 				}
 			}
 			inner := tcEvalConstExpr(ex.ArgList[0], scope, iotaVal)
-			if cs, ok2 := inner.(*types.ConstStr); ok2 {
-				return &types.ConstInt{V:int64(len(cs.S))}
+			if cs, ok2 := inner.(*ConstStr); ok2 {
+				return &ConstInt{V:int64(len(cs.S))}
 			}
 		}
 		if sel, ok := ex.Fun.(*syntax.SelectorExpr); ok {
 			if pg, ok2 := sel.X.(*syntax.Name); ok2 && pg.Value == "unsafe" {
 				switch sel.Sel.Value {
 				case "Sizeof", "Alignof", "Offsetof":
-					return &types.ConstInt{V:8}
+					return &ConstInt{V:8}
 				}
 			}
 		}
@@ -2378,7 +2413,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		if targetType == nil {
 			return inner2
 		}
-		return types.ConvertConstLocal(inner2, targetType)
+		return ConvertConstLocal(inner2, targetType)
 	case *syntax.SelectorExpr:
 		pkgName, ok := ex.X.(*syntax.Name)
 		if !ok {
@@ -2386,16 +2421,16 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		}
 		if pkgName.Value == "runtime" {
 			if ex.Sel.Value == "GOARCH" {
-				return &types.ConstStr{S:compileTargetArch()}
+				return &ConstStr{S:compileTargetArch()}
 			}
 			if ex.Sel.Value == "GOOS" {
-				return &types.ConstStr{S:compileTargetOS()}
+				return &ConstStr{S:compileTargetOS()}
 			}
 		}
-		var imported *types.TCPackage
+		var imported *TCPackage
 		if scope != nil {
 			_, obj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := obj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn, ok2 := obj.(*PkgName); ok2 && pn.Imported != nil {
 				imported = pn.Imported
 			}
 		}
@@ -2409,7 +2444,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		if member == nil {
 			return nil
 		}
-		if k, ok2 := member.(*types.TCConst); ok2 && k.Val != nil {
+		if k, ok2 := member.(*TCConst); ok2 && k.Val != nil {
 			return k.Val
 		}
 		return nil
@@ -2420,7 +2455,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 // tcSelectorConst resolves `pkg.Name` to the imported package's constant
 // object, so a re-exported constant can take that constant's type instead of
 // an untyped default.
-func tcSelectorConst(e syntax.Expr, scope *types.Scope) (c *types.TCConst) {
+func tcSelectorConst(e syntax.Expr, scope *Scope) (c *TCConst) {
 	sel, ok := e.(*syntax.SelectorExpr)
 	if !ok {
 		return nil
@@ -2431,14 +2466,14 @@ func tcSelectorConst(e syntax.Expr, scope *types.Scope) (c *types.TCConst) {
 	}
 	if scope != nil {
 		_, obj := scope.LookupParent(id.Value)
-		if pn, ok3 := obj.(*types.PkgName); ok3 && pn.Imported != nil && pn.Imported.Scope != nil {
-			if k, ok4 := pn.Imported.Scope.Lookup(sel.Sel.Value).(*types.TCConst); ok4 {
+		if pn, ok3 := obj.(*PkgName); ok3 && pn.Imported != nil && pn.Imported.Scope != nil {
+			if k, ok4 := pn.Imported.Scope.Lookup(sel.Sel.Value).(*TCConst); ok4 {
 				return k
 			}
 		}
 	}
 	if imp := cctx.universe.LookupByName(id.Value); imp != nil && imp.Scope != nil {
-		if k, ok5 := imp.Scope.Lookup(sel.Sel.Value).(*types.TCConst); ok5 {
+		if k, ok5 := imp.Scope.Lookup(sel.Sel.Value).(*TCConst); ok5 {
 			return k
 		}
 	}
@@ -2500,7 +2535,7 @@ func firstQualifiedTypeName(e syntax.Expr) (name string) {
 // `[]Undefined` fail through their element, not at the top of the expression, so
 // the search goes through the constructors. The leaf decision is
 // tcResolveNameInline's own, not a second opinion about what resolves.
-func firstUnresolvedTypeName(e syntax.Expr, scope *types.Scope) (name string) {
+func firstUnresolvedTypeName(e syntax.Expr, scope *Scope) (name string) {
 	switch ex := e.(type) {
 	case *syntax.Name:
 		if tcResolveNameInline(ex, scope) == nil {
@@ -2589,7 +2624,7 @@ func firstUnresolvedTypeName(e syntax.Expr, scope *types.Scope) (name string) {
 // parameter looks identical to the resolver there, and methods are not covered
 // here for the same reason - a generic receiver's type params are not in scope
 // when its signature is resolved.
-func reportUndefinedSignatureTypes(ft *syntax.FuncType, scope *types.Scope) {
+func reportUndefinedSignatureTypes(ft *syntax.FuncType, scope *Scope) {
 	if ft == nil {
 		return
 	}
@@ -2597,7 +2632,7 @@ func reportUndefinedSignatureTypes(ft *syntax.FuncType, scope *types.Scope) {
 	reportUndefinedFieldTypes(ft.ResultList, scope)
 }
 
-func reportUndefinedFieldTypes(fields []*syntax.Field, scope *types.Scope) {
+func reportUndefinedFieldTypes(fields []*syntax.Field, scope *Scope) {
 	for _, f := range fields {
 		if f == nil || f.Type == nil {
 			continue
@@ -2636,13 +2671,13 @@ func typeExprName(e syntax.Expr) (s string) {
 	return ""
 }
 
-func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
+func tcResolveNameInline(e syntax.Expr, scope *Scope) (t Type) {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
 	case *syntax.Name:
-		var obj types.Object
+		var obj Object
 		if scope != nil {
 			_, obj = scope.LookupParent(ex.Value)
 		}
@@ -2651,10 +2686,10 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			// universe, and a package scope does not necessarily chain to it.
 			// Without this a conversion folded as its operand, so uint64(0)
 			// stayed a signed untyped 0 and uint64(0)-1 wrapped silently.
-			_, obj = types.Universe.LookupParent(ex.Value)
+			_, obj = Universe.LookupParent(ex.Value)
 		}
 		if obj != nil {
-			if tn, ok := obj.(*types.TypeName); ok {
+			if tn, ok := obj.(*TypeName); ok {
 				return tn.Typ
 			}
 		}
@@ -2670,10 +2705,10 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		pkgName, ok := ex.X.(*syntax.Name)
 		if ok && scope != nil {
 			_, pkgObj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn, ok2 := pkgObj.(*PkgName); ok2 && pn.Imported != nil {
 				typeObj := pn.Imported.Scope.Lookup(ex.Sel.Value)
 				if typeObj != nil {
-					if tn, ok3 := typeObj.(*types.TypeName); ok3 && tn != nil {
+					if tn, ok3 := typeObj.(*TypeName); ok3 && tn != nil {
 						return tn.Typ
 					}
 				}
@@ -2693,8 +2728,8 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		// (e.g. _p224Cached *Curve[*nistec.P224Point] must not collapse to
 		// the bare generic Curve, which breaks type-arg inference).
 		base := tcResolveNameInline(ex.X, scope)
-		if named, ok := base.(*types.Named); ok && named.TArgs == nil && ex.Index != nil {
-			var args []types.Type
+		if named, ok := base.(*Named); ok && named.TArgs == nil && ex.Index != nil {
+			var args []Type
 			if le, ok2 := ex.Index.(*syntax.ListExpr); ok2 {
 				for _, te := range le.ElemList {
 					ta := tcResolveNameInline(te, scope)
@@ -2711,7 +2746,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 				push(args, ta)
 			}
 			if len(args) > 0 {
-				return &types.Named{Obj: named.Obj, Under: named.Under, Methods: named.Methods, TParams: named.TParams, TArgs: args}
+				return &Named{Obj: named.Obj, Under: named.Under, Methods: named.Methods, TParams: named.TParams, TArgs: args}
 			}
 		}
 		return base
@@ -2721,15 +2756,15 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			if base == nil {
 				return nil
 			}
-			return types.NewPointer(base)
+			return NewPointer(base)
 		}
 	case *syntax.SliceType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b, ok := elem.(*Basic); ok && b.Kind == Uint8 {
+				return Typ[TCString]
 			}
-			return types.NewSlice(elem)
+			return NewSlice(elem)
 		}
 	case *syntax.ArrayType:
 		elem := tcResolveNameInline(ex.Elem, scope)
@@ -2740,7 +2775,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			} else if ex.Len != nil {
 				cv := tcEvalConstExpr(ex.Len, scope, -1)
 				if cv != nil {
-					if ci, ok4 := cv.(*types.ConstInt); ok4 {
+					if ci, ok4 := cv.(*ConstInt); ok4 {
 						n = ci.V
 					}
 				}
@@ -2749,16 +2784,16 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 					n = resolveArrayLenFromSrc(epos, cctx.constValMap)
 				}
 			}
-			return types.NewArray(elem, n)
+			return NewArray(elem, n)
 		}
 	case *syntax.MapType:
 		key := tcResolveNameInline(ex.Key, scope)
 		val := tcResolveNameInline(ex.Value, scope)
 		if key != nil && val != nil {
-			return types.NewTCMap(key, val)
+			return NewTCMap(key, val)
 		}
 	case *syntax.StructType:
-		var fields []*types.TCVar
+		var fields []*TCVar
 		var tags []string
 		for i, field := range ex.FieldList {
 			typ := tcResolveNameInline(field.Type, scope)
@@ -2766,19 +2801,19 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			if field.Name != nil {
 				fname = field.Name.Value
 			} else {
-				fname = types.EmbeddedFieldName(field.Type)
+				fname = EmbeddedFieldName(field.Type)
 				if fname == "" {
-					fname = types.TypeBaseName(typ)
+					fname = TypeBaseName(typ)
 				}
 			}
-			push(fields, types.NewTCField(nil, fname, typ, field.Name == nil))
+			push(fields, NewTCField(nil, fname, typ, field.Name == nil))
 			tag := ""
 			if i < len(ex.TagList) && ex.TagList[i] != nil {
-				tag = types.TagText(ex.TagList[i].Value)
+				tag = TagText(ex.TagList[i].Value)
 			}
 			push(tags, tag)
 		}
-		return types.NewTCStruct(fields, tags)
+		return NewTCStruct(fields, tags)
 	case *syntax.FuncType:
 		return tcResolveFuncInline(ex, scope)
 	case *syntax.InterfaceType:
@@ -2786,21 +2821,21 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	case *syntax.ChanType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
-			dir := types.TCSendRecv
+			dir := TCSendRecv
 			if ex.Dir == syntax.SendOnly {
-				dir = types.TCSendOnly
+				dir = TCSendOnly
 			} else if ex.Dir == syntax.RecvOnly {
-				dir = types.TCRecvOnly
+				dir = TCRecvOnly
 			}
-			return types.NewTCChan(dir, elem)
+			return NewTCChan(dir, elem)
 		}
 	case *syntax.DotsType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b, ok := elem.(*Basic); ok && b.Kind == Uint8 {
+				return Typ[TCString]
 			}
-			return types.NewSlice(elem)
+			return NewSlice(elem)
 		}
 		// A variadic parameter whose element type does not resolve used to fall
 		// through to nil. The parameter type then became `void` while the
@@ -2816,9 +2851,9 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	return nil
 }
 
-func tcResolveInterfaceInline(e *syntax.InterfaceType, scope *types.Scope) (t *types.TCInterface) {
-	var methods []*types.IfaceMethod
-	var embeds []types.Type
+func tcResolveInterfaceInline(e *syntax.InterfaceType, scope *Scope) (t *TCInterface) {
+	var methods []*IfaceMethod
+	var embeds []Type
 	for _, f := range e.MethodList {
 		if f.Name == nil {
 			typ := tcResolveNameInline(f.Type, scope)
@@ -2833,33 +2868,33 @@ func tcResolveInterfaceInline(e *syntax.InterfaceType, scope *types.Scope) (t *t
 		}
 		sig := tcResolveFuncInline(ft, scope)
 		if sig != nil {
-			push(methods, types.NewTCIfaceMethod(f.Name.Value, sig))
+			push(methods, NewTCIfaceMethod(f.Name.Value, sig))
 		}
 	}
-	iface := types.NewTCInterface(methods, embeds)
+	iface := NewTCInterface(methods, embeds)
 	iface.Complete()
 	return iface
 }
 
-func tcResolveRecvType(recv *syntax.Field, scope *types.Scope) (t types.Type) {
+func tcResolveRecvType(recv *syntax.Field, scope *Scope) (t Type) {
 	if recv == nil {
 		return nil
 	}
 	return tcResolveNameInline(recv.Type, scope)
 }
 
-func tcResolveFuncInlineWithRecv(ft *syntax.FuncType, recv *syntax.Field, scope *types.Scope) (s *types.Signature) {
+func tcResolveFuncInlineWithRecv(ft *syntax.FuncType, recv *syntax.Field, scope *Scope) (s *Signature) {
 	if ft == nil {
 		return nil
 	}
-	var recvVar *types.TCVar
+	var recvVar *TCVar
 	if recv != nil {
 		recvTyp := tcResolveNameInline(recv.Type, scope)
 		recvName := ""
 		if recv.Name != nil {
 			recvName = recv.Name.Value
 		}
-		recvVar = types.NewTCVar(nil, recvName, recvTyp)
+		recvVar = NewTCVar(nil, recvName, recvTyp)
 	}
 	params := tcResolveFieldList(ft.ParamList, scope)
 	results := tcResolveFieldList(ft.ResultList, scope)
@@ -2872,30 +2907,30 @@ func tcResolveFuncInlineWithRecv(ft *syntax.FuncType, recv *syntax.Field, scope 
 			}
 		}
 	}
-	return types.NewSignature(recvVar, params, results, variadic)
+	return NewSignature(recvVar, params, results, variadic)
 }
 
-func tcResolveFieldList(fields []*syntax.Field, scope *types.Scope) (t *types.Tuple) {
+func tcResolveFieldList(fields []*syntax.Field, scope *Scope) (t *Tuple) {
 	if len(fields) == 0 {
 		return nil
 	}
-	var vars []*types.TCVar
+	var vars []*TCVar
 	for _, f := range fields {
 		typ := tcResolveNameInline(f.Type, scope)
 		pname := ""
 		if f.Name != nil {
 			pname = f.Name.Value
 		}
-		push(vars, types.NewTCVar(nil, pname, typ))
+		push(vars, NewTCVar(nil, pname, typ))
 	}
-	return types.NewTuple(vars...)
+	return NewTuple(vars...)
 }
 
-func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Signature) {
+func tcResolveFuncInline(ft *syntax.FuncType, scope *Scope) (s *Signature) {
 	if ft == nil || scope == nil {
 		return nil
 	}
-	var params []*types.TCVar
+	var params []*TCVar
 	for _, p := range ft.ParamList {
 		if p == nil {
 			continue
@@ -2920,9 +2955,9 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 		if p.Name != nil {
 			pname = p.Name.Value
 		}
-		push(params, types.NewTCVar(nil, pname, typ))
+		push(params, NewTCVar(nil, pname, typ))
 	}
-	var results []*types.TCVar
+	var results []*TCVar
 	for _, r := range ft.ResultList {
 		if r == nil {
 			continue
@@ -2942,7 +2977,7 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 		if r.Name != nil {
 			rname = r.Name.Value
 		}
-		push(results, types.NewTCVar(nil, rname, typ))
+		push(results, NewTCVar(nil, rname, typ))
 	}
 	variadic := false
 	if len(ft.ParamList) > 0 {
@@ -2953,21 +2988,21 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 			}
 		}
 	}
-	var pTuple *types.Tuple
+	var pTuple *Tuple
 	if len(params) > 0 {
-		pTuple = types.NewTuple(params...)
+		pTuple = NewTuple(params...)
 	}
-	var rTuple *types.Tuple
+	var rTuple *Tuple
 	if len(results) > 0 {
-		rTuple = types.NewTuple(results...)
+		rTuple = NewTuple(results...)
 	}
-	return types.NewSignature(nil, pTuple, rTuple, variadic)
+	return NewSignature(nil, pTuple, rTuple, variadic)
 }
 
 // namedTParam returns the declaration's own type parameter with the given name,
 // if it has one. The declaration pass attaches them before any Under is
 // resolved so a later body pass reuses the same object.
-func namedTParam(n *types.Named, name string) (tp *types.TypeParam) {
+func namedTParam(n *Named, name string) (tp *TypeParam) {
 	if n == nil {
 		return nil
 	}

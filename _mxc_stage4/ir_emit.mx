@@ -6,7 +6,7 @@ import (
 	"runtime"
 	"unsafe"
 	"moxielang.dev/pkg/mxutil"
-	"moxielang.dev/pkg/types"
+	. "moxielang.dev/pkg/types"
 )
 
 // kv is a key-value pair for accumulating cross-function map products.
@@ -28,8 +28,8 @@ type irEmitter struct {
 	// table for the package this emitter is compiling.
 	wasmSpawnTargets []*wasmSpawnTarget
 	wasmSpawnIndex   map[string]int32
-	pendKeepIface []types.Type // fn-arena: interfaces boxed during the current function
-	keepIfaceTypes []types.Type // compile-arena: merged; module-tail llvm.used
+	pendKeepIface []Type // fn-arena: interfaces boxed during the current function
+	keepIfaceTypes []Type // compile-arena: merged; module-tail llvm.used
 	triple     string
 	ptrBits    int32
 	pkg        *SSAPackage
@@ -129,8 +129,8 @@ type irEmitter struct {
 	parentArenaReg      string // LLVM register holding the caller's arena for restore
 	initArenaNum        int32  // register number holding an initialiser's saved arena (0 = none)
 	sovereignTypes map[string]bool // lazy-init: which named types are sovereign
-	typeCache     map[types.Type]string
-	pendTypeDescs     map[string]types.Type
+	typeCache     map[Type]string
+	pendTypeDescs     map[string]Type
 	emittedPkgpaths   map[string]bool
 	emittedTails      []string
 	compileArena      *runtime.Arena
@@ -156,7 +156,7 @@ func newIREmitter(pkg *SSAPackage, triple string, srcLen int32) (p *irEmitter) {
 	// segfaulted inside findIfaceImpls on the first package that called a
 	// method (measured: main).
 	if pkg == nil {
-		pkg = &SSAPackage{Pkg: types.NewTCPackage("", ""), Members: map[string]SSAMember{}}
+		pkg = &SSAPackage{Pkg: NewTCPackage("", ""), Members: map[string]SSAMember{}}
 	}
 	ptrBits := 64
 	if len(triple) >= 4 && triple[:4] == "wasm" {
@@ -183,7 +183,7 @@ func newIREmitter(pkg *SSAPackage, triple string, srcLen int32) (p *irEmitter) {
 		nameUsed:   map[string]bool{},
 		compileArena: runtime.CurrentArena(),
 		sovereignTypes: map[string]bool{},
-		typeCache:      map[types.Type]string{},
+		typeCache:      map[Type]string{},
 		spawnWrappers: map[string]bool{},
 		wasmAttrID: 99,
 	}
@@ -618,7 +618,7 @@ func (e *irEmitter) declareExternalGlobal(g *SSAGlobal) {
 		if p.k == name { return }
 	}
 	typ := e.llvmType(g.typ)
-	if p, ok := types.SafeUnderlying(g.typ).(*types.Pointer); ok {
+	if p, ok := SafeUnderlying(g.typ).(*Pointer); ok {
 		if p.Base != nil {
 			typ = e.llvmType(p.Base)
 		} else {
@@ -807,19 +807,19 @@ func (e *irEmitter) resolveAllNamedTypes() {
 		if obj == nil {
 			continue
 		}
-		tn, ok := obj.(*types.TypeName)
+		tn, ok := obj.(*TypeName)
 		if !ok || tn == nil {
 			continue
 		}
-		named, ok2 := tn.Typ.(*types.Named)
+		named, ok2 := tn.Typ.(*Named)
 		if !ok2 || named == nil {
 			continue
 		}
 		if named.Under != nil {
 			continue
 		}
-		u := types.SafeUnderlying(named)
-		if u != nil && u != types.Type(named) {
+		u := SafeUnderlying(named)
+		if u != nil && u != Type(named) {
 			named.Under = u
 		}
 	}
@@ -1300,7 +1300,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						if vt != "ptr" && vt != "void" && vt != "i1" && vt != "" {
 							name := e.globalName(g)
 							gt := ""
-							if p, ok4 := types.SafeUnderlying(g.typ).(*types.Pointer); ok4 {
+							if p, ok4 := SafeUnderlying(g.typ).(*Pointer); ok4 {
 								gt = e.llvmType(p.Base)
 							}
 							if gt != "" && gt != "ptr" && gt != "i8" && gt[0] == '{' && vt[0] != '{' {
@@ -1347,13 +1347,13 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				if !okCall { continue }
 				callee := call.Call.Value
 				if callee == nil { continue }
-				var sig *types.Signature
+				var sig *Signature
 				if cfn, ok3 := callee.(*SSAFunction); ok3 && cfn.Signature != nil {
 					sig = cfn.Signature
 				} else {
 					ct := callee.SSAType()
 					if ct != nil {
-						sig, _ = types.SafeUnderlying(ct).(*types.Signature)
+						sig, _ = SafeUnderlying(ct).(*Signature)
 					}
 				}
 				if sig == nil { continue }
@@ -1458,7 +1458,7 @@ func emitIR(e *irEmitter) (s string) {
 	e.resolveAllNamedTypes()
 	mxutil.WriteStr(2, "    EM3 named types rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
 
-	e.pendTypeDescs = map[string]types.Type{}
+	e.pendTypeDescs = map[string]Type{}
 	for _, m := range e.members {
 		fn, ok := m.(*SSAFunction)
 		if ok && e.pkg.HasBody(fn.name) && fn.Signature != nil {
@@ -1491,18 +1491,18 @@ func emitIR(e *irEmitter) (s string) {
 			if obj == nil {
 				continue
 			}
-			tn, ok := obj.(*types.TypeName)
+			tn, ok := obj.(*TypeName)
 			if !ok || tn.Typ == nil {
 				continue
 			}
 			path := normalizePkgPath(e.pkg.Pkg.Path)
 			tail := "named:" | path | "." | name
 			if _, exists := e.pendTypeDescs[tail]; !exists {
-				e.pendTypeDescs[tail] = types.Typ[types.Invalid]
+				e.pendTypeDescs[tail] = Typ[Invalid]
 			}
 			tailPtr := "pointer:" | tail
 			if _, exists := e.pendTypeDescs[tailPtr]; !exists {
-				e.pendTypeDescs[tailPtr] = types.Typ[types.Invalid]
+				e.pendTypeDescs[tailPtr] = Typ[Invalid]
 			}
 		}
 	}
@@ -1513,21 +1513,21 @@ func emitIR(e *irEmitter) (s string) {
 	// that no reference could match.
 	if cctx.universe != nil && cctx.universe.Scope != nil {
 		for _, name := range cctx.universe.Scope.Names() {
-			tn, isTN := cctx.universe.Scope.Lookup(name).(*types.TypeName)
+			tn, isTN := cctx.universe.Scope.Lookup(name).(*TypeName)
 			if !isTN || tn.Typ == nil {
 				continue
 			}
-			b, isBasic := types.SafeUnderlying(tn.Typ).(*types.Basic)
+			b, isBasic := SafeUnderlying(tn.Typ).(*Basic)
 			if !isBasic || b == nil {
 				continue
 			}
 			tail := "basic:" | basicTypeDescName(b.Kind)
 			if _, exists := e.pendTypeDescs[tail]; !exists {
-				e.pendTypeDescs[tail] = types.Typ[types.Invalid]
+				e.pendTypeDescs[tail] = Typ[Invalid]
 			}
 			ptail := "pointer:" | tail
 			if _, exists := e.pendTypeDescs[ptail]; !exists {
-				e.pendTypeDescs[ptail] = types.Typ[types.Invalid]
+				e.pendTypeDescs[ptail] = Typ[Invalid]
 			}
 		}
 	}
@@ -1946,11 +1946,11 @@ func (e *irEmitter) emitGlobal(g *SSAGlobal) {
 func (e *irEmitter) emitLinkDataGlobal(g *SSAGlobal, name string, ld *linkDataInfo) {
 	// A global's type is the pointer to its storage; the slice is the pointee.
 	gt := g.typ
-	if p, ok := types.SafeUnderlying(gt).(*types.Pointer); ok && p.Base != nil {
+	if p, ok := SafeUnderlying(gt).(*Pointer); ok && p.Base != nil {
 		gt = p.Base
 	}
 	elemSize := int32(0)
-	if sl, ok := types.SafeUnderlying(gt).(*types.Slice); ok && sl.Elem != nil {
+	if sl, ok := SafeUnderlying(gt).(*Slice); ok && sl.Elem != nil {
 		elemSize = typeDescSize(sl.Elem)
 	}
 	if elemSize != 1 || ld.length <= 0 {
@@ -2169,12 +2169,12 @@ const bigAggregateElems = int64(512)
 // typeBigArray reports whether t is an array (or an array of arrays) with at
 // least bigAggregateElems elements. Slices and pointers do NOT count: their
 // storage is behind a pointer, which is not carried by value.
-func typeBigArray(t types.Type, depth int32) (ok bool) {
+func typeBigArray(t Type, depth int32) (ok bool) {
 	if t == nil || depth > 3 {
 		return false
 	}
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Array:
+	switch u := SafeUnderlying(t).(type) {
+	case *Array:
 		if u.Len >= bigAggregateElems {
 			return true
 		}
@@ -2287,7 +2287,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.allocTypes = map[SSAValue]string{}
 	e.regTypes = map[string]string{}
 	e.blockExitLabel = map[int32]string{}
-	e.typeCache = map[types.Type]string{}
+	e.typeCache = map[Type]string{}
 	usedNames := map[string]int32{}
 	for i, p := range f.Params {
 		pname := p.SSAName()
@@ -2359,10 +2359,10 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		for _, instr := range b.Instrs {
 			if n, ok := instr.(*SSANext); ok {
 				if ri, ok2 := n.Iter.(*SSARange); ok2 {
-					if arr, ok3 := types.SafeUnderlying(ri.X.SSAType()).(*types.Array); ok3 {
+					if arr, ok3 := SafeUnderlying(ri.X.SSAType()).(*Array); ok3 {
 						elemType := e.llvmType(arr.Elem)
 						e.allocTypes[n] = "{i1, i32, " | elemType | "}"
-					} else if sl, ok3b := types.SafeUnderlying(ri.X.SSAType()).(*types.Slice); ok3b {
+					} else if sl, ok3b := SafeUnderlying(ri.X.SSAType()).(*Slice); ok3b {
 						elemType := e.llvmType(sl.Elem)
 						e.allocTypes[n] = "{i1, i32, " | elemType | "}"
 					}
@@ -2500,7 +2500,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					continue
 				}
 				srcType := e.llvmType(srcAlloc.SSAType())
-				if p, ok := types.SafeUnderlying(srcAlloc.SSAType()).(*types.Pointer); ok && p.Base != nil {
+				if p, ok := SafeUnderlying(srcAlloc.SSAType()).(*Pointer); ok && p.Base != nil {
 					srcType = e.llvmType(p.Base)
 				}
 				if len(srcType) > 0 && srcType[0] == '[' {
@@ -3026,7 +3026,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 	if valType == "void" {
 		if _, isFV := s.Addr.(*SSAFreeVar); isFV {
 			valType = e.llvmType(s.Addr.SSAType())
-		} else if p, ok := types.SafeUnderlying(s.Addr.SSAType()).(*types.Pointer); ok {
+		} else if p, ok := SafeUnderlying(s.Addr.SSAType()).(*Pointer); ok {
 			valType = e.llvmType(p.Base)
 		}
 		if valType == "void" {
@@ -3058,7 +3058,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 		valType = at
 		val = "zeroinitializer"
 	}
-	if p, ok := types.SafeUnderlying(s.Addr.SSAType()).(*types.Pointer); ok {
+	if p, ok := SafeUnderlying(s.Addr.SSAType()).(*Pointer); ok {
 		elemT := e.llvmType(p.Base)
 		if len(elemT) > 1 && elemT[0] == 'i' && len(valType) > 1 && valType[0] == 'i' && elemT != valType {
 			vw := irParseIntWidth(valType)
@@ -3079,7 +3079,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 				valType = elemT
 			} else if ew > 0 && vw > 0 && vw < ew {
 				if c, ok2 := s.Val.(*SSAConst); ok2 {
-					if ci, ok3 := c.val.(*types.ConstInt); ok3 {
+					if ci, ok3 := c.val.(*ConstInt); ok3 {
 						val = irItoa64(ci.V)
 						valType = elemT
 					} else {
@@ -3090,7 +3090,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 					ext := "%se" | irItoa(e.nextReg)
 					// Source signedness decides the extension (Go semantics).
 					extOp := "sext"
-					if b, ok4 := types.SafeUnderlying(s.Val.SSAType()).(*types.Basic); ok4 && b.Info&types.IsUnsigned != 0 {
+					if b, ok4 := SafeUnderlying(s.Val.SSAType()).(*Basic); ok4 && b.Info&IsUnsigned != 0 {
 						extOp = "zext"
 					}
 					e.w("  ")
@@ -3571,16 +3571,16 @@ func (e *irEmitter) emitIf(i *SSAIf) {
 // isRuneSlice reports whether t is a slice of 32-bit signed integers, i.e. the
 // []rune that a string conversion has to encode. `[]int32` is the same type in
 // Go's rules and converts the same way.
-func isRuneSlice(t types.Type) (ok bool) {
+func isRuneSlice(t Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	sl, isSl := types.SafeUnderlying(t).(*types.Slice)
+	sl, isSl := SafeUnderlying(t).(*Slice)
 	if !isSl {
 		return false
 	}
-	b, isB := types.SafeUnderlying(sl.Elem).(*types.Basic)
-	return isB && b.Kind == types.Int32 && b.Info&types.IsInteger != 0
+	b, isB := SafeUnderlying(sl.Elem).(*Basic)
+	return isB && b.Kind == Int32 && b.Info&IsInteger != 0
 }
 
 func (e *irEmitter) emitConvert(c *SSAConvert) {
@@ -3637,7 +3637,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	// untyped constant at its default width and extending loses high bits
 	// (e.g. uint64(0xFFFFFFFFFFFFFFFF) emitted as zext i32 -1 -> 0xFFFFFFFF).
 	if k, ok := c.X.(*SSAConst); ok {
-		if ci, ok2 := k.val.(*types.ConstInt); ok2 {
+		if ci, ok2 := k.val.(*ConstInt); ok2 {
 			sb := e.intBits(srcType)
 			db := e.intBits(dstType)
 			if sb > 0 && db > 0 {
@@ -3652,7 +3652,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 
 	if dstType == e.ifaceType() {
-		_, dstIsIface := types.SafeUnderlying(c.SSAType()).(*types.TCInterface)
+		_, dstIsIface := SafeUnderlying(c.SSAType()).(*TCInterface)
 		if dstIsIface {
 			var valPtr string
 			if srcType == "ptr" {
@@ -3697,8 +3697,8 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 
 	srcIsInt := false
-	if b, ok := types.SafeUnderlying(c.X.SSAType()).(*types.Basic); ok {
-		srcIsInt = b.Info&types.IsInteger != 0
+	if b, ok := SafeUnderlying(c.X.SSAType()).(*Basic); ok {
+		srcIsInt = b.Info&IsInteger != 0
 	}
 	if !srcIsInt && len(srcType) > 0 && srcType[0] == 'i' {
 		srcIsInt = true
@@ -3706,7 +3706,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	if e.isStringLike(c.SSAType()) && srcIsInt {
 		if k, ok := c.X.(*SSAConst); ok {
 			rv := int64(0)
-			if ci, ok2 := k.val.(*types.ConstInt); ok2 {
+			if ci, ok2 := k.val.(*ConstInt); ok2 {
 				rv = ci.V
 			}
 			s := runeToUTF8(rune(rv))
@@ -3732,7 +3732,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 
 	srcIsSlice := false
-	if _, slOK := types.SafeUnderlying(c.X.SSAType()).(*types.Slice); slOK {
+	if _, slOK := SafeUnderlying(c.X.SSAType()).(*Slice); slOK {
 		srcIsSlice = true
 	} else if e.isStringLike(c.X.SSAType()) {
 		srcIsSlice = true
@@ -3740,7 +3740,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		srcIsSlice = true
 	}
 	if srcIsSlice {
-		if _, arOK := types.SafeUnderlying(c.SSAType()).(*types.Array); arOK {
+		if _, arOK := SafeUnderlying(c.SSAType()).(*Array); arOK {
 			dp := e.nextReg2("cv")
 			e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(dstType) ; e.w(", ptr ") ; e.w(dp) ; e.w("\n")
@@ -3856,7 +3856,7 @@ func (e *irEmitter) emitTypeDescAddr(td *SSATypeDesc) {
 		e.w("  ") ; e.w(reg) ; e.w(" = ptr null\n")
 		return
 	}
-	if _, isIface := td.t.(*types.TCInterface); !isIface {
+	if _, isIface := td.t.(*TCInterface); !isIface {
 		e.collectTypeDesc(td.t)
 	}
 	tn := e.reflectTypeName(td.t)
@@ -3865,9 +3865,9 @@ func (e *irEmitter) emitTypeDescAddr(td *SSATypeDesc) {
 
 func (e *irEmitter) resolveFieldAddrBase(f *SSAFieldAddr) (s string) {
 	baseType := e.llvmType(f.X.SSAType())
-	if p, ok := types.SafeUnderlying(f.X.SSAType()).(*types.Pointer); ok && p.Base != nil {
+	if p, ok := SafeUnderlying(f.X.SSAType()).(*Pointer); ok && p.Base != nil {
 		elem := p.Base
-		if p2, ok2 := types.SafeUnderlying(elem).(*types.Pointer); ok2 && p2.Base != nil {
+		if p2, ok2 := SafeUnderlying(elem).(*Pointer); ok2 && p2.Base != nil {
 			baseType = e.llvmType(p2.Base)
 		} else {
 			baseType = e.llvmType(elem)
@@ -3910,9 +3910,9 @@ func (e *irEmitter) emitFieldAddr(f *SSAFieldAddr) {
 		_, isFreeVar := uop.X.(*SSAFreeVar)
 		addrType := e.llvmType(uop.X.SSAType())
 		useSource := false
-		if p, ok2 := types.SafeUnderlying(uop.X.SSAType()).(*types.Pointer); ok2 && p.Base != nil {
+		if p, ok2 := SafeUnderlying(uop.X.SSAType()).(*Pointer); ok2 && p.Base != nil {
 			elem := p.Base
-			if _, ok3 := types.SafeUnderlying(elem).(*types.Pointer); ok3 {
+			if _, ok3 := SafeUnderlying(elem).(*Pointer); ok3 {
 				// double-pointer: alloca holds **T, keep the loaded *T as base
 			} else {
 				baseType = e.llvmType(elem)
@@ -3996,7 +3996,7 @@ func llvmIntWidth(t string) (w int32) {
 // 64-bit index on a 32-bit target must not be truncated, and a narrower index
 // is sign/zero-extended. lenReg is the length as an iptr register; when it is
 // empty lenConst is the compile-time length.
-func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst int64, idxGo types.Type) {
+func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst int64, idxGo Type) {
 	ipt := e.intptrType()
 	pw := llvmIntWidth(ipt)
 	w := llvmIntWidth(idxLLVM)
@@ -4006,7 +4006,7 @@ func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst
 	cmpIdx := index
 	if w < pw {
 		ext := "sext"
-		if b, ok := types.SafeUnderlying(idxGo).(*types.Basic); ok && b.Info&types.IsUnsigned != 0 {
+		if b, ok := SafeUnderlying(idxGo).(*Basic); ok && b.Info&IsUnsigned != 0 {
 			ext = "zext"
 		}
 		cmpIdx = e.nextReg2("lb")
@@ -4045,7 +4045,7 @@ func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst
 func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	reg := e.regName(idx)
 	elemType := e.llvmType(idx.SSAType())
-	if p, ok := types.SafeUnderlying(idx.SSAType()).(*types.Pointer); ok {
+	if p, ok := SafeUnderlying(idx.SSAType()).(*Pointer); ok {
 		elemType = e.llvmType(p.Base)
 	}
 	if idx.byteStep {
@@ -4058,9 +4058,9 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	index := e.operand(idx.Index)
 	baseType := e.llvmType(idx.X.SSAType())
 	resolvedBase := e.resolvedType(idx.X, baseType)
-	_, isSlice := types.SafeUnderlying(idx.X.SSAType()).(*types.Slice)
+	_, isSlice := SafeUnderlying(idx.X.SSAType()).(*Slice)
 	if !isSlice {
-		if b, ok := types.SafeUnderlying(idx.X.SSAType()).(*types.Basic); ok && b.Info&types.IsString != 0 {
+		if b, ok := SafeUnderlying(idx.X.SSAType()).(*Basic); ok && b.Info&IsString != 0 {
 			isSlice = true
 		}
 	}
@@ -4070,16 +4070,16 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		isSlice = true
 	}
 	if isSlice && (elemType == "void" || elemType == "i8" || elemType == "ptr") {
-		baseU := types.SafeUnderlying(idx.X.SSAType())
-		if sl, ok2 := baseU.(*types.Slice); ok2 && sl.Elem != nil {
+		baseU := SafeUnderlying(idx.X.SSAType())
+		if sl, ok2 := baseU.(*Slice); ok2 && sl.Elem != nil {
 			elemType = e.llvmType(sl.Elem)
-			if b, ok3 := types.SafeUnderlying(sl.Elem).(*types.Basic); ok3 && b.Info&types.IsString != 0 {
+			if b, ok3 := SafeUnderlying(sl.Elem).(*Basic); ok3 && b.Info&IsString != 0 {
 				elemType = e.sliceType()
 			}
 			if elemType == "void" || elemType == "" {
 				elemType = e.sliceType()
 			}
-		} else if b, ok3 := baseU.(*types.Basic); ok3 && b.Info&types.IsString != 0 {
+		} else if b, ok3 := baseU.(*Basic); ok3 && b.Info&IsString != 0 {
 			elemType = "i8"
 		}
 		if elemType == "void" {
@@ -4093,7 +4093,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	// source signedness.
 	if idxType == "i8" || idxType == "i16" {
 		ext := "sext"
-		if b, okx := types.SafeUnderlying(idx.Index.SSAType()).(*types.Basic); okx && b.Info&types.IsUnsigned != 0 {
+		if b, okx := SafeUnderlying(idx.Index.SSAType()).(*Basic); okx && b.Info&IsUnsigned != 0 {
 			ext = "zext"
 		}
 		e.nextReg++
@@ -4143,8 +4143,8 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	// step instead of a row, so every i > 0 addressed row 0. legacy builds the
 	// GEP from the type LLVM already has and never had this shape.
 	if !isSlice && !idx.byteStep {
-		if p, ok4 := types.SafeUnderlying(idx.X.SSAType()).(*types.Pointer); ok4 && p.Base != nil {
-			if _, ok6 := types.SafeUnderlying(p.Base).(*types.Array); ok6 {
+		if p, ok4 := SafeUnderlying(idx.X.SSAType()).(*Pointer); ok4 && p.Base != nil {
+			if _, ok6 := SafeUnderlying(p.Base).(*Array); ok6 {
 				arrT := e.llvmType(p.Base)
 				e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
 				e.w(arrT) ; e.w(", ptr ") ; e.w(base) ; e.w(", i32 0, ")
@@ -4157,7 +4157,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 			}
 		}
 	}
-	arr, isArray := types.SafeUnderlying(idx.X.SSAType()).(*types.Array)
+	arr, isArray := SafeUnderlying(idx.X.SSAType()).(*Array)
 	if !isArray {
 		if at, ok4 := e.allocTypes[idx.X]; ok4 && len(at) > 0 && at[0] == '[' {
 			isArray = true
@@ -4165,8 +4165,8 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	}
 	if !isArray {
 		if alloc, ok4 := idx.X.(*SSAAlloc); ok4 {
-			if p, ok5 := types.SafeUnderlying(alloc.SSAType()).(*types.Pointer); ok5 && p.Base != nil {
-				if ar, ok6 := types.SafeUnderlying(p.Base).(*types.Array); ok6 && ar.Len > 0 {
+			if p, ok5 := SafeUnderlying(alloc.SSAType()).(*Pointer); ok5 && p.Base != nil {
+				if ar, ok6 := SafeUnderlying(p.Base).(*Array); ok6 && ar.Len > 0 {
 					isArray = true
 					arrT := e.llvmType(p.Base)
 					if len(arrT) > 0 && arrT[0] == '[' {
@@ -4197,7 +4197,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 			arrType = at
 		}
 		if arrType == "ptr" || arrType == "void" {
-			if p, ok4 := types.SafeUnderlying(idx.X.SSAType()).(*types.Pointer); ok4 && p.Base != nil {
+			if p, ok4 := SafeUnderlying(idx.X.SSAType()).(*Pointer); ok4 && p.Base != nil {
 				arrType = e.llvmType(p.Base)
 			}
 		}
@@ -4288,20 +4288,20 @@ func (e *irEmitter) emitExtract(ex *SSAExtract) {
 	}
 	if n, ok := ex.Tuple.(*SSANext); ok {
 		rangeInstr := n.Iter.(*SSARange)
-		if mt, ok2 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.TCMap); ok2 {
+		if mt, ok2 := SafeUnderlying(rangeInstr.X.SSAType()).(*TCMap); ok2 {
 			tupType = "{i1, " | e.llvmType(mt.Key) | ", " | e.llvmType(mt.Elem) | "}"
-		} else if arr, ok3 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Array); ok3 {
+		} else if arr, ok3 := SafeUnderlying(rangeInstr.X.SSAType()).(*Array); ok3 {
 			tupType = "{i1, i32, " | e.llvmType(arr.Elem) | "}"
-		} else if p, ok4 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Pointer); ok4 {
-			if ar, ok5 := types.SafeUnderlying(p.Base).(*types.Array); ok5 {
+		} else if p, ok4 := SafeUnderlying(rangeInstr.X.SSAType()).(*Pointer); ok4 {
+			if ar, ok5 := SafeUnderlying(p.Base).(*Array); ok5 {
 				tupType = "{i1, i32, " | e.llvmType(ar.Elem) | "}"
 			}
-		} else if bt, okb := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Basic); okb && bt.Info&types.IsInteger != 0 {
+		} else if bt, okb := SafeUnderlying(rangeInstr.X.SSAType()).(*Basic); okb && bt.Info&IsInteger != 0 {
 			// range-over-int: key in the operand's own integer type, no value.
 			tupType = "{i1, " | e.llvmType(bt) | ", i8}"
 		} else {
 			et := "i32"
-			if sl, ok6 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Slice); ok6 {
+			if sl, ok6 := SafeUnderlying(rangeInstr.X.SSAType()).(*Slice); ok6 {
 				et = e.llvmType(sl.Elem)
 			}
 			tupType = "{i1, i32, " | et | "}"
@@ -4355,7 +4355,7 @@ func (e *irEmitter) sextToIpt(val SSAValue, op string) (s string) {
 		return ext
 	}
 	extOp := "sext"
-	if b, ok := types.SafeUnderlying(val.SSAType()).(*types.Basic); ok && b.Info&types.IsUnsigned != 0 {
+	if b, ok := SafeUnderlying(val.SSAType()).(*Basic); ok && b.Info&IsUnsigned != 0 {
 		extOp = "zext"
 	}
 	e.w("  ") ; e.w(ext) ; e.w(" = ") ; e.w(extOp) ; e.w(" ") ; e.w(valType) ; e.w(" ") ; e.w(op) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
@@ -4386,9 +4386,9 @@ func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
 		dataPtr = e.operand(m.Data)
 	} else {
 		elemType := "i8"
-		if sl, ok := types.SafeUnderlying(m.SSAType()).(*types.Slice); ok {
+		if sl, ok := SafeUnderlying(m.SSAType()).(*Slice); ok {
 			elemType = e.llvmType(sl.Elem)
-		} else if b, ok2 := types.SafeUnderlying(m.SSAType()).(*types.Basic); ok2 && b.Info&types.IsString != 0 {
+		} else if b, ok2 := SafeUnderlying(m.SSAType()).(*Basic); ok2 && b.Info&IsString != 0 {
 			elemType = "i8"
 		}
 		e.nextReg++
@@ -4464,16 +4464,16 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 	sty := e.sliceType()
 	src := e.operand(s.X)
 	var oldPtr, oldLen, oldCap string
-	srcType := types.SafeUnderlying(s.X.SSAType())
-	if p, ok := srcType.(*types.Pointer); ok && p.Base != nil {
-		if arr, ok2 := types.SafeUnderlying(p.Base).(*types.Array); ok2 {
+	srcType := SafeUnderlying(s.X.SSAType())
+	if p, ok := srcType.(*Pointer); ok && p.Base != nil {
+		if arr, ok2 := SafeUnderlying(p.Base).(*Array); ok2 {
 			oldPtr = src
 			oldLen = irItoa64(arr.Len)
 			oldCap = irItoa64(arr.Len)
 		}
 	}
 	if oldPtr == "" {
-		if arr, ok := srcType.(*types.Array); ok {
+		if arr, ok := srcType.(*Array); ok {
 			// Array value: materialize to a heap copy to obtain its address.
 			arrType := e.llvmType(s.X.SSAType())
 			e.nextReg++
@@ -4512,14 +4512,14 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 		_ = e.sliceIdxToIpt(s.Max, ipt)
 	}
 	elemType := "i8"
-	if sl, ok := types.SafeUnderlying(s.X.SSAType()).(*types.Slice); ok {
+	if sl, ok := SafeUnderlying(s.X.SSAType()).(*Slice); ok {
 		elemType = e.llvmType(sl.Elem)
 		if elemType == "void" { elemType = "i8" }
-	} else if ar, ok2 := types.SafeUnderlying(s.X.SSAType()).(*types.Array); ok2 {
+	} else if ar, ok2 := SafeUnderlying(s.X.SSAType()).(*Array); ok2 {
 		elemType = e.llvmType(ar.Elem)
 		if elemType == "void" { elemType = "i8" }
-	} else if p, ok3 := types.SafeUnderlying(s.X.SSAType()).(*types.Pointer); ok3 && p.Base != nil {
-		if ar2, ok4 := types.SafeUnderlying(p.Base).(*types.Array); ok4 {
+	} else if p, ok3 := SafeUnderlying(s.X.SSAType()).(*Pointer); ok3 && p.Base != nil {
+		if ar2, ok4 := SafeUnderlying(p.Base).(*Array); ok4 {
 			elemType = e.llvmType(ar2.Elem)
 			if elemType == "void" { elemType = "i8" }
 		}
@@ -4534,11 +4534,11 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 	// `if len(r) == 0` guards that follow have to fire. Clamp the low bound
 	// only, so every valid slice (0 <= low <= high <= len) is untouched.
 	isArr := false
-	if _, okA := types.SafeUnderlying(s.X.SSAType()).(*types.Array); okA {
+	if _, okA := SafeUnderlying(s.X.SSAType()).(*Array); okA {
 		isArr = true
 	}
-	if pA, okP := types.SafeUnderlying(s.X.SSAType()).(*types.Pointer); okP && pA.Base != nil {
-		if _, okA2 := types.SafeUnderlying(pA.Base).(*types.Array); okA2 {
+	if pA, okP := SafeUnderlying(s.X.SSAType()).(*Pointer); okP && pA.Base != nil {
+		if _, okA2 := SafeUnderlying(pA.Base).(*Array); okA2 {
 			isArr = true
 		}
 	}
@@ -4605,7 +4605,7 @@ func (e *irEmitter) sliceIdxToIpt(val SSAValue, ipt string) (s string) {
 		return ext
 	}
 	op := "sext"
-	if b, ok2 := types.SafeUnderlying(val.SSAType()).(*types.Basic); ok2 && b.Info&types.IsUnsigned != 0 {
+	if b, ok2 := SafeUnderlying(val.SSAType()).(*Basic); ok2 && b.Info&IsUnsigned != 0 {
 		op = "zext"
 	}
 	e.w("  ") ; e.w(ext) ; e.w(" = ") ; e.w(op) ; e.w(" ") ; e.w(valType) ; e.w(" ") ; e.w(operandStr) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
@@ -4681,8 +4681,8 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 	b := underlyingBasic(c.typ)
 	if b != nil {
 		switch b.Kind {
-		case types.Bool, types.UntypedBool:
-			if cb, ok := c.val.(*types.ConstBool); ok {
+		case Bool, UntypedBool:
+			if cb, ok := c.val.(*ConstBool); ok {
 				if cb.V {
 					return "true"
 				}
@@ -4693,24 +4693,24 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 				return "true"
 			}
 			return "false"
-		case types.Int8, types.Int16, types.Int32, types.Int64, types.Uint8, types.Uint16, types.Uint32, types.Uint64,
-			types.UntypedInt, types.UntypedRune:
-			if ci, ok := c.val.(*types.ConstInt); ok {
+		case Int8, Int16, Int32, Int64, Uint8, Uint16, Uint32, Uint64,
+			UntypedInt, UntypedRune:
+			if ci, ok := c.val.(*ConstInt); ok {
 				v := ci.V
 				switch b.Kind {
-				case types.Int8:
+				case Int8:
 					v = int64(int8(v))
-				case types.Uint8:
+				case Uint8:
 					v = int64(uint8(v))
-				case types.Int16:
+				case Int16:
 					v = int64(int16(v))
-				case types.Uint16:
+				case Uint16:
 					v = int64(uint16(v))
-				case types.Int32:
+				case Int32:
 					v = int64(int32(v))
-				case types.Uint32:
+				case Uint32:
 					v = int64(uint32(v))
-				case types.UntypedInt, types.UntypedRune:
+				case UntypedInt, UntypedRune:
 					// The unsigned mark means the exact value is >= 2^63 even
 					// though V holds its low bits, so the constant needs 64
 					// bits just as much as a large negative one does
@@ -4721,10 +4721,10 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 				}
 				return irItoa64(v)
 			}
-			if cf, ok := c.val.(*types.ConstFloat); ok {
+			if cf, ok := c.val.(*ConstFloat); ok {
 				return irItoa64(int64(cf.V))
 			}
-			if cs, ok := c.val.(*types.ConstStr); ok {
+			if cs, ok := c.val.(*ConstStr); ok {
 				if len(cs.S) == 0 {
 					return "zeroinitializer"
 				}
@@ -4732,26 +4732,26 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 				return e.stringConstOperand(c, cs.S)
 			}
 			return c.val.String()
-		case types.Float32:
-			if cf, ok := c.val.(*types.ConstFloat); ok {
+		case Float32:
+			if cf, ok := c.val.(*ConstFloat); ok {
 				if cf.Lit != "" {
-					return types.NormalizeLLVMFloat(cf.Lit)
+					return NormalizeLLVMFloat(cf.Lit)
 				}
 				bits := math.Float64bits(float64(float32(cf.V)))
 				return "0x" | irHex64(bits)
 			}
 			return "0.0"
-		case types.Float64, types.UntypedFloat:
-			if cf, ok := c.val.(*types.ConstFloat); ok {
+		case Float64, UntypedFloat:
+			if cf, ok := c.val.(*ConstFloat); ok {
 				if cf.Lit != "" {
-					return types.NormalizeLLVMFloat(cf.Lit)
+					return NormalizeLLVMFloat(cf.Lit)
 				}
 				bits := math.Float64bits(cf.V)
 				return "0x" | irHex64(bits)
 			}
 			return "0.0"
-		case types.TCString, types.UntypedString:
-			if cs, ok := c.val.(*types.ConstStr); ok {
+		case TCString, UntypedString:
+			if cs, ok := c.val.(*ConstStr); ok {
 				if len(cs.S) == 0 {
 					return "zeroinitializer"
 				}
