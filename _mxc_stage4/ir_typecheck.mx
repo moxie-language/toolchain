@@ -647,8 +647,6 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			break
 		}
 	}
-	pkg := newTCPackageWithUniverse(name, shortName)
-	scope := pkg.Scope
 	src = stripUnusedConsts(src)
 	// The termination word goes first: shutdown becomes __shutdown(), and the
 	// literal rewrites below parse that output as their input.
@@ -693,6 +691,16 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	if file == nil || len(cctx.parseErrors) > 0 {
 		return false
 	}
+	// Type declarations (TypeName/Named and their underlying types) are read
+	// across package boundaries - an interface-dispatch signature, an
+	// embedded-method lookup, a generic instantiation - long after this
+	// package's typecheck arena is freed. Materialise them on the root arena,
+	// the only arena that outlives every package; the parsed AST and the
+	// generated mxh text stay transient in `arena` (region.md 0.3aa/0.3ac).
+	tcDeclSaved := runtime.CurrentArena()
+	runtime.SetCurrentArena(runtime.RootArena())
+	pkg := newTCPackageWithUniverse(name, shortName)
+	scope := pkg.Scope
 	// The package name is the clause name from the source, not the import
 	// path tail - they differ for packages like crypto/ec (package btcec).
 	// The name flows into the mxh and importer PkgName registration.
@@ -1046,10 +1054,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 		}
 	}
-	// Methods must be allocated on root arena - Named types in the registry
-	// outlive the typecheck arena.
-	tcMethodSaved := runtime.CurrentArena()
-	runtime.SetCurrentArena(runtime.RootArena())
+	// Methods are declared on the root arena by the declaration scope opened
+	// above (tcDeclSaved): Named types in the registry outlive the typecheck
+	// arena, and a method signature is part of that cross-package state.
 	memLine("     tyP9")
 	for _, d := range file.DeclList {
 		if fd, ok := d.(*syntax.FuncDecl); ok && fd.Recv != nil {
@@ -1100,7 +1107,6 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 		}
 	}
-	runtime.SetCurrentArena(tcMethodSaved)
 	memLine("     tyP10")
 	for _, d := range file.DeclList {
 		if vd, ok := d.(*syntax.VarDecl); ok {
@@ -1119,6 +1125,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 		}
 	}
+	runtime.SetCurrentArena(tcDeclSaved)
 
 	// The pair is affine (D19 rule 4). Checked here, where the checker's
 	// TypeAndValue is on every node; the SSA pass has no type info to judge
