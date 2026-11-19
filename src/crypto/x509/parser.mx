@@ -1157,7 +1157,100 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	}
 	cert.Signature = signature.RightAlign()
 
+	// The byte-slice fields are cryptobyte views into a DER frame that dies when
+	// this function returns, and FillFromRDNSequence writes the Name bytes into
+	// a sovereign arena that does not outlive the parse. The certificate must
+	// reach its consumer (the root pool, the TLS leaf) with durable bytes, or
+	// the first verification reads intact-but-recycled memory and every later
+	// one reads zeros (region.md 0.3af/0.3ag "unknown authority"). Replicate
+	// every byte-bearing field into this frame now; the return relocation then
+	// carries the copies, not views, to the caller.
+	cert = dupCertBytes(cert)
+
 	return cert, nil
+}
+
+// dupCertBytes returns a copy of c whose byte-bearing fields point into
+// durable memory. RAw, DER views and the pkix.Name bytes filled by
+// FillFromRDNSequence are all views into frames that die with the parse; a
+// copy made here lives in the caller's arena via the return relocation.
+func dupCertBytes(c *Certificate) (o *Certificate) {
+	if c == nil {
+		return nil
+	}
+	o = &Certificate{}
+	*o = *c
+	o.Raw = dupBytes(c.Raw)
+	o.RawTBSCertificate = dupBytes(c.RawTBSCertificate)
+	o.RawSubjectPublicKeyInfo = dupBytes(c.RawSubjectPublicKeyInfo)
+	o.RawSubject = dupBytes(c.RawSubject)
+	o.RawIssuer = dupBytes(c.RawIssuer)
+	o.Signature = dupBytes(c.Signature)
+	o.SubjectKeyId = dupBytes(c.SubjectKeyId)
+	o.AuthorityKeyId = dupBytes(c.AuthorityKeyId)
+	o.Subject = dupName(c.Subject)
+	o.Issuer = dupName(c.Issuer)
+	o.Extensions = dupExts(c.Extensions)
+	o.DNSNames = dupBytesN(c.DNSNames)
+	o.EmailAddresses = dupBytesN(c.EmailAddresses)
+	o.IssuingCertificateURL = dupBytesN(c.IssuingCertificateURL)
+	o.OCSPServer = dupBytesN(c.OCSPServer)
+	o.CRLDistributionPoints = dupBytesN(c.CRLDistributionPoints)
+	return o
+}
+
+// dupBytes copies b into a fresh slice in the caller's arena.
+func dupBytes(b []byte) (o []byte) {
+	if len(b) == 0 {
+		return b
+	}
+	o = []byte{:len(b)}
+	copy(o, b)
+	return o
+}
+
+func dupBytesN(bs [][]byte) (o [][]byte) {
+	if len(bs) == 0 {
+		return bs
+	}
+	o = [][]byte{:len(bs)}
+	for i := int32(0); i < int32(len(bs)); i++ {
+		o[i] = dupBytes(bs[i])
+	}
+	return o
+}
+
+func dupName(n pkix.Name) (o pkix.Name) {
+	o = n
+	o.CommonName = dupBytes(n.CommonName)
+	o.SerialNumber = dupBytes(n.SerialNumber)
+	o.Country = dupBytesN(n.Country)
+	o.Organization = dupBytesN(n.Organization)
+	o.OrganizationalUnit = dupBytesN(n.OrganizationalUnit)
+	o.Locality = dupBytesN(n.Locality)
+	o.Province = dupBytesN(n.Province)
+	o.StreetAddress = dupBytesN(n.StreetAddress)
+	o.PostalCode = dupBytesN(n.PostalCode)
+	if len(n.Names) > 0 {
+		o.Names = []pkix.AttributeTypeAndValue{:len(n.Names)}
+		for i := int32(0); i < int32(len(n.Names)); i++ {
+			o.Names[i] = n.Names[i]
+			o.Names[i].Value = dupBytes(n.Names[i].Value)
+		}
+	}
+	return o
+}
+
+func dupExts(es []pkix.Extension) (o []pkix.Extension) {
+	if len(es) == 0 {
+		return es
+	}
+	o = []pkix.Extension{:len(es)}
+	for i := int32(0); i < int32(len(es)); i++ {
+		o[i] = es[i]
+		o[i].Value = dupBytes(es[i].Value)
+	}
+	return o
 }
 
 // ParseCertificate parses a single certificate from the given ASN.1 DER data.
