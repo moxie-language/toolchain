@@ -3041,3 +3041,46 @@ under "Next probes": a graph arena reloaded into a reset arena while a signature
 taken from the earlier load survives, or a pre-pass stub still named after
 retainGraphsOnly(nil) and re-materialised as a different object - the package-
 state boundary itself, not one write through it.
+
+## 0.3ai — the emit crash and the second-502 both resolved; the compiler builds morly + smesh and deploys
+
+The open "garbage Type" defect (0.3y..0.3ah) and the second-`/proxy` 502
+(0.3af/0.3ag) both fell to the same root principle: a declaration or a byte
+slice that outlives the frame that produced it must be materialised on the one
+arena that outlives every package/consumer - the root arena - or copied before
+the producing frame dies.
+
+**Emit crash — type declarations are root-durable.** `graphArenaFor` was
+materialising every package type graph into a per-package arena (scope 42) that
+`retainGraphsOnly` freed when the working set moved on. A `*Named`'s `Obj`
+(`*TypeName`) is read across package boundaries long after its package is
+released, so the release left it pointing at unmapped memory: the SIGSEGV in
+`namedTParams`/`hash32` while emitting `runtime.codecFrameEncode`/`Decode` and
+`moxie.(*BigInt16).EncodeTo`. `graphArenaFor` now returns the root arena and
+`retainGraphsOnly` is a no-op (62428d0e). The source-compile path had the same
+defect: `typeCheckPkg` created TypeName/Named/underlying/method-signature
+objects in the transient typecheck arena (scope 44/41), and a later importer
+reused the stale `*TCPackage` → `cannot use value of type io.Reader as
+<unnamed>` at the full-link morly build. Declarations now materialise on root
+while the AST and mxh stay transient (6535fd00). Dead `_ "embed"` blank
+imports in the nostr tree were the only remaining blank imports and were
+removed (the `//:embed` directive needs no import).
+
+**Second-502 — the certificate's byte slices dangle.** `parseCertificate`
+assigned cryptobyte DER views (Raw/RawSubject/RawIssuer/Signature) and
+`FillFromRDNSequence` `pkix.Name` bytes into the `Certificate`. These point
+into frames that die when the parse function returns (or into a sovereign
+arena that does not outlive the parse), and the return/global-store does not
+relocate them because the codec aliases pointers into pooled/sovereign arenas.
+The FIRST request read intact-but-recycled bytes; every later one read zeros →
+`certificate signed by unknown authority` (8a5691e0). `ParseCertificate` now
+deep-copies every byte-bearing field (Raw family, Signature, KeyIDs, Subject/
+Issuer Name bytes + their Name Values, Extensions, DN/email/OCSP/CRL lists)
+into the caller's arena via single-frame `dupBytes`-style return-relocation
+helpers, the same shape region.md 0.3af approved for SANs.
+
+**Verified and deployed.** The fixed compiler (mxc-r140) builds the full morly
+closure (165 packages), p1, app.wasm and relay-proxy.wasm. The relay proxies
+an image at HTTP 200 repeatedly (8x sustained) with full bytes and ~110MB RSS.
+Deployed to `root@smesh.lol`: `/proxy/` now returns 200 with the correct size
+on the same URL both on first and later requests, and `/health` is 200.
