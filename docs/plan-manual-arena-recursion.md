@@ -61,33 +61,31 @@ A 1 GB kill is a finding, not an inconvenience: record the command, the input,
 throttles) and which process died (`journalctl -k | grep -i oom`). Do not raise
 the cap.
 
-### 0.2 The gate is blocked by a pre-existing SSA/emit blow-up (measured)
+### 0.2 The gate is blocked by a REGRESSION INTRODUCED BY P0 (measured)
 
-The §0.1 criteria cannot be met today, because the boxed stage4 cold build
-blows up superlinearly in the emit phase. `mxc-r140` (built before this work)
-reproduces it on the same sources, so it is pre-existing, not caused by P0 or
-phase 1.
+CORRECTION (2026-11-19): an earlier draft of this section claimed the blow-up
+was pre-existing and that `mxc-r140` reproduced it. That is **false and is
+retracted**. The control is now measured and the opposite is true:
 
-Measurements, boxed, cold closure build (any closure that includes `runtime`):
+- `mxc-r140 build -a -c ./src/encoding/asn1` → **exit 0, 103 s**, `math/bits`
+  `LeadingZeros32` at `cau=2MB`, `build=2ms`, `blocks=2`.
+- `mxc-q1` (the P0-rewritten compiler) on the *identical* command → stalls,
+  `LeadingZeros32` at `cau=121MB`, `build=262006ms`, `blocks=0`.
 
-- one-line functions grow ~5× each: `LeadingZeros` 7 ms → `LeadingZeros16`
-  12.7 s → `LeadingZeros32` 215 s (`TIME nf=7..9`), `build` wall time.
-- the per-function arena pushed by `ManualArenaEnter(fnArena)` reads
-  **`used=0MB`** at both EAFU and EAF (`fb=0MB`): it is not capturing
-  allocations at all.
-- the sovereign arena retains **130–136 MB per tiny package**
-  (`SOVDOMAIN … ci-ssa math/bits members=73 fn=58 bodies=58
-  retained=136021216`), i.e. ~2.3 MB per one-line body.
-- the compile arena doubles per function (`cau` 39→66→120 MB) and the member
-  lookup `SSAPackage.Func(name)` grows 13.9→27.8 MB per call (`fsel`).
+No compiler/runtime/pkg file changed between r140's build point (b74f4b3e) and
+HEAD except P0 itself, so the regression is P0's dot-import qualification
+(`e6a163e2`). The symptoms that earlier draft attributed to a sovereign-lifetime
+defect — the compile arena doubling per function and the ~5× per-function wall
+time — are the *consequence* of the SSA body build failing (`blocks=0`): the
+lowering never produces a body, so the scratch it allocated is orphaned in the
+sovereign arena and never reclaimed. This is a miscompilation, not an
+arena-policy question, and it must be found and fixed before any §0.1 gate can
+pass.
 
-Root cause: `ssaFuncBuilder` is a self-mutating (sovereign) type. Its lowering
-methods (`buildExpr`, `buildStore`, …) allocate scratch directly into the
-receiver's sovereign arena, which is keyed by receiver *address* in a root
-hashmap and never freed. The receiver is a stack local created per function at
-the same address, so its sovereign arena is reused and accumulates across every
-function in the package — the exact "authoring rule: helper functions for
-scratch" violation this plan exists to enforce. This is Bucket 3 / R3 work.
+The sovereign-lifetime observation stands as a *separate* hypothesis about
+`ssaFuncBuilder` (the authoring-rule violation this plan exists to enforce),
+but it is not what is blocking the gate today. The blocking defect is the P0
+regression.
 
 **Sanctioned divert (user directive 2026-11-19).** The proper fix is to move the
 SSA builder's scratch into free helpers (a freed-at-return frame arena) and
