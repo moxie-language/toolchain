@@ -242,7 +242,7 @@ func MergeAppendingGlobals(mod llvm.Module) {
 		init := main.Initializer()
 		if !init.IsNil() {
 			for i := 0; i < init.Type().ArrayLength(); i++ {
-				vals = append(vals, llvm.ConstExtractValue(init, []uint32{uint32(i)}))
+				vals = append(vals, llvm.GetAggregateElement(init, uint32(i)))
 			}
 		}
 		main.EraseFromParentAsGlobal()
@@ -250,7 +250,7 @@ func MergeAppendingGlobals(mod llvm.Module) {
 			gi := g.Initializer()
 			if !gi.IsNil() {
 				for i := 0; i < gi.Type().ArrayLength(); i++ {
-					vals = append(vals, llvm.ConstExtractValue(gi, []uint32{uint32(i)}))
+					vals = append(vals, llvm.GetAggregateElement(gi, uint32(i)))
 				}
 			}
 			g.EraseFromParentAsGlobal()

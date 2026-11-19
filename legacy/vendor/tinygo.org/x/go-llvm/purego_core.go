@@ -152,10 +152,11 @@ var (
 	symConstInsertValue  uintptr
 
 	// Constant aggregates
-	symConstStringInCtx uintptr
-	symConstStructInCtx uintptr
-	symConstArray        uintptr
-	symConstNamedStruct  uintptr
+	symConstStringInCtx    uintptr
+	symConstStructInCtx    uintptr
+	symConstArray          uintptr
+	symConstNamedStruct    uintptr
+	symGetAggregateElement uintptr
 
 	// Global values
 	symGetLinkage     uintptr
@@ -574,6 +575,7 @@ func registerAll() {
 	symConstStructInCtx = mustSym(libLLVM, "LLVMConstStructInContext")
 	symConstArray = mustSym(libLLVM, "LLVMConstArray")
 	symConstNamedStruct = mustSym(libLLVM, "LLVMConstNamedStruct")
+	symGetAggregateElement = mustSym(libLLVM, "LLVMGetAggregateElement")
 
 	// Global values
 	symGetLinkage = mustSym(libLLVM, "LLVMGetLinkage")
@@ -1484,6 +1486,15 @@ func ConstFCmp(pred FloatPredicate, lhs, rhs Value) Value {
 
 func ConstExtractValue(agg Value, indices []uint32) Value {
 	r, _, _ := purego.SyscallN(symConstExtractValue, agg.C, uintptr(unsafe.Pointer(&indices[0])), uintptr(len(indices)))
+	return Value{r}
+}
+
+// GetAggregateElement returns the idx'th element of a constant array or
+// struct. This is the opaque-pointer replacement for ConstExtractValue on
+// aggregate constants, whose C entry point (LLVMConstExtractValue) was removed
+// from the C API.
+func GetAggregateElement(agg Value, idx uint32) Value {
+	r, _, _ := purego.SyscallN(symGetAggregateElement, agg.C, uintptr(idx))
 	return Value{r}
 }
 
