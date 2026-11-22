@@ -151,7 +151,7 @@ rewritten, not cut.
 contain may not be added to make a rewrite easier; it only shrinks, and an edge
 that can be cut is cut before its package is counted.
 
-### No dot imports (measured 2026-11-23)
+### No dot imports (removed 2026-11-23)
 
 The used-declaration search attributes a name to a package by its qualifier. A
 dot import hides that: an unqualified `Type` or `String` may be the dependency's
@@ -166,7 +166,7 @@ surface.** A package is imported by name and its declarations are written
 
 Removal is not a rename. `Type`, `String`, `Pointer`, `Slice`, `Array`, `Named`
 and `Basic` are also locals, parameters and field names, so a text pass would
-corrupt the tree. The safe procedure is per file:
+corrupt the tree. The safe procedure (used here) is per file:
 
 1. replace the dot spec with a named import (`types "moxielang.dev/pkg/types"`,
    or the package's own name);
@@ -175,9 +175,10 @@ corrupt the tree. The safe procedure is per file:
 3. repeat until green; one commit per file, all 21 before the gate can be zero.
 
 The compiler is the oracle for which references move, so the rewrite cannot
-silently change meaning. This is M1.6; it comes before the used-surface census
-is trusted at symbol granularity, because the symbol map assumes qualified
-names.
+silently change meaning; the compiler's columns are unreliable inside `[]T{:…}`
+allocation literals, so each reported name is anchored on the line by token,
+not by column. This was M1.6 and it is done; the used-surface census at symbol
+granularity now sees qualified names.
 
 ## 4. Burn-down
 
@@ -266,7 +267,7 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | M0 | branch + fixpoint reproduced | `s2 == s3` on workhorse; hash and time recorded |
 | M1 | checker + compiler census | done: 358 sites committed |
 | M1.5 | used-surface census + the two edge cuts | `mxused` (post-link symbol map) counts only reachable declarations; `pkg/types` no longer imports `math/big`, `pkg/syntax`/`pkg/types` no longer import `bytes`; legacy build green |
-| M1.6 | no dot imports | 0 dot imports in the compiler and its surface; one commit per file, compiler green after each |
+| M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
 | M2 | generics gone | 0 tparam across the closure; legacy build green |
 | M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied |
 | M4 | maps gone | 0 map across the closure |

@@ -2,7 +2,7 @@ package main
 
 import (
 	"moxielang.dev/pkg/mxutil"
-	. "moxielang.dev/pkg/types"
+	"moxielang.dev/pkg/types"
 )
 
 // namedTParams returns a Named type's type parameters, falling back to the ones
@@ -14,7 +14,7 @@ import (
 // map[K]V and every use of the field's element type is the parameter V.
 // The declaration object is shared and complete by the time any body is built,
 // so it is the authority for the parameters.
-func namedTParams(n *Named) (tparams []*TypeParam) {
+func namedTParams(n *types.Named) (tparams []*types.TypeParam) {
 	if n == nil {
 		return nil
 	}
@@ -22,7 +22,7 @@ func namedTParams(n *Named) (tparams []*TypeParam) {
 		return n.TParams
 	}
 	if n.Obj != nil {
-		if base, ok := n.Obj.Typ.(*Named); ok && base != nil && base != n && len(base.TParams) > 0 {
+		if base, ok := n.Obj.Typ.(*types.Named); ok && base != nil && base != n && len(base.TParams) > 0 {
 			return base.TParams
 		}
 	}
@@ -72,7 +72,7 @@ func (e *irEmitter) resolvedType(v SSAValue, fallback string) (s string) {
 	return fallback
 }
 
-func (e *irEmitter) llvmType(t Type) (s string) {
+func (e *irEmitter) llvmType(t types.Type) (s string) {
 	if t == nil {
 		return "void"
 	}
@@ -88,7 +88,7 @@ func (e *irEmitter) llvmType(t Type) (s string) {
 	return r
 }
 
-func (e *irEmitter) llvmTypeInner(t Type) (s string) {
+func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 	// An instantiated generic lays out as its body with the arguments bound.
 	// The body itself keeps the parameters (Named.Under is never rewritten -
 	// a substituted struct hung off Under gave the descriptor pass a type
@@ -96,9 +96,9 @@ func (e *irEmitter) llvmTypeInner(t Type) (s string) {
 	// layout string comes out of it. Without this, mapping[string,int64]'s map
 	// slot was `alloca i8` and the entry layout {i8, i8}: llvmType has no case
 	// for a TypeParam and its fallback is "i8".
-	if n, ok := t.(*Named); ok && len(namedTParams(n)) > 0 && len(n.TArgs) > 0 {
+	if n, ok := t.(*types.Named); ok && len(namedTParams(n)) > 0 && len(n.TArgs) > 0 {
 		tparams := namedTParams(n)
-		bind := map[string]Type{}
+		bind := map[string]types.Type{}
 		m := len(tparams)
 		if len(n.TArgs) < m {
 			m = len(n.TArgs)
@@ -106,48 +106,48 @@ func (e *irEmitter) llvmTypeInner(t Type) (s string) {
 		for i := int32(0); i < int32(m); i++ {
 			bind[tparams[i].String()] = n.TArgs[i]
 		}
-		if body, okBody := substTypeIn(namedUnder(n), bind).(*TCStruct); okBody {
+		if body, okBody := substTypeIn(namedUnder(n), bind).(*types.TCStruct); okBody {
 			return e.llvmStructType(body)
 		}
 	}
-	u := SafeUnderlying(t)
+	u := types.SafeUnderlying(t)
 	if u == nil {
-		if _, ok := t.(*Slice); ok {
+		if _, ok := t.(*types.Slice); ok {
 			return e.sliceType()
 		}
-		if n, ok := t.(*Named); ok {
+		if n, ok := t.(*types.Named); ok {
 			return e.llvmNamedFallback(n)
 		}
 		return "ptr"
 	}
 	t = u
 	switch tt := t.(type) {
-	case *Basic:
+	case *types.Basic:
 		return e.llvmBasicType(tt)
-	case *Pointer:
+	case *types.Pointer:
 		return "ptr"
-	case *Slice:
+	case *types.Slice:
 		return e.sliceType()
-	case *Array:
+	case *types.Array:
 		n := tt.Len
 		if n < 0 {
 			return e.sliceType()
 		}
 		elem := e.llvmType(tt.Elem)
 		return "[" | irItoa(int32(n)) | " x " | elem | "]"
-	case *TCStruct:
+	case *types.TCStruct:
 		return e.llvmStructType(tt)
-	case *Signature:
+	case *types.Signature:
 		return "{ptr, ptr}"
-	case *TCMap:
+	case *types.TCMap:
 		return "ptr"
-	case *TCChan:
+	case *types.TCChan:
 		return "ptr"
-	case *TCInterface:
+	case *types.TCInterface:
 		return e.ifaceType()
-	case *Named:
+	case *types.Named:
 		return e.llvmNamedType(tt)
-	case *Tuple:
+	case *types.Tuple:
 		if tt == nil || tt.Len() == 0 {
 			return "void"
 		}
@@ -170,7 +170,7 @@ func (e *irEmitter) llvmTypeInner(t Type) (s string) {
 	return "i8"
 }
 
-func (e *irEmitter) llvmNamedFallback(n *Named) (s string) {
+func (e *irEmitter) llvmNamedFallback(n *types.Named) (s string) {
 	if n.Under != nil {
 		return e.llvmType(n.Under)
 	}
@@ -184,7 +184,7 @@ func (e *irEmitter) llvmNamedFallback(n *Named) (s string) {
 		if pkg != nil && pkg.Scope != nil {
 			obj := pkg.Scope.Lookup(nm)
 			if obj != nil {
-				if nt, ok2 := ObjectType(obj).(*Named); ok2 && nt.Under != nil {
+				if nt, ok2 := types.ObjectType(obj).(*types.Named); ok2 && nt.Under != nil {
 					return e.llvmType(nt.Under)
 				}
 			}
@@ -193,12 +193,12 @@ func (e *irEmitter) llvmNamedFallback(n *Named) (s string) {
 	return "ptr"
 }
 
-func (e *irEmitter) llvmNamedType(tt *Named) (s string) {
+func (e *irEmitter) llvmNamedType(tt *types.Named) (s string) {
 	if tt.Obj != nil && tt.Obj.Name == "error" {
 		return e.ifaceType()
 	}
 	if tt.Under != nil {
-		if _, isIface := tt.Under.(*TCInterface); isIface {
+		if _, isIface := tt.Under.(*types.TCInterface); isIface {
 			return e.ifaceType()
 		}
 		return e.llvmType(tt.Under)
@@ -213,8 +213,8 @@ func (e *irEmitter) llvmNamedType(tt *Named) (s string) {
 		if pkg != nil && pkg.Scope != nil {
 			obj := pkg.Scope.Lookup(nm)
 			if obj != nil {
-				ot := ObjectType(obj)
-				if ot != nil && ot != Type(tt) {
+				ot := types.ObjectType(obj)
+				if ot != nil && ot != types.Type(tt) {
 					return e.llvmType(ot)
 				}
 			}
@@ -226,33 +226,33 @@ func (e *irEmitter) llvmNamedType(tt *Named) (s string) {
 	return "ptr"
 }
 
-func (e *irEmitter) llvmBasicType(t *Basic) (s string) {
+func (e *irEmitter) llvmBasicType(t *types.Basic) (s string) {
 	switch t.Kind {
-	case Bool:
+	case types.Bool:
 		return "i1"
-	case Int8, Uint8:
+	case types.Int8, types.Uint8:
 		return "i8"
-	case Int16, Uint16:
+	case types.Int16, types.Uint16:
 		return "i16"
-	case Int32, Uint32:
+	case types.Int32, types.Uint32:
 		return "i32"
-	case Int64, Uint64:
+	case types.Int64, types.Uint64:
 		return "i64"
-	case Float32:
+	case types.Float32:
 		return "float"
-	case Float64:
+	case types.Float64:
 		return "double"
-	case TCString:
+	case types.TCString:
 		return e.sliceType()
-	case UnsafePointer:
+	case types.UnsafePointer:
 		return "ptr"
-	case UntypedBool:
+	case types.UntypedBool:
 		return "i1"
-	case UntypedInt, UntypedRune:
+	case types.UntypedInt, types.UntypedRune:
 		return "i32"
-	case UntypedFloat:
+	case types.UntypedFloat:
 		return "double"
-	case UntypedString:
+	case types.UntypedString:
 		return e.sliceType()
 	}
 	return "i32"
@@ -289,7 +289,7 @@ func (e *irEmitter) ifaceType() (s string) {
 	return "{" | e.intptrType() | ", ptr}"
 }
 
-func (e *irEmitter) llvmStructType(t *TCStruct) (s string) {
+func (e *irEmitter) llvmStructType(t *types.TCStruct) (s string) {
 	if t == nil {
 		fn := ""
 		if e.curFunc != nil {
@@ -322,9 +322,9 @@ func (e *irEmitter) resolveGlobalDeclType(g *SSAGlobal) (s string) {
 		if p.k == name { return p.v }
 	}
 	typ := e.llvmType(g.typ)
-	gtu := SafeUnderlying(g.typ)
+	gtu := types.SafeUnderlying(g.typ)
 	elemNil := false
-	if p, ok := gtu.(*Pointer); ok {
+	if p, ok := gtu.(*types.Pointer); ok {
 		pElem := p.Base
 		if pElem == nil {
 			elemNil = true
@@ -359,20 +359,20 @@ func (e *irEmitter) tlsExternalPrefix() (s string) {
 	return "external thread_local(initialexec) global "
 }
 
-func (e *irEmitter) resolveResultType(t Type) (s string) {
+func (e *irEmitter) resolveResultType(t types.Type) (s string) {
 	rt := e.llvmType(t)
 	if rt != "void" { return rt }
 	if t == nil { return "ptr" }
-	u := SafeUnderlying(t)
+	u := types.SafeUnderlying(t)
 	if u == nil { return "ptr" }
 	switch u.(type) {
-	case *TCInterface:
+	case *types.TCInterface:
 		return e.ifaceType()
-	case *Signature:
+	case *types.Signature:
 		return "{ptr, ptr}"
-	case *TCStruct:
-		return e.llvmStructType(u.(*TCStruct))
-	case *Slice:
+	case *types.TCStruct:
+		return e.llvmStructType(u.(*types.TCStruct))
+	case *types.Slice:
 		return e.sliceType()
 	}
 	return "ptr"
@@ -419,12 +419,12 @@ func (e *irEmitter) coerceInt(valReg string, fromType string, toType string, uns
 	return r
 }
 
-func (e *irEmitter) isUnsignedType(t Type) (r0 bool) {
+func (e *irEmitter) isUnsignedType(t types.Type) (r0 bool) {
 	if t == nil {
 		return false
 	}
-	if b, ok := SafeUnderlying(t).(*Basic); ok {
-		return b.Info&IsUnsigned != 0
+	if b, ok := types.SafeUnderlying(t).(*types.Basic); ok {
+		return b.Info&types.IsUnsigned != 0
 	}
 	return false
 }
@@ -453,7 +453,7 @@ func constIntUnsigned(v SSAValue) (ok bool) {
 	if c == nil || c.val == nil {
 		return false
 	}
-	if ci, isInt := c.val.(*ConstInt); isInt {
+	if ci, isInt := c.val.(*types.ConstInt); isInt {
 		return ci.Unsigned
 	}
 	return false
@@ -505,27 +505,27 @@ func (e *irEmitter) arrayElemType(arrType string) (s string) {
 }
 
 func (e *irEmitter) namedResultType(nr *SSAAlloc) (s string) {
-	if p, ok := SafeUnderlying(nr.SSAType()).(*Pointer); ok && p.Base != nil {
+	if p, ok := types.SafeUnderlying(nr.SSAType()).(*types.Pointer); ok && p.Base != nil {
 		return e.llvmType(p.Base)
 	}
 	return e.llvmType(nr.SSAType())
 }
 
-func (e *irEmitter) conversionOp(from, to Type) (s string) {
+func (e *irEmitter) conversionOp(from, to types.Type) (s string) {
 	fromBits := e.typeBits(from)
 	toBits := e.typeBits(to)
 
 	fromFloat := false
 	toFloat := false
 	fromSigned := true
-	if b, ok := SafeUnderlying(from).(*Basic); ok {
-		fromFloat = b.Info&IsFloat != 0
-		if b.Info&IsUnsigned != 0 {
+	if b, ok := types.SafeUnderlying(from).(*types.Basic); ok {
+		fromFloat = b.Info&types.IsFloat != 0
+		if b.Info&types.IsUnsigned != 0 {
 			fromSigned = false
 		}
 	}
-	if b, ok := SafeUnderlying(to).(*Basic); ok {
-		toFloat = b.Info&IsFloat != 0
+	if b, ok := types.SafeUnderlying(to).(*types.Basic); ok {
+		toFloat = b.Info&types.IsFloat != 0
 	}
 
 	if fromFloat && toFloat {
@@ -547,8 +547,8 @@ func (e *irEmitter) conversionOp(from, to Type) (s string) {
 		return "uitofp"
 	}
 
-	_, fromPtr := SafeUnderlying(from).(*Pointer)
-	_, toPtr := SafeUnderlying(to).(*Pointer)
+	_, fromPtr := types.SafeUnderlying(from).(*types.Pointer)
+	_, toPtr := types.SafeUnderlying(to).(*types.Pointer)
 	if !fromPtr && e.llvmType(from) == "ptr" {
 		fromPtr = true
 	}
@@ -576,35 +576,35 @@ func (e *irEmitter) conversionOp(from, to Type) (s string) {
 	return "bitcast"
 }
 
-func (e *irEmitter) typeBits(t Type) (n int32) {
+func (e *irEmitter) typeBits(t types.Type) (n int32) {
 	if t == nil {
 		return 0
 	}
-	switch tt := SafeUnderlying(t).(type) {
-	case *Basic:
+	switch tt := types.SafeUnderlying(t).(type) {
+	case *types.Basic:
 		switch tt.Kind {
-		case Bool:
+		case types.Bool:
 			return 1
-		case Int8, Uint8:
+		case types.Int8, types.Uint8:
 			return 8
-		case Int16, Uint16:
+		case types.Int16, types.Uint16:
 			return 16
-		case Int32, Uint32:
+		case types.Int32, types.Uint32:
 			return 32
-		case Int64, Uint64:
+		case types.Int64, types.Uint64:
 			return 64
-		case Float32:
+		case types.Float32:
 			return 32
-		case Float64:
+		case types.Float64:
 			return 64
-		case UntypedInt, UntypedRune:
+		case types.UntypedInt, types.UntypedRune:
 			return 32
-		case UntypedFloat:
+		case types.UntypedFloat:
 			return 64
-		case UnsafePointer:
+		case types.UnsafePointer:
 			return e.ptrBits
 		}
-	case *Pointer:
+	case *types.Pointer:
 		return e.ptrBits
 	}
 	return 0
@@ -655,7 +655,7 @@ func (e *irEmitter) structField0Type(t string) (s string) {
 // parameters. Reading the copy's nil Under directly lowered the substituted
 // struct to its generic body: `push(t.children.s, entry[string,*node]{...})`
 // stored a {string,*node} value into an {i8,i8} element.
-func namedUnder(n *Named) (u Type) {
+func namedUnder(n *types.Named) (u types.Type) {
 	if n == nil {
 		return nil
 	}
@@ -663,7 +663,7 @@ func namedUnder(n *Named) (u Type) {
 		return n.Under
 	}
 	if n.Obj != nil {
-		if base, ok := n.Obj.Typ.(*Named); ok && base != nil && base != n {
+		if base, ok := n.Obj.Typ.(*types.Named); ok && base != nil && base != n {
 			return base.Under
 		}
 	}
