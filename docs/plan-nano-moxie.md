@@ -58,88 +58,145 @@ running there now. The runtime bake is excluded from M0 (see §9.1).
   (`ssh root@workhorse`, checkout `/root/nano-moxie`); the laptop runs the
   checker, the corpus and the reads.
 
-## 3. The dependency closure — added 2026-11-23
+## 3. The dependency surface — used declarations, not whole packages
 
-`_mxc_stage4` imports `pkg/types`, `pkg/mxutil`, `pkg/token`, `pkg/syntax`,
-`pkg/mxsrc`, `pkg/mxcover`, `runtime`, `os`, `time`, `math` and `unsafe`.
-Closing over those, the compiler depends on **31 packages, 336 non-test `.mx`
-files, 108,241 lines** — 2.2× the compiler's own line count. The closure is
-part of the rewrite target: a package that still uses interfaces, maps or
-generics is a dependency stage4 cannot have.
+Stage4 has no dependencies of its own, but the target is **only what is
+actually used**, and what those used things depend on. A package that stage4
+touches for one helper does not enter the rewrite whole: the helper is rewritten
+or inlined, and the package leaves the surface.
 
-The census (mxcore over each package's non-test files, all build tags; §5):
+The first estimate resolved `moxielang.dev/pkg/*` wrongly and counted only
+`src/*` edges; the corrected import closure of `_mxc_stage4` is **47 packages,
+420 non-test `.mx` files, 143,719 lines** — 3.0× the compiler. That is the
+ceiling, not the work list.
 
-| package | files | tparam | iface | map | array | total |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| _mxc_stage4 | 25 | 1 | 4 | 351 | 2 | 358 |
-| src/runtime | 82 | 1 | 3 | 0 | 66 | 70 |
-| src/syscall | 53 | 0 | 6 | 12 | 17 | 35 |
-| src/io | 3 | 0 | 22 | 0 | 0 | 22 |
-| src/time | 12 | 6 | 1 | 2 | 7 | 16 |
-| src/io/fs | 9 | 0 | 12 | 0 | 1 | 13 |
-| src/math | 46 | 0 | 0 | 0 | 10 | 10 |
-| src/os | 34 | 0 | 5 | 0 | 1 | 6 |
-| src/errors | 3 | 0 | 5 | 0 | 0 | 5 |
-| src/internal/bytealg | 1 | 4 | 0 | 0 | 0 | 4 |
-| src/array | 1 | 4 | 0 | 0 | 0 | 4 |
-| src/strconv | 15 | 1 | 0 | 0 | 1 | 2 |
-| src/internal/runtime/syscall | 4 | 0 | 0 | 0 | 2 | 2 |
-| src/moxie | 3 | 0 | 1 | 0 | 0 | 1 |
-| src/internal/testlog | 2 | 0 | 1 | 0 | 0 | 1 |
-| src/internal/cpu | 7 | 0 | 0 | 0 | 1 | 1 |
-| src/internal/abi | 4 | 1 | 0 | 0 | 0 | 1 |
-| src/unicode/utf8 | 3 | 0 | 0 | 0 | 0 | 0 |
-| src/runtime/interrupt | 2 | 0 | 0 | 0 | 0 | 0 |
-| src/path | 2 | 0 | 0 | 0 | 0 | 0 |
-| src/math/bits | 3 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/task | 3 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/stringslite | 1 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/race | 3 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/oserror | 1 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/msan | 2 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/itoa | 1 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/goarch | 7 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/byteorder | 1 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/binary | 1 | 0 | 0 | 0 | 0 | 0 |
-| src/internal/asan | 2 | 0 | 0 | 0 | 0 | 0 |
-| **total** | **336** | **18** | **60** | **365** | **108** | **551** |
+### The ceiling
 
-The count understates the work: three of the closure's dependencies are
-*language-API* packages, and their rewrites change every caller.
+| construct | compiler | import closure | total |
+| --- | ---: | ---: | ---: |
+| type parameters | 1 | 110 | 111 |
+| interfaces | 4 | 77 | 81 |
+| maps | 351 | 57 | 408 |
+| fixed arrays | 2 | 125 | 127 |
+| **total** | **358** | **369** | **727** |
 
-- **`error`.** Every recoverable failure in the tree is an interface value.
-  Removing interfaces forces a shape for `error` (a builtin tagged union?
-  a message plus a code?) and rewrites every `if err != nil` and every error
-  return in the closure. This is a design decision, not a mechanical cut.
-- **`io` and `io/fs`.** 34 interface sites in two packages that `os` and the
-  compiler's `ReadFile` path are written against. They become tagged unions and
-  the callers become switches.
-- **Fixed arrays in the runtime and syscall.** 106 of the 108 array sites are
-  outside the compiler: hashmap buckets (`[8]uint8`), syscall structs
-  (`[16]byte`, `[8]uint64`), math tables. A buffer that the ABI reads at a
-  fixed width is not the same object as a resizable slice; the replacement must
-  preserve the layout where a syscall or an emitted descriptor reads it.
+Largest contributors outside the compiler: `pkg/types` 30 sites (24 maps),
+`src/syscall` 35, `src/unicode` 19 (12 maps), `src/time` 16, `src/io/fs` 13,
+`src/math` 10, `src/fmt` 8, `pkg/syntax` 7, `src/os` 6, `src/slices` 80
+(type parameters), `src/runtime` 70, `src/math/big` 3.
 
-**No new dependencies in the closure.** A package the closure does not already
-contain may not be added to make a rewrite easier; the closure only shrinks.
+### What is actually used
+
+The compiler links with `ld.lld --gc-sections`, so the final binary's symbol
+table is the reachable set, not the package list. s1 defines 8,956 functions:
+
+| group | functions | group | functions |
+| --- | ---: | --- | ---: |
+| compiler (`main` + anon) | ~5,100 | `src/runtime` | 523 |
+| `pkg/syntax` | 682 | `src/math/big` | 515 |
+| `pkg/types` | 329 | `src/time` | 283 |
+| `pkg/mxutil` | 94 | `src/os` | 209 |
+| `pkg/token` | 53 | `src/syscall` | 174 |
+| `pkg/mxregexp` | 32 | `src/bytes` | 134 |
+| `pkg/mxsrc` | 26 | `src/fmt` | 117 |
+| `pkg/mxcover` | 23 | `src/strconv` | 94 |
+| interface dispatch | 88 | `src/io` | 86 |
+| | | `src/array` | 82 |
+| | | `src/math/rand` | 79 |
+| | | `src/io/fs` | 60 |
+| | | `src/unicode` + utf8 | 72 |
+
+The symbol table still overstates the work: interface dispatch keeps methods
+alive through keep lists, and a kept method pulls its callees. The instrument
+for the real count is a post-link pass (M1.5) that maps retained symbols back
+to declarations and counts constructs only in those bodies.
+
+### Two edges carry most of the surface
+
+The closure's size is not spread evenly. Two import edges drag in branches that
+stage4 barely uses:
+
+- **`pkg/types → math/big`.** 25 uses in one file (`tc_const.mx`): exact
+  constant folding with `big.Int` and `big.Rat`. `math/big` (24 files, 10,086
+  lines) imports `fmt`, `bytes`, `math/rand`, `slices` and `iter`, so one file
+  pulls in ~22,000 lines and **81 of the closure's 110 type parameters**
+  (`src/slices` is 80 of them).
+- **`pkg/syntax → bytes` and `pkg/types → bytes`.** Six `bytes.HasPrefix` /
+  `LastIndexByte` calls in the parser and five `bytes.Buffer` uses in
+  `tc_types.mx`'s `String()` methods. `bytes` imports `iter` and `unicode`
+  (12 maps, 6 arrays).
+
+Cutting these two edges — inline the six byte helpers, replace the five buffers
+with a presized slice and a cursor, and give the constant folder a fixed-width
+exact path (int64/uint64, with a tiny rational only if the tests demand it) —
+removes `math/big`, `fmt`, `bytes`, `math/rand`, `slices`, `iter`, `unicode`
+and `unicode/utf8` from the surface without rewriting any of them. The ceiling
+falls by about 22,000 lines and ~117 sites, including 81 of the 111 type
+parameters:
+
+| construct | ceiling | after the two edge cuts |
+| --- | ---: | ---: |
+| type parameters | 111 | ~30 |
+| interfaces | 81 | ~72 |
+| maps | 408 | ~396 |
+| fixed arrays | 127 | ~112 |
+
+The remaining large surfaces are the ones that are genuinely shared:
+`src/runtime` (the arena, hashmaps, codec, string ops the compiler itself runs
+on), `src/syscall` and `src/os` (the files the compiler reads and writes),
+`src/time` (timing), and `src/io`/`io/fs` (the `os` file API). Those are
+rewritten, not cut.
+
+**No new dependencies in the surface.** A package the surface does not already
+contain may not be added to make a rewrite easier; it only shrinks, and an edge
+that can be cut is cut before its package is counted.
+
+### No dot imports (measured 2026-11-23)
+
+The used-declaration search attributes a name to a package by its qualifier. A
+dot import hides that: an unqualified `Type` or `String` may be the dependency's
+declaration, a local, or a field, and resolving it needs the type checker. Stage4
+currently has **21 dot imports, all `. "moxielang.dev/pkg/types"`** (no other
+package in the surface has one), with about **3,528 candidate references** across
+those files.
+
+The rule from here: **no dot imports in the compiler or in any package of its
+surface.** A package is imported by name and its declarations are written
+`types.X`.
+
+Removal is not a rename. `Type`, `String`, `Pointer`, `Slice`, `Array`, `Named`
+and `Basic` are also locals, parameters and field names, so a text pass would
+corrupt the tree. The safe procedure is per file:
+
+1. replace the dot spec with a named import (`types "moxielang.dev/pkg/types"`,
+   or the package's own name);
+2. build; the compiler reports each unqualified reference to the package as an
+   undefined identifier — qualify exactly those with `types.`;
+3. repeat until green; one commit per file, all 21 before the gate can be zero.
+
+The compiler is the oracle for which references move, so the rewrite cannot
+silently change meaning. This is M1.6; it comes before the used-surface census
+is trusted at symbol granularity, because the symbol map assumes qualified
+names.
 
 ## 4. Burn-down
 
-Mandatory cuts, in dependency order, now counted over the whole closure:
+Mandatory cuts, counted over the reachable surface (the ceiling is in §3; after
+the edge cuts the target is the reachable set):
 
-| # | cut | compiler | closure | total | replacement |
+| # | cut | compiler | ceiling | total | replacement |
 | --- | --- | ---: | ---: | ---: | --- |
-| 1 | generics | 1 | 17 | 18 | `mxcgen` monomorphisation |
-| 2 | interfaces | 4 | 56 | 60 | tagged union + `switch` |
-| 3 | maps | 351 | 14 | 365 | `Map` library type, open addressing, arena-backed |
-| 4 | fixed arrays | 2 | 106 | 108 | presized buffers; no resize |
-| | **total** | **358** | **193** | **551** | |
+| 1 | generics | 1 | 110 | 111 | `mxcgen` monomorphisation; most of the closure count is `src/slices`, removed by the big edge |
+| 2 | interfaces | 4 | 77 | 81 | tagged union + `switch`; `error`/`io` shape first (§9.5) |
+| 3 | maps | 351 | 57 | 408 | `Map` library type, open addressing, arena-backed |
+| 4 | fixed arrays | 2 | 125 | 127 | presized buffers; no resize |
+| | **total** | **358** | **369** | **727** |
 
 The compiler's 351 map sites are still the bulk of the raw count, but the
-closure's 106 array sites and 34 `io`/`io/fs` interface sites are the design
-work. Cut order is by construct, not by package: a cut is done only when the
-whole closure is zero for it, because the callers and the dependency share the
-same feature (an interface in `io` is used by `os`, which the compiler uses).
+closure's 77 interfaces and 125 arrays are the design work: `error` is an
+interface every package returns, `io`/`io/fs` are the file API `os` is written
+against, and 106 of the 125 arrays are runtime/syscall layout that an ABI reads
+at a fixed width.
 
 The original optional cuts stand: methods stay as sugar (lowered at the C
 stage), multiple returns stay in the core, defer/panic stay and lower at the C
@@ -157,11 +214,14 @@ and a token scan is exact for these four constructs.
 Baseline: `_mxc_stage4` 358 (1 / 4 / 351 / 2), recorded in
 [core-census.md](core-census.md). The closure's 551 is the table in §3.
 
-**M1.5:** add `-closure` to mxcore — resolve imports from the token stream
-(`moxielang.dev/…` to `pkg/…`, stdlib to `src/…`), scan the closure, and make
-the gate's default root the closure rather than `_mxc_stage4`. Until then the
-closure census is a manual file list; the numbers in §3 are the baseline it
-must reproduce.
+**M1.5:** `mxused` — build the compiler, read the retained symbols from the
+`--gc-sections` link, map them back to declarations (package/function, method,
+generic instantiations collapsed to their declaration), and run the four
+construct counts over exactly those bodies. The import closure stays as the
+ceiling and as the cut list (§3); the gate is the used surface. Inlining is the
+caveat: a body inlined into a reachable caller has no symbol, so its sites are
+attributed to the caller — the count is a lower bound on sites, an upper bound
+on code.
 
 ## 6. Concurrency and targets
 
@@ -205,12 +265,13 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | --- | --- | --- |
 | M0 | branch + fixpoint reproduced | `s2 == s3` on workhorse; hash and time recorded |
 | M1 | checker + compiler census | done: 358 sites committed |
-| M1.5 | `mxcore -closure` + closure census committed | the §3 table reproduces exactly |
+| M1.5 | used-surface census + the two edge cuts | `mxused` (post-link symbol map) counts only reachable declarations; `pkg/types` no longer imports `math/big`, `pkg/syntax`/`pkg/types` no longer import `bytes`; legacy build green |
+| M1.6 | no dot imports | 0 dot imports in the compiler and its surface; one commit per file, compiler green after each |
 | M2 | generics gone | 0 tparam across the closure; legacy build green |
 | M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied |
 | M4 | maps gone | 0 map across the closure |
 | M5 | fixed arrays gone | 0 array across the closure; runtime/syscall layout preserved |
-| M6 | closure passes the checker | `mxcore -gate -closure` exits 0; legacy → stage4 self-build succeeds |
+| M6 | the surface passes the checker | `mxused -gate` exits 0 over the reachable declarations; legacy → stage4 self-build succeeds |
 | M7 | slow fixpoint | `s2 == s3` with the stage4-built compiler on workhorse |
 | M8 | compiler pruned | interface/map/generic support deleted from stage4; `mxcgen` builds and is nano-clean |
 | M9 | rewriter chain | G..P, endpoint C, chibicc/clang |
@@ -242,10 +303,16 @@ Each cut's gate includes the corpus and the differential tests; a cut is not
    structs are read at a fixed width by emitted code and by the kernel. The
    buffer must be layout-compatible where the ABI is, and a slice where it is
    not.
-7. **Package strategy for the closure.** Rewrite the 30 packages in place, or
-   fold the needed parts into the compiler? "No dependencies" is satisfied only
-   when the closure is nano; folding is a later simplification, not a
-   substitute for the rewrite.
+7. **Cut the edge, or rewrite the package.** The default is cut: a dependency
+   used for a handful of helpers is replaced by those helpers written in the
+   compiler (§3's two edges), not rewritten whole. A package stays in the
+   surface only when the used part is the shared substrate (`runtime`, `os`,
+   `syscall`, `time`, `io`). The decision per package is recorded with its used
+   declaration list.
+8. **The constant folder without `math/big`.** `tc_const.mx` folds untyped
+   constants exactly (`1 << 129`, rational floats). Before replacing it, the
+   compiler's own tests must say which precisions are actually required; a
+   fixed-width path plus a small rational is the expected shape.
 
 ## 10. Discipline
 
