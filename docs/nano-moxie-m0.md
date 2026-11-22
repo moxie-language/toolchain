@@ -1,8 +1,9 @@
 # nano-Moxie M0 — the fixpoint baseline
 
-Status: s1 reproduced (laptop and workhorse); the first workhorse attempt at
-s2 was OOM-killed without `-no-main-arena` on s1 (§ above), and the chain is
-re-running with the flag on every generation. The M0 gate —
+Status: s1 reproduced (laptop and workhorse). Two host-side failures stopped
+s2: first the 2G OOM from a no-flag s1 (§ above), then `mxc: object compile
+failed` because workhorse had no unversioned `clang`/`llc`/`opt`/`ld.lld` on
+PATH. Both are fixed and attempt 3 is running at `40cf97c0`. The M0 gate —
 `sha256(s2) == sha256(s3)` — has not been observed yet.
 
 ## What M0 is
@@ -45,6 +46,11 @@ of this branch. The gitignored build inputs are copied from the provisioned
 
 `legacy/moxie` is built in that checkout by `legacy/build.sh`.
 
+The host had only the versioned LLVM tools (`clang-22`, `llc-22`, …) and the
+driver invokes them by bare name, so the provisioning script's symlinks are
+load-bearing: `/usr/local/bin/{clang,clang++,llc,opt,llvm-link,llvm-extract,ld.lld,llvm-as,llvm-dis}`
+now point at the `-22` binaries (22.1.2).
+
 Run it under tmux so it survives the connection:
 
 ```sh
@@ -68,6 +74,8 @@ time and the cgroup peak, writes `sha256.txt`, and maintains a one-line
 | s1 | legacy, unboxed | 114 s | `be849241…` (identical) | without `-no-main-arena`; superseded |
 | s1 | legacy, workhorse | 147 s | — | without `-no-main-arena`; s1 then OOM-killed s2 |
 | s2 | s1, workhorse | 4,718 s (killed) | — | rc=137, anon-rss 2,092,564 kB; the missing flag |
+| s2 | s1, workhorse | 4,113 s | — | rc=1, `object compile failed`: no unversioned `clang` on the host |
+| s2 | s1 with the flag, workhorse | running | — | after the LLVM 22 symlinks |
 
 Two s1 builds under different caps produced the identical binary, so the cap
 does not select the output. The 4G box was a temporary raise to get legacy into
