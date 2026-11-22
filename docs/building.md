@@ -437,8 +437,10 @@ legacy compiler:
 ```sh
 export MOXIEROOT=$PWD
 
-# legacy builds the first bootstrap
-legacy/moxie build -a -o mxc-stage4 ./_mxc_stage4
+# legacy builds the first bootstrap; the flag is not optional on the first
+# generation either - without it s1 holds the main arena and its build of s2
+# was measured at 78 minutes before a 2G box killed it (anon-rss 2.09 GB)
+legacy/moxie build -a -no-main-arena -o mxc-stage4 ./_mxc_stage4
 
 # bake the runtime with the compiler just built
 ./mxc-stage4 build-runtime

@@ -3,6 +3,12 @@
 #
 #   legacy -> s1 -> s2 -> s3, assert sha256(s2) == sha256(s3)
 #
+# Every generation is built with -no-main-arena. The first generation needs it
+# too: without it s1 carries the main arena, and its build of s2 was measured
+# at 78 minutes before the 2G box killed it (task s1, anon-rss 2,092,564 kB).
+# The flag is what keeps the self-mutating emitter methods from holding
+# sovereign arenas that cannot be compacted while a large package is built.
+#
 # Run from a clean `nano-moxie` checkout on the workhorse build host
 # (`ssh root@workhorse`, checkout /root/nano-moxie):
 #
@@ -45,16 +51,18 @@ status() {
 
 peak() {
 	if command -v journalctl >/dev/null 2>&1; then
-		journalctl --user -u mxbuild.scope -n 1 --no-pager 2>/dev/null |
+		journalctl --user -u mxbuild.scope --since "$1" --no-pager 2>/dev/null |
 			grep -o '[0-9.]*[MG] memory peak' | tail -1
 	fi
 }
 
 run_stage() {
 	name=$1
-	shift
+	boxed=$2
+	shift 2
 	log="$out/$name.log"
 	start=$(date +%s)
+	start_iso=$(date -Is)
 	{
 		echo "=== $name: $* ==="
 		date -Is
@@ -63,21 +71,26 @@ run_stage() {
 	{ time "$@"; } >> "$log" 2>&1
 	rc=$?
 	end=$(date +%s)
-	printf '%s rc=%s wall=%ss peak=%s\n' "$name" "$rc" "$((end - start))" "$(peak)" >> "$out/run.txt"
+	if [ "$boxed" = 1 ]; then
+		pk=$(peak "$start_iso")
+	else
+		pk="n/a (unboxed)"
+	fi
+	printf '%s rc=%s wall=%ss peak=%s\n' "$name" "$rc" "$((end - start))" "$pk" >> "$out/run.txt"
 	printf '%s\n' "$((end - start))" > "$out/$name.wall"
 	[ "$rc" -eq 0 ]
 }
 
 status s1 pending none 0s "build s1 (legacy, unboxed)"
-run_stage s1 ./legacy/moxie build -a -o "$out/s1" ./_mxc_stage4 || { status s1 FAIL legacy 0s "see $out/s1.log"; exit 1; }
-run_stage s1-version ./scripts/moxbox.sh "$out/s1" version || { status s1 FAIL version 0s "see $out/s1-version.log"; exit 1; }
+run_stage s1 0 ./legacy/moxie build -a -no-main-arena -o "$out/s1" ./_mxc_stage4 || { status s1 FAIL legacy 0s "see $out/s1.log"; exit 1; }
+run_stage s1-version 1 ./scripts/moxbox.sh "$out/s1" version || { status s1 FAIL version 0s "see $out/s1-version.log"; exit 1; }
 
 status s2 s1-ok none "$(cat "$out/s1.wall")s" "build s2 (s1, boxed)"
-run_stage s2 ./scripts/moxbox.sh "$out/s1" build -a -no-main-arena -o "$out/s2" ./_mxc_stage4 || { status s2 FAIL s1 "$(cat "$out/s1.wall")s" "see $out/s2.log"; exit 1; }
-run_stage s2-version ./scripts/moxbox.sh "$out/s2" version || { status s2 FAIL version 0s "see $out/s2-version.log"; exit 1; }
+run_stage s2 1 ./scripts/moxbox.sh "$out/s1" build -a -no-main-arena -o "$out/s2" ./_mxc_stage4 || { status s2 FAIL s1 "$(cat "$out/s1.wall")s" "see $out/s2.log"; exit 1; }
+run_stage s2-version 1 ./scripts/moxbox.sh "$out/s2" version || { status s2 FAIL version 0s "see $out/s2-version.log"; exit 1; }
 
 status s3 s2-ok none "$(cat "$out/s1.wall")s+$(cat "$out/s2.wall")s" "build s3 (s2, boxed)"
-run_stage s3 ./scripts/moxbox.sh "$out/s2" build -a -no-main-arena -o "$out/s3" ./_mxc_stage4 || { status s3 FAIL s2 "$(cat "$out/s1.wall")s+$(cat "$out/s2.wall")s" "see $out/s3.log"; exit 1; }
+run_stage s3 1 ./scripts/moxbox.sh "$out/s2" build -a -no-main-arena -o "$out/s3" ./_mxc_stage4 || { status s3 FAIL s2 "$(cat "$out/s1.wall")s+$(cat "$out/s2.wall")s" "see $out/s3.log"; exit 1; }
 
 sha256sum "$out/s2" "$out/s3" | tee "$out/sha256.txt"
 if cmp -s "$out/s2" "$out/s3"; then

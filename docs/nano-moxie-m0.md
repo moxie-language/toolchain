@@ -1,9 +1,9 @@
 # nano-Moxie M0 — the fixpoint baseline
 
-Status: s1 reproduced on the laptop; s2 and s3 are a build-host run, per
-`docs/operating-rhythm.md` ("the long fixpoint runs go on the workhorse build
-host, not this machine"). The M0 gate — `sha256(s2) == sha256(s3)` — has not
-been observed yet.
+Status: s1 reproduced (laptop and workhorse); the first workhorse attempt at
+s2 was OOM-killed without `-no-main-arena` on s1 (§ above), and the chain is
+re-running with the flag on every generation. The M0 gate —
+`sha256(s2) == sha256(s3)` — has not been observed yet.
 
 ## What M0 is
 
@@ -11,7 +11,7 @@ The plan's starting point: the recorded fixpoint at `287accaf`, reproduced on
 this branch.
 
 ```
-legacy/moxie build -a                          -> s1   (legacy-built stage4)
+legacy/moxie build -a -no-main-arena           -> s1   (legacy-built stage4)
 s1             build -a -no-main-arena         -> s2   (stage4-built stage4)
 s2             build -a -no-main-arena         -> s3
 sha256(s2) == sha256(s3)
@@ -20,7 +20,11 @@ sha256(s2) == sha256(s3)
 `-no-main-arena` comes from `docs/building.md`: the compiler's own `package
 main` gets no function arena and no return encode, otherwise the self-mutating
 emitter methods hold sovereign arenas that cannot be compacted during a large
-package and the box is exhausted.
+package and the box is exhausted. It belongs on the **first** generation too:
+the first run of this chain built s1 without it, and s1's build of s2 ran for
+78 minutes before the 2G box killed it (task `s1`, anon-rss 2,092,564 kB,
+kernel `CONSTRAINT_MEMCG`). The recorded 15-minute, ~970 MB generation was a
+no-main-arena builder.
 
 Drive it with:
 
@@ -60,8 +64,10 @@ time and the cgroup peak, writes `sha256.txt`, and maintains a one-line
 
 | step | compiler that ran it | wall | sha256 | notes |
 | --- | --- | --- | --- | --- |
-| s1 | legacy, boxed at 4G | 108 s | `be8492414d5e6671e735dfcaf25c849b495aed3aec9e1e48776beaa4faf270c0` | 12,175,360 bytes |
-| s1 | legacy, unboxed | 114 s | `be849241…` (identical) | the documented path |
+| s1 | legacy, boxed at 4G | 108 s | `be8492414d5e6671e735dfcaf25c849b495aed3aec9e1e48776beaa4faf270c0` | without `-no-main-arena`; superseded |
+| s1 | legacy, unboxed | 114 s | `be849241…` (identical) | without `-no-main-arena`; superseded |
+| s1 | legacy, workhorse | 147 s | — | without `-no-main-arena`; s1 then OOM-killed s2 |
+| s2 | s1, workhorse | 4,718 s (killed) | — | rc=137, anon-rss 2,092,564 kB; the missing flag |
 
 Two s1 builds under different caps produced the identical binary, so the cap
 does not select the output. The 4G box was a temporary raise to get legacy into
