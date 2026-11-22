@@ -88,68 +88,47 @@ Largest contributors outside the compiler: `pkg/types` 30 sites (24 maps),
 ### What is actually used
 
 The compiler links with `ld.lld --gc-sections`, so the final binary's symbol
-table is the reachable set, not the package list. s1 defines 8,956 functions:
+table is the reachable function set, not the package list. With the dot imports
+gone every symbol maps to a declaration by name (generic instantiations
+collapsed, `$invoke`/`$typeassert` stripped):
 
-| group | functions | group | functions |
-| --- | ---: | --- | ---: |
-| compiler (`main` + anon) | ~5,100 | `src/runtime` | 523 |
-| `pkg/syntax` | 682 | `src/math/big` | 515 |
-| `pkg/types` | 329 | `src/time` | 283 |
-| `pkg/mxutil` | 94 | `src/os` | 209 |
-| `pkg/token` | 53 | `src/syscall` | 174 |
-| `pkg/mxregexp` | 32 | `src/bytes` | 134 |
-| `pkg/mxsrc` | 26 | `src/fmt` | 117 |
-| `pkg/mxcover` | 23 | `src/strconv` | 94 |
-| interface dispatch | 88 | `src/io` | 86 |
-| | | `src/array` | 82 |
-| | | `src/math/rand` | 79 |
-| | | `src/io/fs` | 60 |
-| | | `src/unicode` + utf8 | 72 |
+| package | declared | linked | lines | linked lines |
+| --- | ---: | ---: | ---: | ---: |
+| `main` (the compiler) | 1,352 | 1,295 | 46,910 | 46,142 |
+| `runtime` | 1,036 | 539 | 17,725 | 11,502 |
+| `math/big` | 343 | 328 | 8,830 | 8,672 |
+| `time` | 233 | 190 | 5,038 | 4,416 |
+| `pkg/syntax` | 181 | 176 | 4,261 | 4,225 |
+| `strconv` | 111 | 81 | 4,939 | 3,720 |
+| `pkg/types` | 218 | 205 | 3,488 | 3,302 |
+| `syscall` | 726 | 240 | 7,909 | 2,135 |
+| `os` | 238 | 158 | 2,510 | 1,695 |
+| `bytes` | 153 | 80 | 2,872 | 1,424 |
+| `fmt` | 81 | 67 | 1,585 | 1,422 |
+| `math/rand` | 65 | 62 | 1,026 | 991 |
+| `pkg/mxutil` | 67 | 45 | 823 | 576 |
+| `io` | 59 | 43 | 724 | 544 |
+| `pkg/mxregexp` | 20 | 20 | 502 | 502 |
+| `io/fs` | 42 | 37 | 588 | 460 |
+| `unicode` | 536 | 26 | 3,797 | 313 |
+| `math` | 125 | 22 | 3,818 | 241 |
 
-The symbol table still overstates the work: interface dispatch keeps methods
-alive through keep lists, and a kept method pulls its callees. The instrument
-for the real count is a post-link pass (M1.5) that maps retained symbols back
-to declarations and counts constructs only in those bodies.
+A method-name match counts every declaration with that name, so the table is an
+upper bound, and two effects pull it in opposite directions:
 
-### Two edges carry most of the surface
+- **Interface dispatch inflates it.** `math/rand` and `fmt` are linked only
+  through `math/big`'s method tables and `String` methods; removing interfaces
+  (M3) drops those methods and the packages behind them. `--gc-sections`
+  cannot delete a method an itab keeps alive.
+- **Inlining deflates it.** A body inlined into a reachable caller has no
+  symbol; its sites are counted in the caller, not here.
 
-The closure's size is not spread evenly. Two import edges drag in branches that
-stage4 barely uses:
-
-- **`pkg/types → math/big`.** 25 uses in one file (`tc_const.mx`): exact
-  constant folding with `big.Int` and `big.Rat`. `math/big` (24 files, 10,086
-  lines) imports `fmt`, `bytes`, `math/rand`, `slices` and `iter`, so one file
-  pulls in ~22,000 lines and **81 of the closure's 110 type parameters**
-  (`src/slices` is 80 of them).
-- **`pkg/syntax → bytes` and `pkg/types → bytes`.** Six `bytes.HasPrefix` /
-  `LastIndexByte` calls in the parser and five `bytes.Buffer` uses in
-  `tc_types.mx`'s `String()` methods. `bytes` imports `iter` and `unicode`
-  (12 maps, 6 arrays).
-
-Cutting these two edges — inline the six byte helpers, replace the five buffers
-with a presized slice and a cursor, and give the constant folder a fixed-width
-exact path (int64/uint64, with a tiny rational only if the tests demand it) —
-removes `math/big`, `fmt`, `bytes`, `math/rand`, `slices`, `iter`, `unicode`
-and `unicode/utf8` from the surface without rewriting any of them. The ceiling
-falls by about 22,000 lines and ~117 sites, including 81 of the 111 type
-parameters:
-
-| construct | ceiling | after the two edge cuts |
-| --- | ---: | ---: |
-| type parameters | 111 | ~30 |
-| interfaces | 81 | ~72 |
-| maps | 408 | ~396 |
-| fixed arrays | 127 | ~112 |
-
-The remaining large surfaces are the ones that are genuinely shared:
-`src/runtime` (the arena, hashmaps, codec, string ops the compiler itself runs
-on), `src/syscall` and `src/os` (the files the compiler reads and writes),
-`src/time` (timing), and `src/io`/`io/fs` (the `os` file API). Those are
-rewritten, not cut.
-
-**No new dependencies in the surface.** A package the surface does not already
-contain may not be added to make a rewrite easier; it only shrinks, and an edge
-that can be cut is cut before its package is counted.
+What it settles: `pkg/types` and `pkg/syntax` are almost entirely used (205/218
+and 176/181 functions), so they are rewritten, not sampled. `math/big` is
+328/343 — the constant folder genuinely exercises nearly all of it, which is
+exactly why the cheap move is to remove the *edge* (25 call sites in one file),
+not to rewrite the package. `syscall` (27% of lines) and `unicode` (8%) are the
+places where only a used subset matters.
 
 ### No dot imports (removed 2026-11-23)
 
