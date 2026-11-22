@@ -80,17 +80,8 @@ set -u
 # temporary, reviewable exception, authorised and recorded; the compiler's own
 # self-build still belongs at 1GB, so put this back to 1G once the emitter
 # reclaims per-fragment scratch.
-#
-# RAISED TO 4G FOR THE LEGACY BOOTSTRAP, 2026-11-22 (M0). The legacy Go
-# compiler builds the compiler's LLVM IR through purego and libLLVM-22, in C++
-# objects the Go collector cannot see, so neither GOGC nor GOMEMLIMIT bounds
-# its peak. Measured: `legacy/moxie build -a ./_mxc_stage4` was OOM-killed at
-# this box's 2G with anon-rss 2,091,796 kB (kernel CONSTRAINT_MEMCG, task
-# moxie). The 1G target is unchanged - it is the stage4 binary's budget, and
-# the cap is not a target; this is the host headroom for the one program in the
-# chain that is not a Moxie program.
-MEM=4G
-HIGH=3800M
+MEM=2G
+HIGH=1900M
 CPUS=${MXBOX_CPUS:-0-1}
 systemctl --user stop mxbuild.scope 2>/dev/null
 if [ $# -eq 0 ]; then
