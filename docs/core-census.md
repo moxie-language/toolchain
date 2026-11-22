@@ -4,7 +4,10 @@ Status: M1. The nano-Moxie burn-down is measured by `cmd/mxcore`, a token
 scanner that counts the four constructs the core removes: type parameters,
 interface types, map types and fixed array types. This file is the baseline
 table on the compiler's own source; every commit that changes a count updates
-it, and the gate is zero before a feature is pruned from the compiler.
+it, and the gate is zero before a feature is pruned from the compiler. The
+compiler's dependency closure is now part of the target: its census (31
+packages, 336 files, 551 sites) is in
+[plan-nano-moxie.md](plan-nano-moxie.md) §3.
 
 ## The instrument
 
