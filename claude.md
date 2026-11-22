@@ -2,6 +2,13 @@
 
 COMPACTION: ;always preserve: moxie is not Go, no stubs - remove dead references instead, no adding GC models to work around bugs, assembler pass required for .S files; slices replace arrays (an array type is leftover Go slice bypass), string and []byte are one MUTABLE type, and there is no aliasing - a subslice is a copy; there is NO recover() (a compile error) - panic is death, deferred calls do not run on the way out, error values are what recoverable failure is for
 
+## Operating Rhythm
+
+The weekly schedule, the stall policy, the moxie/NLnet priority, and the
+declared Rule 1 exception for the pipeline phase are in
+[docs/operating-rhythm.md](docs/operating-rhythm.md). Paid commitments come
+first; moxie gets the five-minute checks and the weekend blocks.
+
 ## Rule 1: No Parallel Anything Unless Parallelism Is Being Tested
 
 One thing at a time. This machine is a potato: 15 GB of RAM shared with a
