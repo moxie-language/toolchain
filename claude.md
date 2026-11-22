@@ -7,7 +7,9 @@ COMPACTION: ;always preserve: moxie is not Go, no stubs - remove dead references
 The weekly schedule, the stall policy, the moxie/NLnet priority, and the
 declared Rule 1 exception for the pipeline phase are in
 [docs/operating-rhythm.md](docs/operating-rhythm.md). Paid commitments come
-first; moxie gets the five-minute checks and the weekend blocks.
+first; moxie gets the five-minute checks and the weekend blocks. The
+stage-two pipeline plan is
+[docs/plan-stage-two-pipeline.md](docs/plan-stage-two-pipeline.md).
 
 ## Rule 1: No Parallel Anything Unless Parallelism Is Being Tested
 
