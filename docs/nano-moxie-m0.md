@@ -1,8 +1,9 @@
 # nano-Moxie M0 — the fixpoint baseline
 
 Status: s1 reproduced on the laptop; s2 and s3 are a build-host run, per
-`docs/operating-rhythm.md` ("the long fixpoint runs go on the VPS, not this
-machine"). The M0 gate — `sha256(s2) == sha256(s3)` — has not been observed yet.
+`docs/operating-rhythm.md` ("the long fixpoint runs go on the workhorse build
+host, not this machine"). The M0 gate — `sha256(s2) == sha256(s3)` — has not
+been observed yet.
 
 ## What M0 is
 
@@ -25,6 +26,29 @@ Drive it with:
 
 ```sh
 scripts/m0-fixpoint.sh [outdir]
+```
+
+## Build host
+
+The host is `workhorse`, reached as `ssh root@workhorse` (4 CPUs, 15 GB,
+Go 1.25.3, LLVM 22.1.2). The tree is `/root/nano-moxie`, cloned from a bundle
+of this branch. The gitignored build inputs are copied from the provisioned
+`/root/moxie`:
+
+- `llvm-glue/libmoxie-llvm-glue.so`
+- `lib/compiler-rt-builtins/`
+- `sysroot/runtime_go.bc` — sha256 `24ca9343…`, the same blob as this laptop
+
+`legacy/moxie` is built in that checkout by `legacy/build.sh`.
+
+Run it under tmux so it survives the connection:
+
+```sh
+ssh root@workhorse
+cd /root/nano-moxie
+tmux new -d -s m0 'scripts/m0-fixpoint.sh /root/mxc-builds/nano-moxie/m0; tmux wait-for -S m0done'
+tmux attach -t m0
+cat /root/mxc-builds/nano-moxie/m0/status.txt
 ```
 
 The script refuses a dirty tracked tree, keeps one log per stage, records wall

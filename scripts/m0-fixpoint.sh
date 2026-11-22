@@ -3,7 +3,8 @@
 #
 #   legacy -> s1 -> s2 -> s3, assert sha256(s2) == sha256(s3)
 #
-# Run from a clean `nano-moxie` checkout, on the VPS:
+# Run from a clean `nano-moxie` checkout on the workhorse build host
+# (`ssh root@workhorse`, checkout /root/nano-moxie):
 #
 #   scripts/m0-fixpoint.sh [outdir]
 #

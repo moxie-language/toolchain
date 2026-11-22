@@ -55,6 +55,6 @@ The pipeline phase (stage two of the burn-down) exists to test parallelism, so
 concurrency is the measured variable there. That is the declared exception to
 Rule 1.
 
-The long fixpoint runs go on the VPS, not this machine. The laptop stays
+The long fixpoint runs go on the workhorse build host (`ssh root@workhorse`), not this machine. The laptop stays
 sequential; Rule 1's memory-pressure reasoning still applies to it, and Rule 2's
 1 GB per stage is the budget that bounds how many stages may be in flight.
