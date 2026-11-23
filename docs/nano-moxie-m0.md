@@ -6,6 +6,21 @@ failed` because workhorse had no unversioned `clang`/`llc`/`opt`/`ld.lld` on
 PATH. Both are fixed and attempt 3 is running at `40cf97c0`. The M0 gate —
 `sha256(s2) == sha256(s3)` — has not been observed yet.
 
+## The box M0 ran in
+
+`scripts/moxbox.sh` is `MemoryMax=2G`, `MemoryHigh=1900M`, `MemorySwapMax=0`,
+`AllowedCPUs`/`taskset` on two hardware threads. That is an **exception to Rule
+2's 1 GB**, and it is recorded here rather than left implicit: the 2G base is
+what the script has carried since `c9b5fdf6` (4G was rejected after the legacy
+bootstrap was measured OOM-killed at 2G with anon-rss 2,091,796 kB and then
+needed 4G to finish). `legacy/moxie` itself runs unboxed, because that box is
+what killed it.
+
+So every M0 number in this record - s1's 129 s, s2's 8,063 s, s3's running time
+and its ~930 MB peak - is a **2G-box** number. The 1 GB target is the stage4
+budget the burn-down is trying to reach; it is not what these runs were measured
+under.
+
 ## What M0 is
 
 The plan's starting point: the recorded fixpoint at `287accaf`, reproduced on

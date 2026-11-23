@@ -1,9 +1,17 @@
 #!/bin/sh
-# moxbox - run a command inside the 1 GB memory box.
+# moxbox - run a command inside the memory box.
 #
 # Every compiler build, every test, every soak, and every binary the compiler
 # produced runs through this. The box is a transient systemd scope with
-# MemoryMax=1G, MemoryHigh=900M and MemorySwapMax=0.
+# MemoryMax=2G, MemoryHigh=1900M and MemorySwapMax=0.
+#
+# The 1 GB figure in claude.md is the TARGET, not what this script enforces: the
+# cap is 2G as of c9b5fdf6, when 4G was rejected after the legacy bootstrap had
+# been measured OOM-killed at 2G (anon-rss 2,091,796 kB) and then needed 4G to
+# finish at all. legacy/moxie is the one documented unboxed program, but the
+# box it leaves behind is this one - so every number produced under it is a
+# 2G number and must be quoted with the cap, which is what
+# docs/nano-moxie-m0.md does for M0.
 #
 # 1 GB is the requirement, not a budget: the compiler and the programs it
 # builds must fit in a gigabyte, and a run that does not is a run with a defect
