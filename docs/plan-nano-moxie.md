@@ -161,6 +161,21 @@ Verification is the fixture `tests/regressions/should_compile/exact_arith.mx`:
 cases the old code's comments name. The differential run was 0 differences; the
 fixture holds a curated subset of those vectors permanently.
 
+M2 then took the type parameters out of the surface: the compiler's one generic
+(`mergeAllocs`, now keyed by SSAValue so one function serves both maps), the ten
+`[]byte`-constrained functions in `time` and `bytealg`, `strconv`'s two-width
+`bsearch`, and `mxutil`'s four generic slice helpers - `Ensure` alone had 1,179
+call sites, all of them reserving capacity that the next `push` reserved again,
+and all of them returning a slice the return protocol deep-copies. What is left
+is six sites in packages that only exist as the runtime bake (below).
+
+That last sentence is the M2 blocker and it is worth stating plainly: a change
+to `src/runtime`, `src/array` or `src/internal/abi` cannot be checked, because
+the compiler links those packages from `sysroot/runtime_go.bc`, not from source
+(`main.mx:1308`, `:8391`). The bake currently costs hours because its emission is
+superlinear per function (§9.1), so the bake is on the critical path for M2,
+M5's runtime arrays, and M7.
+
 Two defects surfaced while building the fixture, neither of them the folder's:
 
 1. `r[i], c2 := bits.Add64(...)` compiles and silently drops the indexed store.
@@ -209,7 +224,7 @@ the edge cuts the target is the reachable set):
 
 | # | cut | compiler | ceiling | total | replacement |
 | --- | --- | ---: | ---: | ---: | --- |
-| 1 | generics | 1 | 21 | 22 | `mxcgen` monomorphisation; 80 of the old 111 left with the `math/big` edge |
+| 1 | generics | 0 | 6 | 6 | `mxcgen` monomorphisation; 80 of the old 111 left with the `math/big` edge, and M2a-d took the compiler to 0 and the closure to 6 |
 | 2 | interfaces | 4 | 67 | 71 | tagged union + `switch`; `error`/`io` shape first (§9.5) |
 | 3 | maps | 351 | 45 | 396 | `Map` library type, open addressing, arena-backed |
 | 4 | fixed arrays | 2 | 110 | 112 | presized buffers; no resize; 66 of the 110 are `src/runtime` layout |
@@ -291,8 +306,8 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | M1 | checker + compiler census | done: 358 sites committed |
 | M1.5 | used-surface census + the two edge cuts | done: `bytes` and `math/big` out of the surface, `pkg/mxexact` in its place, closure 41 packages / 601 sites, legacy build green, 545-vector differential at 0. `mxused` (symbol-granular counting) is deferred to M6: the ceiling is now small enough to work from |
 | M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
-| M2 | generics gone | 0 tparam across the closure; legacy build green |
-| M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied |
+| M2 | generics gone | 0 tparam across the closure; legacy build green. **Blocked at 6**: `src/array` 4, `src/internal/abi` 1, `src/runtime` 1 - all in packages that are baked into `sysroot/runtime_go.bc`, so a source change cannot be verified until the bake works (§9.1) |
+| M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied. 71 sites: compiler 4, `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
 | M4 | maps gone | 0 map across the closure |
 | M5 | fixed arrays gone | 0 array across the closure; runtime/syscall layout preserved |
 | M6 | the surface passes the checker | `mxused -gate` exits 0 over the reachable declarations; legacy → stage4 self-build succeeds |
