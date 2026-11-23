@@ -3,7 +3,8 @@
 Revision 3, 2026-11-23. Replaces the position in `globals-push.md` rev 1; that
 file is kept as the change-set detail and archived. This file is the state.
 
-> **Resume here.** HEAD `d5aad4ac`, tree dirty in ONE file: the uncommitted
+> **Resume here.** HEAD is the docs commit on top of `884f5d12` (the plan
+> cannot name its own hash; read `git log -1`). Tree dirty in ONE file: the uncommitted
 > universe-arena stopgap in `pkg/types/tc_universe.mx` (illegal manual mode; do
 > not commit). The docs are committed. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
@@ -69,7 +70,7 @@ file is kept as the change-set detail and archived. This file is the state.
 
 | item | value |
 | --- | --- |
-| HEAD | `d5aad4ac` (docs); code: `8bf0fdb5` binding types, `f6f45e5b` '+', `4013bdf5` fixtures, `884f5d12` builtin/iota |
+| HEAD | docs commit after `884f5d12`; code: `8bf0fdb5` binding types, `f6f45e5b` '+', `4013bdf5` fixtures, `884f5d12` builtin/iota |
 | change set | `80967429`, 800 files, +11568/-12833, ungated |
 | form support in legacy | `2202df4e` |
 | `const` / `var` at column 0 | 0 / 0 |
