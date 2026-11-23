@@ -774,6 +774,24 @@ func cleanupScratch() {
 func exitNow(code int32) {
 	cleanupScratch()
 	releaseHeldRepoLocks()
+	// The codec's escape counter is a BUILD GATE, not a diagnostic: a preserved
+	// pointer into a transient frame arena leaks that frame for the pointer's
+	// lifetime, and it means the producer handed back an address it cannot
+	// re-encode. A warning let this survive two weeks and cost three rounds
+	// chasing a stale binary, so a success is turned into a failure here.
+	//
+	// Thread-local, like the counter: a build that did compilation work on a
+	// spawned domain would count it there and read 0 here. The compiler is
+	// single-threaded today; if a pass is ever parallelised, this must move.
+	if n := runtime.CodecEscapeCount(); n > 0 {
+		mxutil.WriteStr(2, "mxc: " | mxutil.SimpleItoa(n) | " codec arena escape(s) during this build;" |
+			" a pointer into a transient frame arena was preserved instead of copied," |
+			" so that frame is leaked for the pointer's lifetime. Fix the producer" |
+			" (return the bytes or take a caller scratch), do not ignore this.\n")
+		if code == 0 {
+			code = 1
+		}
+	}
 	os.Exit(code)
 }
 

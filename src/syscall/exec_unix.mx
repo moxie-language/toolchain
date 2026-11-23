@@ -64,39 +64,47 @@ import (
 //     does not block, so use ForkLock.
 var ForkLock struct{}
 
-// StringSlicePtr converts a slice of strings to a slice of pointers
-// to NUL-terminated byte arrays. If any string contains a NUL byte
-// this function panics instead of returning an error.
-//
-// Deprecated: Use [SlicePtrFromStrings] instead.
-func StringSlicePtr(ss []string) (rbyte []*byte) {
-	bb := []*byte{:len(ss) + 1}
-	for i := 0; i < len(ss); i++ {
-		bb[i] = StringBytePtr(ss[i])
+// NulBytesLen reports the bytes SlicePtrFromStrings needs for ss: every string
+// plus its NUL. Callers size the scratch with it, so the scratch is THEIR
+// frame, not this package's.
+func NulBytesLen(ss []string) (n int32) {
+	for _, s := range ss {
+		n += len(s) + 1 // +1 for NUL
 	}
-	bb[len(ss)] = nil
-	return bb
+	return n
 }
 
-// SlicePtrFromStrings converts a slice of strings to a slice of
-// pointers to NUL-terminated byte arrays. If any string contains
-// a NUL byte, it returns (nil, [EINVAL]).
-func SlicePtrFromStrings(ss []string) (rbyte []*byte, rerr error) {
-	n := 0
+// SlicePtrFromStrings converts a slice of strings to a slice of pointers to
+// NUL-terminated byte arrays, writing the bytes into dst.
+//
+// dst is the CALLER's scratch and must hold at least NulBytesLen(ss) bytes. The
+// pointers in the returned slice point into dst, so their lifetime is dst's: the
+// caller must keep it alive for as long as it uses the pointers. That is the
+// whole reason this takes dst - the previous version allocated b in its own
+// frame, returned &b[n], and the return protocol relocated the ELEMENT ARRAY
+// (the []*byte) while leaving the pointees pointing into a frame that was then
+// popped. Measured as the codec's unknown-extent escape at forkExec and Exec.
+//
+// Returning a short dst is a programming error and reports as one, rather than
+// panicking or silently truncating.
+func SlicePtrFromStrings(dst []byte, ss []string) (rbyte []*byte, rerr error) {
+	need := NulBytesLen(ss)
+	if int32(len(dst)) < need {
+		return nil, EINVAL
+	}
 	for _, s := range ss {
 		if bytealg.IndexByteString(s, 0) != -1 {
 			return nil, EINVAL
 		}
-		n += len(s) + 1 // +1 for NUL
 	}
 	bb := []*byte{:len(ss) + 1}
-	b := []byte{:n}
-	n = 0
+	n := 0
 	for i, s := range ss {
-		bb[i] = &b[n]
-		mxutil.CopyAt(b, n, s)
+		bb[i] = &dst[n]
+		mxutil.CopyAt(dst, n, s)
 		n += len(s) + 1
 	}
+	bb[len(ss)] = nil
 	return bb, nil
 }
 
@@ -152,33 +160,40 @@ func forkExec(argv0 string, argv []string, attr *ProcAttr) (pid int32, err error
 		sys = &SysProcAttr{}
 	}
 
-	// Convert args to C form.
-	argv0p, err := BytePtrFromString(argv0)
+	// Convert args to C form. Every byte buffer below is THIS frame's: the
+	// pointers handed to execve point into them, and this frame outlives the
+	// call, so they stay valid for exactly as long as they are used.
+	argv0b, err := ByteSliceFromString(argv0)
 	if err != nil {
 		return 0, err
 	}
-	argvp, err := SlicePtrFromStrings(argv)
+	argv0p := unsafe.SliceData(argv0b)
+	argvDst := []byte{:NulBytesLen(argv)}
+	argvp, err := SlicePtrFromStrings(argvDst, argv)
 	if err != nil {
 		return 0, err
 	}
-	envvp, err := SlicePtrFromStrings(attr.Env)
+	envvDst := []byte{:NulBytesLen(attr.Env)}
+	envvp, err := SlicePtrFromStrings(envvDst, attr.Env)
 	if err != nil {
 		return 0, err
 	}
 
 	var chroot *byte
 	if sys.Chroot != "" {
-		chroot, err = BytePtrFromString(sys.Chroot)
-		if err != nil {
-			return 0, err
+		chrootB, cerr := ByteSliceFromString(sys.Chroot)
+		if cerr != nil {
+			return 0, cerr
 		}
+		chroot = unsafe.SliceData(chrootB)
 	}
 	var dir *byte
 	if attr.Dir != "" {
-		dir, err = BytePtrFromString(attr.Dir)
-		if err != nil {
-			return 0, err
+		dirB, derr := ByteSliceFromString(attr.Dir)
+		if derr != nil {
+			return 0, derr
 		}
+		dir = unsafe.SliceData(dirB)
 	}
 
 	// Both Setctty and Foreground use the Ctty field,
@@ -259,15 +274,18 @@ func runtime_AfterExec()
 
 // Exec invokes the execve(2) system call.
 func Exec(argv0 string, argv []string, envv []string) (err error) {
-	argv0p, err := BytePtrFromString(argv0)
+	argv0b, err := ByteSliceFromString(argv0)
 	if err != nil {
 		return err
 	}
-	argvp, err := SlicePtrFromStrings(argv)
+	argv0p := unsafe.SliceData(argv0b)
+	argvDst := []byte{:NulBytesLen(argv)}
+	argvp, err := SlicePtrFromStrings(argvDst, argv)
 	if err != nil {
 		return err
 	}
-	envvp, err := SlicePtrFromStrings(envv)
+	envvDst := []byte{:NulBytesLen(envv)}
+	envvp, err := SlicePtrFromStrings(envvDst, envv)
 	if err != nil {
 		return err
 	}

@@ -176,16 +176,16 @@ while(<>) {
 		if($type =~ /^\*/) {
 			push @args, "uintptr(unsafe.Pointer($name))";
 		} elsif($type eq "string" && $errvar ne "") {
-			$text .= "\tvar _p$n *byte\n";
-			$text .= "\t_p$n, $errvar = BytePtrFromString($name)\n";
+			$text .= "\tvar _b$n []byte\n";
+			$text .= "\t_b$n, $errvar = ByteSliceFromString($name)\n";
 			$text .= "\tif $errvar != nil {\n\t\treturn\n\t}\n";
-			push @args, "uintptr(unsafe.Pointer(_p$n))";
+			push @args, "uintptr(unsafe.Pointer(unsafe.SliceData(_b$n)))";
 			$n++;
 		} elsif($type eq "string") {
 			print STDERR "$ARGV:$.: $func uses string arguments, but has no error return\n";
-			$text .= "\tvar _p$n *byte\n";
-			$text .= "\t_p$n, _ = BytePtrFromString($name)\n";
-			push @args, "uintptr(unsafe.Pointer(_p$n))";
+			$text .= "\tvar _b$n []byte\n";
+			$text .= "\t_b$n, _ = ByteSliceFromString($name)\n";
+			push @args, "uintptr(unsafe.Pointer(unsafe.SliceData(_b$n)))";
 			$n++;
 		} elsif($type =~ /^\[\](.*)/) {
 			# Convert slice into pointer, length.

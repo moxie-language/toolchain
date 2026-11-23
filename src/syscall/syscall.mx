@@ -56,23 +56,25 @@ func ByteSliceFromString(s string) (rb []byte, rerr error) {
 	return a, nil
 }
 
-// StringBytePtr returns a pointer to a NUL-terminated array of bytes.
-// If s contains a NUL byte this function panics instead of returning
-// an error.
+// There is deliberately no BytePtrFromString / StringBytePtr here.
 //
-// Deprecated: Use [BytePtrFromString] instead.
-func StringBytePtr(s string) (rbyte *byte) { return &StringByteSlice(s)[0] }
-
-// BytePtrFromString returns a pointer to a NUL-terminated array of
-// bytes containing the text of s. If s contains a NUL byte at any
-// location, it returns (nil, [EINVAL]).
-func BytePtrFromString(s string) (rbyte *byte, rerr error) {
-	a, err := ByteSliceFromString(s)
-	if err != nil {
-		return nil, err
-	}
-	return &a[0], nil
-}
+// Both returned `&b[0]` / `&StringByteSlice(s)[0]` - a *byte into a frame that
+// the callee is about to release. The return protocol relocates a slice (it
+// moves the backing array into the caller), but a *byte with a basic pointee is
+// the codec's unknown-extent case: it is preserved as an address and the arena
+// is leaked, because the encoder cannot follow it to copy it. Measured at 525
+// escapes for one small build, every os.Open/Stat path through it.
+//
+// A caller that needs the pointer must own the bytes:
+//
+//	b, err := ByteSliceFromString(path)
+//	if err != nil { ... }
+//	p := unsafe.SliceData(b)   // valid for as long as b is
+//
+// b lives in the CALLER's frame, so the pointer is valid there for the whole
+// call and dies with it - which is the only lifetime these syscalls need.
+// A caller that hands the pointer to something outliving its own frame must
+// give it a scratch it owns (see SlicePtrFromStrings, which takes dst).
 
 // Single-word zero for use when we need a valid pointer to 0 bytes.
 // See mksyscall.pl.

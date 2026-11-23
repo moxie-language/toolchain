@@ -139,8 +139,8 @@ while(<>) {
 	# System call pointer variable name.
 	my $sysvarname = "libc_${sysname}";
 
-	my $strconvfunc = "BytePtrFromString";
-	my $strconvtype = "*byte";
+	my $strconvfunc = "ByteSliceFromString";
+	my $strconvtype = "[]byte";
 
 	$sysname =~ y/A-Z/a-z/; # All libc functions are lowercase.
 
@@ -184,13 +184,13 @@ while(<>) {
 			$text .= "\tvar _p$n $strconvtype\n";
 			$text .= "\t_p$n, $errvar = $strconvfunc($name)\n";
 			$text .= "\tif $errvar != nil {\n\t\treturn\n\t}\n";
-			push @args, "uintptr(unsafe.Pointer(_p$n))";
+			push @args, "uintptr(unsafe.Pointer(unsafe.SliceData(_p$n)))";
 			$n++;
 		} elsif($type eq "string") {
 			print STDERR "$ARGV:$.: $func uses string arguments, but has no error return\n";
 			$text .= "\tvar _p$n $strconvtype\n";
 			$text .= "\t_p$n, _ = $strconvfunc($name)\n";
-			push @args, "uintptr(unsafe.Pointer(_p$n))";
+			push @args, "uintptr(unsafe.Pointer(unsafe.SliceData(_p$n)))";
 			$n++;
 		} elsif($type =~ /^\[\](.*)/) {
 			# Convert slice into pointer, length.

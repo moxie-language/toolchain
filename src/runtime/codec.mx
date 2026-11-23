@@ -432,6 +432,32 @@ func codecEscapeOccurred() (b bool) {
 	return b
 }
 
+// CodecEscapeCount reports how many times a pointer into a transient frame
+// arena was preserved instead of copied. Every one of those leaks the frame for
+// the pointer's lifetime, so a compiler build treats a non-zero count as a
+// failure: the caller is holding a pointer it cannot re-encode, which is a
+// defect in the producer, not a warning to note and continue past.
+//
+// Thread-local, like codecEscapeCount itself: a build whose compilation work
+// ran on a spawned domain would be counted on THAT domain and this function
+// would answer 0 on the main one. The compiler is single-threaded today; if a
+// pass is ever parallelised, this check has to move with it.
+func CodecEscapeCount() (n int32) { return codecEscapeCount }
+
+func typKindOf(t *RawType) (k Kind) {
+	if t == nil {
+		return Invalid
+	}
+	return t.Kind()
+}
+
+func typSizeOf(t *RawType) (n uintptr) {
+	if t == nil {
+		return 0
+	}
+	return t.Size()
+}
+
 // An escape used to be silent. Before the leak it dangled and the process died
 // later in an unrelated frame - the SIGSEGV in tag.(*T).Len was this pointer -
 // and after it the only symptom is a slow RSS climb, which is exactly the kind
@@ -465,11 +491,21 @@ func codecEscWarnInt(msg string, n int32) {
 	codecEscWarn("\n")
 }
 
-func codecEscapeNote() {
+// codecEscapeFirstType is the descriptor address of the first value that
+// escaped, so the diagnostic can name a type instead of only a count. -1 means
+// none yet. A count alone is unactionable; a type plus a count is a start.
+var codecEscapeFirstType uintptr = ^uintptr(0)
+
+func codecEscapeNote(typ *RawType) {
 	codecEscapePtr = true
 	codecEscapeCount++
+	if codecEscapeFirstType == ^uintptr(0) && typ != nil {
+		codecEscapeFirstType = uintptr(unsafe.Pointer(typ))
+	}
 	if codecEscapeCount == 1 {
 		codecEscWarn("moxie: codec arena escape: pointer into a transient frame arena preserved instead of copied (unknown-extent pointee); that frame arena is leaked for the pointer's lifetime\n")
+		codecEscWarnInt("moxie: first escaping type kind=", int32(typKindOf(typ)))
+		codecEscWarnInt(" size=", int32(typSizeOf(typ)))
 		return
 	}
 	if codecEscapeCount%1024 == 0 {
@@ -1288,7 +1324,7 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 				return
 			}
 			codecSeenAdd(ss, p, codecPointeeSize(typ))
-			codecEscapeNote()
+			codecEscapeNote(typ)
 			codecWriteVarint(cb, codecTagStable)
 			codecWriteRaw(cb, unsafe.Pointer(&p), codecPtrSize())
 			return
