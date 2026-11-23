@@ -50,10 +50,17 @@ status() {
 }
 
 peak() {
-	if command -v journalctl >/dev/null 2>&1; then
-		journalctl --user -u mxbuild.scope --since "$1" --no-pager 2>/dev/null |
-			grep -o '[0-9.]*[MG] memory peak' | tail -1
+	# The stage log carries the compiler's own accounting: `mem ... rss=NNNMB`
+	# lines and the SSA arena's `net=` bytes. The cgroup journal only rounds to
+	# the child unit ("1G memory peak"), which cannot answer a 1G question.
+	local log="$1" rss net
+	rss=$(grep -ao 'rss=[0-9]*MB' "$log" 2>/dev/null | sed 's/rss=//;s/MB//' | sort -n | tail -1)
+	net=$(grep -ao 'net=[0-9]*' "$log" 2>/dev/null | sed 's/net=//' | sort -n | tail -1)
+	if [ -z "$rss" ] && [ -z "$net" ]; then
+		printf 'n/a'
+		return
 	fi
+	printf 'rss=%sMB arena_net=%sMB' "${rss:-?}" "$(( ${net:-0} / 1048576 ))"
 }
 
 run_stage() {
@@ -72,7 +79,7 @@ run_stage() {
 	rc=$?
 	end=$(date +%s)
 	if [ "$boxed" = 1 ]; then
-		pk=$(peak "$start_iso")
+		pk=$(peak "$log")
 	else
 		pk="n/a (unboxed)"
 	fi

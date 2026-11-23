@@ -1,25 +1,47 @@
 # nano-Moxie M0 — the fixpoint baseline
 
-Status: s1 reproduced (laptop and workhorse). Two host-side failures stopped
-s2: first the 2G OOM from a no-flag s1 (§ above), then `mxc: object compile
-failed` because workhorse had no unversioned `clang`/`llc`/`opt`/`ld.lld` on
-PATH. Both are fixed and attempt 3 is running at `40cf97c0`. The M0 gate —
-`sha256(s2) == sha256(s3)` — has not been observed yet.
+Status: **PASS at 2G**. The gate `sha256(s2) == sha256(s3)` was observed on
+workhorse at `40cf97c0a` (2026-11-23): both binaries
+`5b21e4947a8bb819fa2d48aa53de525f6f057d5e0ff9846c0c2e05ade254616b`,
+`129s + 8063s + 33261s`. M0 is closed at 2G and M1 is tagged `nano-1.0`. The
+2G exception is retired; the next measurement is the same chain at the rule's
+1 GB, which is the chain's own budget (`s2`/`s3` accounted rss 910/913 MB in
+the run that passed).
+
+## The result
+
+```
+s1: legacy/moxie build -a -no-main-arena            129s   (unboxed)
+s2: s1             build -a -no-main-arena        8,063s   peak rss 910 MB, arena net 924 MB
+s3: s2             build -a -no-main-arena       33,261s   peak rss 913 MB, arena net 989 MB
+sha256(s2) == sha256(s3) == 5b21e4947a8bb819fa2d48aa53de525f6f057d5e0ff9846c0c2e05ade254616b
+```
+
+The peaks are the compiler's own accounting (`mem ... rss=` and the SSA arena's
+`net=`), not the cgroup journal, which rounds to the child unit and had been
+recording the uninformative string `1G memory peak`. `scripts/m0-fixpoint.sh`
+now reads the stage log for them.
+
+s3 is 4.1x s2 at almost the same peak: the third generation is not doing more
+work, it is doing the same work over a larger arena (net 989 MB vs 924 MB).
+That is the superlinear-emission regime §9.1 of the plan describes, and it is
+the thing to attack next, not the cap.
 
 ## The box M0 ran in
 
-`scripts/moxbox.sh` is `MemoryMax=2G`, `MemoryHigh=1900M`, `MemorySwapMax=0`,
-`AllowedCPUs`/`taskset` on two hardware threads. That is an **exception to Rule
-2's 1 GB**, and it is recorded here rather than left implicit: the 2G base is
-what the script has carried since `c9b5fdf6` (4G was rejected after the legacy
-bootstrap was measured OOM-killed at 2G with anon-rss 2,091,796 kB and then
-needed 4G to finish). `legacy/moxie` itself runs unboxed, because that box is
-what killed it.
+`scripts/moxbox.sh` was `MemoryMax=2G`, `MemoryHigh=1900M`,
+`MemorySwapMax=0`, `AllowedCPUs`/`taskset` on two hardware threads for the run
+that passed. That was an **exception to Rule 2's 1 GB**: the 2G base came from
+`c9b5fdf6` (4G was rejected after the legacy bootstrap was measured OOM-killed
+at 2G with anon-rss 2,091,796 kB and then needed 4G to finish), and
+`legacy/moxie` itself runs unboxed for the same reason.
 
-So every M0 number in this record - s1's 129 s, s2's 8,063 s, s3's running time
-and its ~930 MB peak - is a **2G-box** number. The 1 GB target is the stage4
-budget the burn-down is trying to reach; it is not what these runs were measured
-under.
+So every M0 number above is a **2G-box** number and is quoted with the cap. The
+exception is now closed: the script is `MemoryMax=1G`, `MemoryHigh=900M` again,
+because the peak the chain actually reached was 913 MB - inside the rule's
+budget, and throttled rather than killed at High=900M. Whether the chain still
+closes at 1G is the next measurement, and a 1G kill is a finding (record the
+command, the input, the peak, then fix what grew).
 
 ## What M0 is
 
@@ -90,7 +112,7 @@ time and the cgroup peak, writes `sha256.txt`, and maintains a one-line
 | s1 | legacy, workhorse | 147 s | — | without `-no-main-arena`; s1 then OOM-killed s2 |
 | s2 | s1, workhorse | 4,718 s (killed) | — | rc=137, anon-rss 2,092,564 kB; the missing flag |
 | s2 | s1, workhorse | 4,113 s | — | rc=1, `object compile failed`: no unversioned `clang` on the host |
-| s2 | s1 with the flag, workhorse | running | — | after the LLVM 22 symlinks |
+| s2 | s1 with the flag, workhorse | 8,063 s | — | after the LLVM 22 symlinks; §The result |
 
 Two s1 builds under different caps produced the identical binary, so the cap
 does not select the output. The 4G box was a temporary raise to get legacy into

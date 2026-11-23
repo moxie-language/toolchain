@@ -3,15 +3,15 @@
 #
 # Every compiler build, every test, every soak, and every binary the compiler
 # produced runs through this. The box is a transient systemd scope with
-# MemoryMax=2G, MemoryHigh=1900M and MemorySwapMax=0.
+# MemoryMax=1G, MemoryHigh=900M and MemorySwapMax=0.
 #
-# The 1 GB figure in claude.md is the TARGET, not what this script enforces: the
-# cap is 2G as of c9b5fdf6, when 4G was rejected after the legacy bootstrap had
-# been measured OOM-killed at 2G (anon-rss 2,091,796 kB) and then needed 4G to
-# finish at all. legacy/moxie is the one documented unboxed program, but the
-# box it leaves behind is this one - so every number produced under it is a
-# 2G number and must be quoted with the cap, which is what
-# docs/nano-moxie-m0.md does for M0.
+# The 2G exception is closed. M0 - the fixpoint gate sha256(s2) == sha256(s3) -
+# passed under it at 40cf97c0a on 2026-11-23 (129 s + 8,063 s + 33,261 s, both
+# hashes 5b21e494...; docs/nano-moxie-m0.md). The compiler's own accounting put
+# those stages at rss 910 MB / arena net 924 MB (s2) and rss 913 MB / net 989 MB
+# (s3), so the cap returns to the rule's 1 GB and the next measurement is
+# whether the chain still closes there. A 1G kill is a finding: record the
+# command, the input and the peak, then fix what grew - do not raise the cap.
 #
 # 1 GB is the requirement, not a budget: the compiler and the programs it
 # builds must fit in a gigabyte, and a run that does not is a run with a defect
@@ -88,8 +88,8 @@ set -u
 # temporary, reviewable exception, authorised and recorded; the compiler's own
 # self-build still belongs at 1GB, so put this back to 1G once the emitter
 # reclaims per-fragment scratch.
-MEM=2G
-HIGH=1900M
+MEM=1G
+HIGH=900M
 CPUS=${MXBOX_CPUS:-0-1}
 systemctl --user stop mxbuild.scope 2>/dev/null
 if [ $# -eq 0 ]; then
