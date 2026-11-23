@@ -86,6 +86,9 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss SimpleStmt) {
 			}
 		}
 
+		if op == token.Def {
+			p.checkShortVarDeclLhs(lhs)
+		}
 		return p.newAssignStmt(pos, op, lhs, rhs)
 
 	default:
@@ -100,6 +103,32 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss SimpleStmt) {
 		sc.X = lhs
 		return sc
 	}
+}
+
+// checkShortVarDeclLhs rejects a short variable declaration whose left side is
+// not a name. Go rejects `a[0], v := f()` - the legacy compiler inherits
+// "non-name ... on left side of :=" from go/types - while stage4 used to accept
+// it and then drop the indexed store in the emitter: a miscompile with no
+// diagnostic. The parser has no source-text slicer, so the offending expression
+// is named by its node kind (IndexExpr, SelectorExpr, ...) rather than printed.
+func (p *Parser) checkShortVarDeclLhs(lhs Expr) {
+	if list, isList := lhs.(*ListExpr); isList {
+		for _, x := range list.ElemList {
+			p.checkShortVarDeclName(x)
+		}
+		return
+	}
+	p.checkShortVarDeclName(lhs)
+}
+
+func (p *Parser) checkShortVarDeclName(x Expr) {
+	if x == nil {
+		return
+	}
+	if _, isName := x.(*Name); isName {
+		return
+	}
+	p.errorAt(x.Pos(), "non-name "|String(x)|" on left side of :=")
 }
 
 func (p *Parser) newRangeClause(lhs Expr, def bool) (r *RangeClause) {
