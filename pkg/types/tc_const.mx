@@ -1,9 +1,9 @@
 package types
 
 import (
-	"math/big"
 	"strconv"
 
+	"moxielang.dev/pkg/mxexact"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/token"
@@ -269,10 +269,8 @@ func EvalUnaryLocal(op token.Operator, x ConstVal) (c ConstVal) {
 			if r == nil {
 				return &ConstFloat{V:-cf.V, Lit:neg}
 			}
-			nr := big.NewRat(0, 1)
-			nr.Neg(r)
-			f, _ := nr.Float64()
-			return &ConstFloat{V:f, Lit:neg, Exact:nr}
+			nr := r.Negated()
+			return &ConstFloat{V:nr.Float64(), Lit:neg, Exact:&nr}
 		}
 	case token.Xor:
 		if ci, ok := x.(*ConstInt); ok {
@@ -356,16 +354,16 @@ func EvalBinaryChecked(op token.Operator, x ConstVal, y ConstVal) (r ConstVal, e
 // produced, and one that has none falls back to the exact value of its float64
 // (every finite float64 is a rational). A non-finite value has no rational, so
 // the caller falls back to float64 arithmetic.
-func floatExact(v ConstVal) (r *big.Rat) {
+func floatExact(v ConstVal) (r *mxexact.Rat) {
 	if cf, isFloat := v.(*ConstFloat); isFloat {
 		if cf.Exact != nil {
 			return cf.Exact
 		}
-		q := big.NewRat(0, 1)
-		if q.SetFloat64(cf.V) == nil {
+		fq, ok := mxexact.RatFromF64(cf.V)
+		if !ok {
 			return nil
 		}
-		return q
+		return &fq
 	}
 	if ci, isInt := v.(*ConstInt); isInt {
 		// Exact is the authoritative value when the constant does not fit 64
@@ -373,16 +371,15 @@ func floatExact(v ConstVal) (r *big.Rat) {
 		// bits: `1.0/(1<<70)` folded to 0 and `2.5 > 1<<129` folded to true for
 		// every positive x.
 		if ci.Exact != nil {
-			q := big.NewRat(0, 1)
-			q.SetInt(ci.Exact)
-			return q
+			iq := mxexact.FromInt(ci.Exact)
+			return &iq
 		}
 		if ci.Unsigned && ci.V < 0 {
-			q := big.NewRat(0, 1)
-			q.SetUint64(uint64(ci.V))
-			return q
+			uq := mxexact.RatFromU64(uint64(ci.V))
+			return &uq
 		}
-		return big.NewRat(ci.V, 1)
+		sq := mxexact.RatFromI64(ci.V)
+		return &sq
 	}
 	return nil
 }
@@ -395,8 +392,7 @@ func floatConstOf(v ConstVal) (c ConstVal) {
 	if r == nil {
 		return &ConstFloat{V:cvFloat(v)}
 	}
-	f, _ := r.Float64()
-	return &ConstFloat{V:f, Exact:r}
+	return &ConstFloat{V:r.Float64(), Exact:r}
 }
 
 // floatOp folds a float binary operation exactly, as go/types does. The
@@ -423,24 +419,24 @@ func floatOp(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 		}
 		return nil
 	}
-	r := big.NewRat(0, 1)
 	switch op {
 	case token.Add:
-		r.Add(xr, yr)
+		r := xr.Add(yr)
+		return &ConstFloat{V:r.Float64(), Exact:&r}
 	case token.Sub:
-		r.Sub(xr, yr)
+		r := xr.Sub(yr)
+		return &ConstFloat{V:r.Float64(), Exact:&r}
 	case token.Mul:
-		r.Mul(xr, yr)
+		r := xr.Mul(yr)
+		return &ConstFloat{V:r.Float64(), Exact:&r}
 	case token.Div:
 		if yr.Sign() == 0 {
 			return &ConstFloat{V:0.0}
 		}
-		r.Quo(xr, yr)
-	default:
-		return nil
+		r := xr.Quo(yr)
+		return &ConstFloat{V:r.Float64(), Exact:&r}
 	}
-	f, _ := r.Float64()
-	return &ConstFloat{V:f, Exact:r}
+	return nil
 }
 
 // floatCompare compares two numeric constants exactly. Comparing the rounded
@@ -467,21 +463,21 @@ func floatCompare(x ConstVal, y ConstVal) (cmp int32) {
 // "num/den" from a folded constant, a decimal float, or a C99 hex float. The
 // .mxh round trip carries the value through this, so an imported constant
 // compares exactly rather than as the nearest float64.
-func ExactFloatText(s string) (r *big.Rat) {
+func ExactFloatText(s string) (r *mxexact.Rat) {
 	if r = hexFloatRat(s); r != nil {
 		return r
 	}
-	q := big.NewRat(0, 1)
-	if _, ok := q.SetString([]byte(s)); ok {
-		return q
+	q, ok := mxexact.ParseRat(s)
+	if !ok {
+		return nil
 	}
-	return nil
+	return &q
 }
 
 // hexFloatRat parses 0x<hex>[.<hex>][p<exp>] exactly, which Rat.SetString does
 // not accept; the stdlib writes its IEEE boundaries this way (0x1p1023). The
 // mantissa is an integer and the exponent a binary shift, so no step rounds.
-func hexFloatRat(s string) (r *big.Rat) {
+func hexFloatRat(s string) (r *mxexact.Rat) {
 	i := 0
 	neg := false
 	if len(s) > 0 && (s[0] == '-' || s[0] == '+') {
@@ -522,24 +518,24 @@ func hexFloatRat(s string) (r *big.Rat) {
 	if i < len(s) && (s[i] == 'p' || s[i] == 'P') {
 		exp = decTextInt32(s[i+1:])
 	}
-	num := big.NewInt(0)
-	if _, ok := num.SetString(digits, 16); !ok {
+	num, ok := mxexact.ParseInt(string(digits), 16)
+	if !ok {
 		return nil
 	}
-	q := big.NewRat(0, 1)
 	shift := exp - 4*frac
+	var q mxexact.Rat
 	if shift >= 0 {
-		num.Lsh(num, uint32(shift))
-		q.SetInt(num)
+		num = num.Lsh(uint32(shift))
+		q = mxexact.FromInt(&num)
 	} else {
-		den := big.NewInt(1)
-		den.Lsh(den, uint32(-shift))
-		q.SetFrac(num, den)
+		den := mxexact.FromU64(1)
+		den = den.Lsh(uint32(-shift))
+		q = mxexact.FromFrac(&num, &den)
 	}
 	if neg {
-		q.Neg(q)
+		q = q.Negated()
 	}
-	return q
+	return &q
 }
 
 func isHexDigit(c byte) (ok bool) {
@@ -578,34 +574,35 @@ func intNeedsBig(v ConstVal) (ok bool) {
 
 // intExact returns an integer constant's value, widening to big.Int when the
 // compact form cannot hold it.
-func intExact(v ConstVal) (x *big.Int) {
+func intExact(v ConstVal) (x *mxexact.Int) {
 	ci, isInt := v.(*ConstInt)
 	if !isInt || ci == nil {
-		return big.NewInt(0)
+		z := mxexact.Int{}
+		return &z
 	}
 	if ci.Exact != nil {
 		return ci.Exact
 	}
-	x = big.NewInt(0)
+	var r mxexact.Int
 	if ci.Unsigned && ci.V < 0 {
-		x.SetUint64(uint64(ci.V))
-		return x
+		r = mxexact.FromU64(uint64(ci.V))
+		return &r
 	}
-	x.SetInt64(ci.V)
-	return x
+	r = mxexact.FromI64(ci.V)
+	return &r
 }
 
 // intConstBig rebuilds a folded integer constant from an exact value, keeping
 // the exact form only while more than 64 bits are needed.
-func intConstBig(x *big.Int) (c ConstVal) {
+func intConstBig(x *mxexact.Int) (c ConstVal) {
 	if x == nil {
 		return &ConstInt{V:0}
 	}
-	if x.IsInt64() {
-		return &ConstInt{V:x.Int64()}
+	if x.IsI64() {
+		return &ConstInt{V:x.I64()}
 	}
-	lo := x.Uint64()
-	if x.Sign() >= 0 && x.IsUint64() {
+	lo := x.U64()
+	if x.Sign() >= 0 && x.IsU64() {
 		return &ConstInt{V:int64(lo), Unsigned:true}
 	}
 	// Wider than uint64. V still carries the low bits, as it always did, and
@@ -619,40 +616,40 @@ func intConstBig(x *big.Int) (c ConstVal) {
 func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	xi := intExact(x)
 	yi := intExact(y)
-	r := big.NewInt(0)
+	var r mxexact.Int
 	switch op {
 	case token.Add:
-		r.Add(xi, yi)
+		r = xi.Add(yi)
 	case token.Sub:
-		r.Sub(xi, yi)
+		r = xi.Sub(yi)
 	case token.Mul:
-		r.Mul(xi, yi)
+		r = xi.Mul(yi)
 	case token.Div:
-		if yi.Sign() == 0 {
+		if yi.IsZero() {
 			return &ConstInt{V:0}
 		}
-		r.Quo(xi, yi)
+		r = xi.Quo(yi)
 	case token.Rem:
-		if yi.Sign() == 0 {
+		if yi.IsZero() {
 			return &ConstInt{V:0}
 		}
-		r.Rem(xi, yi)
+		r = xi.Rem(yi)
 	case token.And:
-		r.And(xi, yi)
+		r = xi.And(yi)
 	case token.Or:
-		r.Or(xi, yi)
+		r = xi.Or(yi)
 	case token.Xor:
-		r.Xor(xi, yi)
+		r = xi.Xor(yi)
 	case token.AndNot:
-		r.AndNot(xi, yi)
+		r = xi.AndNot(yi)
 	case token.Shl:
-		sh := yi.Int64()
+		sh := yi.I64()
 		if sh < 0 || sh > 512 {
 			return nil
 		}
-		r.Lsh(xi, uint32(sh))
+		r = xi.Lsh(uint32(sh))
 	case token.Shr:
-		sh := yi.Int64()
+		sh := yi.I64()
 		if sh < 0 {
 			return nil
 		}
@@ -662,11 +659,11 @@ func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 			}
 			return &ConstInt{V: 0}
 		}
-		r.Rsh(xi, uint32(sh))
+		r = xi.Rsh(uint32(sh))
 	default:
 		return nil
 	}
-	return intConstBig(r)
+	return intConstBig(&r)
 }
 
 func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
@@ -926,7 +923,7 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 		// same expression written inline stayed exact. MaskConstToBasic passes
 		// an untyped target through unchanged and rebuilds a sized one without
 		// Exact, which is right - a sized value really is truncated.
-		var exact *big.Int
+		var exact *mxexact.Int
 		if ci, isInt := v.(*ConstInt); isInt {
 			unsigned = ci.Unsigned
 			exact = ci.Exact
@@ -953,11 +950,11 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 		if b.Kind == Float32 {
 			fv = float64(float32(fv))
 		}
-		q := big.NewRat(0, 1)
-		if q.SetFloat64(fv) == nil {
+		q, ok := mxexact.RatFromF64(fv)
+		if !ok {
 			return &ConstFloat{V:fv}
 		}
-		return &ConstFloat{V:fv, Exact:q}
+		return &ConstFloat{V:fv, Exact:&q}
 	case b.Info&IsString != 0:
 		if cvKind(v) == 3 {
 			n := cvInt(v)
@@ -1051,13 +1048,11 @@ func cvKind(val ConstVal) (n int32) {
 
 // ratTruncInt64 truncates an exact rational toward zero, which is what a Go
 // constant conversion to an integer type does.
-func ratTruncInt64(r *big.Rat) (n int64) {
+func ratTruncInt64(r *mxexact.Rat) (n int64) {
 	if r == nil {
 		return 0
 	}
-	q := big.NewInt(0)
-	q.Quo(r.Num(), r.Denom())
-	return q.Int64()
+	return r.TruncI64()
 }
 
 func cvInt(v ConstVal) (n int64) {
@@ -1065,7 +1060,7 @@ func cvInt(v ConstVal) (n int64) {
 		if ci.Exact != nil {
 			// Wider than int64: the low 64 bits are what a narrowing conversion
 			// produces, and the range check is what rejects it.
-			return ci.Exact.Int64()
+			return ci.Exact.I64()
 		}
 		return ci.V
 	}
@@ -1080,8 +1075,7 @@ func cvFloat(v ConstVal) (f float64) {
 		// Exact is authoritative; V is whatever float64 the literal was parsed
 		// into, and an inline hex-float literal took a path that doubled it.
 		if cf.Exact != nil {
-			ex, _ := cf.Exact.Float64()
-			return ex
+			return cf.Exact.Float64()
 		}
 		return cf.V
 	}
@@ -1090,10 +1084,7 @@ func cvFloat(v ConstVal) (f float64) {
 		// low bits, so the signed conversion flips it: `10.0 >= 1<<63` folded
 		// to `10.0 >= -9223372036854775808.0` and was true.
 		if ci.Exact != nil {
-			bf := big.NewFloat(0)
-			bf.SetInt(ci.Exact)
-			exactF, _ := bf.Float64()
-			return exactF
+			return ci.Exact.Float64()
 		}
 		if ci.Unsigned {
 			return float64(uint64(ci.V))
