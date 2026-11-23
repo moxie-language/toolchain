@@ -197,6 +197,70 @@ Two defects surfaced while building the fixture, neither of them the folder's:
    That is the s1 != s2 settling the bootstrap chain already has; the fixture is
    green under every generation from s2 on.
 
+### SSAInstruction: the encoding decision (measured 2026-11-23)
+
+`SSAInstruction` is the next compiler interface after `SSAMember`. It is not four
+variants: **37 concrete kinds** embed the instruction header, and their payloads
+are heterogeneous, so the union cannot repeat SSAMember's "one field per variant"
+shape. The sizes, printed by a temporary probe through `unsafe.Sizeof` (the only
+thing that knows the layout):
+
+| kind | bytes | | kind | bytes |
+| --- | ---: | --- | --- | ---: |
+| `SSASelect` | **144** | | `SSAMakeEdge` | 120 |
+| `SSAInvoke` | 128 | | `SSASlice` | 120 |
+| `SSAPhi`, `SSACall`, `SSABinOp`, `SSAMakeSlice` | 104 | | `SSARange`, `SSAChangeType`, `SSAConvert`, `SSAMakeMap`, `SSATypeDesc`, `SSARootLoad` | 72 |
+| `SSAMakeClosure`, `SSAIndexAddr`, `SSALookup`, `SSATypeAssert` | 96 | | `SSAAlloc`, `SSAUnOp`, `SSAMakeInterface`, `SSAMakeChan` | 88 |
+| `SSAFieldAddr`, `SSANext`, `SSAExtract` | 80 | | `SSAConstMemCpy`, `SSADefer`, `SSAMapUpdate` | 64 |
+| `SSASend`, `SSAStore` | 48 | | `SSAReturn` | 40 |
+| `SSAJump`, `SSAPanic` | 32 | | `SSAIf` | 24 |
+| `SSACoverHit` | 16 | | `SSARunDefers` | 8 |
+
+Headers: `ssaInstr` 8, `ssaRegister` (the value/register header every instruction
+embeds) 56. `SSAMember` in its current shape is 40.
+
+Three encodings were considered:
+
+- **(a) tag + one pointer, 16 bytes** - the pointer is the instruction that
+  already exists in the arena, so no new allocation and no copy. Chosen.
+- **(b) a union primitive** - overlapping fields. Clean, but it is a language
+  addition in a feature-removal phase, and the core has no unions.
+- **(c) a bounded byte blob** - 152 bytes inline (tag + the largest payload) for
+  every instruction, ten times the interface it replaces, and the blob is
+  fragile exactly where instructions are not: a slice field at a fixed offset.
+
+**Decision: (a).** `SSAInstruction` becomes `{kind int32; ptr unsafe.Pointer}`,
+16 bytes, the same size as the interface pair it replaces. The proof obligation
+at each cast site is the *tag*, and the tag is the proof because of three
+rules that are text-enforceable:
+
+1. Only the constructors write `ptr`, and each writes one kind's pointer with
+   that kind's tag - `grep -n '\.ptr =' _mxc_stage4 | grep -v 'func new'` must
+   be empty.
+2. No site casts `ptr` directly: every read goes through `asBinOp`, `asCall`,
+   ... which return nil unless the tag matches - `grep -n 'unsafe.Pointer.*ptr'
+   _mxc_stage4` outside the accessors must be empty.
+3. The tag is never recomputed from the payload; a kind with two tag values is a
+   separate constructor.
+
+`SSAMember` stays as it is: four variants fit inline in 40 bytes and a pointer
+would add an indirection for nothing. The rule is payload count, not symmetry.
+
+### Where the numbers come from (one command)
+
+`scripts/census.sh` builds `cmd/mxcore` from the tree and prints both numbers -
+`compiler` (the `_mxc_stage4` total) and `closure` (the compiler's files plus
+every package its import closure reaches, resolved to that package's own files
+because mxcore recurses into a directory's subpackages). `-v` prints the
+per-file table, `-gate` exits non-zero unless the compiler's total is zero. The
+checker is rebuilt on every run so the number always describes this tree.
+
+The fixture denominator is **13 green + 1 known-broken = 14**: the quickcheck
+set is 14 units and `tls_handshake` panics in `crypto/hmac` at `93865fb9` too
+(bisected by building the fixture from a worktree of that commit). A report that
+says "13/13" and a report that says "13/14" are the same measurement; the
+denominator to quote is 14 with one known-broken.
+
 ### No dot imports (removed 2026-11-23)
 
 The used-declaration search attributes a name to a package by its qualifier. A
@@ -363,10 +427,29 @@ Each cut's gate includes the corpus and the differential tests; a cut is not
    arithmetic's - `intFoldBig` keeps refusing shifts past 512 bits and the
    arithmetic itself does not. The expected-shape note in the first revision was
    right about the rational and wrong about the width.
-9. **A construct that compiles and miscompiles.** `r[i], c2 := f()` drops the
-   indexed store (§3.1). It is a language-surface defect: the fix is either to
-   reject the form or to emit the store, and the restrictions suite should pin
-   whichever is chosen.
+9. **A construct that compiles and miscompiles.** Fixed: the parser rejects a
+   `:=` whose left side is not a name (§3.1), and
+   `tests/restrictions/reject_short_decl_non_name.mx` pins it.
+10. **Node positions are one line early and one column late.** Measured on the
+    first diagnostic that reports a *node* position: a `:=` statement at 9:2 is
+    reported at 8:3 when the previous statement is on line 8, and at 7:18 when
+    the previous statement shares the line (three variants, same offset). Syntax
+    errors report their line correctly, so the offset is in expression-node
+    attribution, not in the scanner's line counter. It is the instrument for
+    M3's remaining conversions (SSAValue alone is 304 sites), so it must be
+    fixed before SSAValue; `reject_short_decl_non_name.mx` currently asserts
+    only the message.
+11. **The cache is already atomic, and the phantom was concurrency.** Every
+    cache publish goes through `cacheWrite` (write `path.tmp<pid>`, then
+    `os.Rename`) and every read through `mxhValid`, which rejects a 0-byte
+    entry; the comment on `cacheWrite` records the 51-of-187-empty-file incident
+    that motivated it. Measured: a `build` SIGKILLed after 25 s into a fresh
+    cache leaves 28 `.mxh` files, 0 temp files and 0 empty files, and the next
+    build reaches `link` from them. The identity is in the directory too
+    (`mxc-<version>-<sourceHash>-<binaryHash>-<target>`), so two compilers never
+    share one. What is still missing is a lock for two *live* invocations in one
+    directory (legacy locks per package); the failure I chased was my own two
+    builds plus a `clean` run under one of them.
 
 ## 10. Discipline
 
