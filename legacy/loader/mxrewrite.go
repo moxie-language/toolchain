@@ -144,4 +144,8 @@ func rewriteSliceLiterals(src []byte, fset *token.FileSet, priorOffsets ...[]int
 	return mxtext.RewriteSliceLiterals(src, fset, priorOffsets...)
 }
 
+func rewriteDeclForms(src []byte, fset *token.FileSet) mxtext.RewriteResult {
+	return mxtext.RewriteDeclForms(src, fset)
+}
+
 

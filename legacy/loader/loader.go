@@ -318,7 +318,15 @@ func (p *Package) parseFile(path string, data []byte, mode parser.Mode) (*ast.Fi
 	data = rewriteMoxiePragmas(data)
 	data = rewritePkgMainToInit(data)
 
-	// The termination word goes first: shutdown becomes __shutdown(), and the
+	// The declaration forms go first: a package-scope binding has no keyword
+	// in the language, and every pass below wants source Go's parser accepts.
+	declResult := rewriteDeclForms(data, p.program.fset)
+	if declResult.Err != nil {
+		return nil, declResult.Err
+	}
+	data = declResult.Src
+
+	// The termination word goes next: shutdown becomes __shutdown(), and the
 	// channel/slice passes below parse that output as their input.
 	shutdownResult := rewriteShutdownWord(data, p.program.fset)
 	if shutdownResult.Err != nil {

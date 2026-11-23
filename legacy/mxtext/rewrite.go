@@ -9,6 +9,11 @@ package mxtext
 //    chan T{}  → make(chan T)
 //    chan T{N} → make(chan T, N)
 //
+// 1a. rewriteDeclForms: text-level rewrite before parsing.
+//    Name Type    → var Name Type
+//    Name = Expr  → var Name = Expr
+//    enum (       → const (
+//
 // 1b. rewriteSliceLiterals: text-level rewrite before parsing.
 //    []T{:len}     → make([]T, len)
 //    []T{:len:cap} → make([]T, len, cap)
@@ -390,6 +395,123 @@ func RewriteShutdown(src []byte, fset *token.FileSet) RewriteResult {
 		return RewriteResult{Src: src}
 	}
 	result.Write(src[lastEnd:])
+	return RewriteResult{Src: result.Bytes()}
+}
+
+// ---------------------------------------------------------------------------
+// 1a. Declaration forms and enum blocks (text-level, before parsing)
+// ---------------------------------------------------------------------------
+
+// RewriteDeclForms makes the package-scope binding form and the enum block
+// readable by the bootstrap parser.
+//
+// The language has one package-scope declaration form and it has no keyword:
+//
+//	Name Type
+//	Name = Expr
+//	Name Type = Expr
+//
+// so a line that begins with a name IS a declaration. The Go grammar still
+// wants the keyword, and inserting it here is the only reason the bootstrap can
+// read the tree at all. Nothing is inferred by the insertion: `Name Type`
+// becomes `var Name Type` and `Name = Expr` becomes `var Name = Expr`, both of
+// which Go gives exactly the meaning the language gives - the type fixed at the
+// declaration, the value either the zero value or the initializer.
+//
+// `enum (` becomes `const (`. A positional-constant block is a Go const block
+// with iota in it, so the existing constant machinery carries it unchanged.
+// What makes `enum` mean something - it must contain iota and it must not
+// contain text - is the compiler's rule, not this pass's.
+//
+// The scan is token-aware, so a name inside a string, a rune literal or a
+// comment is never touched, and a name counts as package scope only at column 0
+// with every bracket closed: a continued expression, a struct body and a
+// function body are all indented under a bracket that is still open.
+func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
+	type tok struct {
+		pos, end int
+		tok      token.Token
+		lit      string
+	}
+
+	localFset := token.NewFileSet()
+	file := localFset.AddFile("", localFset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, scanner.ScanComments)
+
+	var toks []tok
+	for {
+		pos, t, lit := s.Scan()
+		if t == token.EOF {
+			break
+		}
+		offset := file.Offset(pos)
+		end := offset + len(lit)
+		if lit == "" {
+			end = offset + len(t.String())
+		}
+		toks = append(toks, tok{pos: offset, end: end, tok: t, lit: lit})
+	}
+
+	// nextCode is the next token that is not a comment.
+	nextCode := func(i int) token.Token {
+		for ; i < len(toks); i++ {
+			if toks[i].tok != token.COMMENT {
+				return toks[i].tok
+			}
+		}
+		return token.EOF
+	}
+
+	type edit struct {
+		pos, end int
+		text     string
+	}
+	var edits []edit
+
+	depth := 0
+	lastNL := -1
+	prevEnd := 0
+	for i, t := range toks {
+		if j := bytes.LastIndexByte(src[prevEnd:t.pos], '\n'); j >= 0 {
+			lastNL = prevEnd + j
+		}
+		prevEnd = t.end
+
+		switch t.tok {
+		case token.LBRACE, token.LPAREN, token.LBRACK:
+			depth++
+			continue
+		case token.RBRACE, token.RPAREN, token.RBRACK:
+			depth--
+			continue
+		}
+		if t.tok != token.IDENT {
+			continue
+		}
+		if t.lit == "enum" {
+			if nextCode(i+1) == token.LPAREN {
+				edits = append(edits, edit{t.pos, t.end, "const"})
+			}
+			continue
+		}
+		if depth != 0 || t.pos != lastNL+1 {
+			continue
+		}
+		edits = append(edits, edit{t.pos, t.pos, "var "})
+	}
+	if len(edits) == 0 {
+		return RewriteResult{Src: src}
+	}
+
+	var result bytes.Buffer
+	last := 0
+	for _, e := range edits {
+		result.Write(src[last:e.pos])
+		result.WriteString(e.text)
+		last = e.end
+	}
+	result.Write(src[last:])
 	return RewriteResult{Src: result.Bytes()}
 }
 
