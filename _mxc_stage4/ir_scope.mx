@@ -106,36 +106,6 @@ func hasSlashPkgSegment(path string) (ok bool) {
 	return false
 }
 
-// targetIsMainModule reports whether the build target is a program of its own
-// rather than the toolchain. Legacy marks the input package's module as Main
-// whether or not a manifest exists (loader.go: `if p.Module.Main &&
-// p.Module.Path != "moxielang.dev"`), so the gate here is the same test
-// without a module file: a target that is not the toolchain is the main module.
-func targetIsMainModule() (ok bool) {
-	if bst == nil {
-		return false
-	}
-	return bst.rootModPrefix != "moxielang.dev"
-}
-
-// isTargetPkg reports whether a package being compiled is the build target or
-// belongs to the repository the target lives in. The '+' text rule applies
-// there and nowhere else: a dependency from another repository keeps '+', as
-// it does under legacy's Module.Main gate.
-func isTargetPkg(pkgPath string) (ok bool) {
-	if bst == nil || pkgPath == "" {
-		return false
-	}
-	if pkgPath == bst.targetPkgPath {
-		return true
-	}
-	rp := bst.rootModPrefix
-	if rp == "" || rp == "moxielang.dev" {
-		return false
-	}
-	return mxutil.HasPrefix(pkgPath, rp|"/")
-}
-
 // checkNamedReturns mirrors legacy restrict.go checkASTRestrictions: every
 // return value in user code must be named. An unnamed result has no slot the
 // relocation pass can write back through, and legacy has always rejected one.
@@ -178,102 +148,10 @@ func checkParenCallTarget(e *syntax.CallExpr, pkgPath string) {
 	addCompileError("parenthesized call target is not allowed: write f(x), not (f)(x)")
 }
 
-// checkPackageDecls mirrors the declaration rule of legacy restrict.go
-// checkPackageRestrictions: a package-level var may not carry an initializer
-// (declare the zero value, assign in init()). The gate is the same predicate the
-// other restriction checks use, so the same package is checked by both
-// compilers rather than only in the bootstrap.
-//
-// A named slice or map type is allowed, and a name over a slice or map is what
-// gives those types a method set. Methods use pointer receivers like every
-// Moxie method, so a method that writes the receiver writes the caller's value;
-// a value receiver would be the copy whose rebinding Go loses, and it stays a
-// compile error for slice and map receivers exactly as for structs.
-func checkPackageDecls(files []*syntax.File, pkgPath string) {
-	if !isUserPackagePath(restrictPath(pkgPath)) {
-		return
-	}
-	for _, f := range files {
-		if f == nil {
-			continue
-		}
-		for _, d := range f.DeclList {
-			switch t := d.(type) {
-			case *syntax.VarDecl:
-				if t.Values == nil {
-					continue
-				}
-				// legacy's loader demotes a var whose value is a []byte(...)
-				// conversion of a string literal to a constant, and its var
-				// rule allows that form. Mirroring it keeps the two compilers
-				// agreeing on every input rather than only the common one.
-				if demotedStringConst(t.Values) {
-					continue
-				}
-				// Name the offending declaration. Without it the build says only
-				// "a package-level var has an initializer" and the reader has to
-				// bisect the package to find which one - which is what happened
-				// to mls, where the answer was two `var x = T("lit")` label vars
-				// in a file already edited for other reasons.
-				declErr("package-level var '" | varDeclNames(t) | "' with initializer is not allowed: use zero-value declaration and init()")
-			}
-		}
-	}
-}
-
-// varDeclNames renders a var declaration's names for a diagnostic.
-func varDeclNames(t *syntax.VarDecl) (s string) {
-	if t == nil || len(t.NameList) == 0 {
-		return "?"
-	}
-	for i := 0; i < len(t.NameList); i++ {
-		if i > 0 {
-			s = s | ", "
-		}
-		if t.NameList[i] != nil {
-			s = s | t.NameList[i].Value
-		}
-	}
-	return s
-}
-
 func declErr(msg string) {
 	addCompileError(msg)
 }
 
-// demotedStringConst reports whether every value of a var declaration is a
-// []byte(...) conversion of a string literal, the form legacy's loader demotes
-// to a constant. A multi-value declaration arrives as one ListExpr.
-func demotedStringConst(values syntax.Expr) (ok bool) {
-	if le, isList := values.(*syntax.ListExpr); isList {
-		if len(le.ElemList) == 0 {
-			return false
-		}
-		for _, e := range le.ElemList {
-			if !demotedStringConst(e) {
-				return false
-			}
-		}
-		return true
-	}
-	call, isCall := values.(*syntax.CallExpr)
-	if !isCall {
-		return false
-	}
-	switch ft := call.Fun.(type) {
-	case *syntax.SliceType:
-	case *syntax.ArrayType:
-		if ft.Len != nil {
-			return false
-		}
-	default:
-		return false
-	}
-	if len(call.ArgList) != 1 {
-		return false
-	}
-	return stringLiteralExpr(call.ArgList[0])
-}
 
 // stringLiteralExpr reports whether an expression is a string literal, possibly
 // joined with + or | and parenthesized. Mirrors legacy's isStringLiteralExpr.

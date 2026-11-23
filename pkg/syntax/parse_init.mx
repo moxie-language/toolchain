@@ -10,8 +10,8 @@ import (
 //export write
 func cWrite(fd int32, p unsafe.Pointer, n uint32) (nn int32)
 
-const debug = false
-const trace = false
+debug = false
+trace = false
 
 type Parser struct {
 	File  *token.PosBase
@@ -31,6 +31,15 @@ type Parser struct {
 	Xnest  int32    // expression nesting level (for complit ambiguity resolution)
 	Indent []byte // tracing support
 	Arena  *runtime.Arena // per-parse arena for AST nodes
+
+	// An enum block is a positional constant block: it must contain iota and it
+	// must not contain text. Both are properties of the tokens between the
+	// parentheses, so they are recorded while the block is parsed instead of
+	// walking the tree afterwards - the parser is the one thing that already
+	// sees every token exactly once.
+	enumDepth int32
+	enumIota  bool
+	enumText  bool
 }
 
 // nodeAlloc allocates size bytes from the parser's arena, zero-initialized.
@@ -367,10 +376,11 @@ func (p *Parser) syntaxError(msg string) { p.syntaxErrorAt(p.pos(), msg) }
 // The stopset contains keywords that start a statement.
 // They are good synchronization points in case of syntax
 // errors and (usually) shouldn't be skipped over.
-const stopset uint64 = 1<<token.Break |
+stopset uint64 = 1<<token.Break |
 	1<<token.Const |
 	1<<token.Continue |
 	1<<token.Defer |
+	1<<token.Enum |
 	1<<token.For |
 	1<<token.Goto |
 	1<<token.If |
@@ -424,7 +434,7 @@ func (p *Parser) advance(followlist ...token.Token) {
 func (p *Parser) trace(msg string) (prev int32) {
 	p.print(msg | " (")
 	prev = int32(len(p.Indent))
-	const tab = ". "
+	var tab = ". "
 	p.Indent = p.Indent | tab
 	return
 }

@@ -746,14 +746,6 @@ func (b *builder) checkInstrRestrictions(instr ssa.Instruction) {
 		}
 	case *ssa.BinOp:
 		b.checkCompareRestriction(v)
-		// Reject + on non-numeric types (strings use | for concatenation).
-		if v.Op == token.ADD {
-			if basic, ok := v.X.Type().Underlying().(*types.Basic); ok {
-				if basic.Info()&types.IsString != 0 {
-					b.addError(v.Pos(), "moxie: '+' is not allowed for text concatenation: use | operator")
-				}
-			}
-		}
 
 	case *ssa.Store:
 		b.checkStoreElemRestriction(v)
@@ -1194,26 +1186,6 @@ func (c *compilerContext) checkPackageRestrictions(pkg *loader.Package) {
 						checkInitBodyRestrictions(c, d.Body)
 					}
 				}
-			case *ast.GenDecl:
-				switch d.Tok {
-				case token.VAR:
-					for _, spec := range d.Specs {
-						vs := spec.(*ast.ValueSpec)
-						if len(vs.Values) > 0 && !isDemotedStringConst(vs) {
-							// Name the declaration: without it the reader has to
-							// bisect the package to find which var it means.
-							// stage4 reports the same names.
-							names := ""
-							for i, nm := range vs.Names {
-								if i > 0 {
-									names += ", "
-								}
-								names += nm.Name
-							}
-							c.addError(vs.Pos(), "moxie: package-level var '"+names+"' with initializer is not allowed: use zero-value declaration and init()")
-						}
-					}
-				}
 			}
 		}
 	}
@@ -1439,48 +1411,6 @@ func (c *compilerContext) checkScopeShadowing(pkg *loader.Package) {
 
 // checkInitBodyRestrictions walks an init() function body for banned constructs:
 // select statements and spawn() calls.
-// isDemotedStringConst returns true if a var spec was originally a string
-// constant that was demoted to var by splitConstBlocks (string->[]byte).
-// These have initializers like []byte("literal") and should not be flagged
-// as "package-level var with initializer".
-func isDemotedStringConst(vs *ast.ValueSpec) bool {
-	for _, val := range vs.Values {
-		call, ok := val.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		// Check for []byte(...) call
-		if _, ok := call.Fun.(*ast.ArrayType); !ok {
-			return false
-		}
-		if len(call.Args) != 1 {
-			return false
-		}
-		// The argument is a string expression: a literal, or literals joined
-		// with | or + (wrapStringExpr normalizes | to + and wraps the whole
-		// expression in one []byte conversion).
-		if !isStringLiteralExpr(call.Args[0]) {
-			return false
-		}
-	}
-	return true
-}
-
-// isStringLiteralExpr reports whether expr is a string literal, possibly
-// joined with + or | and parenthesized.
-func isStringLiteralExpr(expr ast.Expr) bool {
-	switch e := expr.(type) {
-	case *ast.BasicLit:
-		return e.Kind == token.STRING
-	case *ast.BinaryExpr:
-		return (e.Op == token.ADD || e.Op == token.OR) &&
-			isStringLiteralExpr(e.X) && isStringLiteralExpr(e.Y)
-	case *ast.ParenExpr:
-		return isStringLiteralExpr(e.X)
-	}
-	return false
-}
-
 func checkInitBodyRestrictions(c *compilerContext, body *ast.BlockStmt) {
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch node := n.(type) {

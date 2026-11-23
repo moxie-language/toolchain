@@ -1002,6 +1002,14 @@ func (p *Parser) operand(keep_parens bool) Expr {
 	case NameType:
 		return p.name()
 
+	case Iota:
+		// `iota` is a reserved word: it is the position marker inside an enum
+		// block and no declaration can bind it. The node is the Identifier the
+		// Go type checker already resolves, so nothing downstream changes.
+		n := NewName(p.pos(), "iota")
+		p.Next()
+		return n
+
 	case Literal:
 		return p.oliteral()
 

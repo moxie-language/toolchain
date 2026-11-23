@@ -2161,7 +2161,7 @@ func (e *irEmitter) emitLibMain() {
 // bounds the compile. `noinline` is part of the same decision - inlining a
 // 19 KB aggregate into its callers is what made the optimized module 6 MB from
 // a 730 KB input.
-const bigAggregateElems = int64(512)
+bigAggregateElems = int64(512)
 
 // typeBigArray reports whether t is an array (or an array of arrays) with at
 // least bigAggregateElems elements. Slices and pointers do NOT count: their
@@ -4568,24 +4568,21 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 			if elemType == "void" { elemType = "i8" }
 		}
 	}
-	// Copy rule: a sub-slice allocates len elements and copies. Array bases
-	// (and pointers to arrays) stay views - they are not slices and have no
-	// allocation to make.
+	// One rule: a sub-slice allocates hi-lo elements and copies them into the
+	// new buffer. Slice, array value and pointer to array all take this path -
+	// the operand's type does not decide who owns the result. The capacity is
+	// the new length, because the buffer IS the new length.
+	//
+	// A pointer-to-array base used to stay a VIEW here, which made ownership
+	// depend on the type of the expression on the left of [:]. One thread
+	// removes concurrent clobbering, not the sequential kind: `p := &arr;
+	// s := p[1:3]; p[1] = 9` must not change s[1].
 	//
 	// No bounds check is emitted - Moxie leaves the indices to the programmer
 	// - but an exhausted cursor must not produce a negative length: the
 	// tree's `for ; len(r) > 0; r = r[1:]` loops leave `r` empty and the
 	// `if len(r) == 0` guards that follow have to fire. Clamp the low bound
 	// only, so every valid slice (0 <= low <= high <= len) is untouched.
-	isArr := false
-	if _, okA := types.SafeUnderlying(s.X.SSAType()).(*types.Array); okA {
-		isArr = true
-	}
-	if pA, okP := types.SafeUnderlying(s.X.SSAType()).(*types.Pointer); okP && pA.Base != nil {
-		if _, okA2 := types.SafeUnderlying(pA.Base).(*types.Array); okA2 {
-			isArr = true
-		}
-	}
 	lowC := e.uminIpt(ipt, low, oldLen)
 	lowC = e.uminIpt(ipt, lowC, high)
 	newLen := e.nextReg2("sl")
@@ -4597,23 +4594,19 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 	srcPtr := e.nextReg2("sl")
 	e.w("  ") ; e.w(srcPtr) ; e.w(" = getelementptr inbounds i8, ptr ") ; e.w(oldPtr) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(srcOff) ; e.w("\n")
 	basePtr := srcPtr
+	byteLen := e.nextReg2("sl")
+	e.w("  ") ; e.w(byteLen) ; e.w(" = mul ") ; e.w(ipt) ; e.w(" ") ; e.w(elemSz) ; e.w(", ") ; e.w(newLen) ; e.w("\n")
+	buf := e.nextReg2("sl")
+	e.w("  ") ; e.w(buf) ; e.w(" = call ptr @runtime.alloc(") ; e.w(ipt) ; e.w(" ") ; e.w(byteLen) ; e.w(", ptr null, ptr null, ptr null)\n")
+	e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
+	e.w("  call ") ; e.w(ipt) ; e.w(" @runtime.sliceCopy(ptr ") ; e.w(buf) ; e.w(", ptr ") ; e.w(srcPtr) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(elemSz) ; e.w(", ptr null)\n")
+	e.declareRuntime("runtime.sliceCopy", ipt, "ptr, ptr, " | ipt | ", " | ipt | ", " | ipt)
+	isZero := e.nextReg2("sl")
+	e.w("  ") ; e.w(isZero) ; e.w(" = icmp eq ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", 0\n")
+	basePtr = e.nextReg2("sl")
+	e.w("  ") ; e.w(basePtr) ; e.w(" = select i1 ") ; e.w(isZero) ; e.w(", ptr null, ptr ") ; e.w(buf) ; e.w("\n")
 	newCap := e.nextReg2("sl")
-	if isArr {
-		e.w("  ") ; e.w(newCap) ; e.w(" = sub ") ; e.w(ipt) ; e.w(" ") ; e.w(oldCap) ; e.w(", ") ; e.w(lowC) ; e.w("\n")
-	} else {
-		byteLen := e.nextReg2("sl")
-		e.w("  ") ; e.w(byteLen) ; e.w(" = mul ") ; e.w(ipt) ; e.w(" ") ; e.w(elemSz) ; e.w(", ") ; e.w(newLen) ; e.w("\n")
-		buf := e.nextReg2("sl")
-		e.w("  ") ; e.w(buf) ; e.w(" = call ptr @runtime.alloc(") ; e.w(ipt) ; e.w(" ") ; e.w(byteLen) ; e.w(", ptr null, ptr null, ptr null)\n")
-		e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
-		e.w("  call ") ; e.w(ipt) ; e.w(" @runtime.sliceCopy(ptr ") ; e.w(buf) ; e.w(", ptr ") ; e.w(srcPtr) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(elemSz) ; e.w(", ptr null)\n")
-		e.declareRuntime("runtime.sliceCopy", ipt, "ptr, ptr, " | ipt | ", " | ipt | ", " | ipt)
-		isZero := e.nextReg2("sl")
-		e.w("  ") ; e.w(isZero) ; e.w(" = icmp eq ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", 0\n")
-		basePtr = e.nextReg2("sl")
-		e.w("  ") ; e.w(basePtr) ; e.w(" = select i1 ") ; e.w(isZero) ; e.w(", ptr null, ptr ") ; e.w(buf) ; e.w("\n")
-		e.w("  ") ; e.w(newCap) ; e.w(" = add ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", 0\n")
-	}
+	e.w("  ") ; e.w(newCap) ; e.w(" = add ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", 0\n")
 	s1 := e.nextReg2("sl")
 	e.w("  ") ; e.w(s1) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" undef, ptr ") ; e.w(basePtr) ; e.w(", 0\n")
 	s2 := e.nextReg2("sl")

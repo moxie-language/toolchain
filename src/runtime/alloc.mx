@@ -20,26 +20,26 @@ import (
 	"unsafe"
 )
 
-var totalAlloc uint64
-var mallocs uint64
+totalAlloc uint64
+mallocs uint64
 
 // domainRoot: one TLS slot per domain. Written once, never mutated.
-var domainRoot *DomainRoot
+domainRoot *DomainRoot
 
 // domainID names THIS domain in a channel's role test and in a segment's owner
 // field: the root is 1, and every spawned domain takes the next number from one
 // process-wide sequence, assigned at spawn and never reused. It lives here, not
 // in spawn.mx, because a segment owner and a channel role are properties of the
 // memory model rather than of the native transport, and wasm has a domain too.
-var domainID uintptr
+domainID uintptr
 
 // fnStackMax is the maximum function arena nesting depth.
 // 512 entries = 4096 bytes = one page. More call depth than any
 // compiler pass will hit.
-const fnStackMax = int32(512)
+fnStackMax = int32(512)
 
 // domStackMax is the maximum child domain count per parent.
-const domStackMax = int32(64)
+domStackMax = int32(64)
 
 // DomainRoot lives at offset 0 of the domain's root mmap region.
 // Contains the function arena stack (as a slice carved from the same
@@ -101,21 +101,17 @@ type DomainRoot struct {
 //           data. Owned by the domain, released only at domain death.
 //   CHANNEL a ring buffer. Not allocated by this allocator (section 4), listed
 //           so the kind numbering is one namespace across the runtime.
-const (
-	segKindFn      = int32(1)
-	segKindRoot    = int32(2)
-	segKindLarge   = int32(3)
-	segKindDomain  = int32(4)
-	segKindChannel = int32(5)
-)
+segKindFn      = int32(1)
+segKindRoot    = int32(2)
+segKindLarge   = int32(3)
+segKindDomain  = int32(4)
+segKindChannel = int32(5)
 
 // Region states. Only LIVE and FREE exist until the cleaner lands; EVACUATING
 // is reserved here so the numbering is fixed once (section 9).
-const (
-	segLive       = int32(0)
-	segEvacuating = int32(1)
-	segFree       = int32(2)
-)
+segLive       = int32(0)
+segEvacuating = int32(1)
+segFree       = int32(2)
 
 // ArenaRegion is one segment owned by an Arena. base/off/cap keep the meaning
 // the codec, the relocator and the trim path already rely on: base is the
@@ -136,13 +132,13 @@ type ArenaRegion struct {
 // 128-entry table carved from every function arena. An overflow chain doubles
 // to its class cap, so 32 entries reach past any frame's real footprint; the
 // root arena carves its own table (which can grow) and a phase scope gets 256.
-const arenaStdRegions = int32(32)
+arenaStdRegions = int32(32)
 
 // arenaPhaseRegions is the region table of a phase scope: a manual arena is
 // 4-64 MiB from the start and its graph can chain a dozen large regions, so 32
 // entries is too tight for the compiler's own passes. The cost is 10 KiB in an
 // arena that already reserves megabytes.
-const arenaPhaseRegions = int32(256)
+arenaPhaseRegions = int32(256)
 
 // Segment classes. One class per pool; both fixed and both a power of two.
 //
@@ -152,11 +148,9 @@ const arenaPhaseRegions = int32(256)
 //
 // The fn chain cap bounds a doubling overflow region; past it the allocation
 // takes the LARGE path.
-const (
-	segFnCap       = uintptr(64) * 1024
-	segFnChainMax  = uintptr(4) * 1024 * 1024
-	segLargeMin    = uintptr(65535) // D8: the largest object an inline size covers
-)
+segFnCap       = uintptr(64) * 1024
+segFnChainMax  = uintptr(4) * 1024 * 1024
+segLargeMin    = uintptr(65535) // D8: the largest object an inline size covers
 
 // Arena is a bump-pointer allocator with a flat region registry.
 // The Arena struct lives at offset 0 of its primary mmap region.
@@ -221,7 +215,7 @@ type Arena struct {
 // one of them faulted later. ArenaNew adds, arenaReleaseGroups (the one
 // teardown all four exit paths share) removes, and the two pool hand-outs add
 // back what the teardown removed.
-var liveArenaHead *Arena
+liveArenaHead *Arena
 
 // liveWalkGen rises once per full walk of the live list, and each arena records
 // the generation that visited it. A walk therefore counts a node once even if a
@@ -234,8 +228,8 @@ var liveArenaHead *Arena
 // re-adding it closes a cycle. The repeat count is the size of that miss, and
 // printing it is how the missing arenaLiveDel gets named instead of guessed. The
 // durable fix is to find that path; the cycle is a fail-loud stop, not a repair.
-var liveWalkGen uint32
-var liveWalkRepeats uint32
+liveWalkGen uint32
+liveWalkRepeats uint32
 
 func liveWalkBegin() {
 	liveWalkGen++
@@ -325,31 +319,31 @@ func arenaLiveDel(a *Arena) {
 // process. Count alone let eight such arenas retire - measured on the http
 // channel path as ~76MB of RSS held by the pool across 3000 keep-alive
 // requests. An arena too large to be worth caching is unmapped instead of kept.
-const arenaPoolMax = int32(64)
-const arenaPoolMaxBytes = uintptr(8 << 20)
+arenaPoolMax = int32(64)
+arenaPoolMaxBytes = uintptr(8 << 20)
 
-var arenaPool []*Arena
-var arenaPoolN int32
+arenaPool []*Arena
+arenaPoolN int32
 // arenaFreedPooled counts frees of an arena the function pool still listed.
 // Non-zero means an arena was released twice or freed while an ancestor held
 // it; the free path clears the pool entry so the pool never hands out dead
 // memory.
-var arenaFreedPooled uint64
-var arenaPoolBytes uintptr
+arenaFreedPooled uint64
+arenaPoolBytes uintptr
 
 // sovDepth bounds the pointer-following recursion in the sovereign mark and
 // rebase walks when a pointer field targets an object outside the data arena
 // (compile-arena objects reached through receiver pointer fields).
-const sovMaxDepth = int32(2)
-var sovDepth int32
+sovMaxDepth = int32(2)
+sovDepth int32
 
 // sovMaxWalkDepth bounds the whole mark/rebase walk. A receiver graph can cycle
 // through a slice or a map - a map whose value points back at its owner - and
 // those cases have no other bound, so the traversal would recurse until the
 // stack overflows. sovMaxDepth above bounds only the narrower
 // outside-the-arena pointer case.
-const sovMaxWalkDepth = int32(256)
-var sovWalkDepth int32
+sovMaxWalkDepth = int32(256)
+sovWalkDepth int32
 
 // manualArena is the current manual compile arena (set by ManualArenaEnter,
 // never by SovereignSetArena). While active, FnArenaPush/FnArenaPop are
@@ -357,7 +351,7 @@ var sovWalkDepth int32
 // the manual arena current instead of burying it under scratch arenas. Used
 // only by the typecheck/compile phases; a sovereign method borrow leaves it
 // nil so nested helpers get their own freed-at-return arenas.
-var manualArena *Arena
+manualArena *Arena
 
 // totalAlloc and mallocs are the cumulative arena totals reported through
 // MemStats and (in an instrumented build) to the memory-profile host. They
@@ -409,7 +403,7 @@ func ReadMemStats(m *MemStats) {
 // 1 MiB natively, so 1024 entries allow a 1 GiB root heap before the table
 // itself is the limit; the compiler's own root arena measured 174 MB in a
 // single region before segmentation, so the table is sized for real builds.
-const arenaRootRegions = int32(1024)
+arenaRootRegions = int32(1024)
 
 // initDomain creates the domain root in its DOMAIN segment.
 // Sets the one TLS slot. Called once per domain lifetime.
@@ -494,8 +488,8 @@ func domainHeaderSize() (sz uintptr) {
 // arena that was still "live" - a leaked frame arena keeps every receiver
 // allocated in it alive, and with them their groups and their root-lifetime
 // bookkeeping (W2).
-var fnPushCount uint64
-var fnReleaseCount uint64
+fnPushCount uint64
+fnReleaseCount uint64
 
 // --- Function arena stack ---
 
@@ -645,22 +639,20 @@ func CurrentArena() (a *Arena) {
 // everything after it allocates into the wrong one; this ring makes that visible
 // at the check that first notices it. Debug instrumentation, compiled in and
 // known-cheap (three stores per switch).
-var curSwOld [65536]uintptr
-var curSwNew [65536]uintptr
-var curSwDep [65536]int32
-var curSwKnd [65536]uint8
-var curSwN int32
+curSwOld [65536]uintptr
+curSwNew [65536]uintptr
+curSwDep [65536]int32
+curSwKnd [65536]uint8
+curSwN int32
 
 // arena stack events, for the debug ring: who changed the shape of the fn stack
-const (
-	evSet   = 0 // SetCurrentArena: slot replaced, depth unchanged
-	evEnter = 1 // ManualArenaEnter: manual frame pushed
-	evExit  = 2 // ManualArenaExit: manual frame popped
-	evBorrow = 3 // SovereignSetArena: borrow frame pushed
-	evRestore = 4 // SovereignRestoreArena: borrow frame popped
-	evPush  = 5 // FnArenaPush: function frame pushed
-	evPop   = 6 // FnArenaPop: function frame popped
-)
+evSet   uint8 = 0 // SetCurrentArena: slot replaced, depth unchanged
+evEnter uint8 = 1 // ManualArenaEnter: manual frame pushed
+evExit  uint8 = 2 // ManualArenaExit: manual frame popped
+evBorrow uint8 = 3 // SovereignSetArena: borrow frame pushed
+evRestore uint8 = 4 // SovereignRestoreArena: borrow frame popped
+evPush  uint8 = 5 // FnArenaPush: function frame pushed
+evPop   uint8 = 6 // FnArenaPop: function frame popped
 
 func curEvNote(kind uint8, old, new *Arena) {
 	if domainRoot == nil {
@@ -827,19 +819,19 @@ func sovRootAlloc(sz uintptr) unsafe.Pointer {
 // record arrays - where nothing is ever reclaimed: 890 KB per call with the
 // orphaned-group bug already fixed. The list is the root arena's own free list,
 // so it has to hold the peak, not a token amount.
-const sovGroupFreeMax = int32(4096)
+sovGroupFreeMax = int32(4096)
 
 // sovHomeRoot / sovHomeSov / sovHomeFrame classify where a new group's receiver
 // lived. A group is released when that arena is released, so a growing live
 // count means receivers landing in arenas that never die: the root, a sovereign
 // data arena (released with its own group), or a frame.
-var sovHomeRoot uint64
-var sovHomeSov uint64
-var sovHomeFrame uint64
+sovHomeRoot uint64
+sovHomeSov uint64
+sovHomeFrame uint64
 
-var sovGroupFreeHead *sovGroup
-var sovGroupFreeN int32
-var sovGroupRecycled uint64
+sovGroupFreeHead *sovGroup
+sovGroupFreeN int32
+sovGroupRecycled uint64
 
 // sovGroupTake returns a zeroed group, from the recycle list when possible.
 func sovGroupTake() (g *sovGroup) {
@@ -1058,7 +1050,7 @@ func sovGroupInDyingArena(a *Arena, p uintptr) (ok bool) {
 // overflows int32 and the byte-size arithmetic turns into a multi-gigabyte
 // region request with a sign-extended capacity, which corrupted the arena
 // instead of failing.
-const sovMapMax = int32(1) << 27
+sovMapMax = int32(1) << 27
 
 // sovTableAlloc carves a bookkeeping table from the group's own record arena.
 //
@@ -1112,18 +1104,18 @@ func sovGrowRecs(g *sovGroup) {
 // returns, so a borrow taken there is never released and the group that owns
 // it can never be compacted. That is a property of the caller, not something
 // this queue can work around.
-var sovPendingHead *sovGroup
-var sovPendingTail *sovGroup
+sovPendingHead *sovGroup
+sovPendingTail *sovGroup
 
 // sovCopyBudgetBytes bounds one copy step. Zero copies the whole live set in
 // one step; a page-scale budget lets a long-lived group's cycle span several
 // selects, which is what makes an allocation between steps possible (and
 // cancellable).
-var sovCopyBudgetBytes uintptr = 1 << 20
+sovCopyBudgetBytes uintptr = 1 << 20
 
-var sovCompactions uint64
-var sovRefusals uint64
-var sovCancels uint64
+sovCompactions uint64
+sovRefusals uint64
+sovCancels uint64
 
 // SovCompactions is how many sovereign groups completed a compaction.
 func SovCompactions() (n uint64) { return sovCompactions }
@@ -1340,7 +1332,7 @@ func SovDrainCompactions(budget int32) (n int32) {
 }
 
 // sovTrimmedBytes counts bytes released by tail trimming.
-var sovTrimmedBytes uint64
+sovTrimmedBytes uint64
 
 // SovTrimmed is the number of bytes tail trimming has released on this
 // domain. Diagnostics only.
@@ -1481,7 +1473,7 @@ func RootScopeExit() {
 // sovMaxZeroRuns bounds how many separate zeroed windows one release may write
 // into a dead record. Runs are merged while they fit; past this, the rest of
 // the record is left as it is and simply stays allocated until compaction.
-const sovMaxZeroRuns = 4
+sovMaxZeroRuns int32 = 4
 
 // sovZeroRuns zeroes, inside [lo, hi) of a dead record, every 8-byte window a
 // live record, a live slot or a pinned root-arena block points into. It
@@ -1491,7 +1483,7 @@ const sovMaxZeroRuns = 4
 // see a valid pointer to zeroed bytes - a nil slice, an empty string - rather
 // than the recycled contents of that address.
 func sovZeroRuns(g *sovGroup, lo, hi uintptr) {
-	var runs [sovMaxZeroRuns][2]uintptr
+	var runs [4][2]uintptr
 	n := int32(0)
 	add := func(a, b uintptr) {
 		if a < lo {
@@ -1884,12 +1876,12 @@ func sovRotatePending(g *sovGroup) {
 // be handed an arena that carries the sovereign flag (its region ranges are
 // registered in sovRanges and its allocations are recorded in a group), and the
 // two pools have different size profiles.
-const sovPoolMax = int32(32)
-const sovPoolMaxBytes = uintptr(4 << 20)
+sovPoolMax = int32(32)
+sovPoolMaxBytes = uintptr(4 << 20)
 
-var sovPool []*Arena
-var sovPoolN int32
-var sovPoolBytes uintptr
+sovPool []*Arena
+sovPoolN int32
+sovPoolBytes uintptr
 
 // sovPoolSlots carves the freelist out of the root arena, once. It is a fixed
 // array of pointers: a growing slice here would be reallocated in whatever
@@ -2556,29 +2548,29 @@ func sovRangeHasPtr(g *sovGroup, base, end uintptr) (at uintptr) {
 // inside its region, while sovExtRecSize/sovExtRecLive say whether the word
 // names a record that is still live. A word that names nothing (dead space, or
 // no record at all) is recycled bytes, not a holder.
-var sovExtWhere int32
-var sovExtArena int32
-var sovExtOff uintptr
-var sovExtRecSize int32
-var sovExtRecLive int32
-var sovExtWord uintptr
-var sovExtFnTop int32
-var sovExtArenaOff uintptr
-var sovExtArenaRegs int32
+sovExtWhere int32
+sovExtArena int32
+sovExtOff uintptr
+sovExtRecSize int32
+sovExtRecLive int32
+sovExtWord uintptr
+sovExtFnTop int32
+sovExtArenaOff uintptr
+sovExtArenaRegs int32
 // sovExtRecv and sovExtFieldOff identify the holder when the pin comes from
 // another group: the holder group's receiver address and the byte offset inside
 // the holder record. The field NAME is not kept: the descriptor walk produces it
 // during the drain, and printing it from a later turn read a released arena -
 // that crash was the diagnostic's own.
-var sovExtRecv uintptr
-var sovExtFieldOff uintptr
+sovExtRecv uintptr
+sovExtFieldOff uintptr
 // The holder record's own descriptor. A record whose type contains no pointers
 // is a byte buffer (a frame, a key copy, a serialized event): a word inside it
 // that happens to land in a group's data is payload, not a reference, and must
 // not pin that group.
-var sovExtHoldKind int32
-var sovExtHoldSize int32
-var sovExtHoldTyped int32
+sovExtHoldKind int32
+sovExtHoldSize int32
+sovExtHoldTyped int32
 
 // sovNameExtField records which field of the holder record contains the word at
 // offset off, so a cross-group pin names the reference instead of a byte offset.
@@ -2602,8 +2594,8 @@ func sovNameExtField(td *RawType, off uintptr) {
 	}
 }
 
-var sovExtTdKind int32
-var sovExtTdSize uintptr
+sovExtTdKind int32
+sovExtTdSize uintptr
 
 func sovExtNote(g *sovGroup, p uintptr) {
 	v := *(*uintptr)(unsafe.Pointer(p))
@@ -2658,18 +2650,18 @@ func sovRootLiveRef(g *sovGroup) (ok bool) {
 	return false
 }
 
-var sovRootTick int32
+sovRootTick int32
 
 // sovDrainTick counts drain calls; sovBackoffUntil skips the drain while a pin
 // or a held group is expected to persist, so the holder walk is not paid on
 // every event-loop turn.
-var sovDrainTick int32
-var sovBackoffUntil int32
+sovDrainTick int32
+sovBackoffUntil int32
 
 // sovCeil is the frame depth at the caller's safe point, and sovCeilSet says the
 // caller declared one. Everything above it is sweep scratch.
-var sovCeil int32
-var sovCeilSet bool
+sovCeil int32
+sovCeilSet bool
 
 // SovScanCeil records the current frame depth as the compaction sweep ceiling.
 // Call it at the safe point, immediately before SovDrainCompactions, so the
@@ -2912,7 +2904,7 @@ func sovMarkExternalGroups(g *sovGroup) {
 
 // sovSkippedForeign counts bytes fields whose backing array lives outside the
 // group (a temp arena, a decode buffer). Diagnostics only.
-var sovSkippedForeign int32
+sovSkippedForeign int32
 
 // sovNodescRecs and sovNodescBytes count the LIVE records of the group being
 // compacted that carry no type descriptor. A record without one is a black
@@ -2920,8 +2912,8 @@ var sovSkippedForeign int32
 // reachable only through it is counted dead and the copy pass frees it. The
 // numbers say whether that hole exists on a real receiver - and how much of its
 // live set hangs behind it - instead of leaving it to inference.
-var sovNodescRecs int32
-var sovNodescBytes uint64
+sovNodescRecs int32
+sovNodescBytes uint64
 
 // sovNodescPtrRecs counts the descriptor-less records of the group being marked
 // that hold a word naming LIVE data of their OWN group. That is the armed
@@ -2929,7 +2921,7 @@ var sovNodescBytes uint64
 // words are pointers, so the block that word names is counted dead and the copy
 // pass frees it. This is the difference between "untyped and harmless" and
 // "untyped and a dangling pointer".
-var sovNodescPtrRecs int32
+sovNodescPtrRecs int32
 
 // sovNodescHasPtr is a word scan, deliberately conservative: with no type
 // descriptor there is no field map to apply, and a false positive here costs a
@@ -2972,7 +2964,7 @@ func sovInReadableArena(p uintptr) (ok bool) {
 // sovBadTypeWord counts interface type words the walk and rebase passes
 // refused because they cannot be descriptors. Non-zero means a group outlived
 // the arena holding its receiver (R10 in docs/decisions.md).
-var sovBadTypeWord int32
+sovBadTypeWord int32
 
 func sovWalkValue(g *sovGroup, p unsafe.Pointer, td *RawType) {
 	if td == nil || p == nil || sovWalkDepth >= sovMaxWalkDepth {
@@ -3340,7 +3332,7 @@ func sovRebaseFrameRoots(g *sovGroup, nd *Arena) {
 // sovMarkReceiverRoots marks everything reachable from one sovereign receiver.
 // sovOrphanWarned counts receivers the mark found in memory this domain no
 // longer owns, i.e. groups that outlived the arena holding their receiver.
-var sovOrphanWarned int32
+sovOrphanWarned int32
 
 // sovArenaOnStack reports whether a is still one of the live frame arenas.
 func sovArenaOnStack(a *Arena) (ok bool) {
@@ -3533,7 +3525,7 @@ func sovRebaseRoots(g *sovGroup, nd *Arena) {
 // sovRekeyDropped counts groups dropped from the receiver map because a
 // compaction found another group already registered at the destination address
 // (R10 in docs/decisions.md).
-var sovRekeyDropped int32
+sovRekeyDropped int32
 
 // sovRekeyRelocated moves the sovereign group keyed by a receiver address
 // that a compaction just relocated, so the object and the arena holding its
@@ -3650,11 +3642,9 @@ func sovBorrowedReceiverIn(g *sovGroup) (ok bool) {
 // free the arena it lives in. The first step after such an allocation cancels
 // the cycle instead, and the group is queued for a fresh mark later.
 
-const (
-	sovCyclePaused    = int32(0)
-	sovCycleDone      = int32(1)
-	sovCycleCancelled = int32(2)
-)
+sovCyclePaused    = int32(0)
+sovCycleDone      = int32(1)
+sovCycleCancelled = int32(2)
 
 // sovCycleAbort drops a paused cycle's copies. Nothing the receiver can see
 // lives in cycleData yet, so the group is exactly where it was.
@@ -4445,7 +4435,7 @@ func SovPendingArena() (p uintptr) {
 // of - so every lookup left 8 permanent bytes behind when the caller was the
 // root arena, which is exactly where the sweep runs. The slot is carved once
 // and rewritten in place.
-var sovKeySlot unsafe.Pointer
+sovKeySlot unsafe.Pointer
 
 func sovKey() unsafe.Pointer {
 	if sovKeySlot == nil {
@@ -4541,8 +4531,8 @@ func SovDomainRetained() (retained uint64) {
 // to compaction and would be left naming retired memory. Diagnostics only - the
 // walk covers the whole root region, so it belongs at a report point, not in the
 // drain.
-var sovRootFieldHits int32
-var sovRootOtherHits int32
+sovRootFieldHits int32
+sovRootOtherHits int32
 
 func SovRootHits(g *sovGroup) (n int32) {
 	sovRootFieldHits = 0
@@ -4583,9 +4573,9 @@ func SovRootHits(g *sovGroup) (n int32) {
 
 // sovTopGroupCache is the group SovTopGroup last reported, so the report can ask
 // what else names it without repeating the selection walk.
-var sovTopGroupCache *sovGroup
-var sovTopAlloc uint64
-var sovTopBatch uint64
+sovTopGroupCache *sovGroup
+sovTopAlloc uint64
+sovTopBatch uint64
 
 // SovTopGroup returns the receiver address and live bytes of the group with
 // the most live data in this domain. It names the owner of a leak directly.
@@ -4853,9 +4843,9 @@ func SovereignStableSlot(i int32) (p uintptr) {
 // Loop-top compaction sample, written by the transport at its yield point so
 // the debug report can say whether the pending group was held there rather
 // than inside a request frame.
-var sovSampleDepth int32
-var sovSampleHeld bool
-var sovSampleSet bool
+sovSampleDepth int32
+sovSampleHeld bool
+sovSampleSet bool
 
 // SovSampleLoop records the borrow depth and pending-group hold at the safe
 // point. Called by the event loop immediately after SovDrainCompactions.
@@ -5271,7 +5261,7 @@ func arenaOpenSegment(a *Arena, size uintptr) (idx int32) {
 // legitimate single allocation is anywhere near this: package sources and
 // codec buffers are kilobytes, and arenas themselves are mapped by ArenaNew,
 // not here.
-const maxSingleAlloc = uintptr(1) << 30
+maxSingleAlloc = uintptr(1) << 30
 
 // arenaBump is the one allocation core. arenaAllocRaw and ArenaAllocTD differ
 // only in whether a sovereign allocation-map entry is recorded, so the segment
@@ -5287,9 +5277,9 @@ const maxSingleAlloc = uintptr(1) << 30
 //
 // The printed words are return addresses in the program's own text, so a
 // non-PIE binary can be symbolized offline: addr2line -f -e <binary> <addr>.
-var allocStackArmed bool
-var allocStackStep uint64
-var allocStackNext uint64
+allocStackArmed bool
+allocStackStep uint64
+allocStackNext uint64
 
 // ArmAllocStackProbe prints a stack each time an arena's cumulative allocation
 // crosses another `step` bytes. Zero disarms.

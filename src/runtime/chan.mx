@@ -131,17 +131,13 @@ type channel struct {
 // Concurrency classes (section 4). Two, and there is no multi-writer class:
 // a channel's send end belongs to exactly one domain, and two claimants on it
 // is the state the ownership model exists to make inexpressible.
-const (
-	chanClassLocal  = int32(0)
-	chanClassShared = int32(1)
-)
+chanClassLocal  = int32(0)
+chanClassShared = int32(1)
 
-const (
-	chanOperationWaiting = 0b00 // waiting for a send/receive operation to continue
-	chanOperationOk      = 0b01 // successfully sent or received (not closed)
-	chanOperationClosed  = 0b10 // channel was closed, the value has been zeroed
-	chanOperationMask    = 0b11
-)
+chanOperationWaiting uint32 = 0b00 // waiting for a send/receive operation to continue
+chanOperationOk      uint32 = 0b01 // successfully sent or received (not closed)
+chanOperationClosed  uint32 = 0b10 // channel was closed, the value has been zeroed
+chanOperationMask    uint32 = 0b11
 
 type chanQueue struct {
 	first *channelOp
@@ -268,11 +264,21 @@ func codecFrameEncode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uin
 // can tell "the consumer never saw a frame" from "the decoder rejected one"
 // without a rebuild. The last channel handle on each side is the identity: if
 // the send and recv handles differ, the arm holds a different pipe.
-var chanDbgSent, chanDbgRecv, chanDbgZero, chanDbgClosed uint64
-var chanDbgSendCh, chanDbgRecvCh uintptr
-var chanDbgLastLen uintptr
-var chanDbgSendStruct, chanDbgRecvStruct, chanDbgSendEarly, chanDbgRecvEarly uint64
-var chanDbgSendTdNil, chanDbgRecvTdNil, chanDbgFrameIn, chanDbgFrameFail uint64
+chanDbgSent uint64
+chanDbgRecv uint64
+chanDbgZero uint64
+chanDbgClosed uint64
+chanDbgSendCh uintptr
+chanDbgRecvCh uintptr
+chanDbgLastLen uintptr
+chanDbgSendStruct uint64
+chanDbgRecvStruct uint64
+chanDbgSendEarly uint64
+chanDbgRecvEarly uint64
+chanDbgSendTdNil uint64
+chanDbgRecvTdNil uint64
+chanDbgFrameIn uint64
+chanDbgFrameFail uint64
 
 // ChanDebugReport prints the counters and the last handles for this domain.
 func ChanDebugReport() {
@@ -608,7 +614,7 @@ func chanRecv(ch *channel, value unsafe.Pointer, op *channelOp) bool {
 // it is the same object the parent received from spawn, so a close by either
 // side is visible to both. Nil in the root domain. It is a signal, not a
 // message: `chan struct{}` with nothing ever sent on it.
-var DomainClosed *channel
+DomainClosed *channel
 
 // ClosedBreakerChan is the domain's breaker, bound to a spawn target's `closed`
 // result in the function prologue.
@@ -617,11 +623,11 @@ func ClosedBreakerChan() *channel { return DomainClosed }
 // shutdownChan is the domain's termination channel. The predeclared word `shutdown`
 // names it, so it must outlive every frame that selects on it: it is created on
 // first use in the root arena.
-var shutdownChan *channel
+shutdownChan *channel
 
 // shutdownFired records that the termination channel has been closed, so a flag
 // observed at two poll sites closes once.
-var shutdownFired bool
+shutdownFired bool
 
 // ShutdownChan is the termination channel; the compiler lowers `shutdown` to this
 // call. A receive on it fires when the process is told to stop, and a select
@@ -762,12 +768,12 @@ func unlockAllStates(states []chanSelectState) {
 // sovSelectDrainBudget is how many queued sovereign groups one select
 // compacts. One per select keeps the pause bounded while guaranteeing that a
 // loop which selects at all drains the queue.
-const sovSelectDrainBudget = int32(1)
+sovSelectDrainBudget = int32(1)
 
 // sovSelectTrimPages bounds the idle tail grooming done in one park-loop
 // iteration. The loop re-checks the select between pages, so this is a work
 // budget: the delay before an arriving message is noticed is one page.
-const sovSelectTrimPages = int32(64)
+sovSelectTrimPages = int32(64)
 
 // chanSelect implements blocking or non-blocking select operations.
 // The 'ops' slice must be set if (and only if) this is a blocking select.

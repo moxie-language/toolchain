@@ -159,13 +159,11 @@ type Time struct {
 	loc *Location
 }
 
-const (
-	hasMonotonic = 1 << 63
-	maxWall      = wallToInternal + (1<<33 - 1) // year 2157
-	minWall      = wallToInternal               // year 1885
-	nsecMask     = 1<<30 - 1
-	nsecShift    = 30
-)
+hasMonotonic uint64 = 1 << 63
+maxWall      = wallToInternal + (1<<33 - 1) // year 2157
+minWall      = wallToInternal               // year 1885
+nsecMask     uint64 = 1<<30 - 1
+nsecShift    = 30
 
 // These helpers for manipulating the wall and monotonic clock readings
 // take pointer receivers, even when they don't modify the time,
@@ -318,7 +316,7 @@ func (t *Time) Equal(u Time) (rok bool) {
 // A Month specifies a month of the year (January = 1, ...).
 type Month int32
 
-const (
+enum (
 	January Month = 1 + iota
 	February
 	March
@@ -347,7 +345,7 @@ func (m *Month) String() (rs string) {
 // A Weekday specifies a day of the week (Sunday = 0, ...).
 type Weekday int32
 
-const (
+enum (
 	Sunday Weekday = iota
 	Monday
 	Tuesday
@@ -529,39 +527,37 @@ func (d *Weekday) String() (rs string) {
 // To keep the various units separate, we define integer types
 // for each. These are never stored in interfaces nor allocated,
 // so their type information does not appear in Go binaries.
-const (
-	secondsPerMinute = 60
-	secondsPerHour   = 60 * secondsPerMinute
-	secondsPerDay    = 24 * secondsPerHour
-	secondsPerWeek   = 7 * secondsPerDay
-	daysPer400Years  = 365*400 + 97
+secondsPerMinute int32 = 60
+secondsPerHour   int32 = 60 * secondsPerMinute
+secondsPerDay    int64 = 24 * int64(secondsPerHour)
+secondsPerWeek   = 7 * secondsPerDay
+daysPer400Years  = 365*400 + 97
 
-	// Days from March 1 through end of year
-	marchThruDecember = 31 + 30 + 31 + 30 + 31 + 31 + 30 + 31 + 30 + 31
+// Days from March 1 through end of year
+marchThruDecember absYday = 31 + 30 + 31 + 30 + 31 + 31 + 30 + 31 + 30 + 31
 
-	// absoluteYears is the number of years we subtract from internal time to get absolute time.
-	// This value must be 0 mod 400, and it defines the "absolute zero instant"
-	// mentioned in the "Computations on Times" comment above: March 1, -absoluteYears.
-	// Dates before the absolute epoch will not compute correctly,
-	// but otherwise the value can be changed as needed.
-	absoluteYears = 292277022400
+// absoluteYears is the number of years we subtract from internal time to get absolute time.
+// This value must be 0 mod 400, and it defines the "absolute zero instant"
+// mentioned in the "Computations on Times" comment above: March 1, -absoluteYears.
+// Dates before the absolute epoch will not compute correctly,
+// but otherwise the value can be changed as needed.
+absoluteYears uint64 = 292277022400
 
-	// The year of the zero Time.
-	// Assumed by the unixToInternal computation below.
-	internalYear = 1
+// The year of the zero Time.
+// Assumed by the unixToInternal computation below.
+internalYear = 1
 
-	// Offsets to convert between internal and absolute or Unix times.
-	absoluteToInternal int64 = -(absoluteYears*365.2425 + marchThruDecember) * secondsPerDay
-	internalToAbsolute       = -absoluteToInternal
+// Offsets to convert between internal and absolute or Unix times.
+absoluteToInternal int64 = -(int64(absoluteYears)*146097/400 + int64(marchThruDecember)) * secondsPerDay
+internalToAbsolute       = -absoluteToInternal
 
-	unixToInternal int64 = (1969*365 + 1969/4 - 1969/100 + 1969/400) * secondsPerDay
-	internalToUnix int64 = -unixToInternal
+unixToInternal int64 = (1969*365 + 1969/4 - 1969/100 + 1969/400) * secondsPerDay
+internalToUnix int64 = -unixToInternal
 
-	absoluteToUnix = absoluteToInternal + internalToUnix
-	unixToAbsolute = unixToInternal + internalToAbsolute
+absoluteToUnix = absoluteToInternal + internalToUnix
+unixToAbsolute = unixToInternal + internalToAbsolute
 
-	wallToInternal int64 = (1884*365 + 1884/4 - 1884/100 + 1884/400) * secondsPerDay
-)
+wallToInternal int64 = (1884*365 + 1884/4 - 1884/100 + 1884/400) * secondsPerDay
 
 // An absSeconds counts the number of seconds since the absolute zero instant.
 type absSeconds uint64
@@ -633,7 +629,7 @@ func dateToAbsDays(year int64, month Month, day int32) (rabsDays absDays) {
 
 // days converts absolute seconds to absolute days.
 func (abs *absSeconds) days() (rabsDays absDays) {
-	return absDays(*abs / secondsPerDay)
+	return absDays(*abs / absSeconds(secondsPerDay))
 }
 
 // split splits days into century, cyear, ayday.
@@ -870,7 +866,7 @@ func (t *Time) Clock() (hour, minute, sec int32) {
 
 // clock returns the hour, minute, and second within the day specified by abs.
 func (abs *absSeconds) clock() (hour, minute, sec int32) {
-	sec = int32(*abs % secondsPerDay)
+	sec = int32(*abs % absSeconds(secondsPerDay))
 	hour = sec / secondsPerHour
 	sec -= hour * secondsPerHour
 	minute = sec / secondsPerMinute
@@ -880,17 +876,17 @@ func (abs *absSeconds) clock() (hour, minute, sec int32) {
 
 // Hour returns the hour within the day specified by t, in the range [0, 23].
 func (t *Time) Hour() (rn int32) {
-	return int32(t.absSec()%secondsPerDay) / secondsPerHour
+	return int32(t.absSec()%absSeconds(secondsPerDay)) / secondsPerHour
 }
 
 // Minute returns the minute offset within the hour specified by t, in the range [0, 59].
 func (t *Time) Minute() (rn int32) {
-	return int32(t.absSec()%secondsPerHour) / secondsPerMinute
+	return int32(t.absSec()%absSeconds(secondsPerHour)) / secondsPerMinute
 }
 
 // Second returns the second offset within the minute specified by t, in the range [0, 59].
 func (t *Time) Second() (rn int32) {
-	return int32(t.absSec() % secondsPerMinute)
+	return int32(t.absSec() % absSeconds(secondsPerMinute))
 }
 
 // Nanosecond returns the nanosecond offset within the second specified by t,
@@ -911,10 +907,8 @@ func (t *Time) YearDay() (rn int32) {
 // largest representable duration to approximately 290 years.
 type Duration int64
 
-const (
-	minDuration Duration = -1 << 63
-	maxDuration Duration = 1<<63 - 1
-)
+minDuration Duration = -1 << 63
+maxDuration Duration = 1<<63 - 1
 
 // Common durations. There is no definition for units of Day or larger
 // to avoid confusion across daylight savings time zone transitions.
@@ -928,14 +922,12 @@ const (
 //
 //	seconds := 10
 //	fmt.Print(time.Duration(seconds)*time.Second) // prints 10s
-const (
-	Nanosecond  Duration = 1
-	Microsecond          = 1000 * Nanosecond
-	Millisecond          = 1000 * Microsecond
-	Second               = 1000 * Millisecond
-	Minute               = 60 * Second
-	Hour                 = 60 * Minute
-)
+Nanosecond  Duration = 1
+Microsecond          = 1000 * Nanosecond
+Millisecond          = 1000 * Microsecond
+Second               = 1000 * Millisecond
+Minute               = 60 * Second
+Hour                 = 60 * Minute
 
 // String returns a string representing the duration in the form "72h3m0.5s".
 // Leading zero units are omitted. As a special case, durations less than one
@@ -1333,8 +1325,8 @@ func runtimeIsBubbled() (rok bool)
 // which appears to have a default resolution of 15ms),
 // we avoid ever reporting a monotonic time of 0.
 // (Callers may want to use 0 as "time not set".)
-var _startNanoDone bool
-var _startNanoVal int64
+_startNanoDone bool
+_startNanoVal int64
 
 func initStartNano() (rn int64) {
 	if !_startNanoDone {
@@ -1465,7 +1457,7 @@ func (t *Time) UnixNano() (rn int64) {
 	return (t.unixSec())*1e9 + int64(t.nsec())
 }
 
-const (
+enum (
 	timeBinaryVersionV1 byte = iota + 1 // For general situation
 	timeBinaryVersionV2                 // For LMT only
 )
@@ -1935,17 +1927,17 @@ func div(t Time, d Duration) (qmod2 int32, r Duration) {
 
 //:linkname legacyTimeTimeAbs time.Time.abs
 func legacyTimeTimeAbs(t Time) (rn uint64) {
-	return uint64(t.absSec() - marchThruDecember*secondsPerDay)
+	return uint64(t.absSec()) - uint64(marchThruDecember)*uint64(secondsPerDay)
 }
 
 //:linkname legacyAbsClock time.absClock
 func legacyAbsClock(abs uint64) (hour, minute, sec int32) {
-	return absSeconds(abs + marchThruDecember*secondsPerDay).clock()
+	return absSeconds(abs + uint64(marchThruDecember)*uint64(secondsPerDay)).clock()
 }
 
 //:linkname legacyAbsDate time.absDate
 func legacyAbsDate(abs uint64, full bool) (year int32, month Month, day int32, yday int32) {
-	d := absSeconds(abs + marchThruDecember*secondsPerDay).days()
+	d := absSeconds(abs + uint64(marchThruDecember)*uint64(secondsPerDay)).days()
 	year, month, day = d.date()
 	_, yday = d.yearYday()
 	yday-- // yearYday is 1-based, old API was 0-based

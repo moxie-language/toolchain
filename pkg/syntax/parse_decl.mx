@@ -46,16 +46,33 @@ func (p *Parser) fileOrNil() (f *File) {
 			f.DeclList = p.appendGroup(f.DeclList, declImport)
 
 		case token.Const:
+			// R2: const is not a declaration anywhere. The positional form is
+			// enum, and a single spec has no block to be positional in.
+			p.errorAt(p.pos(), "const is not a declaration: a positional constant block is enum ( ... ), and a value is a binding")
 			p.Next()
 			f.DeclList = p.appendGroup(f.DeclList, declConst)
+
+		case token.Enum:
+			pos := p.pos()
+			p.Next()
+			f.DeclList = p.enumGroup(f.DeclList, pos)
 
 		case token.TypeType:
 			p.Next()
 			f.DeclList = p.appendGroup(f.DeclList, declType)
 
 		case token.Var:
+			// R2: the type is fixed by the declaration and the value arrives in
+			// init, so the keyword has nothing left to say.
+			p.errorAt(p.pos(), "var is not a declaration at package scope: write Name Type, Name = Expr or Name Type = Expr")
 			p.Next()
 			f.DeclList = p.appendGroup(f.DeclList, declVar)
+
+		case token.NameType:
+			// A line that begins with a name is a binding. This is the only
+			// package-scope declaration form without a keyword, and it is the
+			// dominant one.
+			f.DeclList = p.bindingDecl(f.DeclList)
 
 		case token.Func:
 			p.Next()
@@ -78,7 +95,7 @@ func (p *Parser) fileOrNil() (f *File) {
 			} else {
 				p.syntaxError("non-declaration statement outside function body")
 			}
-			p.advance(token.Import, token.Const, token.TypeType, token.Var, token.Func)
+			p.advance(token.Import, token.Const, token.Enum, token.TypeType, token.Var, token.Func, token.NameType)
 			continue
 		}
 
@@ -88,7 +105,7 @@ func (p *Parser) fileOrNil() (f *File) {
 
 		if p.Tok != token.EOF && !p.got(token.Semi) {
 			p.syntaxError("after top level declaration")
-			p.advance(token.Import, token.Const, token.TypeType, token.Var, token.Func)
+			p.advance(token.Import, token.Const, token.Enum, token.TypeType, token.Var, token.Func, token.NameType)
 		}
 	}
 	// p.tok == _EOF
@@ -166,7 +183,7 @@ func pushDecl(list []Decl, x Decl) (r0 []Decl) {
 // rather than a func value: `p.importDecl` passed as a value is a bound method
 // value, which captures its receiver, and Moxie function values carry no
 // environment.
-const (
+enum (
 	declImport int32 = iota + 1
 	declConst
 	declType
@@ -219,6 +236,73 @@ func (p *Parser) appendGroup(list []Decl, kind int32) (ds []Decl) {
 	}
 	p.want(token.Rparen)
 	return list
+}
+
+// bindingDecl parses a package-scope binding: a declaration that begins with a
+// name, because there is nothing left for a keyword to say.
+//
+//	Name Type
+//	Name = Expr
+//	Name Type = Expr
+//
+// The first fixes the type now and leaves the zero value, which init may assign;
+// the second takes its type from the initializer. A bare name is not a
+// declaration because nothing fixes its type - the type parser reports that, the
+// same way it does for a local `var name`.
+//
+// One name, because the point of the form is that the reader sees one
+// declaration: a list shares one type and one initializer list across several
+// names, which is the thing a keyword was hiding.
+func (p *Parser) bindingDecl(list []Decl) (ds []Decl) {
+	d := p.varDecl(nil)
+	if v, ok := d.(*VarDecl); ok {
+		if len(v.NameList) > 1 {
+			p.errorAt(v.NameList[1].Pos(), "a binding declares one name")
+		}
+	}
+	return pushDecl(list, d)
+}
+
+// enumGroup parses a positional constant block; the caller has consumed the word
+// and pos is its position.
+//
+//	enum ( ... )
+//
+// The block is the ConstDecl a constant block already is, so the checker and the
+// emitter see the shape they handle. What makes it positional is the two rules
+// that are properties of the whole block rather than of one spec:
+//
+// R1: it must contain iota. A block without position is a list of bindings, and
+// saying so is the reason the word exists.
+//
+// R3: it must not contain text. A constant text value can only be built with +,
+// and + on text is gone; a text value lives in a binding and is built with |.
+func (p *Parser) enumGroup(list []Decl, pos token.Pos) (ds []Decl) {
+	if p.Tok != token.Lparen {
+		p.errorAt(pos, "enum is a block: write enum ( ... )")
+	}
+	p.enumDepth++
+	p.enumIota = false
+	p.enumText = false
+	list = p.appendGroup(list, declConst)
+	p.enumDepth--
+	if !p.enumIota {
+		p.errorAt(pos, "enum block must contain iota: without it the block is a list of bindings")
+	}
+	if p.enumText {
+		p.errorAt(pos, "text is not allowed in an enum block: a text value is a binding, built with |")
+	}
+	return list
+}
+
+// enumStmt parses an enum block in a function body. The word is the whole
+// difference from declStmt, which is why this is not a fourth kind there.
+func (p *Parser) enumStmt() (d *DeclStmt) {
+	s := (*DeclStmt)(p.nodeAlloc(unsafe.Sizeof(DeclStmt{})))
+	s.pos = p.pos()
+	p.Next() // enum
+	s.DeclList = p.enumGroup(nil, s.pos)
+	return s
 }
 
 // ImportSpec = [ "." + PackageName ] ImportPath .
@@ -403,7 +487,7 @@ func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 				// The parser doesn't keep unnecessary parentheses.
 				// Set the flag below to keep them, for testing
 				// (see go.dev/issues/69206).
-				const keep_parens = false
+				var keep_parens = false
 				if keep_parens {
 					// xn = name (xn.ArgList[0])
 					px := &ParenExpr{} // dead code (keep_parens = false)

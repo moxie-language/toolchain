@@ -54,6 +54,7 @@ const (
 	If        // if
 	Import    // import
 	Interface // interface
+	Iota      // iota
 	Map       // map
 	Package   // package
 	Range     // range

@@ -4,12 +4,12 @@ import (
 	"debug/dwarf"
 	"errors"
 	"fmt"
-	"os"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"math/bits"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -17,11 +17,11 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 	"moxie/compiler/llvmutil"
 	"moxie/loader"
 	"moxie/src/moxie"
-	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/types/typeutil"
 	"tinygo.org/x/go-llvm"
 )
 
@@ -75,8 +75,8 @@ type Config struct {
 // must not contain function-dependent data such as an IR builder.
 type compilerContext struct {
 	*Config
-	DumpSSA     bool
-	PrintAllocs *regexp.Regexp // set when -print-allocs active; kept off Config to avoid cache key churn
+	DumpSSA          bool
+	PrintAllocs      *regexp.Regexp // set when -print-allocs active; kept off Config to avoid cache key churn
 	mod              llvm.Module
 	ctx              llvm.Context
 	builder          llvm.Builder // only used for constant operations
@@ -100,13 +100,13 @@ type compilerContext struct {
 	// stringConsts maps a string constant VALUE to the one global object that
 	// holds it. See createConst: without it every use of one constant named a
 	// different object, so a mutable literal was copied at every mention.
-	stringConsts map[*ssa.Const]llvm.Value
-	embedGlobals     map[string][]*loader.EmbedFile
-	pkg              *types.Package
-	loaderPkg        *loader.Package // the loader's package, for its go/types info
-	packageDir       string // directory for this package
-	pkgModulePath    string // module path of the package being compiled
-	runtimePkg       *types.Package
+	stringConsts  map[*ssa.Const]llvm.Value
+	embedGlobals  map[string][]*loader.EmbedFile
+	pkg           *types.Package
+	loaderPkg     *loader.Package // the loader's package, for its go/types info
+	packageDir    string          // directory for this package
+	pkgModulePath string          // module path of the package being compiled
+	runtimePkg    *types.Package
 
 	// Wasm spawn dispatch table. Populated by scanWasmSpawnTargets before
 	// package compilation; consumed by emitWasmSpawnEntry after.
@@ -179,7 +179,7 @@ type builder struct {
 	llvmFnType        llvm.Type
 	llvmFn            llvm.Value
 	info              functionInfo
-	coverThisFunc     bool // -cover and this function's package is user code
+	coverThisFunc     bool                     // -cover and this function's package is user code
 	locals            map[ssa.Value]llvm.Value // local variables
 	blockInfo         []blockInfo
 	currentBlock      *ssa.BasicBlock
@@ -213,13 +213,13 @@ type builder struct {
 	pipeChannels map[ssa.Value]bool
 
 	// Arena prologue/epilogue state.
-	fnArenaVal    llvm.Value // per-function arena (freed on return)
-	parentArenaVal llvm.Value // caller's arena, saved by a sovereign borrow
-	arenaActive   bool       // true after emitArenaPrologue
-	initArenaSave llvm.Value // saved current arena of an initialiser (see createFunctionStart)
-	arenaBorrowed bool       // true when the arena is the receiver's sovereign arena
-	stableRegistered bool   // true when the receiver's arena is registered as stable for this frame
-	sovereignActive  bool   // true inside a mutating sovereign method
+	fnArenaVal        llvm.Value // per-function arena (freed on return)
+	parentArenaVal    llvm.Value // caller's arena, saved by a sovereign borrow
+	arenaActive       bool       // true after emitArenaPrologue
+	initArenaSave     llvm.Value // saved current arena of an initialiser (see createFunctionStart)
+	arenaBorrowed     bool       // true when the arena is the receiver's sovereign arena
+	stableRegistered  bool       // true when the receiver's arena is registered as stable for this frame
+	sovereignActive   bool       // true inside a mutating sovereign method
 	sovereignGroupVal llvm.Value // the receiver's sovGroup (for alloc redirection)
 }
 
@@ -234,7 +234,6 @@ func newBuilder(c *compilerContext, irbuilder llvm.Builder, f *ssa.Function) *bu
 		info:            c.getFunctionInfo(f),
 		locals:          make(map[ssa.Value]llvm.Value),
 		dilocals:        make(map[*types.Var]llvm.Metadata),
-
 	}
 }
 
@@ -614,7 +613,7 @@ func (c *compilerContext) makeLLVMType(goType types.Type) llvm.Type {
 		return c.dataPtrType // all pointers are the same
 	case *types.Interface:
 		return c.getLLVMRuntimeType("_interface")
-case *types.Named:
+	case *types.Named:
 		if st, ok := typ.Underlying().(*types.Struct); ok {
 			// Structs are a special case. While other named types are ignored
 			// in LLVM IR, named structs are implemented as named structs in
@@ -1936,7 +1935,7 @@ func (b *builder) createFunction() {
 			llvmVal := b.getValue(edge, getPos(phi.ssa))
 			predIdx := block.Preds[i].Index
 			llvmBlock := b.blockInfo[predIdx].exit
-				phi.llvm.AddIncoming([]llvm.Value{llvmVal}, []llvm.BasicBlock{llvmBlock})
+			phi.llvm.AddIncoming([]llvm.Value{llvmVal}, []llvm.BasicBlock{llvmBlock})
 		}
 	}
 
@@ -2103,29 +2102,29 @@ func (b *builder) createInstruction(instr ssa.Instruction) {
 			// dies with the frame.
 			b.createRuntimeCall("InitArenaRestore", []llvm.Value{b.initArenaSave}, "")
 		}
-	if !b.arenaActive {
-		// Read-only sovereign methods register the receiver's arena as
-		// stable without pushing an fn arena; restore that registration
-		// here since emitArenaEpilogue (which does the restore) is only
-		// reached when arenaActive.
-		if b.stableRegistered {
-			b.createRuntimeCall("SovereignRegRestore", nil, "")
-		}
-		if len(instr.Results) == 0 {
-			b.CreateRetVoid()
-		} else if len(instr.Results) == 1 {
-			b.CreateRet(b.getValue(instr.Results[0], getPos(instr)))
-		} else {
-			llvmType := b.llvmFn.GlobalValueType().ReturnType()
-			retVal := llvm.ConstNull(llvmType)
-			for i, result := range instr.Results {
-				retVal = b.CreateInsertValue(retVal, b.getValue(result, getPos(instr)), i, "")
+		if !b.arenaActive {
+			// Read-only sovereign methods register the receiver's arena as
+			// stable without pushing an fn arena; restore that registration
+			// here since emitArenaEpilogue (which does the restore) is only
+			// reached when arenaActive.
+			if b.stableRegistered {
+				b.createRuntimeCall("SovereignRegRestore", nil, "")
 			}
-			b.CreateRet(retVal)
+			if len(instr.Results) == 0 {
+				b.CreateRetVoid()
+			} else if len(instr.Results) == 1 {
+				b.CreateRet(b.getValue(instr.Results[0], getPos(instr)))
+			} else {
+				llvmType := b.llvmFn.GlobalValueType().ReturnType()
+				retVal := llvm.ConstNull(llvmType)
+				for i, result := range instr.Results {
+					retVal = b.CreateInsertValue(retVal, b.getValue(result, getPos(instr)), i, "")
+				}
+				b.CreateRet(retVal)
+			}
+			break
 		}
-		break
-	}
-	b.emitArenaEpilogue(instr)
+		b.emitArenaEpilogue(instr)
 	case *ssa.RunDefers:
 		// Note where we're going to put the rundefers block
 		run := b.insertBasicBlock("rundefers.block")
@@ -2943,7 +2942,7 @@ func (b *builder) createExpr(expr ssa.Value) (llvm.Value, error) {
 			if b.PrintAllocs != nil {
 				b.emitLogAlloc(expr.Pos(), sizeValue)
 			}
-	
+
 			return buf, nil
 		} else {
 			buf := llvmutil.CreateEntryBlockAlloca(b.Builder, typ, expr.Comment)
@@ -3212,7 +3211,6 @@ func (b *builder) createExpr(expr ssa.Value) (llvm.Value, error) {
 		if b.PrintAllocs != nil {
 			b.emitLogAlloc(expr.Pos(), sliceSize)
 		}
-	
 
 		// Extend or truncate if necessary. This is safe as we've already done
 		// the bounds check.
@@ -3324,15 +3322,29 @@ func (b *builder) createExpr(expr ssa.Value) (llvm.Value, error) {
 				max = b.CreateTrunc(max, b.uintptrType, "")
 			}
 
+			// One rule: a sub-slice allocates hi-lo elements and copies them,
+			// for every base type. This branch used to return a VIEW of the
+			// array, so ownership depended on the type of the expression left of
+			// [:]: `p := &arr; s := p[1:3]; p[1] = 9` changed s[1]. One thread
+			// removes concurrent clobbering, not the sequential kind.
+			//
+			// No fast path returns a view when the base is an address: the only
+			// way to build an alias is unsafe pointer arithmetic, which is a
+			// visibly different operation with a visibly different cost.
 			sliceLen := b.CreateSub(high, low, "slice.len")
 			srcPtr := b.CreateInBoundsGEP(b.getLLVMType(arrayType), value, indices, "slice.ptr")
-
-			// Moxie: subslice is a view (no aliasing hazard - no shared
-			// memory; the codec deep-copies slices crossing arena borders).
+			ptrElemType := b.getLLVMType(arrayType.Elem())
+			elemSize := llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(ptrElemType), false)
+			byteLen := b.CreateMul(sliceLen, elemSize, "slice.bytes")
+			layoutValue := llvm.ConstNull(b.dataPtrType)
+			newPtr := b.createRuntimeCall("alloc", []llvm.Value{byteLen, layoutValue, llvm.ConstNull(b.dataPtrType)}, "slice.copy.buf")
+			b.createRuntimeCall("memcpy", []llvm.Value{newPtr, srcPtr, byteLen}, "")
+			isEmpty := b.CreateICmp(llvm.IntEQ, sliceLen, llvm.ConstInt(b.uintptrType, 0, false), "slice.empty")
+			buf := b.CreateSelect(isEmpty, llvm.ConstNull(b.dataPtrType), newPtr, "")
 			slice := llvm.Undef(b.getLLVMType(expr.Type()))
-			slice = b.CreateInsertValue(slice, srcPtr, 0, "")
+			slice = b.CreateInsertValue(slice, buf, 0, "")
 			slice = b.CreateInsertValue(slice, sliceLen, 1, "")
-			slice = b.CreateInsertValue(slice, b.CreateSub(max, low, "slice.arrmax"), 2, "")
+			slice = b.CreateInsertValue(slice, sliceLen, 2, "")
 			return slice, nil
 
 		case *types.Slice:
@@ -3968,19 +3980,19 @@ func (c *compilerContext) createConst(expr *ssa.Const, pos token.Pos) llvm.Value
 				return cached
 			}
 			str := constant.StringVal(expr.Value)
-strLen := llvm.ConstInt(c.uintptrType, uint64(len(str)), false)
-				var strPtr llvm.Value
-				if str != "" {
-					objname := c.pkg.Path() + "$string"
-					globalType := llvm.ArrayType(c.ctx.Int8Type(), len(str))
-					global := llvm.AddGlobal(c.mod, globalType, objname)
-					global.SetInitializer(c.ctx.ConstString(str, false))
-					global.SetLinkage(llvm.InternalLinkage)
-					// Moxie: string=[]byte means string literals are mutable;
-					// keep them in .data, not .rodata, so slice writes work.
-					global.SetGlobalConstant(false)
-					global.SetUnnamedAddr(true)
-					global.SetAlignment(1)
+			strLen := llvm.ConstInt(c.uintptrType, uint64(len(str)), false)
+			var strPtr llvm.Value
+			if str != "" {
+				objname := c.pkg.Path() + "$string"
+				globalType := llvm.ArrayType(c.ctx.Int8Type(), len(str))
+				global := llvm.AddGlobal(c.mod, globalType, objname)
+				global.SetInitializer(c.ctx.ConstString(str, false))
+				global.SetLinkage(llvm.InternalLinkage)
+				// Moxie: string=[]byte means string literals are mutable;
+				// keep them in .data, not .rodata, so slice writes work.
+				global.SetGlobalConstant(false)
+				global.SetUnnamedAddr(true)
+				global.SetAlignment(1)
 				if c.Debug {
 					// Unfortunately, expr.Pos() is always token.NoPos.
 					position := c.program.Fset.Position(pos)
@@ -4890,9 +4902,9 @@ func (b *builder) emitArenaEpilogue(instr *ssa.Return) {
 
 	// Save CodecBuf data pointer and length (scalars survive FnArenaPop)
 	cbLoad := b.CreateLoad(cbType, cb, "")
-	cbData := b.CreateExtractValue(cbLoad, 0, "csd")        // data: _string
-	dataPtr := b.CreateExtractValue(cbData, 0, "csd.ptr")   // backing array ptr
-	dataLen := b.CreateExtractValue(cbData, 1, "csd.len")   // total bytes (uintptr)
+	cbData := b.CreateExtractValue(cbLoad, 0, "csd")      // data: _string
+	dataPtr := b.CreateExtractValue(cbData, 0, "csd.ptr") // backing array ptr
+	dataLen := b.CreateExtractValue(cbData, 1, "csd.len") // total bytes (uintptr)
 	var popped llvm.Value
 	if b.sovereignActive {
 		// Restore the caller's arena for the decode phase. The data arena is
@@ -4961,7 +4973,6 @@ func (b *builder) emitArenaEpilogue(instr *ssa.Return) {
 	}
 	b.CreateRet(cur)
 }
-
 
 func (b *builder) uintptrConst(val uint64) llvm.Value {
 	return llvm.ConstInt(b.uintptrType, val, false)
@@ -5239,5 +5250,3 @@ func (b *builder) emitFixupMapsInlineDepth(gep llvm.Value, t types.Type, depth i
 		}
 	}
 }
-
-

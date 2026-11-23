@@ -491,9 +491,6 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 		checkShadowing(one)
 		checkLeave(checkArena, "sh")
 		runtime.ManualArenaEnter(checkArena)
-		checkPackageDecls(one, pkg.Path)
-		checkLeave(checkArena, "pd")
-		runtime.ManualArenaEnter(checkArena)
 		checkMissingReturn(one)
 		checkLeave(checkArena, "mr")
 	}
@@ -2466,12 +2463,10 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		// default, so the mask was 0xFFFFFFFF and math.Modf cleared 32 bits
 		// of the mantissa instead of 51 (Modf(2.1) returned 2.0999984).
 		retypeUntypedShift(rv, lv.SSAType())
-		// '+=' on text is refused in user code for the same reason '+' is:
-		// concatenation is '|=' there, and legacy rejects it in loader's
-		// CheckPlusOnText (the AssignStmt case). This compiler accepted it and
-		// silently concatenated, so `s += b` on two []byte operands was a
-		// compilers-disagree bug (W29).
-		if s.Op == token.Add && fb.plusIsBanned() && types.TextType(lv.SSAType()) {
+		// '+=' on text is refused for the same reason '+' is: concatenation is
+		// '|='. The rule has no package exemption - a library that appends text
+		// writes |=, and the compiler's own tree uses neither.
+		if s.Op == token.Add && types.TextType(lv.SSAType()) {
 			addCompileError("'+=' is not allowed for text concatenation, use |= operator")
 		}
 		op := compoundOp(s.Op)
@@ -3088,12 +3083,10 @@ func (fb *ssaFuncBuilder) checkConstConvert(val SSAValue, T types.Type) {
 }
 
 // Constant kind classes, for checkAssignable's constant rule.
-const (
-	constClassOther int32 = 0
-	constClassText  int32 = 1
-	constClassNum   int32 = 2
-	constClassBool  int32 = 3
-)
+constClassOther int32 = 0
+constClassText  int32 = 1
+constClassNum   int32 = 2
+constClassBool  int32 = 3
 
 // constClass classifies T coarsely: text (string/[]byte), numeric, boolean,
 // or unknown. Only a mismatch between two known classes is reported.
@@ -6117,23 +6110,6 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 	return a
 }
 
-// plusIsBanned reports whether the '+' and '+=' text rules apply to the
-// function being built: user code in the target's main module. Legacy's gate is
-// `p.Module.Main && p.Module.Path != "moxielang.dev"` in loader's Check,
-// i.e. the program's own module and not the toolchain; isTargetPkg is that test
-// expressed against this compiler's module root, and isUserPackagePath adds the
-// same vendor and toolchain-package exemptions the other restrictions use.
-func (fb *ssaFuncBuilder) plusIsBanned() (banned bool) {
-	if bst == nil || !targetIsMainModule() {
-		return false
-	}
-	if fb.fn == nil || fb.fn.Pkg == nil || fb.fn.Pkg.Pkg == nil {
-		return false
-	}
-	p := fb.fn.Pkg.Pkg.Path
-	return isTargetPkg(p) && isUserPackagePath(restrictPath(p))
-}
-
 func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	if e.Y == nil {
 		if e.Op == token.Add {
@@ -6236,15 +6212,11 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	if x == nil || y == nil {
 		return nil
 	}
-	// Concatenation is the '|' operator, so '+' on text is refused in user
-	// code - the rule legacy enforces in loader's CheckPlusOnText. That check
-	// tests BOTH operands for text and this one used to test only the left
-	// operand, and only for the string Basic: `a + b` on two []byte operands
-	// was accepted by stage4 while legacy rejected it (W29, a compilers-
-	// disagree bug). The rune/string mix below is a separate error with its own
-	// message. The rule is a main-module rule in legacy, so a dependency
-	// package keeps '+' - see targetIsMainModule.
-	if e.Op == token.Add && fb.plusIsBanned() && (types.TextType(x.SSAType()) || types.TextType(y.SSAType())) {
+	// Concatenation is the '|' operator, so '+' on text is a type error in every
+	// package. Both operands are tested, and there is no module, vendor or
+	// toolchain exemption: the rule is about the operator, not about who writes
+	// it. The rune/string mix below is a separate error with its own message.
+	if e.Op == token.Add && (types.TextType(x.SSAType()) || types.TextType(y.SSAType())) {
 		addCompileError("'+' is not allowed for text concatenation, use | operator")
 	}
 	if (op == OpOr || op == OpAdd) && x.SSAType() != nil && y.SSAType() != nil {
@@ -6425,8 +6397,8 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	// this node's own operand, so it is this expression's temporary; a load of
 	// a variable holding a previous concatenation is an SSAUnOp, not a binop,
 	// and is never absorbed.
-	if (op == OpOr || op == OpAdd) && b.X != nil && b.Y != nil && b.typ != nil {
-		if xb, isBin := x.(*SSABinOp); isBin && (xb.Op == OpOr || xb.Op == OpAdd) && xb.typ != nil && types.Identical(xb.typ, b.typ) {
+	if op == OpOr && b.X != nil && b.Y != nil && b.typ != nil {
+		if xb, isBin := x.(*SSABinOp); isBin && xb.Op == OpOr && xb.typ != nil && types.Identical(xb.typ, b.typ) {
 			if _, isSl := types.SafeUnderlying(b.typ).(*types.Slice); isSl || types.TextType(b.typ) {
 				if xb.Y != nil {
 					xb.absorbed = true
@@ -8821,7 +8793,7 @@ func (fb *ssaFuncBuilder) buildArrayLit(e *syntax.CompositeLit, typ types.Type, 
 // array literal is lowered to a private constant global + one memcpy
 // instead of per-element stores. Below it the per-element path emits
 // better code ( immediates, no rodata indirection).
-const constArrayLitMinElems = int32(64)
+constArrayLitMinElems = int32(64)
 
 // constArrayLitText formats an all-constant array literal as an LLVM constant
 // global body "[N x iK] [iK v, ...]". ok is false when an element is not a

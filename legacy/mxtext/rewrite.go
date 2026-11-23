@@ -38,16 +38,16 @@ import (
 
 // RewriteResult holds rewritten source and metadata about generated tokens.
 type RewriteResult struct {
-	Src            []byte
+	Src []byte
 	// Err is set when the rewrite refused to emit text. Callers must check it:
 	// a corrupted rewrite produces source that no longer parses, and the parse
 	// error points at the wrong place.
-	Err            error
-	MakeOffsets    []int // byte offsets of loader-generated 'make' tokens
+	Err         error
+	MakeOffsets []int // byte offsets of loader-generated 'make' tokens
 	// PriorOffsets are make offsets from an earlier rewrite pass, adjusted
 	// to account for byte shifts introduced by this rewrite. Only populated
 	// when the rewriter receives prior offsets to remap.
-	PriorOffsets   []int
+	PriorOffsets []int
 }
 
 // isMoxieStringTarget returns true if a package should get string→[]byte
@@ -72,8 +72,9 @@ func IsMoxieStringTarget(importPath string) bool {
 // rewrites to make(chan T) calls that Go's parser accepts.
 //
 // Patterns:
-//   chan T{}   → make(chan T)
-//   chan T{N}  → make(chan T, N)
+//
+//	chan T{}   → make(chan T)
+//	chan T{N}  → make(chan T, N)
 //
 // The rewrite is token-aware: it uses go/scanner to avoid matching inside
 // strings or comments. It only rewrites when 'chan' is followed by a type
@@ -195,13 +196,13 @@ func RewriteChanLiterals(src []byte, fset *token.FileSet) RewriteResult {
 			prev := toks[chanIdx-1].tok
 			switch prev {
 			case token.ASSIGN, token.DEFINE, // x = chan T{}, x := chan T{}
-				token.COLON,                  // field: chan T{}
-				token.COMMA,                  // f(a, chan T{})
-				token.LPAREN,                 // f(chan T{})
-				token.LBRACK,                 // []chan T{}
-				token.LBRACE,                 // {chan T{}}
-				token.RETURN,                 // return chan T{}
-				token.SEMICOLON:              // ; chan T{}
+				token.COLON,     // field: chan T{}
+				token.COMMA,     // f(a, chan T{})
+				token.LPAREN,    // f(chan T{})
+				token.LBRACK,    // []chan T{}
+				token.LBRACE,    // {chan T{}}
+				token.RETURN,    // return chan T{}
+				token.SEMICOLON: // ; chan T{}
 				inExprContext = true
 			}
 		} else {
@@ -429,9 +430,10 @@ func RewriteShutdown(src []byte, fset *token.FileSet) RewriteResult {
 // function body are all indented under a bracket that is still open.
 func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 	type tok struct {
-		pos, end int
-		tok      token.Token
-		lit      string
+		pos, end  int
+		line, col int
+		tok       token.Token
+		lit       string
 	}
 
 	localFset := token.NewFileSet()
@@ -450,17 +452,91 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 		if lit == "" {
 			end = offset + len(t.String())
 		}
-		toks = append(toks, tok{pos: offset, end: end, tok: t, lit: lit})
+		at := file.Position(pos)
+		toks = append(toks, tok{pos: offset, end: end, line: at.Line, col: at.Column, tok: t, lit: lit})
 	}
 
-	// nextCode is the next token that is not a comment.
-	nextCode := func(i int) token.Token {
-		for ; i < len(toks); i++ {
-			if toks[i].tok != token.COMMENT {
-				return toks[i].tok
+	// enumBlock reports whether the block opened at toks[lparen] contains iota
+	// and whether it contains a text literal.
+	enumBlock := func(lparen int) (hasIota, hasText bool) {
+		d := 0
+		for k := lparen; k < len(toks); k++ {
+			switch toks[k].tok {
+			case token.LPAREN:
+				d++
+				continue
+			case token.RPAREN:
+				d--
+				if d == 0 {
+					return
+				}
+				continue
+			}
+			if d >= 1 && toks[k].tok == token.IDENT && toks[k].lit == "iota" {
+				hasIota = true
+			}
+			if d >= 1 && toks[k].tok == token.STRING {
+				hasText = true
 			}
 		}
-		return token.EOF
+		return
+	}
+
+	// nextCode is the index of the next token that is not a comment, or -1.
+	nextCode := func(i int) int {
+		for ; i < len(toks); i++ {
+			if toks[i].tok != token.COMMENT {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// The four rules, read off the token stream before anything is rewritten.
+	// This is the last point at which the forms are distinguishable: below, the
+	// binding form gains the `var` the Go grammar wants and the enum block
+	// becomes a `const` block, and neither can be told from the old spelling
+	// afterwards.
+	//
+	// R1: an enum block is positional, so it must contain iota.
+	// R2: const is not a declaration, and var is not one at package scope.
+	// R3: text is not allowed in an enum block - a constant text value can only
+	//     be built with +, which no longer exists for text.
+	errf := func(t tok, format string, args ...interface{}) RewriteResult {
+		return RewriteResult{Err: fmt.Errorf("%d:%d: %s", t.line, t.col, fmt.Sprintf(format, args...))}
+	}
+	depth := 0
+	for i, t := range toks {
+		switch t.tok {
+		case token.LBRACE, token.LPAREN, token.LBRACK:
+			depth++
+			continue
+		case token.RBRACE, token.RPAREN, token.RBRACK:
+			depth--
+			continue
+		case token.CONST:
+			return errf(t, "const is not a declaration: a positional constant block is enum ( ... ), and a value is a binding")
+		case token.VAR:
+			if depth == 0 {
+				return errf(t, "var is not a declaration at package scope: write Name Type, Name = Expr or Name Type = Expr")
+			}
+			continue
+		case token.IDENT:
+			if t.lit != "enum" {
+				continue
+			}
+			n := nextCode(i + 1)
+			if n < 0 || toks[n].tok != token.LPAREN {
+				continue
+			}
+			hasIota, hasText := enumBlock(n)
+			if !hasIota {
+				return errf(t, "enum block must contain iota: without it the block is a list of bindings")
+			}
+			if hasText {
+				return errf(t, "text is not allowed in an enum block: a text value is a binding, built with |")
+			}
+		}
 	}
 
 	type edit struct {
@@ -469,15 +545,8 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 	}
 	var edits []edit
 
-	depth := 0
-	lastNL := -1
-	prevEnd := 0
+	depth = 0
 	for i, t := range toks {
-		if j := bytes.LastIndexByte(src[prevEnd:t.pos], '\n'); j >= 0 {
-			lastNL = prevEnd + j
-		}
-		prevEnd = t.end
-
 		switch t.tok {
 		case token.LBRACE, token.LPAREN, token.LBRACK:
 			depth++
@@ -490,12 +559,17 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 			continue
 		}
 		if t.lit == "enum" {
-			if nextCode(i+1) == token.LPAREN {
+			if n := nextCode(i + 1); n >= 0 && toks[n].tok == token.LPAREN {
 				edits = append(edits, edit{t.pos, t.end, "const"})
 			}
 			continue
 		}
-		if depth != 0 || t.pos != lastNL+1 {
+		// Column 0, and nothing inside an open bracket: that is a package-scope
+		// declaration and nothing else. The test is the byte before the token,
+		// not a newline bookkeeping: go/scanner consumes the newline into an
+		// implicit semicolon token, which made the second binding of a run look
+		// indented.
+		if depth != 0 || (t.pos != 0 && src[t.pos-1] != '\n') {
 			continue
 		}
 		edits = append(edits, edit{t.pos, t.pos, "var "})
@@ -523,18 +597,19 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 // rewrites to make() calls that Go's parser accepts.
 //
 // Patterns:
-//   []T{:len}      → make([]T, len)
-//   []T{:len:cap}  → make([]T, len, cap)
+//
+//	[]T{:len}      → make([]T, len)
+//	[]T{:len:cap}  → make([]T, len, cap)
 //
 // The leading colon after { distinguishes this from regular composite literals
 // ([]int{1, 2, 3} has no colon). The syntax mirrors Go's three-index slice
 // expression a[low:high:max].
 func RewriteSliceLiterals(src []byte, fset *token.FileSet, priorOffsets ...[]int) RewriteResult {
 	type tok struct {
-		pos    int
-		end    int
-		tok    token.Token
-		lit    string
+		pos int
+		end int
+		tok token.Token
+		lit string
 	}
 
 	localFset := token.NewFileSet()
@@ -596,43 +671,43 @@ func RewriteSliceLiterals(src []byte, fset *token.FileSet, priorOffsets ...[]int
 			depth := 0
 			stop := false
 			for j := i + 2; j < len(toks) && !stop; j++ {
-			switch toks[j].tok {
-			case token.LBRACK:
-				depth++
-			case token.RBRACK:
-				// The scan began after the opening '[', so a ']' with nothing
-				// open inside the window closes an enclosing construct.
-				if depth == 0 {
-					stop = true
-				} else {
-					depth--
+				switch toks[j].tok {
+				case token.LBRACK:
+					depth++
+				case token.RBRACK:
+					// The scan began after the opening '[', so a ']' with nothing
+					// open inside the window closes an enclosing construct.
+					if depth == 0 {
+						stop = true
+					} else {
+						depth--
+					}
+				case token.LPAREN:
+					depth++
+				case token.RPAREN:
+					if depth == 0 {
+						stop = true
+					} else {
+						depth--
+					}
+				case token.LBRACE:
+					if depth == 0 {
+						braceIdx = j
+						stop = true
+					}
 				}
-			case token.LPAREN:
-				depth++
-			case token.RPAREN:
-				if depth == 0 {
-					stop = true
-				} else {
-					depth--
+				if braceIdx >= 0 {
+					break
 				}
-			case token.LBRACE:
-				if depth == 0 {
-					braceIdx = j
-					stop = true
+				// Stop at tokens that can't be part of a type expression.
+				if depth == 0 && (toks[j].tok == token.SEMICOLON ||
+					toks[j].tok == token.ASSIGN ||
+					toks[j].tok == token.DEFINE ||
+					toks[j].tok == token.COMMA) {
+					break
 				}
-			}
-			if braceIdx >= 0 {
-				break
-			}
-			// Stop at tokens that can't be part of a type expression.
-			if depth == 0 && (toks[j].tok == token.SEMICOLON ||
-				toks[j].tok == token.ASSIGN ||
-				toks[j].tok == token.DEFINE ||
-				toks[j].tok == token.COMMA) {
-				break
 			}
 		}
-	}
 
 		if braceIdx < 0 {
 			continue
@@ -1046,8 +1121,6 @@ func RewriteStringLiterals(file *ast.File) {
 	// []byte, a slice == []byte("") would be rejected (slices only compare to
 	// nil). len-based check is the correct semantic replacement.
 	rewriteEmptyStringComparisons(file)
-	// Split mixed-type const blocks so non-string specs stay untyped.
-	splitConstBlocks(file)
 	// Walk the AST and replace string expressions with []byte() wrapped versions.
 	// We need to walk parent nodes to replace children in-place.
 	rewriteStringExprs(file)
@@ -1145,9 +1218,8 @@ func rewriteStringExprs(node ast.Node) {
 		if expr, ok := n.(ast.Expr); ok && isSliceByteConversion(expr) {
 			return false
 		}
-		// Const blocks are handled at file-scope by splitConstBlocks so
-		// mixed string/non-string blocks can be split into a preserved
-		// const (for untyped integer constants) and a companion var.
+		// A positional constant block holds no text: the language refuses it,
+		// so there is no string expression inside one to wrap.
 		if gd, ok := n.(*ast.GenDecl); ok && gd.Tok == token.CONST {
 			return false
 		}
@@ -1301,47 +1373,6 @@ func isSyntacticText(expr ast.Expr) bool {
 	return false
 }
 
-// RewriteAddToPipe walks the file's AST (after RewriteStringLiterals has
-// wrapped string literals in []byte) and changes BinaryExpr + to | whenever
-// the expression is syntactically text. This permits the patched go/types —
-// which accepts | but not + on []byte — to succeed on the first typecheck
-// pass for vendored/stdlib packages that still use + for text concatenation.
-// Also converts += to |= for compound assignments whose RHS contains
-// syntactic text. Intentionally NOT called on main-module packages —
-// user code with + on text is a compile error (CheckPlusOnText).
-func RewriteAddToPipe(file *ast.File) bool {
-	modified := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		// Don't descend into const decls or []byte wraps — their + is
-		// needed for compile-time constant folding.
-		if gd, ok := n.(*ast.GenDecl); ok && gd.Tok == token.CONST {
-			return false
-		}
-		if expr, ok := n.(ast.Expr); ok && isSliceByteConversion(expr) {
-			return false
-		}
-		if bin, ok := n.(*ast.BinaryExpr); ok && bin.Op == token.ADD {
-			if isSyntacticText(bin.X) || isSyntacticText(bin.Y) {
-				bin.Op = token.OR
-			}
-		}
-		if assign, ok := n.(*ast.AssignStmt); ok && assign.Tok == token.ADD_ASSIGN && len(assign.Rhs) == 1 {
-			if containsSyntacticText(assign.Rhs[0]) {
-				lhs := assign.Lhs[0]
-				rhs := assign.Rhs[0]
-				assign.Tok = token.ASSIGN
-				assign.Rhs[0] = &ast.CallExpr{
-					Fun:  &ast.Ident{Name: "__moxie_concat"},
-					Args: []ast.Expr{lhs, wrapForMoxieConcat(rhs)},
-				}
-				modified = true
-			}
-		}
-		return true
-	})
-	return modified
-}
-
 // isStringExpr returns true if the expression is syntactically a string literal
 // or a binary +/| chain of string expressions (constant string concatenation).
 func isStringExpr(expr ast.Expr) bool {
@@ -1370,103 +1401,6 @@ func isSliceByteConversion(expr ast.Expr) bool {
 	}
 	ident, ok := arr.Elt.(*ast.Ident)
 	return ok && ident.Name == "byte"
-}
-
-// convertStringConstsToVars converts pure string constants to var declarations
-// with []byte values. Only converts specs where ALL values are string literals
-// and there's no explicit type or iota. Leaves numeric/mixed consts untouched.
-// splitConstBlocks walks the file's top-level declarations AND function
-// bodies, splitting each const block that mixes string and non-string
-// specs into a const block (non-string) and a var block (string, with
-// literals wrapped in []byte). Keeping the non-string specs as const
-// preserves their untyped-ness so comparisons like `rune >= runeSelf`
-// still typecheck.
-func splitConstBlocks(file *ast.File) {
-	splitBlockStmtConsts(file)
-	var newDecls []ast.Decl
-	for _, decl := range file.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
-			newDecls = append(newDecls, decl)
-			continue
-		}
-		hasString := false
-		for _, spec := range gd.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			if vs.Type != nil {
-				continue
-			}
-			for _, val := range vs.Values {
-				if isStringExpr(val) {
-					hasString = true
-					break
-				}
-			}
-			if hasString {
-				break
-			}
-		}
-		if !hasString {
-			newDecls = append(newDecls, decl)
-			continue
-		}
-		var varSpecs []ast.Spec
-		var constSpecs []ast.Spec
-		for _, spec := range gd.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				constSpecs = append(constSpecs, spec)
-				continue
-			}
-			allString := vs.Type == nil && len(vs.Values) > 0
-			if allString {
-				for _, val := range vs.Values {
-					if !isStringExpr(val) {
-						allString = false
-						break
-					}
-				}
-			}
-			if !allString {
-				constSpecs = append(constSpecs, vs)
-				continue
-			}
-			for i, val := range vs.Values {
-				if wrapped := wrapStringExpr(val); wrapped != nil {
-					vs.Values[i] = wrapped
-				}
-			}
-			for _, name := range vs.Names {
-				if name.Obj != nil {
-					name.Obj.Kind = ast.Var
-				}
-			}
-			varSpecs = append(varSpecs, vs)
-		}
-		if len(varSpecs) == 0 {
-			newDecls = append(newDecls, decl)
-			continue
-		}
-		varSpecs, constSpecs = cascadeDemotion(varSpecs, constSpecs)
-		if len(constSpecs) == 0 {
-			gd.Tok = token.VAR
-			gd.Specs = varSpecs
-			newDecls = append(newDecls, gd)
-			continue
-		}
-		// Mixed: emit a const block with non-string specs, then a var
-		// block with string specs.
-		gd.Specs = constSpecs
-		newDecls = append(newDecls, gd)
-		newDecls = append(newDecls, &ast.GenDecl{
-			Tok:   token.VAR,
-			Specs: varSpecs,
-		})
-	}
-	file.Decls = newDecls
 }
 
 // cascadeDemotion moves any remaining const spec whose value references a
@@ -1539,108 +1473,6 @@ func referencesIdent(expr ast.Expr, names map[string]bool) bool {
 		return true
 	})
 	return found
-}
-
-// splitBlockStmtConsts walks function bodies and splits function-scoped
-// const blocks the same way splitConstBlocks splits top-level const blocks.
-// Function-scoped consts appear as DeclStmt{Decl:&GenDecl{Tok:CONST}}.
-func splitBlockStmtConsts(file *ast.File) {
-	ast.Inspect(file, func(n ast.Node) bool {
-		block, ok := n.(*ast.BlockStmt)
-		if !ok {
-			return true
-		}
-		var newStmts []ast.Stmt
-		for _, stmt := range block.List {
-			ds, ok := stmt.(*ast.DeclStmt)
-			if !ok {
-				newStmts = append(newStmts, stmt)
-				continue
-			}
-			gd, ok := ds.Decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.CONST {
-				newStmts = append(newStmts, stmt)
-				continue
-			}
-			hasString := false
-			for _, spec := range gd.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				if vs.Type != nil {
-					continue
-				}
-				for _, val := range vs.Values {
-					if isStringExpr(val) {
-						hasString = true
-						break
-					}
-				}
-				if hasString {
-					break
-				}
-			}
-			if !hasString {
-				newStmts = append(newStmts, stmt)
-				continue
-			}
-			var varSpecs []ast.Spec
-			var constSpecs []ast.Spec
-			for _, spec := range gd.Specs {
-				vs, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					constSpecs = append(constSpecs, spec)
-					continue
-				}
-				allString := vs.Type == nil && len(vs.Values) > 0
-				if allString {
-					for _, val := range vs.Values {
-						if !isStringExpr(val) {
-							allString = false
-							break
-						}
-					}
-				}
-				if !allString {
-					constSpecs = append(constSpecs, vs)
-					continue
-				}
-				for i, val := range vs.Values {
-					if wrapped := wrapStringExpr(val); wrapped != nil {
-						vs.Values[i] = wrapped
-					}
-				}
-				for _, name := range vs.Names {
-					if name.Obj != nil {
-						name.Obj.Kind = ast.Var
-					}
-				}
-				varSpecs = append(varSpecs, vs)
-			}
-			if len(varSpecs) == 0 {
-				newStmts = append(newStmts, stmt)
-				continue
-			}
-			varSpecs, constSpecs = cascadeDemotion(varSpecs, constSpecs)
-			if len(constSpecs) == 0 {
-				gd.Tok = token.VAR
-				gd.Specs = varSpecs
-				newStmts = append(newStmts, stmt)
-				continue
-			}
-			gd.Specs = constSpecs
-			newStmts = append(newStmts, stmt)
-			newStmts = append(newStmts, &ast.DeclStmt{
-				Decl: &ast.GenDecl{
-					Tok:   token.VAR,
-					Specs: varSpecs,
-				},
-			})
-		}
-		block.List = newStmts
-		return true
-	})
 }
 
 // funcReturnsString returns true if a FuncDecl has string in its return types.
@@ -2967,11 +2799,18 @@ func wrapIntBuiltin(expr ast.Expr, builtins map[string]bool) ast.Expr {
 // 3. Pipe concatenation rewrite (AST-level, after first typecheck pass)
 // ---------------------------------------------------------------------------
 
-// RewriteConstPipes changes | to + in all expressions where operands are
-// string literals. Go's type checker panics on | applied to untyped strings
-// (it's bitwise OR), so this must run before typecheck. The constPipeToAdd
-// helper only rewrites when all leaves are literals, so mixed chains
-// (containing vars/calls) are left for the post-typecheck FindPipeConcat pass.
+// RewriteConstPipes changes | to + in expressions where BOTH operands are
+// string literals.
+//
+// This is not about constant blocks - it is about the bootstrap's type checker.
+// Stock go/types constant-folds `|` over two untyped string constants and
+// go/constant panics on it ("invalid binary operation"), before any
+// post-typecheck pass can lower the chain. A literal-only pair is therefore
+// spelled `+` for the fold; the language's own `|` on text is lowered to
+// __moxie_concat after typecheck, and this rewrite is invisible to it because
+// it only fires where both leaves are literals. A chain like `"a" | "b" | c`
+// leaves the pair `"a" | "b"` rewritten and the outer `+`-chain foldable, so the
+// panic cannot happen even though the chain has a variable in it.
 func RewriteConstPipes(files []*ast.File) {
 	for _, file := range files {
 		ast.Inspect(file, func(n ast.Node) bool {
@@ -3092,48 +2931,6 @@ func isFullyLiteralChain(e ast.Expr) bool {
 	return false
 }
 
-// CheckPlusOnText walks the AST and returns errors for any + or += used on
-// text types. Call this for user packages only — stdlib/vendor may still use +.
-func CheckPlusOnText(files []*ast.File, info *types.Info, fset *token.FileSet) []error {
-	var errs []error
-	for _, file := range files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			// Skip the inside of []byte(...) wraps — the literal-only
-			// subchains rewriter-synthesized by rewriteStringExprs use
-			// `+` internally (normalizePipeToAdd) so Go's constant folder
-			// can merge them. These are not user-written + operators.
-			if expr, ok := n.(ast.Expr); ok && isSliceByteConversion(expr) {
-				return false
-			}
-			switch node := n.(type) {
-			case *ast.BinaryExpr:
-				if node.Op != token.ADD {
-					return true
-				}
-				xType := info.TypeOf(node.X)
-				yType := info.TypeOf(node.Y)
-				xText := (xType != nil && isTextType(xType)) || isSliceByteConversion(node.X) || isStringLit(node.X)
-				yText := (yType != nil && isTextType(yType)) || isSliceByteConversion(node.Y) || isStringLit(node.Y)
-				if xText || yText {
-					pos := fset.Position(node.Pos())
-					errs = append(errs, fmt.Errorf("%s: moxie: '+' is not allowed for text concatenation, use | operator", pos))
-				}
-			case *ast.AssignStmt:
-				if node.Tok != token.ADD_ASSIGN || len(node.Lhs) != 1 {
-					return true
-				}
-				lhsType := info.TypeOf(node.Lhs[0])
-				if lhsType != nil && isTextType(lhsType) {
-					pos := fset.Position(node.Pos())
-					errs = append(errs, fmt.Errorf("%s: moxie: '+=' is not allowed for text concatenation, use |= operator", pos))
-				}
-			}
-			return true
-		})
-	}
-	return errs
-}
-
 // isByteSlice returns true if t is []byte (or []uint8).
 func isByteSlice(t types.Type) bool {
 	sl, ok := t.Underlying().(*types.Slice)
@@ -3176,10 +2973,10 @@ func isTextLike(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// RewriteAddAssign converts `s += expr` and `s |= expr` to
-// `s = __moxie_concat_move(s, expr)` for text types. Move semantics:
-// old s buffer is owned and can be freed on growth. Both forms compile,
-// but CheckPlusOnText rejects += for user packages.
+// RewriteAddAssign converts `s |= expr` to `s = __moxie_concat_move(s, expr)`
+// for text types. Move semantics: the old s buffer is owned and can be freed on
+// growth. `+=` is not here: it is `+` on text, which is a type error, and this
+// pass runs before the checker so it must not quietly accept it.
 func RewriteAddAssign(files []*ast.File, info *types.Info) int {
 	count := 0
 	for _, file := range files {
@@ -3188,7 +2985,7 @@ func RewriteAddAssign(files []*ast.File, info *types.Info) int {
 			if !ok || len(assign.Lhs) != 1 {
 				return true
 			}
-			if assign.Tok != token.ADD_ASSIGN && assign.Tok != token.OR_ASSIGN {
+			if assign.Tok != token.OR_ASSIGN {
 				return true
 			}
 			lhsType := info.TypeOf(assign.Lhs[0])
@@ -3197,7 +2994,7 @@ func RewriteAddAssign(files []*ast.File, info *types.Info) int {
 			}
 			assign.Tok = token.ASSIGN
 			assign.Rhs[0] = &ast.CallExpr{
-				Fun:  &ast.Ident{Name: "__moxie_concat_move"},
+				Fun: &ast.Ident{Name: "__moxie_concat_move"},
 				Args: []ast.Expr{
 					wrapForMoxieConcat(assign.Lhs[0]),
 					wrapForMoxieConcat(assign.Rhs[0]),
@@ -3445,9 +3242,9 @@ func sameExprIdent(a, b ast.Expr) bool {
 	return false
 }
 
-// FilterPipeErrors removes type errors about | and + on text types from the
-// error list. Both are rewritten to __moxie_concat — the user-facing rejection
-// of + happens separately via CheckPlusOnText.
+// FilterPipeErrors removes type errors about | on text types from the error
+// list: the pipe rewrite runs after the first typecheck pass, so the first pass
+// sees `|` on two []byte operands and rejects it.
 func FilterPipeErrors(errs []error) []error {
 	var filtered []error
 	for _, err := range errs {
@@ -3823,7 +3620,6 @@ func FilterStringByteMismatch(errs []error) []error {
 	}
 	return filtered
 }
-
 
 // RewriteEdgeDecls lowers the declared ownership pair
 //

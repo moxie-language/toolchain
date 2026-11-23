@@ -17,9 +17,9 @@ import (
 	"strings"
 	"unicode"
 
-	"moxie/syntax"
 	"moxie/compileopts"
 	"moxie/goenv"
+	"moxie/syntax"
 )
 
 var initFileVersions = func(info *types.Info) {}
@@ -151,9 +151,9 @@ func Load(config *compileopts.Config, inputPkg string, typeChecker types.Config)
 
 	for _, pj := range pkgJSONs {
 		pkg := &Package{
-			PackageJSON: *pj,
-			program:     p,
-			FileHashes:  make(map[string][]byte),
+			PackageJSON:  *pj,
+			program:      p,
+			FileHashes:   make(map[string][]byte),
 			EmbedGlobals: make(map[string][]*EmbedFile),
 			info: types.Info{
 				Types:      make(map[ast.Expr]types.TypeAndValue),
@@ -246,25 +246,6 @@ func (p *Program) Parse() error {
 			for _, file := range pkg.Files {
 				rewriteStringLiterals(file)
 			}
-			// Stdlib/vendor packages may still use `+` for text concat
-			// (predating the v1.1.1 enforcement). Syntactically rewrite
-			// `+` to `|` so the patched go/types accepts them on the
-			// first pass. User code still gets CheckPlusOnText to flag
-			// `+` on text as an error.
-			if !pkg.Module.Main {
-				needsBuiltin := false
-				for _, file := range pkg.Files {
-					if rewriteAddToPipe(file) {
-						needsBuiltin = true
-					}
-				}
-				if needsBuiltin {
-					if f := injectMoxieByteBuiltins(p.fset, pkg.Name); f != nil {
-						pkg.Files = append(pkg.Files, f)
-						pkg.hasBuiltins = true
-					}
-				}
-			}
 		}
 	}
 
@@ -274,6 +255,9 @@ func (p *Program) Parse() error {
 	// secure allocation but no pipe/byte-compare rewrites.
 	for _, pkg := range p.sorted {
 		if isMoxieStringTarget(pkg.ImportPath) {
+			// A literal-only pair joined by | must reach the checker as +:
+			// go/types folds untyped string constants with a constant.BinaryOp
+			// that panics on OR, and the pipe lowering runs after typecheck.
 			rewriteConstPipes(pkg.Files)
 			if !pkg.hasBuiltins && hasMoxieSecallocRefs(pkg.Files) {
 				if f := injectMoxieByteBuiltins(p.fset, pkg.Name); f != nil {
@@ -322,7 +306,9 @@ func (p *Package) parseFile(path string, data []byte, mode parser.Mode) (*ast.Fi
 	// in the language, and every pass below wants source Go's parser accepts.
 	declResult := rewriteDeclForms(data, p.program.fset)
 	if declResult.Err != nil {
-		return nil, declResult.Err
+		// The rewrite reports line:col, because it has the token positions and
+		// no idea which file it was handed.
+		return nil, fmt.Errorf("%s:%s", originalPath, declResult.Err)
 	}
 	data = declResult.Src
 
@@ -472,11 +458,6 @@ func (p *Package) Check() error {
 	// Two-pass Moxie rewrite: pipe concat (|), byte comparisons, switches.
 	needsRecheck := recvRewrites > 0
 	if isMoxieStringTarget(p.ImportPath) {
-		if p.Module.Main && p.Module.Path != "moxielang.dev" {
-			if plusErrs := checkPlusOnText(p.Files, &p.info, p.program.fset); len(plusErrs) > 0 {
-				return Errors{p, plusErrs}
-			}
-		}
 		pipeRewrites := findPipeConcat(p.Files, &p.info)
 		cmpExprs := findByteComparisons(p.Files, &p.info)
 		byteSwitches := findByteSwitches(p.Files, &p.info)

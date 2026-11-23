@@ -6,12 +6,12 @@ import (
 	"unicode/utf8"
 )
 
-const (
+enum (
 	comments   uint32 = 1 << iota
 	directives
 )
 
-const maxRune = 0x10FFFF
+maxRune uint32 = 0x10FFFF
 
 func isLetter(ch rune) (ok bool) {
 	if ch < 0x80 {
@@ -42,7 +42,7 @@ type Scanner struct {
 	Op        token.Operator
 	Prec      int32
 
-	keywordMap   [1 << 6]token.Token
+	keywordMap   [1 << 7]token.Token
 	keywordsReady bool
 }
 
@@ -90,7 +90,7 @@ redo:
 	s.Line, s.Col = s.pos()
 	s.Blank = s.line > startLine || startCol == Colbase
 	s.start()
-	if IsLetter(s.ch) || s.ch >= utf8.RuneSelf && s.AtIdentChar(true) {
+	if IsLetter(s.ch) || s.ch >= rune(utf8.RuneSelf) && s.AtIdentChar(true) {
 		s.nextch()
 		s.Ident()
 		return
@@ -386,7 +386,7 @@ func (s *Scanner) Ident() {
 		s.nextch()
 	}
 
-	if s.ch >= utf8.RuneSelf {
+	if s.ch >= rune(utf8.RuneSelf) {
 		for s.AtIdentChar(false) {
 			s.nextch()
 		}
@@ -394,9 +394,13 @@ func (s *Scanner) Ident() {
 
 	lit := s.segmentCopy()
 	if len(lit) >= 2 {
-		h := ((uint32(lit[0])<<1) ^ (uint32(lit[1])*2 + uint32(len(lit))*23)) & 63
+		h := (uint32(lit[0]) ^ (uint32(lit[1]) + uint32(len(lit))*41)) & 127
 		if tok := s.keywordMap[h]; tok != 0 && tokStrFast(tok) == string(lit) {
-			s.nlsemi = token.Contains(1<<token.Break|1<<token.Continue|1<<token.Return, tok)
+			// A newline ends the statement after a keyword only for the words that can
+			// end one. `iota` is a keyword and it ends the expression on its line,
+			// so without it here the next enum spec's name reads as a
+			// continuation of the declaration.
+			s.nlsemi = token.Contains(1<<token.Break|1<<token.Continue|1<<token.Return|1<<token.Iota, tok)
 			s.Tok = tok
 			return
 		}
@@ -411,7 +415,7 @@ func (s *Scanner) Ident() {
 }
 
 func tokStrFast(tok token.Token) (s string) {
-	idx := []uint8{0, 3, 7, 14, 16, 19, 23, 24, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 47, 51, 55, 60, 68, 75, 80, 84, 87, 91, 95, 97, 103, 112, 115, 122, 127, 133, 139, 145, 151, 155, 158}
+	idx := []uint8{0, 3, 7, 14, 16, 19, 23, 24, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 47, 51, 55, 60, 68, 75, 80, 84, 88, 91, 95, 99, 101, 107, 116, 120, 123, 130, 135, 141, 147, 153, 159, 163, 166}
 	return token.Token_name[idx[tok-1]:idx[tok]]
 }
 
@@ -422,7 +426,7 @@ func (s *Scanner) AtIdentChar(first bool) (ok bool) {
 		if first {
 			s.Errorf("identifier cannot begin with digit " | fmtRuneU(s.ch))
 		}
-	case s.ch >= utf8.RuneSelf:
+	case s.ch >= rune(utf8.RuneSelf):
 		s.Errorf("invalid character " | fmtRuneU(s.ch) | " in identifier")
 	default:
 		return false
@@ -437,9 +441,13 @@ func (s *Scanner) initKeywords() {
 	s.keywordsReady = true
 	var b []byte
 	var h uint32
+	// The coefficients make the table perfect for the keyword set, which is a
+	// compile-time constant: adding a keyword can collide and this panics when
+	// it does, so the formula is part of the table rather than a detail. `enum`
+	// collided with `select` under the previous one.
 	for tok := token.Break; tok <= token.Var; tok++ {
 		b = []byte(tok.String())
-		h = ((uint32(b[0])<<1) ^ (uint32(b[1])*2 + uint32(len(b))*23)) & 63
+		h = (uint32(b[0]) ^ (uint32(b[1]) + uint32(len(b))*41)) & 127
 		if s.keywordMap[h] != 0 {
 			panic("imperfect hash")
 		}
@@ -792,7 +800,7 @@ func (s *Scanner) fullComment() {
 		return
 	}
 
-	const prefix = "line "
+	var prefix = "line "
 
 	for _, r := range prefix {
 		if s.ch != rune(r) {
@@ -986,7 +994,7 @@ func fmtQuoteRune(r rune) (s string) {
 
 // fmtHex32 formats a uint32 as uppercase hex with at least 4 digits.
 func fmtHex32(v uint32) (s string) {
-	const digits = "0123456789ABCDEF"
+	var digits = "0123456789ABCDEF"
 	buf := []byte{:0:8}
 	if v == 0 {
 		return "0000"

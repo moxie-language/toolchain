@@ -155,7 +155,7 @@ type SysProcAttr struct{}
 
 // Capability structures for capget; see linux/capability.h.
 // (Previously in exec_linux.mx, which is no longer compiled.)
-const _LINUX_CAPABILITY_VERSION_3 = 0x20080522
+_LINUX_CAPABILITY_VERSION_3 uint32 = 0x20080522
 
 type capHeader struct {
 	version uint32
@@ -166,16 +166,14 @@ type capHeader struct {
 // {effective, permitted, inheritable} as three 32-bit words. That is 24 bytes
 // at fixed offsets, so it is a buffer read through windows - an `[2]capData`
 // field would be two slice headers where the kernel writes words.
-const (
-	capDataSize      = 12
-	capDataEffective = 0
-)
+capDataSize      = 12
+capDataEffective = 0
 
 // See CAP_TO_MASK in linux/capability.h:
 func capToMask(capv uintptr) (rn uint32) { return 1 << uint32(capv&31) }
 
 func isCapDacOverrideSet() (rok bool) {
-	const _CAP_DAC_OVERRIDE = 1
+	var _CAP_DAC_OVERRIDE uintptr = 1
 	var hdr capHeader
 	hdr.version = _LINUX_CAPABILITY_VERSION_3
 	data := []byte{:2 * capDataSize}
@@ -391,15 +389,15 @@ func Futimesat(dirfd int32, path string, tv []Timeval) (err error) {
 func Futimes(fd int32, tv []Timeval) (err error) {
 	// Believe it or not, this is the best we can do on Linux
 	// (and is what glibc does).
-	return Utimes("/proc/self/fd/"+itoa.Itoa(fd), tv)
+	return Utimes("/proc/self/fd/"|itoa.Itoa(fd), tv)
 }
 
-const ImplementsGetwd = true
+ImplementsGetwd = true
 
 //sys	Getcwd(buf []byte) (n int32, err error)
 
 func Getwd() (wd string, err error) {
-	var buf [PathMax]byte
+	var buf [0x1000]byte
 	n, err := Getcwd(buf[0:])
 	if err != nil {
 		return "", err
@@ -474,13 +472,11 @@ type WaitStatus uint32
 // "continued" status is 0xFFFF, distinguishing itself
 // from stopped via the core dump bit.
 
-const (
-	mask    = 0x7F
-	core    = 0x80
-	exited  = 0x00
-	stopped = 0x7F
-	shift   = 8
-)
+mask    WaitStatus = 0x7F
+core    WaitStatus = 0x80
+exited  WaitStatus = 0x00
+stopped WaitStatus = 0x7F
+shift   = 8
 
 func (w *WaitStatus) Exited() (rok bool) { return *w&mask == exited }
 
@@ -542,9 +538,9 @@ func (sa *SockaddrInet4) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error) {
 	if !sockSetPort(buf, sa.Port) {
 		return 0, EINVAL
 	}
-	sockSetFamily(buf, AF_INET)
+	sockSetFamily(buf, uint16(AF_INET))
 	copy(sockIPv4Addr(buf), sa.Addr)
-	return SizeofSockaddrInet4, nil
+	return _Socklen(SizeofSockaddrInet4), nil
 }
 
 func (sa *SockaddrInet6) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error) {
@@ -554,10 +550,10 @@ func (sa *SockaddrInet6) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error) {
 	if !sockSetPort(buf, sa.Port) {
 		return 0, EINVAL
 	}
-	sockSetFamily(buf, AF_INET6)
+	sockSetFamily(buf, uint16(AF_INET6))
 	abiPut32(buf, sockIn6OffScope, sa.ZoneId)
 	copy(sockIPv6Addr(buf), sa.Addr)
-	return SizeofSockaddrInet6, nil
+	return _Socklen(SizeofSockaddrInet6), nil
 }
 
 func (sa *SockaddrUnix) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error) {
@@ -578,7 +574,7 @@ func (sa *SockaddrUnix) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error) {
 	if n == sockUnPathLen && !isAbstract {
 		return 0, EINVAL
 	}
-	sockSetFamily(buf, AF_UNIX)
+	sockSetFamily(buf, uint16(AF_UNIX))
 	path := sockUnixPath(buf)
 	for i := int32(0); i < n; i++ {
 		path[i] = name[i]
@@ -630,14 +626,14 @@ func (sa *SockaddrLinklayer) sockaddr(buf []byte) (r_Socklen _Socklen, rerr erro
 	if sa.Ifindex < 0 || sa.Ifindex > 0x7fffffff {
 		return 0, EINVAL
 	}
-	sockSetFamily(buf, AF_PACKET)
+	sockSetFamily(buf, uint16(AF_PACKET))
 	abiPut16(buf, sockLlOffProtocol, sa.Protocol)
 	abiPut32(buf, sockLlOffIfindex, uint32(sa.Ifindex))
 	abiPut16(buf, sockLlOffHatype, sa.Hatype)
 	abiPut8(buf, sockLlOffPkttype, sa.Pkttype)
 	abiPut8(buf, sockLlOffHalen, sa.Halen)
 	copy(abiWindow(buf, sockLlOffAddr, sockLlAddrLen), sa.Addr)
-	return SizeofSockaddrLinklayer, nil
+	return _Socklen(SizeofSockaddrLinklayer), nil
 }
 
 type SockaddrNetlink struct {
@@ -651,16 +647,16 @@ func (sa *SockaddrNetlink) sockaddr(buf []byte) (r_Socklen _Socklen, rerr error)
 	if len(buf) < SizeofSockaddrNetlink {
 		return 0, EINVAL
 	}
-	sockSetFamily(buf, AF_NETLINK)
+	sockSetFamily(buf, uint16(AF_NETLINK))
 	abiPut16(buf, sockNlOffPad, sa.Pad)
 	abiPut32(buf, sockNlOffPid, sa.Pid)
 	abiPut32(buf, sockNlOffGroups, sa.Groups)
-	return SizeofSockaddrNetlink, nil
+	return _Socklen(SizeofSockaddrNetlink), nil
 }
 
 func anyToSockaddr(rsa []byte) (rsockaddr Sockaddr, rerr error) {
 	switch sockFamily(rsa) {
-	case AF_NETLINK:
+	case 0x10:
 		sa := &SockaddrNetlink{}
 		sa.Family = sockFamily(rsa)
 		sa.Pad = abiGet16(rsa, sockNlOffPad)
@@ -668,7 +664,7 @@ func anyToSockaddr(rsa []byte) (rsockaddr Sockaddr, rerr error) {
 		sa.Groups = abiGet32(rsa, sockNlOffGroups)
 		return sa, nil
 
-	case AF_PACKET:
+	case 0x11:
 		sa := &SockaddrLinklayer{}
 		*sa = newSockaddrLinklayer()
 		sa.Protocol = abiGet16(rsa, sockLlOffProtocol)
@@ -679,7 +675,7 @@ func anyToSockaddr(rsa []byte) (rsockaddr Sockaddr, rerr error) {
 		copy(sa.Addr, abiWindow(rsa, sockLlOffAddr, sockLlAddrLen))
 		return sa, nil
 
-	case AF_UNIX:
+	case 0x1:
 		sa := &SockaddrUnix{}
 		path := sockUnixPath(rsa)
 		if path == nil {
@@ -704,14 +700,14 @@ func anyToSockaddr(rsa []byte) (rsockaddr Sockaddr, rerr error) {
 		sa.Name = string(path[:n])
 		return sa, nil
 
-	case AF_INET:
+	case 0x2:
 		sa := &SockaddrInet4{}
 		*sa = newSockaddrInet4()
 		sa.Port = sockPort(rsa)
 		copy(sa.Addr, sockIPv4Addr(rsa))
 		return sa, nil
 
-	case AF_INET6:
+	case 0xa:
 		sa := &SockaddrInet6{}
 		*sa = newSockaddrInet6()
 		sa.Port = sockPort(rsa)
@@ -733,7 +729,7 @@ func Accept4(fd int32, flags int32) (nfd int32, sa Sockaddr, err error) {
 	if err != nil {
 		return
 	}
-	if slen > SizeofSockaddrAny {
+	if int32(slen) > SizeofSockaddrAny {
 		panic("sockaddr buffer too small")
 	}
 	sa, err = anyToSockaddr(rsa)
@@ -859,7 +855,7 @@ func ptracePeek(req int32, pid int32, addr uintptr, out []byte) (count int32, er
 	// The ptrace syscall differs from glibc's ptrace.
 	// Peeks returns the word in *data, not as the return value.
 
-	var buf [sizeofPtr]byte
+	var buf [8]byte
 
 	// Leading edge. PEEKTEXT/PEEKDATA don't require aligned
 	// access (PEEKUSER warns that it might), but if we don't
@@ -868,12 +864,12 @@ func ptracePeek(req int32, pid int32, addr uintptr, out []byte) (count int32, er
 	// boundary.
 	n := 0
 	pos := int32(0)
-	if addr%sizeofPtr != 0 {
-		err = ptracePtr(req, pid, addr-addr%sizeofPtr, unsafe.Pointer(&buf[0]))
+	if addr%uintptr(sizeofPtr) != 0 {
+		err = ptracePtr(req, pid, addr-addr%uintptr(sizeofPtr), unsafe.Pointer(&buf[0]))
 		if err != nil {
 			return 0, err
 		}
-		n += mxutil.CopyFrom(out, buf[:], int32(addr%sizeofPtr))
+		n += mxutil.CopyFrom(out, buf[:], int32(addr%uintptr(sizeofPtr)))
 		pos = n
 	}
 
@@ -907,15 +903,15 @@ func ptracePoke(pokeReq int32, peekReq int32, pid int32, addr uintptr, data []by
 
 	// Leading edge.
 	n := 0
-	if addr%sizeofPtr != 0 {
-		var buf [sizeofPtr]byte
-		err = ptracePtr(peekReq, pid, addr-addr%sizeofPtr, unsafe.Pointer(&buf[0]))
+	if addr%uintptr(sizeofPtr) != 0 {
+		var buf [8]byte
+		err = ptracePtr(peekReq, pid, addr-addr%uintptr(sizeofPtr), unsafe.Pointer(&buf[0]))
 		if err != nil {
 			return 0, err
 		}
-		n += mxutil.CopyAt(buf[:], int32(addr%sizeofPtr), data)
+		n += mxutil.CopyAt(buf[:], int32(addr%uintptr(sizeofPtr)), data)
 		word := *((*uintptr)(unsafe.Pointer(&buf[0])))
-		err = ptrace(pokeReq, pid, addr-addr%sizeofPtr, word)
+		err = ptrace(pokeReq, pid, addr-addr%uintptr(sizeofPtr), word)
 		if err != nil {
 			return 0, err
 		}
@@ -924,19 +920,19 @@ func ptracePoke(pokeReq int32, peekReq int32, pid int32, addr uintptr, data []by
 
 	// Interior.
 	pos := 0
-	for len(data)-pos > sizeofPtr {
+	for len(data)-pos > int32(sizeofPtr) {
 		word := *((*uintptr)(unsafe.Pointer(&data[pos])))
 		err = ptrace(pokeReq, pid, addr+uintptr(n), word)
 		if err != nil {
 			return n, err
 		}
-		n += sizeofPtr
-		pos += sizeofPtr
+		n += int32(sizeofPtr)
+		pos += int32(sizeofPtr)
 	}
 
 	// Trailing edge.
 	if len(data)-pos > 0 {
-		var buf [sizeofPtr]byte
+		var buf [8]byte
 		err = ptracePtr(peekReq, pid, addr+uintptr(n), unsafe.Pointer(&buf[0]))
 		if err != nil {
 			return n, err
@@ -961,9 +957,7 @@ func PtracePokeData(pid int32, addr uintptr, data []byte) (count int32, err erro
 	return ptracePoke(PTRACE_POKEDATA, PTRACE_PEEKDATA, pid, addr, data)
 }
 
-const (
-	_NT_PRSTATUS = 1
-)
+_NT_PRSTATUS = 1
 
 func PtraceSetOptions(pid int32, options int32) (err error) {
 	return ptrace(PTRACE_SETOPTIONS, pid, 0, uintptr(options))
@@ -1129,7 +1123,7 @@ func AllThreadsSyscall6(trap, a1, a2, a3, a4, a5, a6 uintptr) (r1, r2 uintptr, e
 	return r1, r2, Errno(errno)
 }
 
-const minus1 = ^uintptr(0)
+minus1 = ^uintptr(0)
 
 func Setegid(egid int32) (err error) {
 	if _, _, e1 := AllThreadsSyscall(SYS_SETRESGID, minus1, uintptr(egid), minus1); e1 != 0 {
@@ -1212,7 +1206,7 @@ type mapperState struct {
 	done   bool
 }
 
-var mapperHolder *mapperState
+mapperHolder *mapperState
 
 func init() {
 	errnoText = _errors()

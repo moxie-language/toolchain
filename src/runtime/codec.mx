@@ -6,17 +6,15 @@ import (
 
 // Recursive value serializer with back-references for shared/cyclic pointers.
 // Encode-side tags emitted per non-trivial value:
-const (
-	codecTagPtr    = 0x00  // non-nil pointer: inner value follows
-	codecTagStr    = 0x01  // string/[]byte: uint32 len + bytes
-	codecTagSlice  = 0x02  // slice: uint32 len + uint32 cap + elements
-	codecTagIface  = 0x03  // interface: 8 bytes typecode + inner value
-	codecTagStruct = 0x04  // struct: uint32 nf + field encodings
-	codecTagBackref = 0x05 // back-reference: uint32 index into seen set
-	codecTagNil    = 0x06  // nil pointer
-	codecTagStable   = 0x07 // stable pointer: raw target-word address, identity preserved
-	codecTagStableSlice = 0x08 // stable string/[]byte: raw target-word header (3 words), no copy
-)
+codecTagPtr    uint64 = 0x00  // non-nil pointer: inner value follows
+codecTagStr    uint64 = 0x01  // string/[]byte: uint32 len + bytes
+codecTagSlice  uint64 = 0x02  // slice: uint32 len + uint32 cap + elements
+codecTagIface  uint64 = 0x03  // interface: 8 bytes typecode + inner value
+codecTagStruct uint64 = 0x04  // struct: uint32 nf + field encodings
+codecTagBackref uint64 = 0x05 // back-reference: uint32 index into seen set
+codecTagNil    uint64 = 0x06  // nil pointer
+codecTagStable   uint64 = 0x07 // stable pointer: raw target-word address, identity preserved
+codecTagStableSlice uint64 = 0x08 // stable string/[]byte: raw target-word header (3 words), no copy
 
 // codecStrHdr is the byte width of a string/slice header ({ptr, len, cap}).
 // It is three target words, not three 64-bit words: on wasm32 the header is
@@ -388,14 +386,14 @@ func codecOnStack(p uintptr) (ok bool) {
 // spawn channel), where the receiver is a forked process and an aliased pointer
 // names memory in the sender's address space. No stable shortcut is legal
 // there: every slice/string/pointer must be written out by value.
-var codecCrossDomain bool
+codecCrossDomain bool
 
 // codecTopOnlyTransient: see codecIsStableAddr.
-var codecTopOnlyTransient bool
+codecTopOnlyTransient bool
 
 // codecRetTransient: see codecIsStableAddr. Set by the compiler around
 // return-value encoding.
-var codecRetTransient bool
+codecRetTransient bool
 
 // codecNoteStable marks the owner arena of a stable emission as escaped
 // when the pointer targets a sovereign data arena: external holders now
@@ -423,7 +421,7 @@ type CodecBuf struct {
 // codecEscapePtr is set when a pointer into a transient fn arena escapes
 // with a basic (unknown-length) pointee. The fn arena must then be leaked
 // instead of released.
-var codecEscapePtr bool
+codecEscapePtr bool
 
 // codecEscapeOccurred reports and clears the escape flag.
 func codecEscapeOccurred() (b bool) {
@@ -464,8 +462,8 @@ func typSizeOf(t *RawType) (n uintptr) {
 // of quiet failure that should be loud. Warn once (a hot loop can escape on
 // every iteration), then report the running count every 1024 so the rate stays
 // measurable without flooding stderr.
-var codecEscapeWarned bool
-var codecEscapeCount int32
+codecEscapeWarned bool
+codecEscapeCount int32
 
 func codecEscWarn(msg string) {
 	if len(msg) == 0 {
@@ -494,7 +492,7 @@ func codecEscWarnInt(msg string, n int32) {
 // codecEscapeFirstType is the descriptor address of the first value that
 // escaped, so the diagnostic can name a type instead of only a count. -1 means
 // none yet. A count alone is unactionable; a type plus a count is a start.
-var codecEscapeFirstType uintptr = ^uintptr(0)
+codecEscapeFirstType uintptr = ^uintptr(0)
 
 func codecEscapeNote(typ *RawType) {
 	codecEscapePtr = true
@@ -883,7 +881,7 @@ func retKindHasPtrs(tp uintptr, depth int32) (ok bool) {
 // reclaim until the package ends. Measured on an app build: 29.1M encode
 // entries across 2.2M return relocations, ~1.5 KB of arena each, 3.2 GB live.
 // The reuse this variable was documented to provide had never happened.
-var codecBufScratch []byte
+codecBufScratch []byte
 
 func codecBufInit(cb *CodecBuf) {
 	if cap(codecBufScratch) < 1024 {
@@ -986,7 +984,7 @@ type codecSeenSet struct {
 // 137 MILLION allocations re-expanding the same graph. The cap is a runaway
 // guard, so it sits far above any real graph rather than at the size a
 // stdlib package's type universe actually reaches.
-const codecSeenCap = 1 << 21
+codecSeenCap = 1 << 21
 
 
 
@@ -1002,7 +1000,7 @@ const codecSeenCap = 1 << 21
 // aliased pointers against 505k copied, i.e. ten million table growths. With the
 // table genuinely reused, RSS after the fifth emitted package fell from 577 MB
 // to 355 MB.
-var codecSeenTab []unsafe.Pointer
+codecSeenTab []unsafe.Pointer
 
 func codecSeenInit(ss *codecSeenSet) {
 	ss.ptrs = resize(codecSeenTab, 0)
@@ -1084,7 +1082,7 @@ type codecDecodeSeen struct {
 }
 
 // codecDecodeSeenTab is the reusable decode-side seen table.
-var codecDecodeSeenTab []unsafe.Pointer
+codecDecodeSeenTab []unsafe.Pointer
 
 func codecDecodeSeenInit(ds *codecDecodeSeen) {
 	ds.ptrs = resize(codecDecodeSeenTab, 0)
@@ -1860,7 +1858,7 @@ func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr
 // pointer into the callee's released arena. Bytes values are copied by
 // fixStrVal, pointers/interfaces by fixVal/fixIface, and basic kinds are
 // self-contained; everything else is delegated to codecEncodeValue.
-const codecMapValDeep = uint8(16)
+codecMapValDeep = uint8(16)
 
 // codecMapValNeedsCopy reports whether a map value of type vt must be
 // re-encoded rather than raw-copied. A raw copy of a slice/struct/map/array
@@ -1958,7 +1956,7 @@ func codecWriteU8(cb *CodecBuf, v uint8) {
 
 // codecBigBlocks counts reported oversized raw blocks, so the report does not
 // flood a build that is already in trouble.
-var codecBigBlocks int32
+codecBigBlocks int32
 
 func codecWriteRaw(cb *CodecBuf, ptr unsafe.Pointer, sz uintptr) {
 	// A raw block past a megabyte inside a return encode is worth naming: the
@@ -2166,8 +2164,8 @@ func codecSetTopOnlyTransient(b bool) {
 // codecSetRetTransient sets the return-value encode transient mode.
 // codecEncodeCalls and codecRetCount are the compiler's per-phase attribution
 // counters: how many encode entries, and over how many returns.
-var codecEncodeCalls int64
-var codecRetCount int64
+codecEncodeCalls int64
+codecRetCount int64
 
 // CodecCounts reports encode entries and return relocations.
 func CodecCounts() (enc, ret int64) { return codecEncodeCalls, codecRetCount }

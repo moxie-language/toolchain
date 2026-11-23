@@ -33,10 +33,6 @@ func wrapInterfaceMandatedReturns(file *ast.File) {
 	mxtext.WrapInterfaceMandatedReturns(file)
 }
 
-func rewriteAddToPipe(file *ast.File) bool {
-	return mxtext.RewriteAddToPipe(file)
-}
-
 func rewriteConstPipes(files []*ast.File) {
 	mxtext.RewriteConstPipes(files)
 }
@@ -132,10 +128,6 @@ func rewriteChanLiterals(src []byte, fset *token.FileSet) mxtext.RewriteResult {
 	return mxtext.RewriteChanLiterals(src, fset)
 }
 
-func checkPlusOnText(files []*ast.File, info *types.Info, fset *token.FileSet) []error {
-	return mxtext.CheckPlusOnText(files, info, fset)
-}
-
 func rewriteEdgeDecls(src []byte, fset *token.FileSet) mxtext.RewriteResult {
 	return mxtext.RewriteEdgeDecls(src, fset)
 }
@@ -147,5 +139,3 @@ func rewriteSliceLiterals(src []byte, fset *token.FileSet, priorOffsets ...[]int
 func rewriteDeclForms(src []byte, fset *token.FileSet) mxtext.RewriteResult {
 	return mxtext.RewriteDeclForms(src, fset)
 }
-
-

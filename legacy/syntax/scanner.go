@@ -396,7 +396,7 @@ func (s *Scanner) Ident() {
 	lit := s.segment()
 	if len(lit) >= 2 {
 		if tok := keywordMap[Hash(lit)]; tok != 0 && TokStrFast(tok) == string(lit) {
-			s.nlsemi = contains(1<<Break|1<<Continue|1<<Return, tok)
+			s.nlsemi = contains(1<<Break|1<<Continue|1<<Return|1<<Iota, tok)
 			s.Tok = tok
 			return
 		}
@@ -432,10 +432,13 @@ func (s *Scanner) AtIdentChar(first bool) bool {
 // hash is a perfect hash function for keywords.
 // It assumes that s has at least length 2.
 func Hash(s []byte) uint {
-	return (uint(s[0])<<4 ^ uint(s[1]) + uint(len(s))) & uint(len(keywordMap)-1)
+	return (uint(s[0]) ^ (uint(s[1]) + uint(len(s))*41)) & uint(len(keywordMap)-1)
 }
 
-var keywordMap [1 << 6]Token // size must be power of two
+// 128 slots, because the keyword set no longer fits Go's own 64-slot perfect
+// hash: `iota` collided with `import`. `enum` and `iota` are the language's
+// reserved words, and stage4 carries the same table and the same formula.
+var keywordMap [1 << 7]Token // size must be power of two
 
 func init() { Init() }
 
