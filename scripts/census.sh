@@ -23,23 +23,65 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT" || exit 2
 export MOXIEROOT="$ROOT"
 
-# CENSUS_COMPILER overrides the compiler used to build the checker; the default
-# is the tree's installed ./moxie (build.sh installs the self-hosted stage4).
+# CENSUS_COMPILER overrides the compiler used to build the checker. Without it
+# the script finds one, in this order:
 #
-# The checker is BUILT here, every run, into tmp/census/: a stale mxc-stage4 in
-# the tree root was the first thing this script got wrong (it ran an old
-# compiler's usage text), and "reproducible number" means the instrument is the
-# tree's source, not whatever binary happens to be lying around.
+#   1. ./moxie                       the installed self-hosted stage4
+#   2. tmp/census/compiler           built here by legacy/moxie, the bootstrap
+#
+# and if neither can build cmd/mxcore it fails with the build log rather than
+# reporting a number from a stale instrument. The gate must run from the tree it
+# describes: a census that needs a compiler only one host has is not a gate.
+#
+# The output names the tree and the compiler, because a count without them is
+# not a measurement (the same tree census'd by two different compilers is two
+# different surfaces when the compiler is what is being rewritten).
 COMPILER="${CENSUS_COMPILER:-$ROOT/moxie}"
 OUT="$ROOT/tmp/census"
 MXCORE="$OUT/mxcore"
 mkdir -p "$OUT" || exit 2
-[ -x "$COMPILER" ] || { echo "census: no compiler at $COMPILER (set CENSUS_COMPILER)" >&2; exit 2; }
-scripts/moxbox.sh "$COMPILER" build -o "$MXCORE" ./cmd/mxcore >"$OUT/build.log" 2>&1 || {
-	echo "census: building cmd/mxcore failed:" >&2
-	tail -5 "$OUT/build.log" >&2
-	exit 2
+
+try_build() {
+	local c="$1"
+	[ -x "$c" ] || return 1
+	scripts/moxbox.sh "$c" build -o "$MXCORE" ./cmd/mxcore >"$OUT/build.log" 2>&1 && return 0
+	cp "$OUT/build.log" "$OUT/build.$(basename "$c").log" 2>/dev/null
+	return 1
 }
+
+# A checker built by a compiler that cannot compile this tree is a stale
+# instrument: ./moxie in a checkout that has moved on fails on mxutil/SSA. So
+# the fallback is a compiler built from the tree itself.
+if ! try_build "$COMPILER"; then
+	if [ -x "$ROOT/legacy/moxie" ]; then
+		echo "census: $COMPILER cannot build cmd/mxcore; bootstrapping one with legacy/moxie" >&2
+		COMPILER="$OUT/compiler"
+		if [ ! -x "$COMPILER" ] || [ "$ROOT/_mxc_stage4/main.mx" -nt "$COMPILER" ]; then
+			"$ROOT/legacy/moxie" build -a -no-main-arena -o "$COMPILER" "$ROOT/_mxc_stage4" \
+				>"$OUT/bootstrap.log" 2>&1 || {
+				echo "census: bootstrapping a compiler with legacy/moxie failed:" >&2
+				tail -5 "$OUT/bootstrap.log" >&2
+				exit 2
+			}
+		fi
+		try_build "$COMPILER" || {
+			echo "census: the bootstrapped compiler cannot build cmd/mxcore:" >&2
+			tail -5 "$OUT/build.log" >&2
+			exit 2
+		}
+	else
+		echo "census: no compiler that can build cmd/mxcore (set CENSUS_COMPILER)" >&2
+		tail -5 "$OUT/build.log" >&2
+		exit 2
+	fi
+fi
+
+tree="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+dirty=""
+[ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty="+dirty"
+chash="$(sha256sum "$COMPILER" | cut -c1-12)"
+echo "tree     $tree$dirty"
+echo "compiler $chash  $(basename "$COMPILER")  $COMPILER"
 
 VERBOSE=0
 GATE=0

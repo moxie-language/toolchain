@@ -12,8 +12,24 @@ import (
 
 func silentErrh(err error) {}
 
+// collectParseError records a parse error with its position mapped back to the
+// FILE it came from. The parser reads one synthetic source per package - a merged
+// import header, then every file's body - so the line in the parsed text is not a
+// line in any file. concatLineToFile converts it, and without this a `:=`
+// rejection at main.mx:17:2 printed 16:3: one line early (the header is shorter
+// than the package clauses it replaced) and at the bracket rather than the
+// statement (the node stored the suffix token's position). Both halves are fixed:
+// this mapping, and pexpr storing the operand's start in the suffix nodes.
 func collectParseError(err error) {
-	push(cctx.parseErrors, err.Error())
+	pe := err.Error()
+	if se, ok := err.(*syntax.Error); ok {
+		file, srcLine := concatLineToFile(int32(se.Pos.Line()))
+
+		if file != "" {
+			pe = file | ":" | simpleItoa(srcLine) | ":" | simpleItoa(int32(se.Pos.Col())) | ": " | se.Msg
+		}
+	}
+	push(cctx.parseErrors, pe)
 }
 
 // parseErrorReport renders the collected parse errors, so a failed parse names

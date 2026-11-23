@@ -3347,17 +3347,24 @@ func concatSources(dir string, files []string) (buf []byte) {
 	mxutil.ResetConcatImportSegs()
 	for i := range spans {
 		sp := spans[i]
+		// The seg table AND the source map are read in a later phase (parse
+		// diagnostics, cover sites, the position recorder) and reached through
+		// globals, so their storage must not live in anything compactable. Only
+		// these three appends run with the root current: the source buffer this
+		// loop is building must keep dying with the caller's frame.
+		//
+		// The map was pushed OUTSIDE this switch until now, which put its
+		// backing in this frame's arena: the parse ran in the same frame, the
+		// push grew through a doubling that was also frame-local, and by the
+		// time diagnostics read it the slice pointed at a released arena - a
+		// garbage span and a SIGSEGV while rendering a parse error.
+		segArena := runtime.CurrentArena()
+		runtime.SetCurrentArena(runtime.RootArena())
 		push(cctx.concatSourceMap, srcSpan{
 			file:     sp.name,
 			outStart: outLine,
 			srcLine:  sp.bodyLine,
 		})
-		// The seg table is read in a later phase and reached through the return
-		// protocol, so its bytes must not live in anything compactable. Only the
-		// append runs with the root current: the source buffer this loop is
-		// building must keep dying with the caller's frame.
-		segArena := runtime.CurrentArena()
-		runtime.SetCurrentArena(runtime.RootArena())
 		mxutil.AppendConcatImportSeg(mxutil.ImportSeg{
 			OutStart: outLine,
 			Specs:    sp.fimps,
