@@ -28,6 +28,7 @@ a rule.
 | 15 | [agent-skill.md](agent-skill.md) | the condensed rule sheet for an AI agent working in this tree |
 | 16 | [wasm-hub.md](wasm-hub.md) | the wasm domain hub protocol: three planes, id scheme, reaping |
 | 17 | [memory-budget.md](memory-budget.md) | where the compiler's bytes go: the per-phase ceiling table, measured, biggest path first |
+| 18 | [trusted-base.md](trusted-base.md) | the audit surface: compiler + runtime + `unsafe` + syscalls, and why `unsafe` is a role (implementation of an erased abstraction) rather than a location |
 | 18 | [dark-patterns.md](dark-patterns.md) | the impedance principle: a dark pattern is a boundary crossed without impedance; the removed mechanisms, the measurement that found each one, and the limit of the metaphor |
 | 19 | [plan-manual-arena-recursion.md](plan-manual-arena-recursion.md) | the working plan for this change: delete manual arenas, convert recursion to loops and explicit stacks; inventory, sequencing, gates |
 

@@ -26,6 +26,12 @@
 //	iface   the interface keyword. It is reserved, so every occurrence is an
 //	        interface type literal or declaration.
 //	map     a map type: the map keyword followed by its key bracket.
+//	unsafe  a qualified reference to unsafe (`unsafe.Pointer`, `unsafe.Sizeof`).
+//	runtime a qualified reference to runtime (`runtime.ArenaAlloc`). Together
+//	        these are the trusted base: the static layout machine and the
+//	        dynamic execution machine, the two layers below the language. They
+//	        are counted, not removed, and total() does not include them - a
+//	        rise is a design event, so the number must stay flat or fall.
 //	array   a fixed-length array type [N]T: a bracket whose content is non-empty
 //	        and whose closing bracket is followed on the same line by a token
 //	        that starts a type (identifier or `*`). A following `[` counts only
@@ -52,6 +58,11 @@ type tally struct {
 	iface  int32
 	maps   int32
 	array  int32
+	// The trusted base: qualified references to the two layers below the
+	// language. Not part of total() - nothing here is removed - but counted
+	// because a RISE is a design event, not a refactor.
+	unsafeSites  int32
+	runtimeSites int32
 }
 
 type row struct {
@@ -68,6 +79,8 @@ func add(dst *tally, s tally) {
 	dst.iface += s.iface
 	dst.maps += s.maps
 	dst.array += s.array
+	dst.unsafeSites += s.unsafeSites
+	dst.runtimeSites += s.runtimeSites
 }
 
 func fail(msg string) {
@@ -301,6 +314,10 @@ func scanFile(path string, t *tally) {
 	// empty; the next token decides whether its close was followed by a type.
 	var brackets []int32
 	prevCh := byte(0)
+	prevDot := false
+	// pendingTrust: 0 none, 1 after `unsafe`, 2 after `runtime`. The next
+	// token decides - a `.` is a qualified reference.
+	pendingTrust := int32(0)
 	prevWasMap := false
 	arrayCandidate := false
 	candidateLen := false
@@ -315,6 +332,16 @@ func scanFile(path string, t *tally) {
 		tk := next(&lx)
 		if tk.kind == kEOF {
 			break
+		}
+		if pendingTrust != 0 {
+			if tk.kind == kPunct && tk.ch == '.' {
+				if pendingTrust == 1 {
+					t.unsafeSites++
+				} else {
+					t.runtimeSites++
+				}
+			}
+			pendingTrust = 0
 		}
 		if arrayCandidate {
 			arrayCandidate = false
@@ -347,6 +374,15 @@ func scanFile(path string, t *tally) {
 		prevWasMap = tk.kind == kIdent && identIs(data, tk, "map")
 		if tk.kind == kIdent && identIs(data, tk, "interface") {
 			t.iface++
+		}
+		// A SELECTOR named unsafe or runtime (x.unsafe) is not a reference to
+		// the layer, so a preceding dot excludes it.
+		if tk.kind == kIdent && !prevDot {
+			if identIs(data, tk, "unsafe") {
+				pendingTrust = 1
+			} else if identIs(data, tk, "runtime") {
+				pendingTrust = 2
+			}
 		}
 		if tp == 0 {
 			if tk.kind == kIdent && tk.bol && brace == 0 {
@@ -417,8 +453,10 @@ func scanFile(path string, t *tally) {
 			}
 		}
 		prevCh = 0
+		prevDot = false
 		if tk.kind == kPunct {
 			prevCh = tk.ch
+			prevDot = tk.ch == '.'
 		}
 	}
 }
@@ -457,24 +495,24 @@ func collect(path string, outv *[]string) {
 func printTable(rows []row, total tally, md bool) {
 	width := int32(44)
 	if md {
-		out("| file | tparam | iface | map | array | total |")
-		out("| --- | ---: | ---: | ---: | ---: | ---: |")
+		out("| file | tparam | iface | map | array | unsafe | runtime | total |")
+		out("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 	} else {
 		out("core census: " | itoa(int32(len(rows))) | " files")
-		out(padRight("file", width) | padLeft("tparam", 7) | padLeft("iface", 7) | padLeft("map", 7) | padLeft("array", 7) | padLeft("total", 7))
+		out(padRight("file", width) | padLeft("tparam", 7) | padLeft("iface", 7) | padLeft("map", 7) | padLeft("array", 7) | padLeft("unsafe", 7) | padLeft("runtime", 8) | padLeft("total", 7))
 	}
 	for i := int32(0); i < int32(len(rows)); i++ {
 		r := rows[i]
 		if md {
-			out("| " | r.path | " | " | itoa(r.n.tparam) | " | " | itoa(r.n.iface) | " | " | itoa(r.n.maps) | " | " | itoa(r.n.array) | " | " | itoa(r.n.total()) | " |")
+			out("| " | r.path | " | " | itoa(r.n.tparam) | " | " | itoa(r.n.iface) | " | " | itoa(r.n.maps) | " | " | itoa(r.n.array) | " | " | itoa(r.n.unsafeSites) | " | " | itoa(r.n.runtimeSites) | " | " | itoa(r.n.total()) | " |")
 		} else {
-			out(padRight(r.path, width) | padLeft(itoa(r.n.tparam), 7) | padLeft(itoa(r.n.iface), 7) | padLeft(itoa(r.n.maps), 7) | padLeft(itoa(r.n.array), 7) | padLeft(itoa(r.n.total()), 7))
+			out(padRight(r.path, width) | padLeft(itoa(r.n.tparam), 7) | padLeft(itoa(r.n.iface), 7) | padLeft(itoa(r.n.maps), 7) | padLeft(itoa(r.n.array), 7) | padLeft(itoa(r.n.unsafeSites), 7) | padLeft(itoa(r.n.runtimeSites), 8) | padLeft(itoa(r.n.total()), 7))
 		}
 	}
 	if md {
-		out("| **TOTAL** | " | itoa(total.tparam) | " | " | itoa(total.iface) | " | " | itoa(total.maps) | " | " | itoa(total.array) | " | " | itoa(total.total()) | " |")
+		out("| **TOTAL** | " | itoa(total.tparam) | " | " | itoa(total.iface) | " | " | itoa(total.maps) | " | " | itoa(total.array) | " | " | itoa(total.unsafeSites) | " | " | itoa(total.runtimeSites) | " | " | itoa(total.total()) | " |")
 	} else {
-		out(padRight("TOTAL", width) | padLeft(itoa(total.tparam), 7) | padLeft(itoa(total.iface), 7) | padLeft(itoa(total.maps), 7) | padLeft(itoa(total.array), 7) | padLeft(itoa(total.total()), 7))
+		out(padRight("TOTAL", width) | padLeft(itoa(total.tparam), 7) | padLeft(itoa(total.iface), 7) | padLeft(itoa(total.maps), 7) | padLeft(itoa(total.array), 7) | padLeft(itoa(total.unsafeSites), 7) | padLeft(itoa(total.runtimeSites), 8) | padLeft(itoa(total.total()), 7))
 	}
 }
 

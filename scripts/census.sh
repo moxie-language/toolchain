@@ -85,15 +85,21 @@ echo "compiler $chash  $(basename "$COMPILER")  $COMPILER"
 
 VERBOSE=0
 GATE=0
+TRUSTED=0
 for a in "$@"; do
 	case "$a" in
 	-v) VERBOSE=1 ;;
 	-gate) GATE=1 ;;
-	*) echo "usage: scripts/census.sh [-v] [-gate]" >&2; exit 2 ;;
+	-trusted) TRUSTED=1 ;;
+	*) echo "usage: scripts/census.sh [-v] [-gate] [-trusted]" >&2; exit 2 ;;
 	esac
 done
 
 echo "compiler $("$MXCORE" _mxc_stage4 2>/dev/null | grep -E '^TOTAL' | tail -1)"
+# The runtime is the second fundament, not part of "the compiler": it is Moxie
+# source too, so a feature cannot be pruned from the core while the runtime
+# still needs it. Its row is reported on its own so the burn-down can see that.
+echo "runtime  $("$MXCORE" src/runtime 2>/dev/null | grep -E '^TOTAL' | tail -1)"
 if [ "$VERBOSE" = 1 ]; then
 	"$MXCORE" _mxc_stage4
 fi
@@ -144,6 +150,55 @@ if [ -z "$files" ]; then
 fi
 echo "closure  $("$MXCORE" $(echo "$files" | tr '\n' ' ') 2>/dev/null | grep -E '^TOTAL' | tail -1)"
 
+# The unsafe audit surface. unsafe and runtime are not forbidden - not here and
+# not in user code. What is audited is the set of units that IMPLEMENT an
+# erased abstraction (a map's storage, an itab, a scheduler, the codec walk):
+# the escape hatch belongs to the implementation, never to the use. Each listed
+# unit has a ceiling in scripts/unsafe-units.txt, and the gate fails when one
+# rises - a rise is a decision, taken in the commit by raising the ceiling and
+# saying why. Ordinary code is reported, never gated.
+UNITS="$ROOT/scripts/unsafe-units.txt"
+units=""
+ordinary_sites=0
+ordinary=""
+grew=""
+trusted_fail=0
+for d in $(printf '%s\n' "$files" | sed 's|/[^/]*$||' | sort -u); do
+	# Only the files this directory contributes to the closure: mxcore on the
+	# directory would recurse into its subpackages and count them twice.
+	dfiles=$(printf '%s\n' "$files" | while IFS= read -r f; do [ "${f%/*}" = "$d" ] && printf '%s\n' "$f"; done)
+	u=$("$MXCORE" $dfiles 2>/dev/null | grep -E '^TOTAL' | tail -1 | awk '{print $(NF-2)}')
+	[ -z "$u" ] && continue
+	[ "$u" = "0" ] && continue
+	rel=${d#"$ROOT"/}
+	ceil=$(awk -v k="$rel" '$1 !~ /^#/ && $2 == k {print $1}' "$UNITS" 2>/dev/null)
+	if [ -n "$ceil" ]; then
+		units="$units$(printf '%7s / %-7s %s\n' "$u" "$ceil" "$rel")"$'\n'
+		if [ "$u" -gt "$ceil" ]; then
+			grew="$grew$(printf '%s: %s -> %s\n' "$rel" "$ceil" "$u")"$'\n'
+		fi
+	else
+		ordinary_sites=$((ordinary_sites + u))
+		ordinary="$ordinary$(printf '%6s  %s\n' "$u" "$rel")"$'\n'
+	fi
+done
+echo "unsafe   audit surface (sites / ceiling, listed units):"
+printf '%s' "$units" | sed 's/^/  /'
+echo "unsafe   ordinary code: $ordinary_sites site(s), not gated - unsafe is not forbidden there:"
+printf '%s' "$ordinary" | sed 's/^/  /'
+if [ -n "$grew" ]; then
+	echo "census: unsafe rose in the audit surface:" >&2
+	printf '%s' "$grew" | sed 's/^/  /' >&2
+	trusted_fail=1
+fi
+
+if [ "$TRUSTED" = 1 ] && [ "$trusted_fail" = 1 ]; then
+	exit 1
+fi
+
 if [ "$GATE" = 1 ]; then
 	"$MXCORE" -gate _mxc_stage4 >/dev/null 2>&1 || exit 1
+	if [ "$trusted_fail" = 1 ]; then
+		exit 1
+	fi
 fi

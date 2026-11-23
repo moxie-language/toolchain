@@ -27,6 +27,17 @@ A path is a `.mx` file or a directory searched recursively (dot-directories and
 `tmp` are skipped). `-gate` exits 1 while the total is non-zero; `-md` prints
 the table in the form below. With no path it scans `_mxc_stage4`.
 
+Two more columns are counted but are **not** part of `total()` and are never
+gated by `-gate`: `unsafe` (qualified `unsafe.` references) and `runtime`
+(qualified `runtime.` references). They are the trusted base made countable -
+the static layout machine and the dynamic execution machine - and
+[trusted-base.md](trusted-base.md) is the page that says what they are and how
+they are audited. `scripts/census.sh` reports three rows (`compiler`, `runtime`,
+`closure`), because a feature can only be pruned when both the compiler and the
+runtime are clean of it, and ends with the unsafe audit surface: the listed
+implementation units with their ceilings, then ordinary code. `-trusted` fails
+when a listed unit's count rises; ordinary code is reported, never gated.
+
 | construct | counted when |
 | --- | --- |
 | `tparam` | a type or func declaration carrying a type-parameter list: `type Name[` or `func [receiver] Name[`, at brace depth zero on a line start. One site per declaration, not per parameter. A generic use (`List[T]`) is not a site. |

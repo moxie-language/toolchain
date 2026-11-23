@@ -503,6 +503,40 @@ declare a variable and take its address:
 p := &MyStruct{Field: value}
 ```
 
+### `unsafe`: the Layout and Addressing Interface
+
+`unsafe` is a **builtin package, not a library**. It carries declarations only;
+the compiler supplies the semantics, exactly as it does for `unsafe` in Go.
+There is no implementation of it in Moxie to read or to rewrite.
+
+```moxie
+import "unsafe"
+
+n := unsafe.Sizeof(Point{})        // 8
+p := unsafe.Pointer(&value)        // a raw address
+q := (*Header)(p)                  // a cast the compiler does not check
+s := unsafe.Slice((*byte)(p), n)   // a slice over raw memory
+```
+
+It is the **static layout machine**: size, alignment, offset, address
+arithmetic, and cast. `runtime` is the dynamic one: arenas, scheduler,
+channels, codec. Those are the two layers below the language, and
+[trusted-base.md](trusted-base.md) is the page that states what they are, what
+sits on them, and how their use is audited.
+
+Two facts about it are worth knowing before reaching for it:
+
+- **`unsafe.Pointer` is a BASIC type to the codec.** The return protocol writes
+  its eight bytes raw and never follows it (`codecEncodeValue`'s
+  `isBasicKind`), while a `*T` is pointer-bearing and is re-encoded - walked,
+  and on a sovereign-arena pointee deep-copied. That is often the difference
+  between a return that costs one word and one that copies a graph.
+- **It is not forbidden.** Not in the stdlib, not in user code. What is audited
+  is the *role*: the escape hatch belongs to the implementation of an erased
+  abstraction (a map's storage, an itab, a scheduler, the codec walk), not to
+  its use. `scripts/unsafe-units.txt` is that list and
+  `scripts/census.sh -trusted` reports it.
+
 ### Function Types
 
 First-class values. Closures, variadic parameters, and multiple return values
