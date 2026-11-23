@@ -232,8 +232,8 @@ Three encodings were considered:
 
 **Decision: (a).** `SSAInstruction` becomes `{kind int32; ptr unsafe.Pointer}`,
 16 bytes, the same size as the interface pair it replaces. The proof obligation
-at each cast site is the *tag*, and the tag is the proof because of three
-rules that are text-enforceable:
+at each cast site is the *tag*, and the tag is the proof because of five
+rules that are text-enforceable (scripts/ssa_union_gate.sh runs all of them):
 
 1. Only the constructors write `ptr`, and each writes one kind's pointer with
    that kind's tag - `grep -n '\.ptr =' _mxc_stage4 | grep -v 'func new'` must
@@ -244,6 +244,10 @@ rules that are text-enforceable:
 3. The tag is never recomputed from the payload; a kind with two tag values is a
    separate constructor.
 4. The payload is never a frame allocation (§ "What the return protocol does").
+5. A cast of an accessor's result names the type the accessor checked -
+   `(*SSAUnOp)(asUnOp(x))` - so the tag test and the cast cannot drift apart.
+   The accessor returns `unsafe.Pointer`, not `*T`, for the measured reason
+   below.
 
 #### What the return protocol does with `{kind, ptr}`
 

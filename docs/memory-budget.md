@@ -744,8 +744,10 @@ allocation, and a `<output>.alloc_sites.json` side file naming each id.
 3. **Stage4 collapsed every site to its function.** Legacy names a site
    `pkg.Func@file:line` - per statement, with the position - which is exactly
    what was asked for. Stage4 names it `pkg.Func`, so every allocation in a
-   function shared one id. Stage4 has `InstrPos() int32` on every instruction but
-   no renderer and no use of it here; that is the remaining half of this work.
+   function shared one id. Stage4 carried `InstrPos() int32` on every instruction, but nothing ever
+   called it - it existed only to satisfy the interface, which M3b deleted
+   (43c5d96d) - so a position renderer is still the remaining half of this
+   work.
 
 Both compilers now make `-print-allocs` imply `alloc_trace` (legacy in
 `main.go`, stage4 in `setPrintAllocs`), and the runtime dumps the per-site table

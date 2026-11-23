@@ -90,10 +90,12 @@ scripts/moxbox.sh ~/mxc-builds/nano-moxie/mxcore -md _mxc_stage4
 
 - **tparam = 1.** `mergeAllocs[K comparable]` in `ir_scope.mx:1539`. There is no
   generic type declaration in the compiler.
-- **iface = 4.** The three named IR interfaces (`SSAValue`, `SSAInstruction`,
-  `SSAMember`, all in `ssa_types.mx`) plus the anonymous
-  `interface{ node() *ssaInstr }` in the assertion at `ssa_types.mx:385`. The
-  plan's "3 IR interfaces" counts the three declarations.
+- **iface = 1.** `SSAValue`, and nothing else. The compiler once had four: the
+  three named IR interfaces (`SSAValue`, `SSAInstruction`, `SSAMember`) plus the
+  anonymous `interface{ node() *ssaInstr }`. M3a made `SSAMember` a four-field
+  union; M3b (43c5d96d) made `SSAInstruction` `{kind int32; ptr unsafe.Pointer}`
+  and folded the anonymous assertion into that tag, so the count is 4 -> 3 ->
+  1. `SSAValue` (304 uses) is the last one.
 - **map = 351.** The raw text count is 368; 17 are not code sites: 10 in `//`
   comments, 5 in emitter strings (`"map[" ...`), 2 in block comments.
 - **array = 2.** `constErrPkg [8]string` and `constErrMsg [8]string`
