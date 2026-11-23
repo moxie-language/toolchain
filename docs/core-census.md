@@ -35,8 +35,10 @@ the static layout machine and the dynamic execution machine - and
 they are audited. `scripts/census.sh` reports three rows (`compiler`, `runtime`,
 `closure`), because a feature can only be pruned when both the compiler and the
 runtime are clean of it, and ends with the unsafe audit surface: the listed
-implementation units with their ceilings, then ordinary code. `-trusted` fails
-when a listed unit's count rises; ordinary code is reported, never gated.
+implementation units with their ceilings, then ordinary code. A listed unit's rise is printed as a design event worth reading - the count is a
+metric, not a gate: the gate is the three mechanisms (tag, arena, boundary)
+described in [trusted-base.md](trusted-base.md). Ordinary code is reported for
+the narrative and is not judged.
 
 | construct | counted when |
 | --- | --- |

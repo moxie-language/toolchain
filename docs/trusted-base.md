@@ -49,19 +49,32 @@ hatch implements there. Measured 2026-11-23 at `9bec84c7`, closure 41 packages /
 370 files: **12 units, 1,842 sites**, and **180 sites in ordinary code** across
 9 packages - reported, never gated.
 
-## The gate
+## The gate is the three mechanisms, not the count
 
-```
-scripts/census.sh -trusted
-```
+`unsafe` and `runtime` are permissible anywhere. What is refused is a *use that
+circumvents* isolation, declaration or closure - and that cannot be decided by
+where the call is, only by what it does. The three mechanisms that implement the
+axioms are the enforcement:
 
-- reports each listed unit as `sites / ceiling`;
-- fails when a **listed** unit rises above its ceiling - the message says to
-  raise the ceiling in that commit and say why, because a rise is a decision,
-  not a refactor;
-- a fall is always allowed, and the ceiling is lowered with it;
-- reports ordinary code with its count and does not gate it;
-- adding a line is how a new implementation unit is justified.
+1. **Tag.** A cast is justified by the tag just checked. `unsafe.Pointer` is
+   cast to `*T` only in an accessor that has verified the kind
+   (`scripts/ssa_union_gate.sh` rule 5).
+2. **Arena.** A pointer must name an arena whose lifetime outlives the use:
+   returning it, storing it into a receiver, sending it. That is the
+   frame-escape class, caught by the allocator and the return protocol.
+3. **Boundary.** A type that carries an `unsafe.Pointer` - or any pointer the
+   codec treats as opaque - is refused where it would cross a domain boundary:
+   a channel element, a spawn value parameter, an export. The codec copies the
+   address and never follows it, so the receiver would alias the sender's
+   arena. Inside one domain that is exactly the behaviour the tagged-union IR
+   needs; across domains it is the isolation axiom broken by the escape hatch
+   itself. The acceptance test is the instruction case: returning
+   `unsafe.Pointer` from an accessor is correct in the builder's domain, and
+   sending that instruction over a channel must fail to compile.
+
+The census count is the narrative, not the gate: `scripts/census.sh` lists the
+audit surface as `sites / recorded`, marks a rise as a design event worth
+reading, and reports ordinary code without judging it.
 
 ## The numbers
 

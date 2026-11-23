@@ -531,11 +531,11 @@ Two facts about it are worth knowing before reaching for it:
   `isBasicKind`), while a `*T` is pointer-bearing and is re-encoded - walked,
   and on a sovereign-arena pointee deep-copied. That is often the difference
   between a return that costs one word and one that copies a graph.
-- **It is not forbidden.** Not in the stdlib, not in user code. What is audited
-  is the *role*: the escape hatch belongs to the implementation of an erased
-  abstraction (a map's storage, an itab, a scheduler, the codec walk), not to
-  its use. `scripts/unsafe-units.txt` is that list and
-  `scripts/census.sh -trusted` reports it.
+- **It is not forbidden.** Not in the stdlib, not in user code. What is refused
+  is a use that circumvents isolation, declaration or closure - and that is
+  decided by the tag, the arena and the boundary, never by where the call is
+  (see [trusted-base.md](trusted-base.md)). The census counts its sites as a
+  metric: flat or falling is healthy, a jump is worth reading.
 
 ### Function Types
 

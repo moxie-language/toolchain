@@ -306,7 +306,9 @@ word and never followed - and the caller casts under the tag the accessor just
 checked: `(*SSAUnOp)(asUnOp(instr))`. That is rule 5 in the gate: the cast names
 the type the accessor checked, so the tag test and the cast cannot drift apart.
 This is the same trap `SSAValue` will meet (§ every accessor), and it is why
-"return a pointer" is not a neutral act in this compiler.
+"return a pointer" is not a neutral act in this compiler. It also sets up the
+boundary rule (§3, mechanism 3): the same opaque pointer that must not be
+deep-copied *within* a domain must not cross out of one at all.
 
 `SSAMember` stays as it is: four variants fit inline in 40 bytes and a pointer
 would add an indirection for nothing. The rule is payload count, not symmetry.
@@ -354,6 +356,53 @@ silently change meaning; the compiler's columns are unreliable inside `[]T{:…}
 allocation literals, so each reported name is anchored on the line by token,
 not by column. This was M1.6 and it is done; the used-surface census at symbol
 granularity now sees qualified names.
+
+### The trusted base, and the three mechanisms that enforce it (2026-11-23)
+
+The compiler stands on four things and nothing else: **the compiler**
+(`_mxc_stage4`, nano-Moxie itself), **the runtime** (`src/runtime`, Moxie source
+too), **`unsafe`** (a declarations-only package whose semantics the compiler
+supplies) and **the syscalls** (the host ABI). [trusted-base.md](trusted-base.md)
+is the one-page statement of that surface.
+
+Two things this plan got wrong before, and now memoises:
+
+- **`unsafe` is not refactored, it is specified.** There is no implementation of
+  it in Moxie to write; what can be kept small is its *surface*, and what can be
+  counted is its *use*. `runtime` is the opposite: it is Moxie source and it is
+  inside the closure, so it must be rewritten like everything else. The census
+  therefore reports three rows - `compiler`, `runtime`, `closure` - because a
+  feature can only be pruned when both the compiler **and** the runtime are clean
+  of it; otherwise the compiler keeps the feature alive solely to compile the
+  runtime, and the burn-down stalls at the last package that still needs it.
+- **`unsafe` and `runtime` are permissible anywhere** - stdlib and user code -
+  for *implementation*, never for circumvention of isolation, declaration or
+  closure. The rule is therefore not a location and cannot be grepped as one
+  (an earlier draft tried, and it was wrong: the compiler's own tagged-union IR
+  is unsafe-bearing and is not the runtime). What is enforced is *what a use
+  does*, by the three mechanisms that implement the axioms:
+
+  1. **Tag.** A cast is justified by the tag just checked - the accessor rule,
+     already a grep in `scripts/ssa_union_gate.sh` (rule 5).
+  2. **Arena.** A pointer must name an arena whose lifetime outlives the use -
+     the frame-escape class, enforced by the allocator and the return protocol.
+  3. **Boundary.** A value whose type carries an `unsafe.Pointer` (or any
+     pointer the codec treats as opaque) is refused where it would cross a
+     domain boundary: a channel element, a spawn value parameter, an export.
+     `unsafe.Pointer` is a BASIC kind to the codec - it copies the address and
+     never follows it - so across a boundary the receiver would alias the
+     sender's arena. Inside one domain that is exactly the behaviour the union
+     needs; across domains it is the isolation axiom broken by the escape hatch
+     itself.
+
+The concrete test of (3) is the instruction case from §3.1: returning
+`unsafe.Pointer` from an accessor is correct inside the builder's domain, and
+**sending that same instruction over a channel must fail to compile**.
+
+The census counts `unsafe.` and `runtime.` sites and reports them per package as
+a **tracked metric, not a gate**: flat or falling is healthy, a jump is a design
+event worth reading. The gate stays on the three mechanisms, because those are
+the axioms; the count is the narrative.
 
 ## 4. Burn-down
 
@@ -447,6 +496,7 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
 | M2 | generics gone | **done**: 0 tparam across the closure (579 total, 71 iface / 396 map / 112 array); legacy build green; fixture + time/quote/slices programs unchanged |
 | M3 | interfaces gone | **in progress**: compiler 4 -> 3 (M3a, `SSAMember`), then 3 -> 1 (M3b, `SSAInstruction` as `{kind int32; ptr unsafe.Pointer}`; the anonymous `node()` assertion went with it). Census: compiler 356 (0/3/351/2) -> **354 (0/1/351/2)**, closure 578 -> **576 (0/68/396/112)**. The conversion: 36 kinds, ~200 construction sites through `toInstr`, 9 instruction type switches, 43 assertions, 126 accessor casts. **The accessors return `unsafe.Pointer`, not `*T`**: a `*T` result is re-encoded because the payload lives in a sovereign data arena - measured 96 bytes per call, 2 GB inside one package's SSA build - while `unsafe.Pointer` is a BASIC codec kind. Next `SSAValue` (304), which meets the same rule. Gate per step: closure census + the 13 quickcheck fixtures (14 with the one known-broken). The stdlib's 67 follow, starting with `error`/`io` (§9.5). 70 sites in total: `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
+| M3c | the boundary rule | a type carrying `unsafe.Pointer` is a compile error at a channel element, a spawn value parameter and an export - both compilers (wood law); fixture `tests/restrictions/reject_chan_opaque_pointer.mx`; the instruction case (§3.1) is the acceptance test |
 | M4 | maps gone | 0 map across the closure |
 | M5 | fixed arrays gone | 0 array across the closure; runtime/syscall layout preserved |
 | M6 | the surface passes the checker | `mxused -gate` exits 0 over the reachable declarations; legacy → stage4 self-build succeeds |

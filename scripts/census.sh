@@ -85,13 +85,11 @@ echo "compiler $chash  $(basename "$COMPILER")  $COMPILER"
 
 VERBOSE=0
 GATE=0
-TRUSTED=0
 for a in "$@"; do
 	case "$a" in
 	-v) VERBOSE=1 ;;
 	-gate) GATE=1 ;;
-	-trusted) TRUSTED=1 ;;
-	*) echo "usage: scripts/census.sh [-v] [-gate] [-trusted]" >&2; exit 2 ;;
+	*) echo "usage: scripts/census.sh [-v] [-gate]" >&2; exit 2 ;;
 	esac
 done
 
@@ -150,19 +148,20 @@ if [ -z "$files" ]; then
 fi
 echo "closure  $("$MXCORE" $(echo "$files" | tr '\n' ' ') 2>/dev/null | grep -E '^TOTAL' | tail -1)"
 
-# The unsafe audit surface. unsafe and runtime are not forbidden - not here and
-# not in user code. What is audited is the set of units that IMPLEMENT an
-# erased abstraction (a map's storage, an itab, a scheduler, the codec walk):
-# the escape hatch belongs to the implementation, never to the use. Each listed
-# unit has a ceiling in scripts/unsafe-units.txt, and the gate fails when one
-# rises - a rise is a decision, taken in the commit by raising the ceiling and
-# saying why. Ordinary code is reported, never gated.
+# The unsafe audit surface: a TRACKED METRIC, not a gate. unsafe and runtime are
+# permissible anywhere - stdlib and user code - for implementation, never for
+# circumvention of isolation, declaration or closure. What is enforced is what a
+# use DOES, by the three mechanisms of the axioms: the tag (a cast justified by
+# the tag just checked), the arena (a pointer must outlive the use) and the
+# boundary (an opaque pointer may not cross a domain boundary). None of those is
+# a location, so this table is narrative: it lists the units that implement an
+# erased abstraction, and flat-or-falling is healthy. A jump is a design event
+# worth reading, not a build failure.
 UNITS="$ROOT/scripts/unsafe-units.txt"
 units=""
 ordinary_sites=0
 ordinary=""
-grew=""
-trusted_fail=0
+rose=""
 for d in $(printf '%s\n' "$files" | sed 's|/[^/]*$||' | sort -u); do
 	# Only the files this directory contributes to the closure: mxcore on the
 	# directory would recurse into its subpackages and count them twice.
@@ -175,30 +174,22 @@ for d in $(printf '%s\n' "$files" | sed 's|/[^/]*$||' | sort -u); do
 	if [ -n "$ceil" ]; then
 		units="$units$(printf '%7s / %-7s %s\n' "$u" "$ceil" "$rel")"$'\n'
 		if [ "$u" -gt "$ceil" ]; then
-			grew="$grew$(printf '%s: %s -> %s\n' "$rel" "$ceil" "$u")"$'\n'
+			rose="$rose$(printf '%s: %s -> %s\n' "$rel" "$ceil" "$u")"$'\n'
 		fi
 	else
 		ordinary_sites=$((ordinary_sites + u))
 		ordinary="$ordinary$(printf '%6s  %s\n' "$u" "$rel")"$'\n'
 	fi
 done
-echo "unsafe   audit surface (sites / ceiling, listed units):"
+echo "unsafe   audit surface (sites / recorded, listed units):"
 printf '%s' "$units" | sed 's/^/  /'
-echo "unsafe   ordinary code: $ordinary_sites site(s), not gated - unsafe is not forbidden there:"
+echo "unsafe   ordinary code: $ordinary_sites site(s) - permissible there, reported for the narrative:"
 printf '%s' "$ordinary" | sed 's/^/  /'
-if [ -n "$grew" ]; then
-	echo "census: unsafe rose in the audit surface:" >&2
-	printf '%s' "$grew" | sed 's/^/  /' >&2
-	trusted_fail=1
-fi
-
-if [ "$TRUSTED" = 1 ] && [ "$trusted_fail" = 1 ]; then
-	exit 1
+if [ -n "$rose" ]; then
+	echo "census: unsafe rose in the audit surface - a design event worth reading:" >&2
+	printf '%s' "$rose" | sed 's/^/  /' >&2
 fi
 
 if [ "$GATE" = 1 ]; then
 	"$MXCORE" -gate _mxc_stage4 >/dev/null 2>&1 || exit 1
-	if [ "$trusted_fail" = 1 ]; then
-		exit 1
-	fi
 fi
