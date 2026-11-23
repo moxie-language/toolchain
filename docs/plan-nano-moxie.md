@@ -1,9 +1,9 @@
 # nano-Moxie — the stage4 rewrite plan
 
-Status: M1, M1.6 and M1.5 complete (checker, dot imports, and the two
-dependency edge cuts), M0 in flight on the workhorse build host. Revised
-2026-11-23 with the dependency closure: the compiler's own source is no longer
-the whole target.
+Status: M1, M1.6, M1.5 and M2 complete; M3 started (one of the compiler's four
+interface sites converted); M0 in flight on the workhorse build host - s3 is
+still emitting, see §8. Revised 2026-11-23 with the dependency closure: the
+compiler's own source is no longer the whole target.
 
 ## 0. Premise
 
@@ -43,9 +43,15 @@ Recorded baseline, from `9fe81ac1`:
 | channels / select / spawn | 45 / 66 / 15 |
 | defer / closures | 28 / 24 |
 
-M0 status: `s1` reproduced on the laptop twice with the identical sha256
-(`be849241…`, 108 s and 114 s), and on workhorse in 147 s; `s2`/`s3` are
-running there now. The runtime bake is excluded from M0 (see §9.1).
+M0 status (workhorse, tip `40cf97c0`): `s1` 129 s, `s2` 8,063 s / 1G box peak,
+and `s3` had been emitting for **5 h 54 m at nf=766 of main's 1,352 functions**,
+906 MB of the 2G box, ~25 s/function and flat. There is no failing signature and
+no divergence: the stage4-built compiler is simply ~3x slower per function than
+the compiler that built it, which is the 24.6x slowdown of §9.1 arriving at
+self-host scale. s3's ETA is hours, not minutes, so M0 cannot be concluded in
+this session; a watcher holds `tmux wait-for m0done3` and will report
+sha256(s2) == sha256(s3) or the failure. The runtime bake is excluded (see
+§9.1).
 
 ## 2. The loop
 
@@ -79,11 +85,11 @@ not happened.
 
 | construct | compiler | import closure | total |
 | --- | ---: | ---: | ---: |
-| type parameters | 1 | 21 | 22 |
-| interfaces | 4 | 67 | 71 |
+| type parameters | 0 | 0 | 0 |
+| interfaces | 3 | 67 | 70 |
 | maps | 351 | 45 | 396 |
 | fixed arrays | 2 | 110 | 112 |
-| **total** | **358** | **243** | **601** |
+| **total** | **356** | **222** | **578** |
 
 Largest contributors outside the compiler: `src/runtime` 70 (66 arrays),
 `src/syscall` 35, `pkg/types` 30 (24 maps), `src/io` 22 (all interfaces),
@@ -228,9 +234,10 @@ the edge cuts the target is the reachable set):
 | # | cut | compiler | ceiling | total | replacement |
 | --- | --- | ---: | ---: | ---: | --- |
 | 1 | generics | 0 | 0 | 0 | done (M2a-e): 80 of the old 111 left with the `math/big` edge, the rest are monomorphic now |
+| 1b | the fourth interface | -- | -- | -- | measured: the compiler's four sites are `SSAValue`, `SSAInstruction`, `SSAMember` (ssa_types.mx:101/110/116) and the anonymous `interface{ node() *ssaInstr }` at :385. `Type` and `ConstVal` are in `pkg/types`, i.e. inside the closure's 70, not the compiler's 3 |
 | 2 | interfaces | 4 | 67 | 71 | tagged union + `switch`; `error`/`io` shape first (§9.5) |
 | 3 | maps | 351 | 45 | 396 | `Map` library type, open addressing, arena-backed |
-| 4 | fixed arrays | 2 | 110 | 112 | presized buffers; no resize; 66 of the 110 are `src/runtime` layout |
+| 4 | fixed arrays | 2 | 110 | 112 | M5, not M2.5: a fixed array is a *layout* claim, and 66 of the 110 are the runtime's own ABI (`hashmapBucket.tophash [8]uint8`, `[64]unsafe.Pointer` bucket arrays) read at a fixed width by emitted code. The replacement is per case: pure tables (math, time, strconv) become presized slices, and the ABI ones become fixed-width byte blocks addressed through `array.View`/`unsafe.Add`, which is how the runtime already reads them. Correcting them before the layout pass would trade a census number for an ABI change |
 | | **total** | **358** | **243** | **601** |
 
 The compiler's 351 map sites are still the bulk of the raw count, but the
@@ -310,7 +317,7 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | M1.5 | used-surface census + the two edge cuts | done: `bytes` and `math/big` out of the surface, `pkg/mxexact` in its place, closure 41 packages / 601 sites, legacy build green, 545-vector differential at 0. `mxused` (symbol-granular counting) is deferred to M6: the ceiling is now small enough to work from |
 | M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
 | M2 | generics gone | **done**: 0 tparam across the closure (579 total, 71 iface / 396 map / 112 array); legacy build green; fixture + time/quote/slices programs unchanged |
-| M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied. 71 sites: compiler 4, `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
+| M3 | interfaces gone | **in progress**: compiler 4 -> 3 (M3a, `SSAMember` as a tagged union). Next `SSAInstruction` (8 identifier uses), then `SSAValue` (304), then the anonymous assertion. Gate per step: closure census + the 13 quickcheck fixtures. The stdlib's 67 follow, starting with `error`/`io` (§9.5). 70 sites in total: `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
 | M4 | maps gone | 0 map across the closure |
 | M5 | fixed arrays gone | 0 array across the closure; runtime/syscall layout preserved |
 | M6 | the surface passes the checker | `mxused -gate` exits 0 over the reachable declarations; legacy → stage4 self-build succeeds |
