@@ -183,6 +183,12 @@ func (b *builder) checkMoxieRestrictions() {
 	// Applies to all code, the compiler included (runtime is exempt inside).
 	b.checkSovereignLoopDecls()
 
+	// '+' on text is a type error in every package, with no module, vendor or
+	// toolchain exemption - the rule is about the operator, not about who
+	// writes it. Not gated by isUserPackage, for the same reason
+	// checkNamedReturns is not: it is a rule, not a concession.
+	b.checkPlusOnText()
+
 	if !b.isUserPackage(b.fn.Pkg) {
 		return
 	}
@@ -727,6 +733,48 @@ func (b *builder) typeInfo() *types.Info {
 		return nil
 	}
 	return b.loaderPkg.TypeInfo()
+}
+
+// checkPlusOnText rejects '+' where either operand is text. The AST check in
+// mxtext.CheckPlusOnTextTyped is the primary: it runs before findPipeConcat
+// turns a text '+' into a __moxie_concat call, which SSA never sees as a
+// BinOp. This one is the backstop for a '+' whose type is only concrete after
+// instantiation - a generic body's `x + y` over a ~string parameter has a
+// TypeParam type at check time and a text type here.
+//
+// The rule used to live inside checkInstrRestrictions, under the isUserPackage
+// gate, and the declaration-form migration deleted it rather than ungate it.
+// The result was two compilers that disagreed about whether `a + b` on text
+// exists: stage4 refused it and legacy compiled a concatenation. Wood law does
+// not allow that, and the exemption was never the rule anyway.
+func (b *builder) checkPlusOnText() {
+	for _, block := range b.fn.Blocks {
+		for _, instr := range block.Instrs {
+			bin, ok := instr.(*ssa.BinOp)
+			if !ok || bin.Op != token.ADD {
+				continue
+			}
+			if isTextSSAType(bin.X.Type()) || isTextSSAType(bin.Y.Type()) {
+				b.addError(bin.Pos(), "moxie: '+' is not allowed for text concatenation, use | operator")
+			}
+		}
+	}
+}
+
+// isTextSSAType reports whether t is Moxie text: string, or a byte slice.
+func isTextSSAType(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	if basic, ok := t.Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
+		return true
+	}
+	if sl, ok := t.Underlying().(*types.Slice); ok {
+		if basic, ok2 := sl.Elem().Underlying().(*types.Basic); ok2 && basic.Kind() == types.Uint8 {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *builder) checkInstrRestrictions(instr ssa.Instruction) {

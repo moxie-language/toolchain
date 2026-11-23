@@ -37,6 +37,14 @@ func rewriteConstPipes(files []*ast.File) {
 	mxtext.RewriteConstPipes(files)
 }
 
+func checkPlusOnTextLiterals(files []*ast.File, fset *token.FileSet) []error {
+	return mxtext.CheckPlusOnTextLiterals(files, fset)
+}
+
+func checkPlusOnTextTyped(files []*ast.File, info *types.Info, fset *token.FileSet) []error {
+	return mxtext.CheckPlusOnTextTyped(files, info, fset)
+}
+
 func findPipeConcat(files []*ast.File, info *types.Info) []pipeRewrite {
 	return mxtext.FindPipeConcat(files, info)
 }

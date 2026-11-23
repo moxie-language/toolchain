@@ -2912,6 +2912,126 @@ func isStringLit(e ast.Expr) bool {
 	return ok && lit.Kind == token.STRING
 }
 
+// CheckPlusOnTextTyped reports '+' whose operand TYPE is text. It runs after
+// the first type-check and before the pipe rewrites, because findPipeConcat
+// turns a text '+' into a __moxie_concat call and SSA then has no BinOp to
+// inspect - the checker's TypeOf is the last place the operator exists.
+//
+// Two shapes are skipped, both synthesized rather than written:
+//
+//   - a fully literal chain, which is RewriteConstPipes' flip of a legal
+//     `"a" | "b"` (go/constant panics on OR over untyped strings);
+//   - anything inside a []byte(...) wrap this package synthesized, which is
+//     the only place normalizePipeToAdd runs.
+//
+// A user-written '+' with a literal operand was already refused by
+// CheckPlusOnTextLiterals before any rewrite, so nothing user-written is lost
+// here - including `[]byte("a" + b)`, whose positions are real.
+func CheckPlusOnTextTyped(files []*ast.File, info *types.Info, fset *token.FileSet) []error {
+	var errs []error
+	var walk func(n ast.Node, inSynthWrap bool) bool
+	walk = func(n ast.Node, inSynthWrap bool) bool {
+		switch node := n.(type) {
+		case *ast.CallExpr:
+			// The wrap's own argument subtree is off limits; the rest of the
+			// call (Fun, and no other argument) is not.
+			inner := inSynthWrap || isSynthesizedByteWrap(node)
+			for _, a := range node.Args {
+				ast.Inspect(a, func(c ast.Node) bool { return walk(c, inner) })
+			}
+			return false
+		case *ast.BinaryExpr:
+			if inSynthWrap || node.Op != token.ADD || isFullyLiteralChain(node) {
+				return true
+			}
+			if isTextOperand(node.X, info) || isTextOperand(node.Y, info) {
+				errs = append(errs, fmt.Errorf("%s: moxie: '+' is not allowed for text concatenation, use | operator", fset.Position(node.Pos())))
+			}
+		case *ast.AssignStmt:
+			// `s += x` on text is the other spelling of the same operator,
+			// and rewriteAddAssign turns it into a concat before SSA sees it.
+			if inSynthWrap || node.Tok != token.ADD_ASSIGN || len(node.Lhs) != 1 {
+				return true
+			}
+			if isTextOperand(node.Lhs[0], info) {
+				errs = append(errs, fmt.Errorf("%s: moxie: '+=' is not allowed for text concatenation, use |= operator", fset.Position(node.Pos())))
+			}
+		}
+		return true
+	}
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if n == nil {
+				return false
+			}
+			return walk(n, false)
+		})
+	}
+	return errs
+}
+
+// isSynthesizedByteWrap reports whether call is a []byte(...) conversion this
+// package built (makeSliceByteCall leaves every position zero), as opposed to
+// one the programmer wrote.
+func isSynthesizedByteWrap(call *ast.CallExpr) bool {
+	return isSliceByteConversion(call) && call.Fun.Pos() == token.NoPos
+}
+
+// isTextOperand reports whether e is text by type or by the syntax a type
+// checker cannot see through (a literal, or a []byte(...) conversion).
+func isTextOperand(e ast.Expr, info *types.Info) bool {
+	if e == nil {
+		return false
+	}
+	if isStringLit(e) || isSliceByteConversion(e) {
+		return true
+	}
+	if t := info.TypeOf(e); t != nil && isTextType(t) {
+		return true
+	}
+	return false
+}
+
+// CheckPlusOnTextLiterals reports every '+' written with a string literal on
+// either side, and every '+=' whose right-hand side is a string literal.
+//
+// It runs BEFORE any rewrite, on the operator the programmer wrote, because
+// after the rewrites the source is no longer readable as source: RewriteConstPipes
+// turns a literal-only `"a" | "b"` into `+` so go/types can fold it (go/constant
+// panics on OR over untyped strings), and the []byte-wrap rewrites synthesize
+// '+' the same way. A check that ran afterwards would have to guess which '+'
+// came from the keyboard - the old one guessed by skipping whole []byte(...)
+// subtrees, which also skipped user-written `[]byte("a" + b)`.
+//
+// This is the constant half of the rule. The typed half is checkPlusOnText in
+// compiler/restrict.go, which sees operands whose type is not a literal string.
+// Neither is gated by module: '+' on text is a type error everywhere.
+func CheckPlusOnTextLiterals(files []*ast.File, fset *token.FileSet) []error {
+	var errs []error
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.BinaryExpr:
+				if node.Op != token.ADD {
+					return true
+				}
+				if isStringLit(node.X) || isStringLit(node.Y) {
+					errs = append(errs, fmt.Errorf("%s: moxie: '+' is not allowed for text concatenation, use | operator", fset.Position(node.Pos())))
+				}
+			case *ast.AssignStmt:
+				if node.Tok != token.ADD_ASSIGN || len(node.Rhs) != 1 {
+					return true
+				}
+				if isStringLit(node.Rhs[0]) {
+					errs = append(errs, fmt.Errorf("%s: moxie: '+=' is not allowed for text concatenation, use |= operator", fset.Position(node.Pos())))
+				}
+			}
+			return true
+		})
+	}
+	return errs
+}
+
 // isFullyLiteralChain returns true if e is entirely string literals joined
 // by + or | — i.e. a chain Go's constant folder can collapse. Used to decide
 // whether to preserve `[]byte(...)` wraps untouched (fold) or descend into

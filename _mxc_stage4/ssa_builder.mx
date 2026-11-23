@@ -4063,6 +4063,20 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		if xr == nil || yr == nil {
 			return nil
 		}
+		// This evaluator is a fold site the operator check in buildOperation
+		// never sees: `len(":" + "//" + ...)` and a constant declaration fold
+		// their operand here, before any type is attached to the expression.
+		// The constant evaluator no longer concatenates text with '+', so
+		// without this arm the fold would simply fail and the caller would
+		// report something unrelated. Name the operator where it is read.
+		if ev.Op == token.Add {
+			_, xs := xr.(*types.ConstStr)
+			_, ys := yr.(*types.ConstStr)
+			if xs || ys {
+				addCompileError(fb.errPos() | "'+' is not allowed for text concatenation, use | operator")
+				return nil
+			}
+		}
 		return types.EvalBinaryLocal(ev.Op, xr, yr)
 	case *syntax.ParenExpr:
 		return fb.evalLocalConstExpr(ev.X, iotaVal)

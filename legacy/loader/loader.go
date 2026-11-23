@@ -240,6 +240,20 @@ func (p *Program) Parse() error {
 	// spawn is a true builtin (patched into go/types universe scope),
 	// no injection needed — available in all packages like make/append.
 
+	// '+' on text is a type error everywhere, and this is the only point where
+	// the operator is still the one the programmer wrote: the rewrites below
+	// turn literal `|` chains into '+' so go/types can fold them. Checked for
+	// every package - the old rule was gated on Module.Main, which is what let
+	// src/net/url keep a `+` chain through the migration.
+	for _, pkg := range p.sorted {
+		if !isMoxieStringTarget(pkg.ImportPath) {
+			continue
+		}
+		if errs := checkPlusOnTextLiterals(pkg.Files, p.fset); len(errs) > 0 {
+			return Errors{pkg, errs}
+		}
+	}
+
 	// Moxie AST rewrite: string literals -> []byte() in user and moxie-pure packages.
 	for _, pkg := range p.sorted {
 		if isMoxieStringTarget(pkg.ImportPath) {
@@ -458,6 +472,14 @@ func (p *Package) Check() error {
 	// Two-pass Moxie rewrite: pipe concat (|), byte comparisons, switches.
 	needsRecheck := recvRewrites > 0
 	if isMoxieStringTarget(p.ImportPath) {
+		// The typed half of the '+ on text' rule. It has to run here: the
+		// rewrites below turn a text '+' into a __moxie_concat call, so the
+		// SSA restriction sees no BinOp and the operator is gone. The constant
+		// half (a fold hides the operator from the checker's operand types)
+		// ran before any rewrite, in Program.Parse.
+		if plusErrs := checkPlusOnTextTyped(p.Files, &p.info, p.program.fset); len(plusErrs) > 0 {
+			return Errors{p, plusErrs}
+		}
 		pipeRewrites := findPipeConcat(p.Files, &p.info)
 		cmpExprs := findByteComparisons(p.Files, &p.info)
 		byteSwitches := findByteSwitches(p.Files, &p.info)
