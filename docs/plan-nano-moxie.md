@@ -200,7 +200,8 @@ Two defects surfaced while building the fixture, neither of them the folder's:
 ### SSAInstruction: the encoding decision (measured 2026-11-23)
 
 `SSAInstruction` is the next compiler interface after `SSAMember`. It is not four
-variants: **37 concrete kinds** embed the instruction header, and their payloads
+variants: **36 concrete kinds** embed the instruction header (counted from the
+`toInstr` builders, one per kind; the first draft said 37), and their payloads
 are heterogeneous, so the union cannot repeat SSAMember's "one field per variant"
 shape. The sizes, printed by a temporary probe through `unsafe.Sizeof` (the only
 thing that knows the layout):
@@ -242,6 +243,66 @@ rules that are text-enforceable:
    _mxc_stage4` outside the accessors must be empty.
 3. The tag is never recomputed from the payload; a kind with two tag values is a
    separate constructor.
+4. The payload is never a frame allocation (§ "What the return protocol does").
+
+#### What the return protocol does with `{kind, ptr}`
+
+Read out of `src/runtime/codec.mx`, because the answer decides the union's whole
+lifetime rule. `unsafe.Pointer` is a **basic** kind in both halves of the
+protocol:
+
+- `codecEncodeValue` answers `isBasicKind(k)` first and writes `typ.Size()` raw
+  bytes (`codecWriteRaw`). An `unsafe.Pointer` field is eight bytes on the wire;
+  the descriptor carries no element type and nothing walks it.
+- `codecRetStableInner` has arms for `KindPointer`, `Bytes`, `Slice`,
+  `Interface`, `Struct` and `Array`. `KindUnsafePointer` is not one of them, so
+  it falls through to `return isBasicKind(...)` - **true**. A struct whose only
+  reference-shaped field is an unsafe pointer is declared *stable*: the return is
+  ALIASED, the 16-byte header is copied by value and `retPointeeDies` never runs
+  for it, because only the pointer/interface/struct/array arms call it.
+
+**The deep copy copies the pointer, never the pointee it cannot type.** It does
+so on the fast path without a graph walk, and on the slow path it still writes
+the eight bytes raw and reads them back unchanged - the address is never
+relocated. So the union is sound only while the pointee already lives somewhere
+the return does not release:
+
+- the payload is allocated in the arena the builder owns (`fb`/`fn`), never in a
+  constructor's frame;
+- the header is copied by value and lands in arena-backed storage at its first
+  store (`Instrs` is an arena slice, `push` copies the header into it);
+- the codec never follows `ptr`, and no code may depend on it doing so.
+
+The failing shape is therefore the A1 shape one level up: a builder that returns
+a header whose pointer names its own frame's memory. `toInstr` is a method that
+takes its receiver - the caller's arena allocation - and writes only the tag and
+the pointer; the fourth rule above is `unsafe.Pointer(&` absent from every
+builder and `.ptr = unsafe.Pointer(<ident>)` as the only payload store.
+
+#### The accessor must return the raw pointer, not `*T` (measured)
+
+The first conversion had `asAlloc(i) (x *SSAAlloc)` and a caller-side no-op: the
+accessor returned the payload typed, and that return is a pointer-bearing
+result. The payload lives in the builder's **sovereign data arena**, and the
+return protocol classifies every pointer into a sovereign data arena as
+transient (`codec.mx`, `codecIsStableArenaAddr`: `if sovInSovereignDataArena(p)
+{ return false }`), so `codecRetStableInner` answers false and the emitter
+deep-copies the pointee - the instruction, and through its `SSAValue` operands
+the operand graph. The compiler then died two ways on the same input: SIGSEGV
+once, and a 2 GB cgroup OOM the next time (anon-rss 2,092,756 kB), inside the
+first package's SSA build.
+
+Measured on a 24-byte node with one interface field, 300k calls:
+**96 bytes per call** (28.8 MB total) for the `*T` accessor, **0 bytes** for the
+same accessor returning `unsafe.Pointer` and a caller-side
+`(*Node)(asRaw(u))` cast.
+
+So the accessors return `unsafe.Pointer` - a BASIC codec kind, copied as one
+word and never followed - and the caller casts under the tag the accessor just
+checked: `(*SSAUnOp)(asUnOp(instr))`. That is rule 5 in the gate: the cast names
+the type the accessor checked, so the tag test and the cast cannot drift apart.
+This is the same trap `SSAValue` will meet (§ every accessor), and it is why
+"return a pointer" is not a neutral act in this compiler.
 
 `SSAMember` stays as it is: four variants fit inline in 40 bytes and a pointer
 would add an indirection for nothing. The rule is payload count, not symmetry.
@@ -381,7 +442,7 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | M1.5 | used-surface census + the two edge cuts | done: `bytes` and `math/big` out of the surface, `pkg/mxexact` in its place, closure 41 packages / 601 sites, legacy build green, 545-vector differential at 0. `mxused` (symbol-granular counting) is deferred to M6: the ceiling is now small enough to work from |
 | M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
 | M2 | generics gone | **done**: 0 tparam across the closure (579 total, 71 iface / 396 map / 112 array); legacy build green; fixture + time/quote/slices programs unchanged |
-| M3 | interfaces gone | **in progress**: compiler 4 -> 3 (M3a, `SSAMember` as a tagged union). Next `SSAInstruction`: measured at 73 `.Instrs` uses, 7 `instr.(type)` switches and 38 `instr.(*X)` assertions (ir_emit 23/…, ir_deepcopy, ir_scope, ir_call, ir_alloc), 37 kinds, encoding decided above. Then `SSAValue` (304). The anonymous assertion last. Gate per step: closure census + the 13 quickcheck fixtures. The stdlib's 67 follow, starting with `error`/`io` (§9.5). 70 sites in total: `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
+| M3 | interfaces gone | **in progress**: compiler 4 -> 3 (M3a, `SSAMember`), then 3 -> 1 (M3b, `SSAInstruction` as `{kind int32; ptr unsafe.Pointer}`; the anonymous `node()` assertion went with it). Census: compiler 356 (0/3/351/2) -> **354 (0/1/351/2)**, closure 578 -> **576 (0/68/396/112)**. The conversion: 36 kinds, ~200 construction sites through `toInstr`, 9 instruction type switches, 43 assertions, 126 accessor casts. **The accessors return `unsafe.Pointer`, not `*T`**: a `*T` result is re-encoded because the payload lives in a sovereign data arena - measured 96 bytes per call, 2 GB inside one package's SSA build - while `unsafe.Pointer` is a BASIC codec kind. Next `SSAValue` (304), which meets the same rule. Gate per step: closure census + the 13 quickcheck fixtures (14 with the one known-broken). The stdlib's 67 follow, starting with `error`/`io` (§9.5). 70 sites in total: `src/io` 22, `src/io/fs` 12, `src/syscall` 6, `src/errors` 5, the rest thin |
 | M4 | maps gone | 0 map across the closure |
 | M5 | fixed arrays gone | 0 array across the closure; runtime/syscall layout preserved |
 | M6 | the surface passes the checker | `mxused -gate` exits 0 over the reachable declarations; legacy → stage4 self-build succeeds |

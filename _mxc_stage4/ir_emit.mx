@@ -1294,7 +1294,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 	}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if st, okSt := instr.(*SSAStore); okSt && st.Addr != nil && st.Val != nil {
+				if st := (*SSAStore)(asStore(instr)); st != nil && st.Addr != nil && st.Val != nil {
 					if g, ok3 := st.Addr.(*SSAGlobal); ok3 {
 						vt := e.llvmType(st.Val.SSAType())
 						if vt != "ptr" && vt != "void" && vt != "i1" && vt != "" {
@@ -1315,8 +1315,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 		e.loadToGlobal = map[string]*SSAGlobal{}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				load, okUn := instr.(*SSAUnOp)
-				if !okUn || load.Op != OpMul { continue }
+				load := (*SSAUnOp)(asUnOp(instr))
+				if load == nil || load.Op != OpMul { continue }
 				g, ok3 := load.X.(*SSAGlobal)
 				if !ok3 { continue }
 				e.loadToGlobal[load.SSAName()] = g
@@ -1324,7 +1324,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if ret, okRet := instr.(*SSAReturn); okRet {
+				if ret := (*SSAReturn)(asReturn(instr)); ret != nil {
 					if fn.Signature == nil { continue }
 					rets := fn.Signature.Results
 					if rets == nil || rets.Len() == 0 { continue }
@@ -1343,8 +1343,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						}
 					}
 				}
-				call, okCall := instr.(*SSACall)
-				if !okCall { continue }
+				call := (*SSACall)(asCall(instr))
+				if call == nil { continue }
 				callee := call.Call.Value
 				if callee == nil { continue }
 				var sig *types.Signature
@@ -1383,7 +1383,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if rng, okRng := instr.(*SSARange); okRng && rng.X != nil {
+				if rng := (*SSARange)(asRange(instr)); rng != nil && rng.X != nil {
 					if g, ok3 := e.loadToGlobal[rng.X.SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
@@ -1391,7 +1391,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						}
 					}
 				}
-				if mu, okMu := instr.(*SSAMapUpdate); okMu && mu.Map != nil {
+				if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil && mu.Map != nil {
 					if g, ok3 := e.loadToGlobal[mu.Map.SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
@@ -1399,7 +1399,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						}
 					}
 				}
-				if lu, okLu := instr.(*SSALookup); okLu && lu.X != nil {
+				if lu := (*SSALookup)(asLookup(instr)); lu != nil && lu.X != nil {
 					if g, ok3 := e.loadToGlobal[lu.X.SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
@@ -1407,8 +1407,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						}
 					}
 				}
-				bop, okBop := instr.(*SSABinOp)
-				if !okBop { continue }
+				bop := (*SSABinOp)(asBinOp(instr))
+				if bop == nil { continue }
 				if bop.X == nil || bop.Y == nil { continue }
 				gx, xIsGlobal := e.loadToGlobal[bop.X.SSAName()]
 				gy, yIsGlobal := e.loadToGlobal[bop.Y.SSAName()]
@@ -2354,7 +2354,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.allocBlock = map[SSAValue]int32{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if n, ok := instr.(*SSANext); ok {
+			if n := (*SSANext)(asNext(instr)); n != nil {
 				if ri, ok2 := n.Iter.(*SSARange); ok2 {
 					if arr, ok3 := types.SafeUnderlying(ri.X.SSAType()).(*types.Array); ok3 {
 						elemType := e.llvmType(arr.Elem)
@@ -2365,12 +2365,12 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					}
 				}
 			}
-			if c, ok := instr.(*SSACall); ok {
+			if c := (*SSACall)(asCall(instr)); c != nil {
 				if b2, ok2 := c.Call.Value.(*SSABuiltin); ok2 && b2.SSAName() == "recover" {
 					e.allocTypes[c] = e.ifaceType()
 				}
 			}
-			if a, ok := instr.(*SSAAlloc); ok {
+			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
 				e.allocBlock[a] = b.Index
 			}
 		}
@@ -2396,7 +2396,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoisted := map[SSAValue]bool{}
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a, ok := hinstr.(*SSAAlloc); ok && hoistAllocs[a] && !a.Heap {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs[a] && !a.Heap {
 				hoisted[a] = true
 			}
 		}
@@ -2426,7 +2426,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.storedTo = map[string]bool{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if s, ok := instr.(*SSAStore); ok && s.Addr != nil {
+			if s := (*SSAStore)(asStore(instr)); s != nil && s.Addr != nil {
 				if tr {
 					mxutil.WriteStr(2, "TRS " | s.Addr.SSAName() | "\n")
 				}
@@ -2452,15 +2452,17 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				}
 			}
 			instrNo++
-			switch i := instr.(type) {
-			case *SSAFieldAddr:
+			switch instr.kind {
+			case instrFieldAddr:
+				i := (*SSAFieldAddr)(asFieldAddr(instr))
 				if i.X != nil {
 					k := i.X.SSAName()
 					sl := e.faByBase[k]
 					push(sl, i)
 					e.faByBase[k] = sl
 				}
-			case *SSAUnOp:
+			case instrUnOp:
+				i := (*SSAUnOp)(asUnOp(instr))
 				if i.Op == OpMul && i.X != nil {
 					k := i.X.SSAName()
 					sl := e.mulByBase[k]
@@ -2471,7 +2473,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				ls := e.ldByName[ln]
 				push(ls, i)
 				e.ldByName[ln] = ls
-			case *SSAStore:
+			case instrStore:
+				i := (*SSAStore)(asStore(instr))
 				if i.Addr != nil {
 					k := i.Addr.SSAName()
 					sl := e.devByAddr[k]
@@ -2483,12 +2486,12 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	}
 	for _, b := range f.Blocks {
 		for i := 0; i+1 < len(b.Instrs); i++ {
-			load, isLoad := b.Instrs[i].(*SSAUnOp)
-			if !isLoad || load.Op != OpMul {
+			load := (*SSAUnOp)(asUnOp(b.Instrs[i]))
+			if load == nil || load.Op != OpMul {
 				continue
 			}
-			alloc, isAlloc := b.Instrs[i+1].(*SSAAlloc)
-			if !isAlloc {
+			alloc := (*SSAAlloc)(asAlloc(b.Instrs[i+1]))
+			if alloc == nil {
 				continue
 			}
 			if !e.usedAs[load.SSAName()] && !e.storedTo[alloc.SSAName()] && hoistAllocs[alloc] {
@@ -2519,7 +2522,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoistN := int32(0)
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a, ok := hinstr.(*SSAAlloc); ok && hoisted[a] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a] {
 				hoistN++
 			}
 		}
@@ -2530,7 +2533,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	// (both are slices). Using hoisted map only as a set membership check.
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a, ok := hinstr.(*SSAAlloc); ok && hoisted[a] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a] {
 				hoistList[hoistI] = a
 				hoistI++
 			}
@@ -2546,7 +2549,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	deferN := int32(0)
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if _, ok := instr.(*SSADefer); ok {
+			if (*SSADefer)(asDefer(instr)) != nil {
 				deferN++
 			}
 		}
@@ -2555,7 +2558,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	deferI := int32(0)
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if d, ok := instr.(*SSADefer); ok {
+			if d := (*SSADefer)(asDefer(instr)); d != nil {
 				e.deferList[deferI] = d
 				deferI++
 			}
@@ -2845,14 +2848,16 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 			mxutil.WriteStr(2, "    BLOCKSTEP fn="|e.funcRelName()|" n="|mxutil.SimpleItoa(nInstr)|" scratch="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB hist"|hs|"\n")
 		}
 		if !phiFlushed {
-			if _, isPhi := instr.(*SSAPhi); !isPhi {
+			if (*SSAPhi)(asPhi(instr)) == nil {
 				phiFlushed = true
 				e.flushPhiTruncs()
 			}
 		}
 		e.emitInstr(instr)
 		if e.missingStores != nil {
-			if v, ok2 := instr.(SSAValue); ok2 {
+			// The only instruction ever stored in missingStores is the load
+			// (emitBlock's hoist pass), so that is the kind to look up by.
+			if v := (*SSAUnOp)(asUnOp(instr)); v != nil {
 				if dst, ok3 := e.missingStores[v]; ok3 {
 					loadReg := e.regName(v)
 					dstReg := e.regName(dst)
@@ -2868,8 +2873,12 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 	hasTerminator := e.blockDead
 	if !hasTerminator {
 		if n := len(b.Instrs); n > 0 {
-			switch b.Instrs[n-1].(type) {
-			case *SSAJump, *SSAIf, *SSAReturn:
+			switch b.Instrs[n-1].kind {
+			case instrJump:
+				hasTerminator = true
+			case instrIf:
+				hasTerminator = true
+			case instrReturn:
 				hasTerminator = true
 			}
 		}
@@ -2887,84 +2896,120 @@ func (e *irEmitter) blockLabel(b *SSABasicBlock) (s string) {
 }
 
 func (e *irEmitter) emitInstr(instr SSAInstruction) {
-	switch i := instr.(type) {
-	case *SSAAlloc:
+	switch instr.kind {
+	case instrAlloc:
+		i := (*SSAAlloc)(asAlloc(instr))
 		if e.hoisted != nil && e.hoisted[i] {
 			break
 		}
 		e.emitAlloc(i)
 		e.bindSpawnClosed(i)
-	case *SSACoverHit:
+	case instrCoverHit:
+		i := (*SSACoverHit)(asCoverHit(instr))
 		e.emitCoverHitLine(i.Line)
-	case *SSAStore:
+	case instrStore:
+		i := (*SSAStore)(asStore(instr))
 		e.emitStore(i)
-	case *SSABinOp:
+	case instrBinOp:
+		i := (*SSABinOp)(asBinOp(instr))
 		if !i.absorbed {
 			e.emitBinOp(i)
 		}
-	case *SSAUnOp:
+	case instrUnOp:
+		i := (*SSAUnOp)(asUnOp(instr))
 		e.emitUnOp(i)
-	case *SSACall:
+	case instrCall:
+		i := (*SSACall)(asCall(instr))
 		e.emitCall(i)
-	case *SSAPhi:
+	case instrPhi:
+		i := (*SSAPhi)(asPhi(instr))
 		e.emitPhi(i)
-	case *SSAReturn:
+	case instrReturn:
+		i := (*SSAReturn)(asReturn(instr))
 		e.emitReturn(i)
-	case *SSAJump:
+	case instrJump:
+		i := (*SSAJump)(asJump(instr))
 		e.emitJump(i)
-	case *SSAIf:
+	case instrIf:
+		i := (*SSAIf)(asIf(instr))
 		e.emitIf(i)
-	case *SSAConvert:
+	case instrConvert:
+		i := (*SSAConvert)(asConvert(instr))
 		e.emitConvert(i)
-	case *SSAChangeType:
+	case instrChangeType:
+		i := (*SSAChangeType)(asChangeType(instr))
 		e.emitChangeType(i)
-	case *SSATypeDesc:
+	case instrTypeDesc:
+		i := (*SSATypeDesc)(asTypeDesc(instr))
 		e.emitTypeDescAddr(i)
-	case *SSAFieldAddr:
+	case instrFieldAddr:
+		i := (*SSAFieldAddr)(asFieldAddr(instr))
 		e.emitFieldAddr(i)
-	case *SSAIndexAddr:
+	case instrIndexAddr:
+		i := (*SSAIndexAddr)(asIndexAddr(instr))
 		e.emitIndexAddr(i)
-	case *SSAExtract:
+	case instrExtract:
+		i := (*SSAExtract)(asExtract(instr))
 		e.emitExtract(i)
-	case *SSAMakeSlice:
+	case instrMakeSlice:
+		i := (*SSAMakeSlice)(asMakeSlice(instr))
 		e.emitMakeSlice(i)
-	case *SSAConstMemCpy:
+	case instrConstMemCpy:
+		i := (*SSAConstMemCpy)(asConstMemCpy(instr))
 		e.emitConstMemCpy(i)
-	case *SSASlice:
+	case instrSlice:
+		i := (*SSASlice)(asSlice(instr))
 		e.emitSliceOp(i)
-	case *SSAMakeInterface:
+	case instrMakeInterface:
+		i := (*SSAMakeInterface)(asMakeInterface(instr))
 		e.emitMakeInterface(i)
-	case *SSAInvoke:
+	case instrInvoke:
+		i := (*SSAInvoke)(asInvoke(instr))
 		e.emitInvoke(i)
-	case *SSATypeAssert:
+	case instrTypeAssert:
+		i := (*SSATypeAssert)(asTypeAssert(instr))
 		e.emitTypeAssert(i)
-	case *SSAMakeMap:
+	case instrMakeMap:
+		i := (*SSAMakeMap)(asMakeMap(instr))
 		e.emitMakeMap(i)
-	case *SSAMapUpdate:
+	case instrMapUpdate:
+		i := (*SSAMapUpdate)(asMapUpdate(instr))
 		e.emitMapUpdate(i)
-	case *SSALookup:
+	case instrLookup:
+		i := (*SSALookup)(asLookup(instr))
 		e.emitLookup(i)
-	case *SSAMakeClosure:
+	case instrMakeClosure:
+		i := (*SSAMakeClosure)(asMakeClosure(instr))
 		e.emitMakeClosure(i)
-	case *SSAPanic:
+	case instrPanic:
+		i := (*SSAPanic)(asPanic(instr))
 		e.emitPanic(i)
-	case *SSARunDefers:
+	case instrRunDefers:
+		i := (*SSARunDefers)(asRunDefers(instr))
 		e.emitRunDefers()
-	case *SSADefer:
+	case instrDefer:
+		i := (*SSADefer)(asDefer(instr))
 		e.emitDefer(i)
-	case *SSASend:
+	case instrSend:
+		i := (*SSASend)(asSend(instr))
 		e.emitChanSend(i)
-	case *SSASelect:
+	case instrSelect:
+		i := (*SSASelect)(asSelect(instr))
 		e.emitSelect(i)
-	case *SSARootLoad:
+	case instrRootLoad:
+		i := (*SSARootLoad)(asRootLoad(instr))
 		e.emitRootLoad(i)
-	case *SSARange:
+	case instrRange:
+		i := (*SSARange)(asRange(instr))
 		e.emitRange(i)
-	case *SSANext:
+	case instrNext:
+		i := (*SSANext)(asNext(instr))
 		e.emitNext(i)
-	case *SSAMakeChan:
+	case instrMakeChan:
+		i := (*SSAMakeChan)(asMakeChan(instr))
 		e.emitMakeChan(i)
-	case *SSAMakeEdge:
+	case instrMakeEdge:
+		i := (*SSAMakeEdge)(asMakeEdge(instr))
 		e.emitMakeEdge(i)
 	}
 }
@@ -3956,12 +4001,14 @@ func markAddressAccess(v SSAValue) {
 func markIndexAccesses(f *SSAFunction) {
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			switch in := instr.(type) {
-			case *SSAUnOp:
+			switch instr.kind {
+			case instrUnOp:
+				in := (*SSAUnOp)(asUnOp(instr))
 				if in.Op == OpMul {
 					markAddressAccess(in.X)
 				}
-			case *SSAStore:
+			case instrStore:
+				in := (*SSAStore)(asStore(instr))
 				markAddressAccess(in.Addr)
 			}
 		}
@@ -4773,63 +4820,85 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 func (e *irEmitter) instrOperands(instr SSAInstruction) {
 	// Reuse scratch slice to avoid per-instruction allocation.
 	e.operandBuf = resize(e.operandBuf, 0)
-	switch i := instr.(type) {
-	case *SSAStore:
+	switch instr.kind {
+	case instrStore:
+		i := (*SSAStore)(asStore(instr))
 		push(e.operandBuf, i.Addr, i.Val)
-	case *SSAConstMemCpy:
+	case instrConstMemCpy:
+		i := (*SSAConstMemCpy)(asConstMemCpy(instr))
 		push(e.operandBuf, i.Dst)
-	case *SSAUnOp:
+	case instrUnOp:
+		i := (*SSAUnOp)(asUnOp(instr))
 		push(e.operandBuf, i.X)
-	case *SSABinOp:
+	case instrBinOp:
+		i := (*SSABinOp)(asBinOp(instr))
 		push(e.operandBuf, i.X, i.Y)
-	case *SSACall:
+	case instrCall:
+		i := (*SSACall)(asCall(instr))
 		push(e.operandBuf, i.Call.Value)
 		for _, a := range i.Call.Args {
 			push(e.operandBuf, a)
 		}
-	case *SSAFieldAddr:
+	case instrFieldAddr:
+		i := (*SSAFieldAddr)(asFieldAddr(instr))
 		push(e.operandBuf, i.X)
-	case *SSAIndexAddr:
+	case instrIndexAddr:
+		i := (*SSAIndexAddr)(asIndexAddr(instr))
 		push(e.operandBuf, i.X, i.Index)
-	case *SSAExtract:
+	case instrExtract:
+		i := (*SSAExtract)(asExtract(instr))
 		push(e.operandBuf, i.Tuple)
-	case *SSAPhi:
+	case instrPhi:
+		i := (*SSAPhi)(asPhi(instr))
 		// Copied into the scratch buffer rather than aliased: e.operandBuf is
 		// grown in place below, and handing it the phi's own backing would let
 		// the next push write through to the phi.
 		for _, ed := range i.Edges {
 			push(e.operandBuf, ed)
 		}
-	case *SSAReturn:
+	case instrReturn:
+		i := (*SSAReturn)(asReturn(instr))
 		for _, r := range i.Results {
 			push(e.operandBuf, r)
 		}
-	case *SSAIf:
+	case instrIf:
+		i := (*SSAIf)(asIf(instr))
 		push(e.operandBuf, i.Cond)
-	case *SSAConvert:
+	case instrConvert:
+		i := (*SSAConvert)(asConvert(instr))
 		push(e.operandBuf, i.X)
-	case *SSAChangeType:
+	case instrChangeType:
+		i := (*SSAChangeType)(asChangeType(instr))
 		push(e.operandBuf, i.X)
-	case *SSAMakeInterface:
+	case instrMakeInterface:
+		i := (*SSAMakeInterface)(asMakeInterface(instr))
 		push(e.operandBuf, i.X)
-	case *SSATypeAssert:
+	case instrTypeAssert:
+		i := (*SSATypeAssert)(asTypeAssert(instr))
 		push(e.operandBuf, i.X)
-	case *SSASlice:
+	case instrSlice:
+		i := (*SSASlice)(asSlice(instr))
 		push(e.operandBuf, i.X)
 		if i.Low != nil { push(e.operandBuf, i.Low) }
 		if i.High != nil { push(e.operandBuf, i.High) }
 		if i.Max != nil { push(e.operandBuf, i.Max) }
-	case *SSAMapUpdate:
+	case instrMapUpdate:
+		i := (*SSAMapUpdate)(asMapUpdate(instr))
 		push(e.operandBuf, i.Map, i.Key, i.Value)
-	case *SSALookup:
+	case instrLookup:
+		i := (*SSALookup)(asLookup(instr))
 		push(e.operandBuf, i.X, i.Index)
-	case *SSARange:
+	case instrRange:
+		i := (*SSARange)(asRange(instr))
 		push(e.operandBuf, i.X)
-	case *SSANext:
+	case instrNext:
+		i := (*SSANext)(asNext(instr))
 		push(e.operandBuf, i.Iter)
-	case *SSASend:
+	case instrSend:
+		i := (*SSASend)(asSend(instr))
 		push(e.operandBuf, i.Chan, i.X)
-	case *SSAMakeSlice:
+	case instrMakeSlice:
+		i := (*SSAMakeSlice)(asMakeSlice(instr))
 		push(e.operandBuf, i.Len)
 		if i.Cap != nil { push(e.operandBuf, i.Cap) }
 		if i.Data != nil { push(e.operandBuf, i.Data) }

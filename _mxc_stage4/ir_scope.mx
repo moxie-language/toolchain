@@ -446,16 +446,19 @@ func checkGlobalStores(f *SSAFunction, depth int32) {
 	}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			switch i := instr.(type) {
-			case *SSAStore:
+			switch instr.kind {
+			case instrStore:
+				i := (*SSAStore)(asStore(instr))
 				if ssaGlobalRoot(i.Addr, 0) != "" {
 					addCompileError(f.name | ": package globals are immutable outside init: mutate through the methods of a sovereign self-mutating type")
 				}
-			case *SSAMapUpdate:
+			case instrMapUpdate:
+				i := (*SSAMapUpdate)(asMapUpdate(instr))
 				if ssaGlobalRoot(i.Map, 0) != "" {
 					addCompileError(f.name | ": package globals are immutable outside init: mutate through the methods of a sovereign self-mutating type")
 				}
-			case *SSAMakeClosure:
+			case instrMakeClosure:
+				i := (*SSAMakeClosure)(asMakeClosure(instr))
 				if cf, ok := i.Fn.(*SSAFunction); ok {
 					checkGlobalStores(cf, depth+1)
 				}
@@ -485,8 +488,8 @@ func scanWasmSpawnTarget(p *SSAPackage, f *SSAFunction) {
 	{
 		for _, b := range f.Blocks {
 			for _, instr := range b.Instrs {
-				c, ok2 := instr.(*SSACall)
-				if !ok2 {
+				c := (*SSACall)(asCall(instr))
+				if c == nil {
 					continue
 				}
 				bi, ok3 := c.Call.Value.(*SSABuiltin)
@@ -1426,8 +1429,8 @@ func checkParamMutation(f *SSAFunction) {
 	paramHolders := map[SSAValue]bool{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			s, ok := instr.(*SSAStore)
-			if !ok {
+			s := (*SSAStore)(asStore(instr))
+			if s == nil {
 				continue
 			}
 			if paramAllocs[s.Val] {
@@ -1438,8 +1441,8 @@ func checkParamMutation(f *SSAFunction) {
 	// Pass 2: check all stores.
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			s, ok := instr.(*SSAStore)
-			if !ok {
+			s := (*SSAStore)(asStore(instr))
+			if s == nil {
 				continue
 			}
 			if paramAllocs[s.Val] {
@@ -1560,7 +1563,7 @@ func markReturnEscapes(f *SSAFunction) {
 	stored := map[SSAValue][]*SSAAlloc{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if a, ok := instr.(*SSAAlloc); ok {
+			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
 				derived[SSAValue(a)] = []*SSAAlloc{a}
 			}
 		}
@@ -1572,38 +1575,47 @@ func markReturnEscapes(f *SSAFunction) {
 			for _, instr := range b.Instrs {
 				var dst SSAValue
 				var srcs []*SSAAlloc
-				switch i := instr.(type) {
-				case *SSASlice:
+				switch instr.kind {
+				case instrSlice:
+					i := (*SSASlice)(asSlice(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAFieldAddr:
+				case instrFieldAddr:
+					i := (*SSAFieldAddr)(asFieldAddr(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAIndexAddr:
+				case instrIndexAddr:
+					i := (*SSAIndexAddr)(asIndexAddr(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAChangeType:
+				case instrChangeType:
+					i := (*SSAChangeType)(asChangeType(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAConvert:
+				case instrConvert:
+					i := (*SSAConvert)(asConvert(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAMakeInterface:
+				case instrMakeInterface:
+					i := (*SSAMakeInterface)(asMakeInterface(instr))
 					dst = i
 					srcs = derived[i.X]
-				case *SSAPhi:
+				case instrPhi:
+					i := (*SSAPhi)(asPhi(instr))
 					dst = i
 					for _, edge := range i.Edges {
 						srcs = srcs | derived[edge]
 					}
-				case *SSAUnOp:
+				case instrUnOp:
+					i := (*SSAUnOp)(asUnOp(instr))
 					if i.Op == OpMul {
 						dst = i
 						for _, a := range derived[i.X] {
 							srcs = srcs | stored[a]
 						}
 					}
-				case *SSAStore:
+				case instrStore:
+					i := (*SSAStore)(asStore(instr))
 					if d := derived[i.Val]; len(d) > 0 {
 						for _, a := range derived[i.Addr] {
 							if mergeAllocs(stored, a, d) {
@@ -1622,8 +1634,8 @@ func markReturnEscapes(f *SSAFunction) {
 	}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			r, ok := instr.(*SSAReturn)
-			if !ok {
+			r := (*SSAReturn)(asReturn(instr))
+			if r == nil {
 				continue
 			}
 			for _, res := range r.Results {

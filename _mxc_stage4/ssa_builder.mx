@@ -1733,7 +1733,7 @@ func (pb *ssaPkgBuilder) buildVarInitBody() {
 	fb := newSSAFuncBuilder(fn, pb.info)
 	fb.currentBlock = fb.newBlock("entry")
 	pb.buildVarInitStores(fb)
-	fb.emit(&SSAReturn{})
+	fb.emit((&SSAReturn{}).toInstr())
 }
 
 // buildSyntheticMain builds the main a library gets: it holds the package's
@@ -1751,9 +1751,9 @@ func (pb *ssaPkgBuilder) buildSyntheticMain() {
 	if pb.initFn != nil {
 		callInit := &SSACall{Call: SSACallCommon{Value: pb.initFn}}
 		callInit.name = "pinit"
-		fb.emit(callInit)
+		fb.emit(callInit.toInstr())
 	}
-	fb.emit(&SSAReturn{})
+	fb.emit((&SSAReturn{}).toInstr())
 }
 
 // injectVarInitCalls puts the __varinit and, when the package has one, init()
@@ -1775,11 +1775,11 @@ func (pb *ssaPkgBuilder) injectVarInitCalls() {
 	pre := []SSAInstruction{}
 	callInstr := &SSACall{Call: SSACallCommon{Value: initFn}}
 	callInstr.name = "vinit"
-	pre = push(pre, callInstr)
+	pre = push(pre, callInstr.toInstr())
 	if pb.initFn != nil {
 		callInit := &SSACall{Call: SSACallCommon{Value: pb.initFn}}
 		callInit.name = "pinit"
-		pre = push(pre, callInit)
+		pre = push(pre, callInit.toInstr())
 	}
 	oldEntry := fn.Blocks[0]
 	n := int32(len(oldEntry.Instrs))
@@ -2057,7 +2057,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 						// p is *T; load the value T from the pointer, then store.
 						deref := &SSAUnOp{Op: OpMul, X: p}
 						deref.typ = recv.Typ
-						push(fb.fn.Blocks[0].Instrs, deref)
+						push(fb.fn.Blocks[0].Instrs, deref.toInstr())
 						fb.emitStore(alloc, deref)
 					} else {
 						fb.emitStore(alloc, p)
@@ -2097,7 +2097,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 
 	if len(fb.paramAllocas) > 0 {
 		fb.tailBlock = fb.newBlock("tailcall")
-		fb.emit(&SSAJump{Comment: "enter.body"})
+		fb.emit((&SSAJump{Comment: "enter.body"}).toInstr())
 		fb.pushSucc(fb.currentBlock, fb.tailBlock)
 		fb.pushPred(fb.tailBlock, fb.currentBlock)
 		fb.currentBlock = fb.tailBlock
@@ -2186,7 +2186,7 @@ func (fb *ssaFuncBuilder) emitAlloc(typ types.Type, pos int32) (s *SSAAlloc) {
 	a.typ = types.NewPointer(typ)
 	a.pos = pos
 	a.name = fb.nextName()
-	fb.emit(a)
+	fb.emit(a.toInstr())
 	push(fb.fn.Locals, a)
 	return a
 }
@@ -2196,7 +2196,7 @@ func (fb *ssaFuncBuilder) emitStore(addr SSAValue, val SSAValue) {
 		fb.failNilOperand("emitStore")
 	}
 	val = fb.coerceStored(addr, val)
-	fb.emit(&SSAStore{Addr: addr, Val: val})
+	fb.emit((&SSAStore{Addr: addr, Val: val}).toInstr())
 }
 
 // coerceStored converts an untyped numeric constant to the type of the memory
@@ -2231,7 +2231,7 @@ func (fb *ssaFuncBuilder) coerceStored(addr SSAValue, val SSAValue) (s SSAValue)
 	c := &SSAConvert{X: val}
 	c.typ = p.Base
 	c.name = fb.nextName()
-	fb.emit(c)
+	fb.emit(c.toInstr())
 	return c
 }
 
@@ -2263,12 +2263,12 @@ func (fb *ssaFuncBuilder) emitLoad(addr SSAValue, typ types.Type) (s SSAValue) {
 	u := &SSAUnOp{Op: OpMul, X: addr}
 	u.typ = typ
 	u.name = fb.nextName()
-	fb.emit(u)
+	fb.emit(u.toInstr())
 	return u
 }
 
 func (fb *ssaFuncBuilder) emitReturn(vals []SSAValue, pos int32) {
-	fb.emit(&SSAReturn{Results: vals, pos: pos})
+	fb.emit((&SSAReturn{Results: vals, pos: pos}).toInstr())
 	fb.currentBlock = nil
 }
 
@@ -2276,8 +2276,14 @@ func (fb *ssaFuncBuilder) blockTerminated(b *SSABasicBlock) (ok bool) {
 	if len(b.Instrs) == 0 {
 		return false
 	}
-	switch b.Instrs[len(b.Instrs)-1].(type) {
-	case *SSAReturn, *SSAJump, *SSAIf, *SSAPanic:
+	switch b.Instrs[len(b.Instrs)-1].kind {
+	case instrReturn:
+		return true
+	case instrJump:
+		return true
+	case instrIf:
+		return true
+	case instrPanic:
 		return true
 	}
 	return false
@@ -2308,7 +2314,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 			fb.pendingLabel = ls.Label.Value
 			lblBlock := fb.labelBlock(ls.Label.Value)
 			if fb.currentBlock != nil {
-				fb.emit(&SSAJump{Comment: "goto.label." + ls.Label.Value})
+				fb.emit((&SSAJump{Comment: "goto.label." + ls.Label.Value}).toInstr())
 				fb.pushSucc(fb.currentBlock, lblBlock)
 				fb.pushPred(lblBlock, fb.currentBlock)
 			}
@@ -2327,7 +2333,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 	if bst != nil && bst.cover {
 		ch := &SSACoverHit{}
 		ch.Line = fb.curLine
-		fb.emit(ch)
+		fb.emit(ch.toInstr())
 	}
 	switch ss := s.(type) {
 	case *syntax.EmptyStmt:
@@ -2394,7 +2400,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 			if ce, isChan := types.SafeUnderlying(fb.bindInstantiation(ch.SSAType())).(*types.TCChan); isChan && ce != nil && ce.Elem != nil {
 				val = fb.coerceSendValue(val, ce.Elem)
 			}
-			fb.emit(&SSASend{Chan: ch, X: val})
+			fb.emit((&SSASend{Chan: ch, X: val}).toInstr())
 		}
 	case *syntax.CallStmt:
 		call, _ := ss.Call.(*syntax.CallExpr)
@@ -2440,7 +2446,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		bin := &SSABinOp{Op: op, X: lv, Y: one}
 		bin.typ = lv.SSAType()
 		bin.name = fb.nextName()
-		fb.emit(bin)
+		fb.emit(bin.toInstr())
 		fb.buildStore(s.Lhs, bin)
 		return
 	}
@@ -2472,7 +2478,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		bin := &SSABinOp{Op: op, X: lv, Y: rv}
 		bin.typ = lv.SSAType()
 		bin.name = fb.nextName()
-		fb.emit(bin)
+		fb.emit(bin.toInstr())
 		fb.buildStore(s.Lhs, bin)
 		return
 	}
@@ -2501,7 +2507,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 				)
 				ta.name = fb.nextName()
-				fb.emit(ta)
+				fb.emit(ta.toInstr())
 				{
 					var zzq1 *SSAExtract
 				for i, le := range lhsList.ElemList {
@@ -2511,7 +2517,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 					zzq1 = &SSAExtract{Tuple: ta, Index: i}
 					zzq1.typ = ssaTupleElemType(ta.typ, i)
 					zzq1.name = fb.nextName()
-					fb.emit(zzq1)
+					fb.emit(zzq1.toInstr())
 					fb.buildStore(le, zzq1)
 				}
 				}
@@ -2530,7 +2536,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 						types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 					)
 					l.name = fb.nextName()
-					fb.emit(l)
+					fb.emit(l.toInstr())
 					{
 						var zzq2 *SSAExtract
 					for i, le := range lhsList.ElemList {
@@ -2540,7 +2546,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 						zzq2 = &SSAExtract{Tuple: l, Index: i}
 						zzq2.typ = ssaTupleElemType(l.typ, i)
 						zzq2.name = fb.nextName()
-						fb.emit(zzq2)
+						fb.emit(zzq2.toInstr())
 						fb.buildStore(le, zzq2)
 					}
 					}
@@ -2558,7 +2564,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 				)
 				u.name = fb.nextName()
-				fb.emit(u)
+				fb.emit(u.toInstr())
 				{
 					var zzq3 *SSAExtract
 				for i, le := range lhsList.ElemList {
@@ -2568,7 +2574,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 					zzq3 = &SSAExtract{Tuple: u, Index: i}
 					zzq3.typ = ssaTupleElemType(u.typ, i)
 					zzq3.name = fb.nextName()
-					fb.emit(zzq3)
+					fb.emit(zzq3.toInstr())
 					fb.buildStore(le, zzq3)
 				}
 				}
@@ -2640,7 +2646,7 @@ func (fb *ssaFuncBuilder) coerceToInterface(val SSAValue, targetType types.Type)
 			mi := &SSAMakeInterface{X: val, IType: targetType}
 			mi.typ = targetType
 			mi.name = fb.nextName()
-			fb.emit(mi)
+			fb.emit(mi.toInstr())
 			if cctx.typeDB != nil {
 				typeDBRecordIface(cctx.typeDB, targetType, typeDBTypeKey(val.SSAType()), cctx.curPkgPath)
 			}
@@ -2736,7 +2742,7 @@ func (fb *ssaFuncBuilder) coerceArg(val SSAValue, pt types.Type) (s SSAValue) {
 	c := &SSAConvert{X: val}
 	c.typ = pt
 	c.name = fb.nextName()
-	fb.emit(c)
+	fb.emit(c.toInstr())
 	return c
 }
 
@@ -3504,7 +3510,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			idx = fb.coerceToInterface(idx, m.Key)
 			fb.checkElemStore(val, m.Elem)
 			val = fb.coerceToInterface(val, m.Elem)
-			fb.emit(&SSAMapUpdate{Map: base, Key: idx, Value: val})
+			fb.emit((&SSAMapUpdate{Map: base, Key: idx, Value: val}).toInstr())
 			return
 		}
 		// For array LHS assignment, resolve the address of the base directly
@@ -3527,7 +3533,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 				ia2 := &SSAIndexAddr{X: baseAddr, Index: idx}
 				ia2.typ = types.NewPointer(ssaElemType(base.SSAType()))
 				ia2.name = fb.nextName()
-				fb.emit(ia2)
+				fb.emit(ia2.toInstr())
 				// The element type comes from ssaIndexElemType: ia2's type is
 				// built from the base's type, and for a base that is already a
 				// *[N]T (an array field reached through a pointer) p.Base is the
@@ -3549,7 +3555,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		ia := &SSAIndexAddr{X: base, Index: idx}
 		ia.typ = types.NewPointer(ssaElemType(base.SSAType()))
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		fb.checkElemStore(val, ssaIndexElemType(base.SSAType()))
 		if p, ok2 := ia.SSAType().(*types.Pointer); ok2 && p.Base != nil {
 			val = fb.coerceToInterface(val, p.Base)
@@ -3562,7 +3568,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			zzq4 = &SSAExtract{Tuple: val, Index: i}
 			zzq4.typ = ssaTupleElemType(val.SSAType(), i)
 			zzq4.name = fb.nextName()
-			fb.emit(zzq4)
+			fb.emit(zzq4.toInstr())
 			fb.buildStore(e, zzq4)
 		}
 		}
@@ -3662,7 +3668,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 				)
 				ta.name = fb.nextName()
-				fb.emit(ta)
+				fb.emit(ta.toInstr())
 				{
 					var zzq5 *SSAExtract
 				for i, name := range names {
@@ -3672,7 +3678,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 					zzq5 = &SSAExtract{Tuple: ta, Index: i}
 					zzq5.typ = ssaTupleElemType(ta.typ, i)
 					zzq5.name = fb.nextName()
-					fb.emit(zzq5)
+					fb.emit(zzq5.toInstr())
 					fb.shortVarStore(name, zzq5, zzq5.typ)
 				}
 				}
@@ -3691,7 +3697,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 						types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 					)
 					l.name = fb.nextName()
-					fb.emit(l)
+					fb.emit(l.toInstr())
 					{
 						var zzq6 *SSAExtract
 					for i, name := range names {
@@ -3701,7 +3707,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 						zzq6 = &SSAExtract{Tuple: l, Index: i}
 						zzq6.typ = ssaTupleElemType(l.typ, i)
 						zzq6.name = fb.nextName()
-						fb.emit(zzq6)
+						fb.emit(zzq6.toInstr())
 						fb.shortVarStore(name, zzq6, zzq6.typ)
 					}
 					}
@@ -3719,7 +3725,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 				)
 				u.name = fb.nextName()
-				fb.emit(u)
+				fb.emit(u.toInstr())
 				{
 					var zzq7 *SSAExtract
 				for i, name := range names {
@@ -3729,7 +3735,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 					zzq7 = &SSAExtract{Tuple: u, Index: i}
 					zzq7.typ = ssaTupleElemType(u.typ, i)
 					zzq7.name = fb.nextName()
-					fb.emit(zzq7)
+					fb.emit(zzq7.toInstr())
 					fb.shortVarStore(name, zzq7, zzq7.typ)
 				}
 				}
@@ -3810,7 +3816,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 				zzq8 = &SSAExtract{Tuple: rhs, Index: i}
 				zzq8.typ = typ
 				zzq8.name = fb.nextName()
-				fb.emit(zzq8)
+				fb.emit(zzq8.toInstr())
 				initVal = zzq8
 			} else if i == 0 {
 				initVal = rhs
@@ -4295,7 +4301,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 		elseBlock = doneBlock
 	}
 
-	fb.emit(&SSAIf{Cond: cond})
+	fb.emit((&SSAIf{Cond: cond}).toInstr())
 	fb.pushSucc(fb.currentBlock, thenBlock)
 	fb.pushSucc(fb.currentBlock, elseBlock)
 	fb.pushPred(thenBlock, fb.currentBlock)
@@ -4305,7 +4311,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 	fb.currentBlock = thenBlock
 	fb.buildBlock(s.Then)
 	if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-		fb.emit(&SSAJump{Comment: "if.done"})
+		fb.emit((&SSAJump{Comment: "if.done"}).toInstr())
 		fb.pushSucc(fb.currentBlock, doneBlock)
 		fb.pushPred(doneBlock, fb.currentBlock)
 	}
@@ -4316,7 +4322,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 		fb.currentBlock = elseBlock
 		fb.buildStmt(s.Else)
 		if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-			fb.emit(&SSAJump{Comment: "if.done"})
+			fb.emit((&SSAJump{Comment: "if.done"}).toInstr())
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(doneBlock, fb.currentBlock)
 		}
@@ -4345,7 +4351,7 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 	postBlock := fb.newBlock("for.post")
 	doneBlock := fb.newBlock("for.done")
 
-	fb.emit(&SSAJump{Comment: "for.cond"})
+	fb.emit((&SSAJump{Comment: "for.cond"}).toInstr())
 	fb.pushSucc(fb.currentBlock, condBlock)
 	fb.pushPred(condBlock, fb.currentBlock)
 
@@ -4357,14 +4363,14 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 		cond := fb.buildExpr(s.Cond)
 		if cond != nil {
 			fb.requireBool(cond, "for")
-			fb.emit(&SSAIf{Cond: cond})
+			fb.emit((&SSAIf{Cond: cond}).toInstr())
 			fb.pushSucc(fb.currentBlock, bodyBlock)
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(bodyBlock, condBlock)
 			fb.pushPred(doneBlock, condBlock)
 		}
 	} else {
-		fb.emit(&SSAJump{Comment: "for.body"})
+		fb.emit((&SSAJump{Comment: "for.body"}).toInstr())
 		fb.pushSucc(fb.currentBlock, bodyBlock)
 		fb.pushPred(bodyBlock, condBlock)
 	}
@@ -4372,7 +4378,7 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 	fb.currentBlock = bodyBlock
 	fb.buildBlock(s.Body)
 	if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-		fb.emit(&SSAJump{Comment: "for.post"})
+		fb.emit((&SSAJump{Comment: "for.post"}).toInstr())
 		fb.pushSucc(fb.currentBlock, postBlock)
 		fb.pushPred(postBlock, fb.currentBlock)
 	}
@@ -4382,7 +4388,7 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 		fb.buildStmt(s.Post)
 	}
 	if fb.currentBlock != nil {
-		fb.emit(&SSAJump{Comment: "for.cond"})
+		fb.emit((&SSAJump{Comment: "for.cond"}).toInstr())
 		fb.pushSucc(fb.currentBlock, condBlock)
 		fb.pushPred(condBlock, fb.currentBlock)
 	}
@@ -4402,7 +4408,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 	r := &SSARange{X: iterExpr}
 	r.typ = types.Typ[types.Invalid]
 	r.name = fb.nextName()
-	fb.emit(r)
+	fb.emit(r.toInstr())
 
 	bodyBlock := fb.newBlock("range.body")
 	doneBlock := fb.newBlock("range.done")
@@ -4411,7 +4417,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 
 	push(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: condBlock, done: doneBlock})
 	fb.pendingLabel = ""
-	fb.emit(&SSAJump{Comment: "range.cond"})
+	fb.emit((&SSAJump{Comment: "range.cond"}).toInstr())
 	fb.pushSucc(fb.currentBlock, condBlock)
 	fb.pushPred(condBlock, fb.currentBlock)
 
@@ -4476,14 +4482,14 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 		types.NewTCVar(nil, "v", valTyp),
 	)
 	nxt.name = fb.nextName()
-	fb.emit(nxt)
+	fb.emit(nxt.toInstr())
 
 	okExt := &SSAExtract{Tuple: nxt, Index: 0}
 	okExt.typ = types.Typ[types.Bool]
 	okExt.name = fb.nextName()
-	fb.emit(okExt)
+	fb.emit(okExt.toInstr())
 
-	fb.emit(&SSAIf{Cond: okExt})
+	fb.emit((&SSAIf{Cond: okExt}).toInstr())
 	fb.pushSucc(fb.currentBlock, bodyBlock)
 	fb.pushSucc(fb.currentBlock, doneBlock)
 	fb.pushPred(bodyBlock, condBlock)
@@ -4502,7 +4508,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 			zzq9 = &SSAExtract{Tuple: nxt, Index: i + 1}
 			zzq9.typ = ssaTupleElemType(nxt.typ, i+1)
 			zzq9.name = fb.nextName()
-			fb.emit(zzq9)
+			fb.emit(zzq9.toInstr())
 			obj := fb.varObject(name, zzq9.typ)
 			fb.removeVar(name.Value)
 			alloc := fb.emitAlloc(zzq9.typ, 0)
@@ -4521,14 +4527,14 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 			zzq10 = &SSAExtract{Tuple: nxt, Index: i + 1}
 			zzq10.typ = ssaTupleElemType(nxt.typ, i+1)
 			zzq10.name = fb.nextName()
-			fb.emit(zzq10)
+			fb.emit(zzq10.toInstr())
 			fb.buildStore(name, zzq10)
 		}
 		}
 	}
 	fb.buildBlock(s.Body)
 	if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-		fb.emit(&SSAJump{Comment: "range.cond"})
+		fb.emit((&SSAJump{Comment: "range.cond"}).toInstr())
 		fb.pushSucc(fb.currentBlock, condBlock)
 		fb.pushPred(condBlock, fb.currentBlock)
 	}
@@ -4636,7 +4642,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 								zzq51 = &SSABinOp{Op: OpLor, X: cond, Y: zzq50}
 								zzq51.typ = types.Typ[types.Bool]
 								zzq51.name = fb.nextName()
-								fb.emit(zzq51)
+								fb.emit(zzq51.toInstr())
 								cond = zzq51
 							}
 						}
@@ -4646,14 +4652,14 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 				zzq52 = &SSABinOp{Op: OpEql, X: tag, Y: caseVal}
 				zzq52.typ = types.Typ[types.Bool]
 				zzq52.name = fb.nextName()
-				fb.emit(zzq52)
+				fb.emit(zzq52.toInstr())
 				if cond == nil {
 					cond = zzq52
 				} else {
 					zzq51 = &SSABinOp{Op: OpLor, X: cond, Y: zzq52}
 					zzq51.typ = types.Typ[types.Bool]
 					zzq51.name = fb.nextName()
-					fb.emit(zzq51)
+					fb.emit(zzq51.toInstr())
 					cond = zzq51
 				}
 			}
@@ -4663,23 +4669,23 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 			if cc, ok := cond.(*SSAConst); ok {
 				if cb, ok2 := cc.val.(*types.ConstBool); ok2 {
 					if cb.V {
-						fb.emit(&SSAJump{Comment: "switch.const.true"})
+						fb.emit((&SSAJump{Comment: "switch.const.true"}).toInstr())
 						fb.pushSucc(fb.currentBlock, caseBlock)
 						fb.pushPred(caseBlock, fb.currentBlock)
 					} else {
-						fb.emit(&SSAJump{Comment: "switch.const.false"})
+						fb.emit((&SSAJump{Comment: "switch.const.false"}).toInstr())
 						fb.pushSucc(fb.currentBlock, nextBlock)
 						fb.pushPred(nextBlock, fb.currentBlock)
 					}
 				} else {
-					fb.emit(&SSAIf{Cond: cond})
+					fb.emit((&SSAIf{Cond: cond}).toInstr())
 					fb.pushSucc(fb.currentBlock, caseBlock)
 					fb.pushSucc(fb.currentBlock, nextBlock)
 					fb.pushPred(caseBlock, fb.currentBlock)
 					fb.pushPred(nextBlock, fb.currentBlock)
 				}
 			} else {
-				fb.emit(&SSAIf{Cond: cond})
+				fb.emit((&SSAIf{Cond: cond}).toInstr())
 				fb.pushSucc(fb.currentBlock, caseBlock)
 				fb.pushSucc(fb.currentBlock, nextBlock)
 				fb.pushPred(caseBlock, fb.currentBlock)
@@ -4704,19 +4710,19 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 					zzq53 = &SSABinOp{Op: OpLor, X: cond, Y: cv}
 					zzq53.typ = types.Typ[types.Bool]
 					zzq53.name = fb.nextName()
-					fb.emit(zzq53)
+					fb.emit(zzq53.toInstr())
 					cond = zzq53
 				}
 			}
 			}
 			}
-			fb.emit(&SSAIf{Cond: cond})
+			fb.emit((&SSAIf{Cond: cond}).toInstr())
 			fb.pushSucc(fb.currentBlock, caseBlock)
 			fb.pushSucc(fb.currentBlock, nextBlock)
 			fb.pushPred(caseBlock, fb.currentBlock)
 			fb.pushPred(nextBlock, fb.currentBlock)
 		} else {
-			fb.emit(&SSAJump{Comment: "switch.case"})
+			fb.emit((&SSAJump{Comment: "switch.case"}).toInstr())
 			fb.pushSucc(fb.currentBlock, caseBlock)
 			fb.pushPred(caseBlock, fb.currentBlock)
 		}
@@ -4730,7 +4736,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 			}
 		}
 		if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-			fb.emit(&SSAJump{Comment: "switch.done"})
+			fb.emit((&SSAJump{Comment: "switch.done"}).toInstr())
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(doneBlock, fb.currentBlock)
 		}
@@ -4742,7 +4748,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 	if defaultClause != nil {
 		// The fallthrough of the last case test reaches the default body.
 		if fb.currentBlock != nil {
-			fb.emit(&SSAJump{Comment: "switch.default"})
+			fb.emit((&SSAJump{Comment: "switch.default"}).toInstr())
 			fb.pushSucc(fb.currentBlock, defaultBlock)
 			fb.pushPred(defaultBlock, fb.currentBlock)
 		}
@@ -4755,13 +4761,13 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 			}
 		}
 		if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-			fb.emit(&SSAJump{Comment: "switch.done"})
+			fb.emit((&SSAJump{Comment: "switch.done"}).toInstr())
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(doneBlock, fb.currentBlock)
 		}
 		fb.exitBlock(defaultScope)
 	} else if fb.currentBlock != nil {
-		fb.emit(&SSAJump{Comment: "switch.done"})
+		fb.emit((&SSAJump{Comment: "switch.done"}).toInstr())
 		fb.pushSucc(fb.currentBlock, doneBlock)
 		fb.pushPred(doneBlock, fb.currentBlock)
 	}
@@ -4845,14 +4851,14 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					zzq54 = &SSABinOp{Op: OpEql, X: x, Y: &SSAConst{typ: nilType, val: nil}}
 					zzq54.typ = types.Typ[types.Bool]
 					zzq54.name = fb.nextName()
-					fb.emit(zzq54)
+					fb.emit(zzq54.toInstr())
 					if cond == nil {
 						cond = zzq54
 					} else {
 						zzq55 = &SSABinOp{Op: OpLor, X: cond, Y: zzq54}
 						zzq55.typ = types.Typ[types.Bool]
 						zzq55.name = fb.nextName()
-						fb.emit(zzq55)
+						fb.emit(zzq55.toInstr())
 						cond = zzq55
 					}
 					continue
@@ -4874,11 +4880,11 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
 				)
 				zzq56.name = fb.nextName()
-				fb.emit(zzq56)
+				fb.emit(zzq56.toInstr())
 				zzq57 = &SSAExtract{Tuple: zzq56, Index: 1}
 				zzq57.typ = types.Typ[types.Bool]
 				zzq57.name = fb.nextName()
-				fb.emit(zzq57)
+				fb.emit(zzq57.toInstr())
 				if firstTA == nil {
 					firstTA = zzq56
 					firstType = assertedType
@@ -4889,13 +4895,13 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					zzq55 = &SSABinOp{Op: OpLor, X: cond, Y: zzq57}
 					zzq55.typ = types.Typ[types.Bool]
 					zzq55.name = fb.nextName()
-					fb.emit(zzq55)
+					fb.emit(zzq55.toInstr())
 					cond = zzq55
 				}
 			}
 			}
 			}
-			fb.emit(&SSAIf{Cond: cond})
+			fb.emit((&SSAIf{Cond: cond}).toInstr())
 			fb.pushSucc(fb.currentBlock, caseBlock)
 			fb.pushSucc(fb.currentBlock, nextBlock)
 			fb.pushPred(caseBlock, fb.currentBlock)
@@ -4909,7 +4915,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					zzq21 = &SSAExtract{Tuple: firstTA, Index: 0}
 					zzq21.typ = firstType
 					zzq21.name = fb.nextName()
-					fb.emit(zzq21)
+					fb.emit(zzq21.toInstr())
 					guardVal = zzq21
 					guardType = firstType
 				} else {
@@ -4922,7 +4928,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 				fb.setGuard(guardObj, guardType, guardVal)
 			}
 		} else {
-			fb.emit(&SSAJump{Comment: "typeswitch.case"})
+			fb.emit((&SSAJump{Comment: "typeswitch.case"}).toInstr())
 			fb.pushSucc(fb.currentBlock, caseBlock)
 			fb.pushPred(caseBlock, fb.currentBlock)
 			fb.currentBlock = caseBlock
@@ -4943,7 +4949,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 			}
 		}
 		if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-			fb.emit(&SSAJump{Comment: "switch.done"})
+			fb.emit((&SSAJump{Comment: "switch.done"}).toInstr())
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(doneBlock, fb.currentBlock)
 		}
@@ -4959,7 +4965,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 		}
 	}
 	if fb.currentBlock != nil {
-		fb.emit(&SSAJump{Comment: "switch.done"})
+		fb.emit((&SSAJump{Comment: "switch.done"}).toInstr())
 		fb.pushSucc(fb.currentBlock, doneBlock)
 		fb.pushPred(doneBlock, fb.currentBlock)
 	}
@@ -5128,7 +5134,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	sel := &SSASelect{States: states, Blocking: !hasDefault, Roots: roots}
 	sel.typ = &types.Tuple{Vars: tupleVars}
 	sel.name = fb.nextName()
-	fb.emit(sel)
+	fb.emit(sel.toInstr())
 	// The runtime may have rewritten a root during the park; read it back into
 	// the variable so the rest of the frame sees the new location.
 	{
@@ -5140,7 +5146,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		zzq22 = &SSARootLoad{Sel: sel, Idx: int32(i)}
 		zzq22.typ = r.Typ
 		zzq22.name = fb.nextName()
-		fb.emit(zzq22)
+		fb.emit(zzq22.toInstr())
 	}
 	}
 
@@ -5152,7 +5158,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	// nothing. The deadlock call itself is emitted for the select node, which
 	// carries Blocking.
 	if len(s.Body) == 0 {
-		fb.emit(&SSAJump{Comment: "select.done"})
+		fb.emit((&SSAJump{Comment: "select.done"}).toInstr())
 		fb.pushSucc(fb.currentBlock, doneBlock)
 		fb.pushPred(doneBlock, fb.currentBlock)
 		fb.currentBlock = doneBlock
@@ -5163,7 +5169,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	idxExt := &SSAExtract{Tuple: sel, Index: 0}
 	idxExt.typ = types.Typ[types.Int32]
 	idxExt.name = fb.nextName()
-	fb.emit(idxExt)
+	fb.emit(idxExt.toInstr())
 
 	// Build if/else chain: if index == 0 -> case0, elif index == 1 -> case1, ...
 	entryBlock := fb.currentBlock
@@ -5173,7 +5179,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	for i := int32(0); i < int32(len(s.Body)); i++ {
 		if i == int32(len(s.Body))-1 {
 			// Last case: unconditional jump.
-			fb.emit(&SSAJump{Comment: "select.last"})
+			fb.emit((&SSAJump{Comment: "select.last"}).toInstr())
 			fb.pushSucc(entryBlock, caseBlocks[i])
 			fb.pushPred(caseBlocks[i], entryBlock)
 			break
@@ -5183,8 +5189,8 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		zzq24 = &SSABinOp{Op: OpEql, X: idxExt, Y: zzq23}
 		zzq24.typ = types.Typ[types.Bool]
 		zzq24.name = fb.nextName()
-		fb.emit(zzq24)
-		fb.emit(&SSAIf{Cond: zzq24})
+		fb.emit(zzq24.toInstr())
+		fb.emit((&SSAIf{Cond: zzq24}).toInstr())
 		fb.pushSucc(entryBlock, caseBlocks[i])
 		fb.pushPred(caseBlocks[i], entryBlock)
 		fb.pushSucc(entryBlock, nextCheck)
@@ -5234,7 +5240,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 						zzq25.typ = types.Typ[types.Bool]
 					}
 					zzq25.name = fb.nextName()
-					fb.emit(zzq25)
+					fb.emit(zzq25.toInstr())
 					if comm.Op == token.Def {
 						fb.removeVar(name.Value)
 						obj := types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, zzq25.typ)
@@ -5258,7 +5264,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 			}
 		}
 		if fb.currentBlock != nil && !fb.blockTerminated(fb.currentBlock) {
-			fb.emit(&SSAJump{Comment: "select.done"})
+			fb.emit((&SSAJump{Comment: "select.done"}).toInstr())
 			fb.pushSucc(fb.currentBlock, doneBlock)
 			fb.pushPred(doneBlock, fb.currentBlock)
 		}
@@ -5300,7 +5306,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 				for i, arg := range args {
 					fb.emitStore(fb.paramAllocas[i], arg)
 				}
-				fb.emit(&SSAJump{Comment: "tailcall"})
+				fb.emit((&SSAJump{Comment: "tailcall"}).toInstr())
 				fb.pushSucc(fb.currentBlock, fb.tailBlock)
 				fb.pushPred(fb.tailBlock, fb.currentBlock)
 				fb.currentBlock = nil
@@ -5335,7 +5341,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 						zzq26 = &SSAExtract{Tuple: v, Index: i}
 						zzq26.typ = tup.At(i).Typ
 						zzq26.name = fb.nextName()
-						fb.emit(zzq26)
+						fb.emit(zzq26.toInstr())
 						push(vals, zzq26)
 					}
 					}
@@ -5418,7 +5424,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 								zzq27 = &SSAMakeInterface{X: v, IType: retType}
 								zzq27.typ = retType
 								zzq27.name = fb.nextName()
-								fb.emit(zzq27)
+								fb.emit(zzq27.toInstr())
 								if cctx.typeDB != nil {
 									typeDBRecordIface(cctx.typeDB, retType, typeDBTypeKey(v.SSAType()), cctx.curPkgPath)
 								}
@@ -5456,7 +5462,7 @@ func (fb *ssaFuncBuilder) buildBranch(s *syntax.BranchStmt) {
 				doneBlock = fb.loops[len(fb.loops)-1].done
 			}
 			if doneBlock != nil {
-				fb.emit(&SSAJump{Comment: "break"})
+				fb.emit((&SSAJump{Comment: "break"}).toInstr())
 				fb.pushSucc(fb.currentBlock, doneBlock)
 				fb.pushPred(doneBlock, fb.currentBlock)
 				fb.currentBlock = nil
@@ -5493,7 +5499,7 @@ func (fb *ssaFuncBuilder) buildBranch(s *syntax.BranchStmt) {
 			}
 		}
 		if postBlock != nil {
-			fb.emit(&SSAJump{Comment: "continue"})
+			fb.emit((&SSAJump{Comment: "continue"}).toInstr())
 			fb.pushSucc(fb.currentBlock, postBlock)
 			fb.pushPred(postBlock, fb.currentBlock)
 			fb.currentBlock = nil
@@ -5502,7 +5508,7 @@ func (fb *ssaFuncBuilder) buildBranch(s *syntax.BranchStmt) {
 		if s.Label != nil {
 			target := fb.labelBlock(s.Label.Value)
 			if target != nil {
-				fb.emit(&SSAJump{Comment: "goto"})
+				fb.emit((&SSAJump{Comment: "goto"}).toInstr())
 				fb.pushSucc(fb.currentBlock, target)
 				fb.pushPred(target, fb.currentBlock)
 				fb.currentBlock = nil
@@ -5526,7 +5532,7 @@ func (fb *ssaFuncBuilder) buildDeferStmt(call *syntax.CallExpr) {
 	if sel, ok := call.Fun.(*syntax.SelectorExpr); ok {
 		if target, allArgs := fb.buildDeferMethodTarget(sel, call.ArgList, call.HasDots); target != nil {
 			deferred := &SSADefer{Call: SSACallCommon{Value: target, Args: allArgs}}
-			fb.emit(deferred)
+			fb.emit(deferred.toInstr())
 			fb.deferred++
 			return
 		}
@@ -5537,7 +5543,7 @@ func (fb *ssaFuncBuilder) buildDeferStmt(call *syntax.CallExpr) {
 	}
 	args := fb.buildArgs(call.ArgList)
 	d := &SSADefer{Call: SSACallCommon{Value: fn, Args: args}}
-	fb.emit(d)
+	fb.emit(d.toInstr())
 	fb.deferred++
 }
 
@@ -5695,8 +5701,8 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		call := &SSACall{Call: SSACallCommon{Value: mfn, Args: callArgs}}
 		call.typ = retType
 		call.name = "t1"
-		setInstrBlock(call, entry)
-		push(entry.Instrs, call)
+		setInstrBlock(call.toInstr(), entry)
+		push(entry.Instrs, call.toInstr())
 		body = call
 	} else {
 		// Ensure, not []SSAValue{:0:n-1}: an invoke thunk with no params would
@@ -5708,16 +5714,16 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		inv := &SSAInvoke{X: recvParam, MethodName: methodName, IfaceType: iface, Args: invArgs}
 		inv.typ = retType
 		inv.name = "t1"
-		setInstrBlock(inv, entry)
-		push(entry.Instrs, inv)
+		setInstrBlock(inv.toInstr(), entry)
+		push(entry.Instrs, inv.toInstr())
 		body = inv
 	}
 	ret := &SSAReturn{}
 	if retType != nil {
 		ret.Results = []SSAValue{body}
 	}
-	setInstrBlock(ret, entry)
-	push(entry.Instrs, ret)
+	setInstrBlock(ret.toInstr(), entry)
+	push(entry.Instrs, ret.toInstr())
 	return thunk
 }
 
@@ -6054,7 +6060,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		// the assignability check then rejected.
 		ia.typ = types.NewPointer(ssaIndexElemType(base.SSAType()))
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		fb.markAddrEscaping(ia)
 		return ia
 	case *syntax.SelectorExpr:
@@ -6106,7 +6112,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 	a := &SSAAlloc{Heap: true}
 	a.typ = types.NewPointer(xv.SSAType())
 	a.name = fb.nextName()
-	fb.emit(a)
+	fb.emit(a.toInstr())
 	fb.emitStore(a, xv)
 	return a
 }
@@ -6168,7 +6174,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 			u2 := &SSAUnOp{Op: OpArrow, X: xv3}
 			u2.typ = ssaChanElemType(xv3.SSAType())
 			u2.name = fb.nextName()
-			fb.emit(u2)
+			fb.emit(u2.toInstr())
 			return u2
 		}
 		u := &SSAUnOp{Op: op2, X: xv3}
@@ -6182,7 +6188,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 			u.typ = xv3.SSAType()
 		}
 		u.name = fb.nextName()
-		fb.emit(u)
+		fb.emit(u.toInstr())
 		return u
 	}
 	op := syntaxOpToSSAOp(e.Op, false)
@@ -6194,7 +6200,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		rhsBlock := fb.newBlock("sc.rhs")
 		mergeBlock := fb.newBlock("sc.merge")
 		entryBlock := fb.currentBlock
-		fb.emit(&SSAIf{Cond: xv4})
+		fb.emit((&SSAIf{Cond: xv4}).toInstr())
 		if op == OpLand {
 			fb.pushSucc(fb.currentBlock, rhsBlock)
 			fb.pushSucc(fb.currentBlock, mergeBlock)
@@ -6209,7 +6215,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		if yv == nil {
 			yv = &SSAConst{typ: types.Typ[types.Bool], val: &types.ConstBool{V:false}}
 		}
-		fb.emit(&SSAJump{Comment: "sc.merge"})
+		fb.emit((&SSAJump{Comment: "sc.merge"}).toInstr())
 		fb.pushSucc(fb.currentBlock, mergeBlock)
 		fb.pushPred(mergeBlock, fb.currentBlock)
 		fb.currentBlock = mergeBlock
@@ -6222,7 +6228,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		phi := &SSAPhi{Edges: []SSAValue{shortVal, yv}, Comment: "sc"}
 		phi.typ = types.Typ[types.Bool]
 		phi.name = fb.nextName()
-		fb.emit(phi)
+		fb.emit(phi.toInstr())
 		return phi
 	}
 	x := fb.buildExpr(e.X)
@@ -6428,7 +6434,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 			}
 		}
 	}
-	fb.emit(b)
+	fb.emit(b.toInstr())
 	return b
 }
 
@@ -6637,7 +6643,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 					conv := &SSAConvert{X: args2[0]}
 					conv.typ = tn.Typ
 					conv.name = fb.nextName()
-					fb.emit(conv)
+					fb.emit(conv.toInstr())
 					return conv
 				}
 				return nil
@@ -6664,7 +6670,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 			conv := &SSAConvert{X: args3[0]}
 			conv.typ = convType
 			conv.name = fb.nextName()
-			fb.emit(conv)
+			fb.emit(conv.toInstr())
 			return conv
 		}
 		return nil
@@ -6745,7 +6751,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 				call2 := &SSACall{Call: SSACallCommon{Value: fn2, Args: allArgs}}
 				call2.typ = retType2
 				call2.name = fb.nextName()
-				fb.emit(call2)
+				fb.emit(call2.toInstr())
 				if retType2 == nil {
 					return nil
 				}
@@ -6824,7 +6830,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: args}}
 	call.typ = retType
 	call.name = fb.nextName()
-	fb.emit(call)
+	fb.emit(call.toInstr())
 
 	if retType == nil {
 		return nil
@@ -6855,7 +6861,7 @@ func (fb *ssaFuncBuilder) coerceArgsToInterface(args []SSAValue, sig *types.Sign
 		zzq29 = &SSAMakeInterface{X: args[i], IType: paramType}
 		zzq29.typ = paramType
 		zzq29.name = fb.nextName()
-		fb.emit(zzq29)
+		fb.emit(zzq29.toInstr())
 		if cctx.typeDB != nil {
 			typeDBRecordIface(cctx.typeDB, paramType, typeDBTypeKey(args[i].SSAType()), cctx.curPkgPath)
 		}
@@ -6913,7 +6919,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 	ms := &SSAMakeSlice{Len: lenVal, Cap: lenVal}
 	ms.typ = sliceType
 	ms.name = fb.nextName()
-	fb.emit(ms)
+	fb.emit(ms.toInstr())
 	{
 		var zzq30 *SSAIndexAddr
 	for i := 0; i < nVariadic; i++ {
@@ -6921,7 +6927,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 		zzq30 = &SSAIndexAddr{X: ms, Index: idx}
 		zzq30.typ = types.NewPointer(elemType)
 		zzq30.name = fb.nextName()
-		fb.emit(zzq30)
+		fb.emit(zzq30.toInstr())
 		v := args[nFixed+i]
 		if elemType != nil {
 			v = fb.coerceToInterface(v, elemType)
@@ -6952,7 +6958,7 @@ func (fb *ssaFuncBuilder) buildArgs(argList []syntax.Expr) (ss []SSAValue) {
 				zzq31 = &SSAExtract{Tuple: args[0], Index: int32(i)}
 				zzq31.typ = t.At(int32(i)).Typ
 				zzq31.name = fb.nextName()
-				fb.emit(zzq31)
+				fb.emit(zzq31.toInstr())
 				push(expanded, zzq31)
 			}
 			}
@@ -7060,7 +7066,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		call2 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
 		call2.typ = types.Typ[types.Int32]
 		call2.name = fb.nextName()
-		fb.emit(call2)
+		fb.emit(call2.toInstr())
 		return call2
 	case types.BuiltinMake:
 		if len(e.ArgList) == 0 {
@@ -7087,14 +7093,14 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		}
 		me := &SSAMakeEdge{Parent: args[0], Child: args[1], Edges: edges, Size: args[3]}
 		me.name = fb.nextName()
-		fb.emit(me)
+		fb.emit(me.toInstr())
 		return nil
 	case types.BuiltinNew:
 		reportCompileError("new() is not supported (use &T{})")
 		return nil
 	case types.BuiltinPanic:
 		if len(args) > 0 {
-			fb.emit(&SSAPanic{X: args[0]})
+			fb.emit((&SSAPanic{X: args[0]}).toInstr())
 			fb.currentBlock = nil
 		}
 		return nil
@@ -7121,13 +7127,13 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		}
 		call4 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
 		call4.name = fb.nextName()
-		fb.emit(call4)
+		fb.emit(call4.toInstr())
 		return nil
 	case types.BuiltinCopy:
 		call5 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
 		call5.typ = types.Typ[types.Int32]
 		call5.name = fb.nextName()
-		fb.emit(call5)
+		fb.emit(call5.toInstr())
 		return call5
 	case types.BuiltinRecover:
 		// recover() is REMOVED from Moxie: a panic is fatal, no way back. The
@@ -7153,7 +7159,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			}
 		}
 		call7.name = fb.nextName()
-		fb.emit(call7)
+		fb.emit(call7.toInstr())
 		return call7
 	case types.BuiltinShutdown:
 		// __shutdown() chan struct{}: the domain's termination channel, the
@@ -7167,7 +7173,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		callS := &SSACall{Call: SSACallCommon{Value: b}}
 		callS.typ = types.NewTCChan(types.TCSendRecv, &types.TCStruct{})
 		callS.name = fb.nextName()
-		fb.emit(callS)
+		fb.emit(callS.toInstr())
 		return callS
 	case types.BuiltinMin, types.BuiltinMax:
 		call8 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
@@ -7177,7 +7183,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			call8.typ = types.Typ[types.Int32]
 		}
 		call8.name = fb.nextName()
-		fb.emit(call8)
+		fb.emit(call8.toInstr())
 		return call8
 	case types.BuiltinPush, types.BuiltinResize:
 		// A fixed extent cannot grow or shrink. An array's capacity is NEGATIVE
@@ -7226,7 +7232,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			callP.typ = args[0].SSAType()
 		}
 		callP.name = fb.nextName()
-		fb.emit(callP)
+		fb.emit(callP.toInstr())
 		// push is an in-place mutation in STATEMENT position only: store the
 		// new slice header back into the slice's storage there. The emitter
 		// lowers push to slicePush + memmove and returns the new header as the
@@ -7239,7 +7245,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		if fb.pushStmt && len(e.ArgList) > 0 && callP.typ != nil {
 			if addr := fb.buildPushTargetAddr(e.ArgList[0]); addr != nil {
 				st := &SSAStore{Addr: addr, Val: callP}
-				fb.emit(st)
+				fb.emit(st.toInstr())
 			}
 		}
 		return callP
@@ -7288,7 +7294,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			}
 		}
 		callPop.name = fb.nextName()
-		fb.emit(callPop)
+		fb.emit(callPop.toInstr())
 		if len(args) == 1 && args[0] != nil {
 			fb.emitPopShrink(e.ArgList[0], args[0], nil)
 		}
@@ -7296,7 +7302,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 	}
 	call9 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
 	call9.name = fb.nextName()
-	fb.emit(call9)
+	fb.emit(call9.toInstr())
 	return call9
 }
 
@@ -7307,7 +7313,7 @@ func (fb *ssaFuncBuilder) emitPopShrink(target syntax.Expr, sval SSAValue, n SSA
 	lc := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinLen, name: "len"}, Args: []SSAValue{sval}}}
 	lc.typ = types.Typ[types.Int32]
 	lc.name = fb.nextName()
-	fb.emit(lc)
+	fb.emit(lc.toInstr())
 	var cnt SSAValue
 	if n == nil {
 		cnt = &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V: 1}}
@@ -7315,19 +7321,19 @@ func (fb *ssaFuncBuilder) emitPopShrink(target syntax.Expr, sval SSAValue, n SSA
 		lc2 := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinLen, name: "len"}, Args: []SSAValue{n}}}
 		lc2.typ = types.Typ[types.Int32]
 		lc2.name = fb.nextName()
-		fb.emit(lc2)
+		fb.emit(lc2.toInstr())
 		cnt = lc2
 	}
 	sub := &SSABinOp{Op: OpSub, X: lc, Y: cnt}
 	sub.typ = types.Typ[types.Int32]
 	sub.name = fb.nextName()
-	fb.emit(sub)
+	fb.emit(sub.toInstr())
 	rc := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinResize, name: "resize"}, Args: []SSAValue{sval, sub}}}
 	rc.typ = sval.SSAType()
 	rc.name = fb.nextName()
-	fb.emit(rc)
+	fb.emit(rc.toInstr())
 	if addr := fb.buildPushTargetAddr(target); addr != nil {
-		fb.emit(&SSAStore{Addr: addr, Val: rc})
+		fb.emit((&SSAStore{Addr: addr, Val: rc}).toInstr())
 	}
 	return rc
 }
@@ -7348,7 +7354,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 			if len(sizeArgs) > 1 {
 				ms.Cap = sizeArgs[1]
 			}
-			fb.emit(ms)
+			fb.emit(ms.toInstr())
 			return ms
 		}
 	case *types.Slice:
@@ -7361,7 +7367,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		if len(sizeArgs) > 1 {
 			ms.Cap = sizeArgs[1]
 		}
-		fb.emit(ms)
+		fb.emit(ms.toInstr())
 		return ms
 	case *types.TCMap:
 		mm := &SSAMakeMap{}
@@ -7370,7 +7376,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		if len(sizeArgs) > 0 {
 			mm.Reserve = sizeArgs[0]
 		}
-		fb.emit(mm)
+		fb.emit(mm.toInstr())
 		return mm
 	case *types.TCChan:
 		// A channel is a mailbox with at least one slot. A Moxie domain has one
@@ -7394,7 +7400,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		if len(sizeArgs) > 1 {
 			mc.Budget = sizeArgs[1]
 		}
-		fb.emit(mc)
+		fb.emit(mc.toInstr())
 		return mc
 	}
 	return nil
@@ -7662,18 +7668,18 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: args}}
 	call.typ = retType
 	call.name = "t1"
-	setInstrBlock(call, entry)
-	push(entry.Instrs, call)
+	setInstrBlock(call.toInstr(), entry)
+	push(entry.Instrs, call.toInstr())
 	ret := &SSAReturn{}
 	if retType != nil {
 		ret.Results = []SSAValue{call}
 	}
-	setInstrBlock(ret, entry)
-	push(entry.Instrs, ret)
+	setInstrBlock(ret.toInstr(), entry)
+	push(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: wrapper, Bindings: []SSAValue{fixedRecv}}
 	mc.typ = wrapperSig
 	mc.name = fb.nextName()
-	fb.emit(mc)
+	fb.emit(mc.toInstr())
 	return mc
 }
 
@@ -7725,18 +7731,18 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: params}}
 	call.typ = retType
 	call.name = "t1"
-	setInstrBlock(call, entry)
-	push(entry.Instrs, call)
+	setInstrBlock(call.toInstr(), entry)
+	push(entry.Instrs, call.toInstr())
 	ret := &SSAReturn{}
 	if retType != nil {
 		ret.Results = []SSAValue{call}
 	}
-	setInstrBlock(ret, entry)
-	push(entry.Instrs, ret)
+	setInstrBlock(ret.toInstr(), entry)
+	push(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: w}
 	mc.typ = wrapperSig
 	mc.name = fb.nextName()
-	fb.emit(mc)
+	fb.emit(mc.toInstr())
 	return mc
 }
 
@@ -7795,7 +7801,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		ia := &SSAIndexAddr{X: base, Index: idx}
 		ia.typ = types.NewPointer(ssaElemType(base.SSAType()))
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		return ia
 	}
 	return nil
@@ -7847,7 +7853,7 @@ func (fb *ssaFuncBuilder) buildFuncFieldCall(sel *syntax.SelectorExpr, argList [
 	call := &SSACall{Call: SSACallCommon{Value: fv, Args: args}}
 	call.typ = retType
 	call.name = fb.nextName()
-	fb.emit(call)
+	fb.emit(call.toInstr())
 	if retType == nil {
 		return nil, true
 	}
@@ -7893,9 +7899,9 @@ func (fb *ssaFuncBuilder) tryGenericMethodCall(sel *syntax.SelectorExpr, recv SS
 			alloc := &SSAAlloc{Comment: "gmethod.tmp"}
 			alloc.typ = types.NewPointer(recv.SSAType())
 			alloc.name = fb.nextName()
-			fb.emit(alloc)
+			fb.emit(alloc.toInstr())
 			storeOp := &SSAStore{Addr: alloc, Val: recv}
-			fb.emit(storeOp)
+			fb.emit(storeOp.toInstr())
 			fixed = alloc
 		}
 	}
@@ -8244,7 +8250,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			ld := &SSAUnOp{Op: OpMul, X: addr}
 			ld.typ = structType
 			ld.name = fb.nextName()
-			fb.emit(ld)
+			fb.emit(ld.toInstr())
 			addr = ld
 			structType = p3.Base
 		}
@@ -8261,7 +8267,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			lk := &SSALookup{X: x, Index: fb.coerceToInterface(idx, mt.Key)}
 			lk.typ = mt.Elem
 			lk.name = fb.nextName()
-			fb.emit(lk)
+			fb.emit(lk.toInstr())
 			elemT := mt.Elem
 			addr = lk
 			structType = elemT
@@ -8280,7 +8286,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 				alloc := &SSAAlloc{Comment: "mapval.fieldaddr.tmp"}
 				alloc.typ = types.NewPointer(elemT)
 				alloc.name = fb.nextName()
-				fb.emit(alloc)
+				fb.emit(alloc.toInstr())
 				fb.emitStore(alloc, lk)
 				addr = alloc
 				structType = elemT
@@ -8290,7 +8296,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		elemT := ssaIndexElemType(x.SSAType())
 		ia.typ = types.NewPointer(elemT)
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		addr = ia
 		structType = elemT
 		if _, isPtr := types.SafeUnderlying(elemT).(*types.Pointer); isPtr {
@@ -8375,7 +8381,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 				alloc := &SSAAlloc{Comment: "fieldaddr.tmp"}
 				alloc.typ = types.NewPointer(baseType)
 				alloc.name = fb.nextName()
-				fb.emit(alloc)
+				fb.emit(alloc.toInstr())
 				fb.emitStore(alloc, x)
 				addr = alloc
 				baseType = types.NewPointer(baseType)
@@ -8406,7 +8412,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		fa := &SSAFieldAddr{X: addr, Field: fieldIdx}
 		fa.typ = types.NewPointer(fb.fieldType(structType, fieldIdx))
 		fa.name = fb.nextName()
-		fb.emit(fa)
+		fb.emit(fa.toInstr())
 		return fa
 	}
 	path := fb.findEmbeddedFieldPath(structType, e.Sel.Value)
@@ -8424,14 +8430,14 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			zzq34 = &SSAFieldAddr{X: cur, Field: idx}
 			zzq34.typ = types.NewPointer(fb.fieldType(curType, idx))
 			zzq34.name = fb.nextName()
-			fb.emit(zzq34)
+			fb.emit(zzq34.toInstr())
 			curType = fb.fieldType(curType, idx)
 			if pi < len(path)-1 {
 				if p, ok := types.SafeUnderlying(curType).(*types.Pointer); ok {
 					zzq35 = &SSAUnOp{Op: OpMul, X: zzq34}
 					zzq35.typ = curType
 					zzq35.name = fb.nextName()
-					fb.emit(zzq35)
+					fb.emit(zzq35.toInstr())
 					cur = zzq35
 					curType = p.Base
 					continue
@@ -8460,7 +8466,7 @@ func (fb *ssaFuncBuilder) buildIndex(e *syntax.IndexExpr) (s SSAValue) {
 		l := &SSALookup{X: x, Index: idx}
 		l.typ = t.Elem
 		l.name = fb.nextName()
-		fb.emit(l)
+		fb.emit(l.toInstr())
 		return l
 	case *types.Slice, *types.Array, *types.Basic:
 		// A string is a Basic with IsString; ssaElemType answers its byte.
@@ -8468,7 +8474,7 @@ func (fb *ssaFuncBuilder) buildIndex(e *syntax.IndexExpr) (s SSAValue) {
 		ia := &SSAIndexAddr{X: x, Index: idx}
 		ia.typ = types.NewPointer(et)
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		return fb.emitLoad(ia, et)
 	case *types.Pointer:
 		// `p[i]` selects an element of the ARRAY p points at, and nothing else
@@ -8482,7 +8488,7 @@ func (fb *ssaFuncBuilder) buildIndex(e *syntax.IndexExpr) (s SSAValue) {
 			ia2 := &SSAIndexAddr{X: x, Index: idx}
 			ia2.typ = types.NewPointer(t.Base)
 			ia2.name = fb.nextName()
-			fb.emit(ia2)
+			fb.emit(ia2.toInstr())
 			return fb.emitLoad(ia2, arr.Elem)
 		}
 		fb.reportNotIndexable(x.SSAType())
@@ -8567,7 +8573,7 @@ func (fb *ssaFuncBuilder) buildSlice(e *syntax.SliceExpr) (s SSAValue) {
 	}
 	sl.typ = ssaSliceOf(x.SSAType())
 	sl.name = fb.nextName()
-	fb.emit(sl)
+	fb.emit(sl.toInstr())
 	return sl
 }
 
@@ -8658,7 +8664,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		ia := &SSAIndexAddr{X: base, Index: idx}
 		ia.typ = types.NewPointer(elem)
 		ia.name = fb.nextName()
-		fb.emit(ia)
+		fb.emit(ia.toInstr())
 		return ia
 	}
 	return nil
@@ -8700,7 +8706,7 @@ func (fb *ssaFuncBuilder) buildAssert(e *syntax.AssertExpr) (s SSAValue) {
 	ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: false}
 	ta.typ = assertedType
 	ta.name = fb.nextName()
-	fb.emit(ta)
+	fb.emit(ta.toInstr())
 	return ta
 }
 
@@ -8750,7 +8756,7 @@ func (fb *ssaFuncBuilder) buildMapLit(e *syntax.CompositeLit, typ types.Type, mt
 	mm := &SSAMakeMap{}
 	mm.typ = typ
 	mm.name = fb.nextName()
-	fb.emit(mm)
+	fb.emit(mm.toInstr())
 	for _, el := range e.ElemList {
 		if kv, ok := el.(*syntax.KeyValueExpr); ok {
 			k := fb.mapLitElem(kv.Key, mt.Key)
@@ -8767,7 +8773,7 @@ func (fb *ssaFuncBuilder) buildMapLit(e *syntax.CompositeLit, typ types.Type, mt
 				fb.checkAssignable(v, mt.Elem, "map literal")
 				k = fb.coerceToInterface(k, mt.Key)
 				v = fb.coerceToInterface(v, mt.Elem)
-				fb.emit(&SSAMapUpdate{Map: mm, Key: k, Value: v})
+				fb.emit((&SSAMapUpdate{Map: mm, Key: k, Value: v}).toInstr())
 			}
 		}
 	}
@@ -8804,7 +8810,7 @@ func (fb *ssaFuncBuilder) buildArrayLit(e *syntax.CompositeLit, typ types.Type, 
 	// RETURNED from a function - which is how the generated tables are
 	// written - still expanded element by element.
 	if text, bytes, cok := fb.constArrayLitText(e, ar); cok {
-		fb.emit(&SSAConstMemCpy{Dst: alloc, ConstText: text, Bytes: bytes})
+		fb.emit((&SSAConstMemCpy{Dst: alloc, ConstText: text, Bytes: bytes}).toInstr())
 		return fb.emitLoad(alloc, typ)
 	}
 	fb.buildCompositeLitInto(alloc, e, typ)
@@ -9048,7 +9054,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 	if dst == nil {
 		return false
 	}
-	fb.emit(&SSAConstMemCpy{Dst: dst, ConstText: text, Bytes: bytes})
+	fb.emit((&SSAConstMemCpy{Dst: dst, ConstText: text, Bytes: bytes}).toInstr())
 	return true
 }
 
@@ -9093,7 +9099,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			zzq36 = &SSAIndexAddr{X: dst, Index: &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V: int64(idx)}}}
 			zzq36.typ = types.NewPointer(ar.Elem)
 			zzq36.name = fb.nextName()
-			fb.emit(zzq36)
+			fb.emit(zzq36.toInstr())
 			fb.storeLitElem(zzq36, expr, ar.Elem, "array or slice literal")
 		}
 		}
@@ -9135,7 +9141,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			zzq37 = &SSAFieldAddr{X: dst, Field: idx}
 			zzq37.typ = types.NewPointer(ft)
 			zzq37.name = fb.nextName()
-			fb.emit(zzq37)
+			fb.emit(zzq37.toInstr())
 			fb.storeLitElem(zzq37, expr, ft, "struct literal")
 		}
 		}
@@ -9245,7 +9251,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	ms.name = fb.nextName()
 	ms.Len = nVal
 	ms.Cap = nVal
-	fb.emit(ms)
+	fb.emit(ms.toInstr())
 
 	elemTyp := sl.Elem
 	// A large all-constant slice literal is one memcpy from a private constant
@@ -9257,8 +9263,8 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 		dst := &SSAIndexAddr{X: ms, Index: zero}
 		dst.typ = types.NewPointer(elemTyp)
 		dst.name = fb.nextName()
-		fb.emit(dst)
-		fb.emit(&SSAConstMemCpy{Dst: dst, ConstText: text, Bytes: bytes})
+		fb.emit(dst.toInstr())
+		fb.emit((&SSAConstMemCpy{Dst: dst, ConstText: text, Bytes: bytes}).toInstr())
 		return ms
 	}
 
@@ -9295,7 +9301,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 		zzq39 = &SSAIndexAddr{X: ms, Index: zzq38}
 		zzq39.typ = types.NewPointer(elemTyp)
 		zzq39.name = fb.nextName()
-		fb.emit(zzq39)
+		fb.emit(zzq39.toInstr())
 		v = fb.coerceToInterface(v, elemTyp)
 		fb.emitStore(zzq39, v)
 	}
@@ -9438,7 +9444,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		mc0 := &SSAMakeClosure{Fn: anon}
 		mc0.typ = sig
 		mc0.name = fb.nextName()
-		fb.emit(mc0)
+		fb.emit(mc0.toInstr())
 		return mc0
 	}
 	bindings := []SSAValue{:0:len(anon.FreeVars)}
@@ -9471,7 +9477,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	mc := &SSAMakeClosure{Fn: anon, Bindings: bindings}
 	mc.typ = sig
 	mc.name = fb.nextName()
-	fb.emit(mc)
+	fb.emit(mc.toInstr())
 	return mc
 }
 
@@ -9596,8 +9602,8 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		}
 		extract.typ = types.NewPointer(elemT)
 		extract.name = fb.nextName()
-		setInstrBlock(extract, fb.currentBlock)
-		push(fb.currentBlock.Instrs, extract)
+		setInstrBlock(extract.toInstr(), fb.currentBlock)
+		push(fb.currentBlock.Instrs, extract.toInstr())
 		return extract
 	}
 	if imported.Path == "unsafe" && funcName == "Add" {
@@ -9624,8 +9630,8 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		idx.typ = ptrType
 		idx.byteStep = true
 		idx.name = fb.nextName()
-		setInstrBlock(idx, fb.currentBlock)
-		push(fb.currentBlock.Instrs, idx)
+		setInstrBlock(idx.toInstr(), fb.currentBlock)
+		push(fb.currentBlock.Instrs, idx.toInstr())
 		return idx
 	}
 	if imported.Path == "unsafe" && funcName == "Sizeof" {
@@ -9663,8 +9669,8 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		td := &SSATypeDesc{t: arg.SSAType()}
 		td.typ = types.Typ[types.UnsafePointer]
 		td.name = fb.nextName()
-		setInstrBlock(td, fb.currentBlock)
-		push(fb.currentBlock.Instrs, td)
+		setInstrBlock(td.toInstr(), fb.currentBlock)
+		push(fb.currentBlock.Instrs, td.toInstr())
 		return td
 	}
 	if imported.Path == "unsafe" && funcName == "Offsetof" {
@@ -9760,7 +9766,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 	call := &SSACall{Call: SSACallCommon{Value: ssaFn, Args: args}}
 	call.typ = retType
 	call.name = fb.nextName()
-	fb.emit(call)
+	fb.emit(call.toInstr())
 	if retType == nil {
 		return nil
 	}
@@ -9790,7 +9796,7 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 		ms.typ = types.NewSlice(elemType)
 	}
 	ms.name = fb.nextName()
-	fb.emit(ms)
+	fb.emit(ms.toInstr())
 	return ms
 }
 
@@ -10335,9 +10341,9 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			alloc := &SSAAlloc{Heap: true}
 			alloc.typ = types.NewPointer(recv.SSAType())
 			alloc.name = fb.nextName()
-			fb.emit(alloc)
+			fb.emit(alloc.toInstr())
 			storeOp := &SSAStore{Addr: alloc, Val: recv}
-			fb.emit(storeOp)
+			fb.emit(storeOp.toInstr())
 			recv = alloc
 		}
 	}
@@ -10390,13 +10396,13 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 			zzq41.typ = types.NewPointer(embedType)
 			zzq41.name = fb.nextName()
-			fb.emit(zzq41)
+			fb.emit(zzq41.toInstr())
 			var embedRecv SSAValue = zzq41
 			if _, isEmbedPtr := types.SafeUnderlying(embedType).(*types.Pointer); isEmbedPtr {
 				zzq42 = &SSAUnOp{Op: OpMul, X: zzq41}
 				zzq42.typ = embedType
 				zzq42.name = fb.nextName()
-				fb.emit(zzq42)
+				fb.emit(zzq42.toInstr())
 				embedRecv = zzq42
 			}
 			return embedFn, embedRecv
@@ -10460,14 +10466,14 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			zzq58 = &SSAFieldAddr{X: recv, Field: i}
 			zzq58.typ = types.NewPointer(embedType)
 			zzq58.name = fb.nextName()
-			fb.emit(zzq58)
+			fb.emit(zzq58.toInstr())
 			var cur1 SSAValue = zzq58
 			curEmbedType := embedType
 			if p5, ok8 := types.SafeUnderlying(embedType).(*types.Pointer); ok8 {
 				zzq59 = &SSAUnOp{Op: OpMul, X: zzq58}
 				zzq59.typ = embedType
 				zzq59.name = fb.nextName()
-				fb.emit(zzq59)
+				fb.emit(zzq59.toInstr())
 				cur1 = zzq59
 				curEmbedType = p5.Base
 			}
@@ -10475,13 +10481,13 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			zzq60 = &SSAFieldAddr{X: cur1, Field: j}
 			zzq60.typ = types.NewPointer(embed2Type)
 			zzq60.name = fb.nextName()
-			fb.emit(zzq60)
+			fb.emit(zzq60.toInstr())
 			var embedRecv2 SSAValue = zzq60
 			if _, isEmbedPtr2 := types.SafeUnderlying(embed2Type).(*types.Pointer); isEmbedPtr2 {
 				zzq61 = &SSAUnOp{Op: OpMul, X: zzq60}
 				zzq61.typ = embed2Type
 				zzq61.name = fb.nextName()
-				fb.emit(zzq61)
+				fb.emit(zzq61.toInstr())
 				embedRecv2 = zzq61
 			}
 			return embed2Fn, embedRecv2
@@ -10546,13 +10552,13 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 		zzq47 = &SSAFieldAddr{X: recvAddr, Field: i}
 		zzq47.typ = types.NewPointer(f.Typ)
 		zzq47.name = fb.nextName()
-		fb.emit(zzq47)
+		fb.emit(zzq47.toInstr())
 		var ifaceVal SSAValue = zzq47
 		if _, fp := types.SafeUnderlying(f.Typ).(*types.Pointer); !fp {
 			zzq48 = &SSAUnOp{Op: OpMul, X: zzq47}
 			zzq48.typ = f.Typ
 			zzq48.name = fb.nextName()
-			fb.emit(zzq48)
+			fb.emit(zzq48.toInstr())
 			ifaceVal = zzq48
 		}
 		var retType types.Type
@@ -10575,7 +10581,7 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 		}
 		zzq49.typ = retType
 		zzq49.name = fb.nextName()
-		fb.emit(zzq49)
+		fb.emit(zzq49.toInstr())
 		if retType == nil {
 			return nil
 		}
@@ -10688,7 +10694,7 @@ func (fb *ssaFuncBuilder) buildIfaceMethodCall(sel *syntax.SelectorExpr, recv SS
 	}
 	inv.typ = retType
 	inv.name = fb.nextName()
-	fb.emit(inv)
+	fb.emit(inv.toInstr())
 	if retType == nil {
 		return nil, true
 	}
@@ -12035,7 +12041,7 @@ func (fb *ssaFuncBuilder) emitCallToSSAFunc(fn *SSAFunction, args []SSAValue, ha
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: args}}
 	call.typ = retType
 	call.name = fb.nextName()
-	fb.emit(call)
+	fb.emit(call.toInstr())
 	if retType == nil {
 		return nil
 	}
