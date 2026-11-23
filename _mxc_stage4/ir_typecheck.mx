@@ -1048,19 +1048,33 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	for _, d := range file.DeclList {
 		switch dd := d.(type) {
 		case *syntax.VarDecl:
-			typ := tcResolveNameInline(dd.Type, scope)
-			if arr, ok := typ.(*types.Array); ok && arr.Len < 0 && dd.Values != nil {
+			declared := tcResolveNameInline(dd.Type, scope)
+			if arr, ok := declared.(*types.Array); ok && arr.Len < 0 && dd.Values != nil {
 				if cl, ok2 := dd.Values.(*syntax.CompositeLit); ok2 {
-					typ = types.NewArray(arr.Elem, int64(len(cl.ElemList)))
+					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList)))
 				}
 			}
-			if typ == nil && dd.Values != nil {
-				typ = tcInferTypeFromExpr(dd.Values, scope)
-			}
-			for _, n := range dd.NameList {
+			for i, n := range dd.NameList {
+				typ := declared
+				if typ == nil {
+					// A binding (`Name = Expr`) has no type word: the
+					// initializer's type IS the declaration's type. Leaving
+					// the placeholder nil here is not a fallback, it is a lie
+					// the whole package then reads - the stage4 compiler
+					// could not compile its own runtime, whose
+					// segment-capacity bindings are
+					// `uintptr(4) * 1024 * 1024`, because
+					// `maxCap := segFnChainMax` resolved that name to a
+					// value with no type and every later comparison mixed
+					// int32 with uintptr.
+					typ = varInitType(dd, int32(i), scope)
+				}
+				if typ == nil {
+					continue
+				}
 				obj := scope.Lookup(n.Value)
 				if obj != nil {
-					if v, ok := obj.(*types.TCVar); ok {
+					if v, ok := obj.(*types.TCVar); ok && v.Typ == nil {
 						v.Typ = typ
 					}
 				}
@@ -1146,7 +1160,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	memLine("     tyP10")
 	for _, d := range file.DeclList {
 		if vd, ok := d.(*syntax.VarDecl); ok {
-			for _, n := range vd.NameList {
+			for i, n := range vd.NameList {
 				obj := scope.Lookup(n.Value)
 				if obj == nil {
 					continue
@@ -1156,7 +1170,11 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					continue
 				}
 				if vd.Values != nil {
-					v.Typ = tcInferTypeFromExpr(vd.Values, scope)
+					// Same rule as tyP8, for a name whose type the earlier
+					// pass could not resolve because something it references
+					// was still a nil placeholder (a binding-to-binding
+					// initializer, or a declaration earlier in another file).
+					v.Typ = varInitType(vd, int32(i), scope)
 				}
 			}
 		}
@@ -1531,14 +1549,24 @@ func ScanGenericDecls(src []byte, name string) {
 			if dd.Type != nil {
 				declType = resolveTypeExprWithSubst(dd.Type, nil, scope)
 			}
-			for _, vn := range dd.NameList {
+			for i, vn := range dd.NameList {
 				if scope.Lookup(vn.Value) == nil {
 					if ro := regScopeLookup(regPkg, vn.Value); ro != nil {
 						scope.Insert(ro)
 					} else if declType != nil {
 						scope.Insert(types.NewTCVar(thePkg, vn.Value, declType))
 					} else {
-						scope.Insert(types.NewTCVar(thePkg, vn.Value, nil))
+						// A binding (`Name = Expr`) has no type word: the
+						// initializer's type IS the declaration's type, as it
+						// is for a local declaration. Registering it with no
+						// type at all is not a fallback, it is a lie the whole
+						// package then reads: the stage4 compiler could not
+						// compile its own runtime, whose segment-capacity
+						// bindings are `uintptr(4) * 1024 * 1024`, because
+						// `maxCap := segFnChainMax` resolved the RHS to an
+						// SSAConst with a nil type and every later use
+						// compared int32 against uintptr.
+						scope.Insert(types.NewTCVar(thePkg, vn.Value, varInitType(dd, int32(i), scope)))
 					}
 				}
 			}
@@ -1985,13 +2013,44 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		if ex.Value == "true" || ex.Value == "false" {
 			return types.Typ[types.Bool]
 		}
-		return tcResolveNameInline(ex, scope)
+		if t0 := tcResolveNameInline(ex, scope); t0 != nil {
+			return t0
+		}
+		// Another binding (`X = Y`) takes Y's own type. tcResolveNameInline
+		// answers only for type names, so a binding-to-binding initializer
+		// was left nil-typed - the runtime declares its mmap flags that way
+		// (`flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS`), and a nil there is a
+		// global whose width is decided by whoever reads it next.
+		if scope != nil {
+			if _, obj := scope.LookupParent(ex.Value); obj != nil {
+				if tv, isVar := obj.(*types.TCVar); isVar {
+					return tv.Typ
+				}
+			}
+		}
+		return nil
 	case *syntax.CallExpr:
 		resolved := tcResolveNameInline(ex.Fun, scope)
 		if resolved != nil {
 			return resolved
 		}
 		return tcResolveFuncReturn(ex.Fun, scope)
+	case *syntax.SelectorExpr:
+		// pkg.Value: the imported object's own type. tcResolveNameInline
+		// answers only for TYPE names, so a value re-exported through a
+		// package qualifier had no inferred type and a binding initialised
+		// from it was registered nil-typed.
+		if pkgName, ok := ex.X.(*syntax.Name); ok && scope != nil {
+			_, pkgObj := scope.LookupParent(pkgName.Value)
+			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+				if obj := pn.Imported.Scope.Lookup(ex.Sel.Value); obj != nil {
+					return types.ObjectType(obj)
+				}
+			}
+		}
+		return nil
+	case *syntax.ParenExpr:
+		return tcInferTypeFromExpr(ex.X, scope)
 	case *syntax.CompositeLit:
 		tt := tcResolveNameInline(ex.Type, scope)
 		if arr, ok := tt.(*types.Array); ok && arr.Len < 0 {
@@ -2090,6 +2149,51 @@ func constTypeIsTyped(t types.Type) (ok bool) {
 		return false
 	}
 	return true
+}
+
+// varInitType is the type a package-scope binding takes from its initializer.
+// A local declaration answers the same question from the built value's SSA
+// type; at package scope the declaration is checked before anything is built,
+// so the expression is read the way a constant's type is read. The one
+// difference is that a binding is a VARIABLE: an untyped literal takes its
+// default type (int32, float64, string, bool), which is exactly what go/types
+// does for the legacy compiler's equivalent `var Name = Expr`.
+func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) {
+	if d.Values == nil {
+		return nil
+	}
+	e := d.Values
+	if le, isList := e.(*syntax.ListExpr); isList {
+		if int32(len(le.ElemList)) != int32(len(d.NameList)) || i >= int32(len(le.ElemList)) {
+			return nil
+		}
+		e = le.ElemList[i]
+	} else if int32(len(d.NameList)) != 1 {
+		// One value and several names is a tuple; the binding form declares
+		// one name, so there is no element to read.
+		return nil
+	}
+	switch ex := e.(type) {
+	case *syntax.CallExpr:
+		if id, ok := ex.Fun.(*syntax.Name); ok && (id.Value == "len" || id.Value == "cap") {
+			return types.Typ[types.Int32]
+		}
+	case *syntax.BasicLit:
+		if ex.Kind == token.RuneLit {
+			// rune is int32 in Moxie; an untyped rune binding takes it.
+			return types.Typ[types.Int32]
+		}
+	}
+	t = tcInferConstTypeFromExpr(e, scope)
+	if t == nil {
+		// An expression of two untyped operands has no typed side to decide
+		// its type (`1 << 10`, `1 + 2`); the folded value decides instead, and
+		// the kind it yields is defaulted below like any other literal.
+		if cv := tcEvalConstExpr(e, scope, -1); cv != nil {
+			t = types.UntypedTypeOfCV(cv)
+		}
+	}
+	return defaultTypedVar(t)
 }
 
 func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
