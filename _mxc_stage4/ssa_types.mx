@@ -112,13 +112,79 @@ type SSAInstruction interface {
 	InstrString() (s string)
 }
 
-// SSA Member interface (package-level declaration).
-type SSAMember interface {
-	MemberName() (s string)
-	MemberString() (s string)
-	MemberType() (t types.Type)
-	MemberPkg() (p *SSAPackage)
+// SSAMember is one package-level declaration: a function, a global, a named
+// type or a named constant. It was an interface with four implementations; the
+// core has no interfaces, so the four live side by side behind a kind tag and
+// the zero value means "no member" (what a missing map entry used to be).
+type SSAMember struct {
+	kind int32
+	fn   *SSAFunction
+	glob *SSAGlobal
+	typ  *SSAType_
+	cst  *SSANamedConst
 }
+
+const (
+	memNone int32 = iota
+	memFunc
+	memGlobal
+	memType
+	memConst
+)
+
+func newMemberFunc(f *SSAFunction) (m SSAMember) {
+	m.kind = memFunc
+	m.fn = f
+	return
+}
+
+func newMemberGlobal(g *SSAGlobal) (m SSAMember) {
+	m.kind = memGlobal
+	m.glob = g
+	return
+}
+
+func newMemberType(t *SSAType_) (m SSAMember) {
+	m.kind = memType
+	m.typ = t
+	return
+}
+
+func newMemberConst(c *SSANamedConst) (m SSAMember) {
+	m.kind = memConst
+	m.cst = c
+	return
+}
+
+// memberIsNone reports the zero member, which is what a lookup that found
+// nothing returns.
+func memberIsNone(m SSAMember) (ok bool) { return m.kind == memNone }
+
+func memberFunc(m SSAMember) (f *SSAFunction) {
+	if m.kind == memFunc {
+		return m.fn
+	}
+	return nil
+}
+
+func memberGlobal(m SSAMember) (g *SSAGlobal) {
+	if m.kind == memGlobal {
+		return m.glob
+	}
+	return nil
+}
+
+func memberConst(m SSAMember) (c *SSANamedConst) {
+	if m.kind == memConst {
+		return m.cst
+	}
+	return nil
+}
+
+
+
+
+
 
 // SSA Program - top-level container.
 type SSAProgram struct {
@@ -226,22 +292,16 @@ func (p *SSAPackage) SetMember(name string, m SSAMember) {
 	p.Members[dn] = m
 	// Compare by IDENTITY, not by content: a copy is equal by content, so a
 	// content test would leave the struct pointing at the dead bytes.
-	switch mf := m.(type) {
-	case *SSAFunction:
+	if mf := memberFunc(m); mf != nil {
 		mf.name = dn
-	case *SSAGlobal:
-		mf.name = dn
+	} else if mg := memberGlobal(m); mg != nil {
+		mg.name = dn
 	}
 	durableEnd(saveNm)
 }
 
 func (p *SSAPackage) Func(name string) (s *SSAFunction) {
-	m := p.Members[name]
-	if m == nil {
-		return nil
-	}
-	fn, _ := m.(*SSAFunction)
-	return fn
+	return memberFunc(p.Members[name])
 }
 
 func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s *SSAFunction) {
@@ -258,14 +318,14 @@ func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s *SSAFunc
 		Pkg:       p,
 		Prog:      p.Prog,
 	}
-	p.SetMember(name, fn)
+	p.SetMember(name, newMemberFunc(fn))
 	durableEnd(saveDurable)
 	return fn
 }
 
 func (p *SSAPackage) release() {
 	for _, m := range p.Members {
-		if fn, ok := m.(*SSAFunction); ok {
+		if fn := memberFunc(m); fn != nil {
 			// Deep-free: each block contains instructions that are
 			// individually heap-allocated. Free them before freeing
 			// the block slice.
@@ -310,18 +370,14 @@ type SSAFunction struct {
 	vars   map[types.Object]SSAValue
 }
 
-func (f *SSAFunction) MemberName() (s string) { return f.name }
-func (f *SSAFunction) MemberString() (s string) { return f.name }
-func (f *SSAFunction) MemberType() (t types.Type) {
-	if f.Signature == nil {
+func (f *SSAFunction) SSAName() (s string) { return f.name }
+func (f *SSAFunction) String() (s string) { return f.name }
+func (f *SSAFunction) SSAType() (t types.Type) {
+	if f == nil || f.Signature == nil {
 		return nil
 	}
 	return f.Signature
 }
-func (f *SSAFunction) MemberPkg() (s *SSAPackage) { return f.Pkg }
-func (f *SSAFunction) SSAName() (s string) { return f.name }
-func (f *SSAFunction) String() (s string) { return f.name }
-func (f *SSAFunction) SSAType() (t types.Type) { if f == nil { return nil } ; return f.MemberType() }
 func (f *SSAFunction) SSAParent() (s *SSAFunction) { return f.parent }
 func (f *SSAFunction) SSAPos() (n int32) { return f.pos }
 
@@ -396,12 +452,8 @@ type SSAGlobal struct {
 	pkg    *SSAPackage
 }
 
-func (g *SSAGlobal) MemberName() (s string) { return g.name }
-func (g *SSAGlobal) MemberString() (s string) { return g.pkg.Pkg.Path | "." | g.name }
-func (g *SSAGlobal) MemberType() (t types.Type) { return g.typ }
-func (g *SSAGlobal) MemberPkg() (s *SSAPackage) { return g.pkg }
 func (g *SSAGlobal) SSAName() (s string) { return g.name }
-func (g *SSAGlobal) String() (s string) { return g.MemberString() }
+func (g *SSAGlobal) String() (s string) { return g.pkg.Pkg.Path | "." | g.name }
 func (g *SSAGlobal) SSAType() (t types.Type) { if g == nil { return nil } ; return g.typ }
 func (g *SSAGlobal) SSAParent() (s *SSAFunction) { return nil }
 func (g *SSAGlobal) SSAPos() (n int32) { return g.pos }
@@ -412,10 +464,6 @@ type SSAType_ struct {
 	pkg    *SSAPackage
 }
 
-func (t *SSAType_) MemberName() (s string) { return t.object.Name }
-func (t *SSAType_) MemberString() (s string) { return t.pkg.Pkg.Path | "." | t.object.Name }
-func (t *SSAType_) MemberType() (tv types.Type) { return t.object.Typ }
-func (t *SSAType_) MemberPkg() (s *SSAPackage) { return t.pkg }
 
 // Package-level named constant.
 type SSANamedConst struct {
@@ -424,10 +472,6 @@ type SSANamedConst struct {
 	pkg    *SSAPackage
 }
 
-func (c *SSANamedConst) MemberName() (s string) { return c.object.Name }
-func (c *SSANamedConst) MemberString() (s string) { return c.pkg.Pkg.Path | "." | c.object.Name }
-func (c *SSANamedConst) MemberType() (t types.Type) { return c.object.Typ }
-func (c *SSANamedConst) MemberPkg() (s *SSAPackage) { return c.pkg }
 
 // Parameter.
 type SSAParameter struct {

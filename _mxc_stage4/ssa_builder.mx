@@ -1239,7 +1239,7 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 	if d.Body == nil && isNoContextExtern(pb.pkg.Pkg.Path, d.Name.Value) {
 		fn.isExternC = true
 	}
-	pb.pkg.SetMember(fn.name, fn)
+	pb.pkg.SetMember(fn.name, newMemberFunc(fn))
 	if d.Name.Value == "init" {
 		pb.initFn = fn
 	}
@@ -1363,7 +1363,7 @@ func (pb *ssaPkgBuilder) registerMethod(d *syntax.FuncDecl) {
 		Pkg:       pb.pkg,
 		Prog:      pb.prog,
 	}
-	pb.pkg.SetMember(mangledName, fn)
+	pb.pkg.SetMember(mangledName, newMemberFunc(fn))
 }
 
 func ssaRecvTypeName(recv *syntax.Field) (s string) {
@@ -1488,7 +1488,7 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 		// The node lives in the package's own arena, not in whatever arena
 		// was current: this method is a package builder, so its sovereign
 		// arena is the wrong home for a node the package retains.
-		pb.pkg.SetMember(name.Value, newSSAGlobal(pb.pkg, name.Value, obj, varDeclType(pb.pkg, d, obj)))
+		pb.pkg.SetMember(name.Value, newMemberGlobal(newSSAGlobal(pb.pkg, name.Value, obj, varDeclType(pb.pkg, d, obj))))
 	}
 	if d.Values != nil {
 		push(pb.varInits, d)
@@ -1548,7 +1548,7 @@ func (pb *ssaPkgBuilder) registerType(d *syntax.TypeDecl) {
 		obj = named.Obj
 	}
 	t := &SSAType_{object: obj, pkg: pb.pkg}
-	pb.pkg.SetMember(d.Name.Value, t)
+	pb.pkg.SetMember(d.Name.Value, newMemberType(t))
 }
 
 func (pb *ssaPkgBuilder) registerConst(d *syntax.ConstDecl) {
@@ -1565,7 +1565,7 @@ func (pb *ssaPkgBuilder) registerConst(d *syntax.ConstDecl) {
 			Value:  &SSAConst{typ: obj.Typ, val: localizeConstVal(obj.Val, obj.Typ)},
 			pkg:    pb.pkg,
 		}
-		pb.pkg.SetMember(name.Value, c)
+		pb.pkg.SetMember(name.Value, newMemberConst(c))
 	}
 }
 
@@ -1583,7 +1583,7 @@ func (pb *ssaPkgBuilder) prepareBodies(files []*syntax.File) {
 				continue
 			}
 			name := bodyMemberName(fd)
-			if name == "" || pb.pkg.Members[name] == nil {
+			if name == "" || memberIsNone(pb.pkg.Members[name]) {
 				continue
 			}
 			pb.funcDecls[name] = fd
@@ -1633,18 +1633,19 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 			Pkg:       pb.pkg,
 			Prog:      pb.prog,
 		}
-		pb.pkg.SetMember("__varinit", initFn)
+		pb.pkg.SetMember("__varinit", newMemberFunc(initFn))
 		pb.hasBody["__varinit"] = true
 		return
 	}
-	if pb.pkg.Members["main"] == nil {
+	if memberIsNone(pb.pkg.Members["main"]) {
 		sig := &types.Signature{Params: types.NewTuple(), Results: types.NewTuple()}
-		pb.pkg.SetMember("main", &SSAFunction{
+		mainFn := &SSAFunction{
 			name:      "main",
 			Signature: sig,
 			Pkg:       pb.pkg,
 			Prog:      pb.prog,
-		})
+		}
+		pb.pkg.SetMember("main", newMemberFunc(mainFn))
 	}
 	pb.hasBody["main"] = true
 }
@@ -1828,12 +1829,12 @@ func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 		}
 	}
 	member := pb.pkg.Members[name]
-	if member == nil {
+	if memberIsNone(member) {
 		mxutil.WriteStr(2, "WARN: buildFunc no member for " | name | "\n")
 		return
 	}
-	fn, ok := member.(*SSAFunction)
-	if !ok || fn == nil {
+	fn := memberFunc(member)
+	if fn == nil {
 		mxutil.WriteStr(2, "WARN: buildFunc member not SSAFunction for " | name | "\n")
 		return
 	}
@@ -3439,7 +3440,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(fv, val)
-		} else if g2, ok4 := fb.fn.Pkg.Members[lv.Value].(*SSAGlobal); ok4 {
+		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
 			if p, ok5 := g2.SSAType().(*types.Pointer); ok5 && p.Base != nil {
 				val = fb.coerceToInterface(val, p.Base)
 			}
@@ -3447,7 +3448,8 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		} else if v, ok6 := obj.(*types.TCVar); ok6 && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
 			// dot-imported global from another package
 			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
-			g3, ok7 := impPkg.Members[lv.Value].(*SSAGlobal)
+			g3 := memberGlobal(impPkg.Members[lv.Value])
+			ok7 := g3 != nil
 			if !ok7 {
 				// A package member outlives this member's arena: allocate it in the package arena.
 				saveDurable := durableBegin()
@@ -3456,7 +3458,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 					typ:  types.NewPointer(v.Typ),
 					pkg:  impPkg,
 				}
-				impPkg.SetMember(lv.Value, g3)
+				impPkg.SetMember(lv.Value, newMemberGlobal(g3))
 				durableEnd(saveDurable)
 			}
 			if p, ok8 := g3.SSAType().(*types.Pointer); ok8 && p.Base != nil {
@@ -3513,7 +3515,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			if obj != nil {
 				if alloc, ok2 := fb.vars[obj]; ok2 {
 					baseAddr = alloc
-				} else if g4, ok10 := fb.fn.Pkg.Members[n.Value].(*SSAGlobal); ok10 {
+				} else if g4 := memberGlobal(fb.fn.Pkg.Members[n.Value]); g4 != nil {
 					baseAddr = g4
 				}
 			}
@@ -5283,7 +5285,7 @@ func (fb *ssaFuncBuilder) isSelfTailCall(e syntax.Expr) (ce *syntax.CallExpr, fo
 	if !ok || tc == nil {
 		return nil, false
 	}
-	fn, _ := fb.fn.Pkg.Members[name.Value].(*SSAFunction)
+	fn := memberFunc(fb.fn.Pkg.Members[name.Value])
 	if fn != fb.fn {
 		return nil, false
 	}
@@ -5856,13 +5858,13 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 	}
 	if obj == nil {
 		if fb.fn.Pkg != nil {
-			if fn, ok := fb.fn.Pkg.Members[e.Value].(*SSAFunction); ok {
+			if fn := memberFunc(fb.fn.Pkg.Members[e.Value]); fn != nil {
 				return fn
 			}
-			if g, ok := fb.fn.Pkg.Members[e.Value].(*SSAGlobal); ok {
+			if g := memberGlobal(fb.fn.Pkg.Members[e.Value]); g != nil {
 				return fb.emitLoad(g, g.typ)
 			}
-			if nc, ok := fb.fn.Pkg.Members[e.Value].(*SSANamedConst); ok {
+			if nc := memberConst(fb.fn.Pkg.Members[e.Value]); nc != nil {
 				return nc.Value
 			}
 		}
@@ -5906,13 +5908,14 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 				return fb.emitLoad(fv, ob.Typ)
 			}
 		}
-		if g, ok := fb.fn.Pkg.Members[e.Value].(*SSAGlobal); ok {
+		if g := memberGlobal(fb.fn.Pkg.Members[e.Value]); g != nil {
 			return fb.emitLoad(g, ob.Typ)
 		}
 		// dot-imported variable from another package
 		if ob.Pkg != nil && ob.Pkg != fb.fn.Pkg.Pkg {
 			impPkg := fb.ensureImportedSSAPackage(ob.Pkg)
-			g, ok := impPkg.Members[e.Value].(*SSAGlobal)
+			g := memberGlobal(impPkg.Members[e.Value])
+		ok := g != nil
 			if !ok {
 				// A package member outlives this member's arena: allocate it in the package arena.
 				saveDurable := durableBegin()
@@ -5921,7 +5924,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 					typ:  types.NewPointer(ob.Typ),
 					pkg:  impPkg,
 				}
-				impPkg.SetMember(e.Value, g)
+				impPkg.SetMember(e.Value, newMemberGlobal(g))
 				durableEnd(saveDurable)
 			}
 			return fb.emitLoad(g, ob.Typ)
@@ -5930,7 +5933,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 	case *types.TCConst:
 		return &SSAConst{typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)}
 	case *types.TCFunc:
-		fn, _ := fb.fn.Pkg.Members[e.Value].(*SSAFunction)
+		fn := memberFunc(fb.fn.Pkg.Members[e.Value])
 		if fn != nil {
 			return fn
 		}
@@ -5949,7 +5952,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 					Pkg:       impPkg,
 					Prog:      fb.fn.Prog,
 				}
-				impPkg.SetMember(e.Value, fn)
+				impPkg.SetMember(e.Value, newMemberFunc(fn))
 				durableEnd(saveDurable)
 			}
 			return fn
@@ -6009,7 +6012,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 				}
 				return addr
 			}
-			if g, ok := fb.fn.Pkg.Members[x.Value].(*SSAGlobal); ok {
+			if g := memberGlobal(fb.fn.Pkg.Members[x.Value]); g != nil {
 				return g
 			}
 		}
@@ -7754,7 +7757,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		if fv, ok := fb.freeVarPtrs[lv.Value]; ok {
 			return fv
 		}
-		if g, ok := fb.fn.Pkg.Members[lv.Value].(*SSAGlobal); ok {
+		if g := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g != nil {
 			return g
 		}
 	case *syntax.Operation:
@@ -7977,7 +7980,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		}
 		mangledName = pfx | "." | mangledName
 	}
-	if fn5, ok5 := fb.fn.Pkg.Members[mangledName].(*SSAFunction); ok5 {
+	if fn5 := memberFunc(fb.fn.Pkg.Members[mangledName]); fn5 != nil {
 		durableEnd(saveDurable)
 		return fn5, sig, true
 	}
@@ -7990,7 +7993,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
 	}
-	fb.fn.Pkg.SetMember(mangledName, fn)
+	fb.fn.Pkg.SetMember(mangledName, newMemberFunc(fn))
 	// Record the instantiated receiver for interface dispatch: the arm scan
 	// enumerates type DECLARATIONS, and a generic declaration is skipped because
 	// its methods are never emitted standalone. Without this a value boxed as
@@ -8142,7 +8145,8 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 		return &SSAConst{typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)}
 	case *types.TCVar:
 		impPkg := fb.ensureImportedSSAPackage(imported)
-		g, ok := impPkg.Members[memberName].(*SSAGlobal)
+		g := memberGlobal(impPkg.Members[memberName])
+	ok := g != nil
 		if !ok {
 			// A package member outlives this member's arena: allocate it in the package arena.
 			saveDurable := durableBegin()
@@ -8151,7 +8155,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 				typ:  types.NewPointer(ob.Typ),
 				pkg:  impPkg,
 			}
-			impPkg.SetMember(memberName, g)
+			impPkg.SetMember(memberName, newMemberGlobal(g))
 			durableEnd(saveDurable)
 		}
 		return fb.emitLoad(g, ob.Typ)
@@ -8175,7 +8179,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			if isNoContextExtern(imported.Path, memberName) {
 				fn.isExternC = true
 			}
-			impPkg.SetMember(memberName, fn)
+			impPkg.SetMember(memberName, newMemberFunc(fn))
 			durableEnd(saveDurable)
 		}
 		return fn
@@ -8320,7 +8324,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			if obj != nil {
 				if alloc, ok2 := fb.vars[obj]; ok2 {
 					baseAddr = alloc
-				} else if g, okG := fb.fn.Pkg.Members[lookName].(*SSAGlobal); okG {
+				} else if g := memberGlobal(fb.fn.Pkg.Members[lookName]); g != nil {
 					baseAddr = g
 				} else if fb.freeVarPtrs != nil {
 					if fv2, ok26 := fb.freeVarPtrs[lookName]; ok26 {
@@ -8600,7 +8604,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 			return fv
 		}
 		if fb.fn.Pkg != nil {
-			if g, ok := fb.fn.Pkg.Members[ex.Value].(*SSAGlobal); ok {
+			if g := memberGlobal(fb.fn.Pkg.Members[ex.Value]); g != nil {
 				return g
 			}
 		}
@@ -9022,14 +9026,15 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			dst = alloc
 		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
 			dst = fv
-		} else if g2, ok4 := fb.fn.Pkg.Members[lv.Value].(*SSAGlobal); ok4 {
+		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
 			dst = g2
 		} else if v, ok6 := obj.(*types.TCVar); ok6 && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
 			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
-			g3, ok7 := impPkg.Members[lv.Value].(*SSAGlobal)
+			g3 := memberGlobal(impPkg.Members[lv.Value])
+			ok7 := g3 != nil
 			if !ok7 {
 				g3 = &SSAGlobal{name: lv.Value, typ: types.NewPointer(v.Typ), pkg: impPkg}
-				impPkg.SetMember(lv.Value, g3)
+				impPkg.SetMember(lv.Value, newMemberGlobal(g3))
 			}
 			dst = g3
 		}
@@ -9541,7 +9546,8 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 		return nil
 	case *types.TCVar:
 		impPkg := fb.ensureImportedSSAPackage(imported)
-		g, ok := impPkg.Members[memberName].(*SSAGlobal)
+		g := memberGlobal(impPkg.Members[memberName])
+	ok := g != nil
 		if !ok {
 			// A package member outlives this member's arena: allocate it in the package arena.
 			saveDurable := durableBegin()
@@ -9550,7 +9556,7 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 				typ:  types.NewPointer(ob.Typ),
 				pkg:  impPkg,
 			}
-			impPkg.SetMember(memberName, g)
+			impPkg.SetMember(memberName, newMemberGlobal(g))
 			durableEnd(saveDurable)
 		}
 		return g
@@ -9734,7 +9740,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		if isNoContextExtern(imported.Path, funcName) {
 			ssaFn.isExternC = true
 		}
-		impPkg.SetMember(funcName, ssaFn)
+		impPkg.SetMember(funcName, newMemberFunc(ssaFn))
 		durableEnd(saveDurable)
 	}
 	args := fb.buildArgs(argList)
@@ -9866,7 +9872,7 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 		}
 	}
 	if fb.fn.Pkg != nil {
-		if fb.fn.Pkg.Members[n.Value] != nil {
+		if !memberIsNone(fb.fn.Pkg.Members[n.Value]) {
 			return true
 		}
 	}
@@ -10218,7 +10224,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	}
 	var fn *SSAFunction
 	if samePackage {
-		fn, _ = fb.fn.Pkg.Members[mangledName].(*SSAFunction)
+		fn = memberFunc(fb.fn.Pkg.Members[mangledName])
 	}
 	if fn == nil {
 		for i := 0; i < resolveNamed.NumMethods(); i++ {
@@ -10278,11 +10284,11 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				}
 				// Receiver is a package-level global: pass its address.
 				// The global itself is emitted as its address (@pkg.global).
-				if g, okG := fb.fn.Pkg.Members[nameExpr.Value].(*SSAGlobal); okG {
+				if g := memberGlobal(fb.fn.Pkg.Members[nameExpr.Value]); g != nil {
 					recv = g
 				} else if tv, okT := obj.(*types.TCVar); okT && tv.Pkg != nil && tv.Pkg != fb.fn.Pkg.Pkg {
 					impPkg := fb.ensureImportedSSAPackage(tv.Pkg)
-					if ig, iokG := impPkg.Members[nameExpr.Value].(*SSAGlobal); iokG {
+					if ig := memberGlobal(impPkg.Members[nameExpr.Value]); ig != nil {
 						recv = ig
 					}
 				}
@@ -10361,7 +10367,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		}
 		var embedFn *SSAFunction
 		if embedSamePkg {
-			embedFn, _ = fb.fn.Pkg.Members[embedMangledName].(*SSAFunction)
+			embedFn = memberFunc(fb.fn.Pkg.Members[embedMangledName])
 		}
 		if embedFn == nil {
 			for mi := int32(0); mi < int32(embedNamed.NumMethods()); mi++ {
@@ -10432,7 +10438,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 			var embed2Fn *SSAFunction
 			if embed2SamePkg {
-				embed2Fn, _ = fb.fn.Pkg.Members[embed2Mangled].(*SSAFunction)
+				embed2Fn = memberFunc(fb.fn.Pkg.Members[embed2Mangled])
 			}
 			if embed2Fn == nil {
 				for mi := int32(0); mi < int32(embed2Named.NumMethods()); mi++ {
@@ -11920,7 +11926,7 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 		}
 		mangledName = pfx | "." | mangledName
 	}
-	if fn5, ok54 := targetPkg.Members[mangledName].(*SSAFunction); ok54 {
+	if fn5 := memberFunc(targetPkg.Members[mangledName]); fn5 != nil {
 		durableEnd(saveDurable)
 		return fb.emitCallToSSAFunc(fn5, args, hasDots), true
 	}
@@ -11971,7 +11977,7 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 		Pkg:       targetPkg,
 		Prog:      fb.fn.Prog,
 	}
-	targetPkg.SetMember(mangledName, fn)
+	targetPkg.SetMember(mangledName, newMemberFunc(fn))
 	durableEnd(saveDurable)
 	subFb := newSSAFuncBuilder(fn, fb.info)
 	subFb.typeSubst = typeSubst

@@ -846,7 +846,7 @@ func emitNextMemberName(e *irEmitter, emitted map[string]bool) (name string) {
 		if emitted[k] {
 			continue
 		}
-		if _, ok := m.(*SSAFunction); !ok {
+		if memberFunc(m) == nil {
 			continue
 		}
 		if name == "" || k < name {
@@ -1189,8 +1189,8 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 				if emitted[k] {
 					continue
 				}
-				f, okf := m.(*SSAFunction)
-				if !okf || f.Blocks == nil {
+				f := memberFunc(m)
+				if f == nil || f.Blocks == nil {
 					continue
 				}
 				// A body built for the receiver-write classification is not a
@@ -1460,8 +1460,8 @@ func emitIR(e *irEmitter) (s string) {
 
 	e.pendTypeDescs = map[string]types.Type{}
 	for _, m := range e.members {
-		fn, ok := m.(*SSAFunction)
-		if ok && e.pkg.HasBody(fn.name) && fn.Signature != nil {
+		fn := memberFunc(m)
+		if fn != nil && e.pkg.HasBody(fn.name) && fn.Signature != nil {
 			if fn.Signature.Results != nil {
 				for i := int32(0); i < int32(fn.Signature.Results.Len()); i++ {
 					e.collectAllTypeDescs(fn.Signature.Results.At(i).Typ, map[string]bool{})
@@ -1471,8 +1471,8 @@ func emitIR(e *irEmitter) (s string) {
 				e.collectAllTypeDescs(fn.Signature.Recv.Typ, map[string]bool{})
 			}
 		}
-		g, ok2 := m.(*SSAGlobal)
-		if ok2 && g.typ != nil {
+		g := memberGlobal(m)
+		if g != nil && g.typ != nil {
 			e.collectAllTypeDescs(g.typ, map[string]bool{})
 		}
 	}
@@ -1551,7 +1551,7 @@ func emitIR(e *irEmitter) (s string) {
 	// forward `declare` of it is legal IR.
 	// Done in compile arena so the slice survives fn arena resets.
 	for _, member := range e.members {
-		if f, ok := member.(*SSAFunction); ok && e.pkg.HasBody(f.name) {
+		if f := memberFunc(member); f != nil && e.pkg.HasBody(f.name) {
 			defSym := e.funcSymbol(f)
 			if len(defSym) > 0 && defSym[0] == '@' {
 				defSym = defSym[1:]
@@ -1570,12 +1570,11 @@ func emitIR(e *irEmitter) (s string) {
 	// package is produced from this same text every time.
 	e.segs = []string{:0:256}
 	for _, member := range e.members {
-		switch m := member.(type) {
-		case *SSAGlobal:
-			if m.name != "_" {
-				e.emitGlobal(m)
-			}
+		if m := memberGlobal(member); m != nil {
+		if m.name != "_" {
+			e.emitGlobal(m)
 		}
+	}
 	}
 	e.flush()
 	mxutil.WriteStr(2, "    M3 globals done rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
@@ -1873,7 +1872,7 @@ func buildMembers(e *irEmitter) {
 	keys := sortedMemberKeys(e)
 	n := int32(0)
 	for _, k := range keys {
-		if e.pkg.Members[k] != nil {
+		if !memberIsNone(e.pkg.Members[k]) {
 			n++
 		}
 	}
@@ -1881,7 +1880,7 @@ func buildMembers(e *irEmitter) {
 	j := int32(0)
 	for _, k := range keys {
 		m := e.pkg.Members[k]
-		if m != nil {
+		if !memberIsNone(m) {
 			e.members[j] = m
 			j++
 		}
@@ -2130,8 +2129,8 @@ func (e *irEmitter) emitLibMain() {
 		return
 	}
 	hasMain := false
-	if m := e.pkg.Members["main"]; m != nil {
-		if fn, ok := m.(*SSAFunction); ok && fn.externalSymbol == "" {
+	if m := e.pkg.Members["main"]; !memberIsNone(m) {
+		if fn := memberFunc(m); fn != nil && fn.externalSymbol == "" {
 			hasMain = true
 		}
 	}
