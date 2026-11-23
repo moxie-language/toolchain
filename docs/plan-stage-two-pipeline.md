@@ -1,6 +1,6 @@
-# Stage Two — Pipeline Burn-down (rev. 2)
+# Stage Two — Pipeline Burn-down (rev. 3)
 
-**Revision notes.** Added the prebuilt-component (`mxh`) path; dropped wasm as a target for the compiler; `main` now owns the line instead of stages spawning their successors; failure reporting goes through stdout plus channel close.
+**Revision notes.** rev. 3 adds the feature fixture stack (§10). rev. 2 added the prebuilt-component (`mxh`) path; dropped wasm as a target for the compiler; `main` now owns the line instead of stages spawning their successors; failure reporting goes through stdout plus channel close.
 
 ## 0. Preconditions
 
@@ -88,3 +88,53 @@ The compiler runs native only. No wasm build of the compiler, no host bridge, no
 ## 9. Discipline
 
 One stage per commit, each with a byte-comparison gate against `--serial`. A component path is a stage and gets the same gate. No stage without its serial equivalent. Three attempts, then park.
+
+## 10. The feature fixture stack
+
+**Why.** Rewriting stage4 in nano-Moxie removes *source-level uses* of generics,
+interfaces and maps — what the census counts — not the compiler's ability to
+compile programs that use them. Until the rewriter chain exists, those paths
+must stay correct with no caller in the compiler's own build. The fixture stack
+is their caller, and the oracle for each rewriter stage.
+
+**Shape.**
+
+```
+tests/features/<feature>/
+  positive/   source + .expect (stdout)
+  negative/   source + .expect (named diagnostic)
+  boundary/   the cases the rewriter must preserve
+```
+
+**Stack.**
+
+| feature | stage | must cover | compiler source uses |
+| --- | --- | --- | --- |
+| generics | G | fn, struct, method, recursion, mutual recursion, cross-package, nested arg (refused) | 0 |
+| interfaces | I | simple, embed, cross-package satisfaction, nil interface, method set | 3, being removed |
+| maps | M | string/int keys, growth, delete, nil map, stable iteration | 351, being removed |
+| closures | C | capture, escape, recursive, nil fn | to be counted |
+| channels/select | D | SPSC, close, select, blocked send | 0 |
+| floats | core | arithmetic, NaN, conversions, subnormals | to be counted |
+| slices/bufs | core | growth, subslice copy rule, bounds | many |
+| tagged unions | core | tag check, nil payload, copy | many |
+
+**Rules.**
+
+1. Every stage runs its feature's stack plus the 13 green fixtures (14 with the
+   one known-broken).
+2. The legacy compiler runs the whole stack; it is the oracle.
+3. Differential: legacy-built and stage4-built compilers must agree on every
+   fixture's output.
+4. A fixture lands red before the change that makes it green — the position
+   probe's pattern.
+5. Do not prune a feature's *capability* until its rewriter stage passes the
+   stack. Representation first, capability last.
+6. Fixtures are not deleted when a capability is pruned; they move to the
+   rewriter's corpus.
+7. Features the compiler's source does not exercise — channels, select, floats —
+   need fixtures even though no stage removes them. They have no other caller.
+
+**Coverage map.** Keep the last column current. It is the list of code paths
+that are implemented but unexercised, and therefore the list of things that can
+rot silently.
