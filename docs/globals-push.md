@@ -1,13 +1,85 @@
 # globals, push, and the boundary: the plan
 
+**Status: archived.** The current position is `plan-nano-burndown.md`; this file
+is the change-set detail it references, kept for the reasoning and the traps.
+
 This is the handoff for the changes specified in the session that ended with
-commit `80967429`. Part 0 is what already landed and what it does not claim.
-Parts 1-4 are the work that remains, in the order it should be done. Part 5 is
+commit `80967429`. Part 0 is what already landed and what it does not claim;
+0.1 is what is missing before part 0 can be called gated. Parts 1-4 are the work
+that remains, in the order it should be done. Part 5 is
 the environment, because three of the traps in it cost time. Part 6 is the
 measurements taken.
 
 Read `claude.md` first. It is still the rule file; this document is the plan for
 one change set.
+
+> **Resume here.** 0.1 not started. Part 0 landed unverified: the fixpoint,
+> 15/15 and census have not run, and the 1G self-build is 10x slower and must be
+> bisected before the fixpoint means anything. Update this block whenever work
+> stops.
+
+### Keeping this document current
+
+This file is the position, not a narrative. When a session ends or the context
+is compacted, these four rules are what make resuming cheap:
+
+1. Mark state in place. `[ ]` not started, `[~]` in progress, `[x]` done,
+   `[-]` blocked with the reason on the same line. Never delete an item.
+2. `[x]` requires the measurement, not the code: commit sha, timing, count or
+   exit code, on the item or in the log. Code that exists but has not been gated
+   is `[~]`.
+3. Update the resume block before the session ends, even if nothing finished.
+   It says where the next session starts and what it must not assume.
+4. Append one line to the session log per stop: date, head sha, what ran, what
+   it printed. The log is append-only.
+
+### Status
+
+Part 0, landed in `80967429`, ungated:
+
+- [x] one declaration form; `var` and `const` at column 0 are 0
+- [x] `enum` and `iota` reserved; 137 `enum (` blocks
+- [~] text `+` removed: 1541 rewrites claimed, but 34 grep hits remain and one
+  is real (`url.mx:872`); constant `+` still folds; 80 `+=` rewrites
+- [ ] fixpoint, 15/15 and census on this tree
+
+0.1:
+
+- [ ] decide: `+` on constants fires, or R3 is narrowed to what it covers
+- [ ] `reject_enum_without_iota.mx`
+- [ ] `reject_const_anywhere.mx`
+- [ ] `reject_enum_text.mx`
+- [ ] `iota` / `builtin.mx:100` contradiction resolved
+
+1:
+
+- [ ] bisect the 10x slowdown (pre-change compiler against the new tree)
+- [ ] fixpoint at 1G
+- [ ] 15/15
+- [ ] census
+
+2:
+
+- [ ] predicate reports `*T`, not only `unsafe.Pointer`
+- [ ] message updated
+- [ ] legacy mirror
+- [ ] three fixtures committed
+- [ ] six `chan *T` sites migrated
+- [ ] gate
+
+3:
+
+- [ ] `pkg/` in nano: decide and record
+- [ ] `scripts/nano_audit.sh` prints 580
+- [ ] convert one file per commit; the count falls to 0
+- [ ] audit wired into the build and the fixpoint job
+- [ ] gate: census rise equals the helper count
+
+4:
+
+- [ ] audit `f(x[a:b])` call arguments
+- [ ] confirm the 27 pointer-to-array sites index rather than slice, from IR
+- [ ] three behaviour tests
 
 ---
 
@@ -30,7 +102,8 @@ A line that begins with a name is a declaration. Function scope keeps `var` and
 `:=` (there `x = 1` is an assignment and cannot declare), and `enum (` is legal
 there too.
 
-The three rules, all enforced in the parser of both compilers:
+The three rules, enforced in the parser of both compilers. Enforcement has one
+gap in the constant-expression path; it is in 0.1:
 
 - **R1** `enum (` must contain iota; a block without it is "a list of bindings"
   and says so.
@@ -38,7 +111,8 @@ The three rules, all enforced in the parser of both compilers:
 - **R3** text inside an `enum (` block is an error. A constant text value can
   only be built with `+`, so permitting it would reopen the operator exemption.
 
-`enum` and `iota` are reserved words. `enum` was already a keyword token; `iota`
+`enum` and `iota` are reserved words (the `iota` binding in `builtin` is still
+present; see 0.1). `enum` was already a keyword token; `iota`
 now is too, so no declaration can bind it and it means only the position inside
 an enum block. Both keyword tables are perfect hashes and the coefficients were
 retuned (`enum` collided with `select`, `iota` with `import`); the map is 128
@@ -62,7 +136,7 @@ Migrated mechanically with a one-off tool (`legacy/tmp/migrate`, gitignored):
 | package `var (` blocks | 55 |
 | single package `const` | 577 |
 | non-iota `const (` blocks → bindings | 444 |
-| iota `const (` blocks → `enum (` | 136 |
+| iota `const (` blocks → `enum (` | 137 |
 | mixed blocks split by hand | 7 |
 | multi-name package declarations split | 7 |
 | local `const` lines → `var` | 249 |
@@ -139,6 +213,76 @@ the `main` package** when it was killed (log frozen after the `dispindex`
 probe). The known emitter slowness, worse than the `188s` in the M0 record and
 not yet explained. It must be understood before the fixpoint gate can be
 trusted as a pass/fail rather than a timeout.
+
+#### Bisect the slowdown before running the fixpoint
+
+A 30-minute gate that times out is not a verdict. Split the two factors first,
+without reverting 800 files:
+
+1. build the new tree with the *pre-change* compiler (the binary from before
+   `80967429`, or a worktree at `2202df4e`). If that is near 188s, the tree's
+   shape is not the problem and the regression is in the compiler the change
+   produced. If it is slow, the new tree is.
+2. if the compiler is the problem, time three builds with one change disabled
+   each: the subslice copy in `emitSliceOp`, the `+` to `|` migration inside
+   `_mxc_stage4` only, and the declaration form inside `_mxc_stage4` only.
+
+Whichever restores the old number names the cause. Record it in part 6, and do
+not accept "known emitter slowness" as the answer: 188s to 30+ minutes is a
+factor of ten, not noise.
+
+---
+
+## 0.1 Three gaps in what landed
+
+### The `+` rule still folds constant text
+
+`src/net/url/url.mx:872` still reads:
+
+```
+n += len(":" + "//" + "//" + ":" + "@" + "/" + "./" + "?" + "#")
+```
+
+and the tree builds. The operator check never sees that `+`: the expression is
+folded as an untyped string constant before `buildOperation` runs, so the ban is
+enforced only on typed operands. That is the old exemption in a new spelling, a
+`+` on text that survives because of where it is, not what it is.
+
+Fix it before part 0 is called gated:
+
+- make the check fire on the constant path, or narrow R3 to say exactly what it
+  covers. A rule that silently excludes constants is not the rule the document
+  describes.
+- add a should-fail fixture with `+` over untyped string literals in a non-enum
+  position, at package and function scope.
+- re-run the audit after the fix:
+  `grep -rnE '"[^"]*"[[:space:]]*\+' src/ _mxc_stage4/ pkg/`.
+
+### No fixtures for R1, R2 or R3
+
+`tests/restrictions/` has nothing for `enum`, `const`, `iota`, or text inside an
+enum. Three language rules landed with no should-fail case. Add all three:
+
+- `reject_enum_without_iota.mx` - `enum ( A = 1 )`
+- `reject_const_anywhere.mx` - `const x = 1`, at package scope and locally
+- `reject_enum_text.mx` - `enum ( A = "x" )`
+
+### `iota` is documented as reserved and still bound - ANSWERED
+
+`src/builtin/builtin.mx` is a **document, not a compiled package**. Neither
+compiler reads it: no file under `pkg/`, `_mxc_stage4/` or `legacy/` names it,
+the stage4 universe is built in `pkg/types/tc_universe.mx`
+(`s.Insert(NewTCConst(nil, "iota", ...))`) and the legacy universe comes from
+the patched go/types. So the file is not "parsed specially"; it is not parsed
+at all, and a declaration written there binds nothing.
+
+`iota` is therefore genuinely reserved: `pkg/token/tokens.mx` has the token,
+the scanner emits it and puts it in the nlsemi set, and the parser's `operand`
+turns it into the `Name{"iota"}` the checker resolves while recording that the
+enum block contains one. The `iota = 0` line was stale documentation asserting
+the opposite, and it is gone: the file now opens by stating that it is a
+document, and the entry is a comment explaining that iota is the position in an
+`enum (` block and cannot be declared.
 
 ---
 
@@ -301,16 +445,17 @@ and the audit is a source check, not a language rule.
    `Params.Len()`; the 9 spread sites fill in a loop, or use a slice literal
    when the contents are static.
 
-2. **Explicit grow, when no bound is cheap.** Nano grows by allocating, copying
-   and replacing the slice value — no `unsafe` needed for the slice itself:
+2. **Explicit grow, when no bound is cheap.** Nano grows by allocating a block,
+   copying the old elements and replacing the slice value. Growth goes through
+   `unsafe`: there is no uninitialised allocator otherwise, and `make` does not
+   exist here (`BuiltinMake` is rejected by the checker; the literal form is
+   `[]T{:n}`).
 
    ```
-   // grow s to at least want, geometrically
-   n := 2 * cap(s)
-   if n < want { n = want }
-   nb := make([]T, n)
-   copy(nb, s)
-   s = resize(nb, len(s))
+   // grow s to newCap, keeping len(s) elements
+   np := runtime.alloc(uintptr(newCap)*unsafe.Sizeof(T), nil, nil)
+   copy(unsafe.Slice((*T)(np), len(s)), s)
+   s = resize(unsafe.Slice((*T)(np), newCap), len(s))
    ```
 
    and a former push becomes:
@@ -320,29 +465,19 @@ and the audit is a source check, not a language rule.
    s[len(s)-1] = x
    ```
 
-   **The growth must be geometric (`2 * cap`), never `len+1`.** A `make` of
-   exactly `len+1` per element is `push` spelled badly, and at 580 sites it is
-   quadratic. `copy(nb, s)` is allowed under the parameter rule: `copy` is the
-   builtin with a declared output, written from zero.
+   **The growth must be geometric (`2 * cap`), never `len+1`.** An allocation
+   of exactly `len+1` per element is `push` spelled badly, and at 580 sites it
+   is quadratic. `copy(unsafe.Slice((*T)(np), len(s)), s)` is allowed under the
+   parameter rule: `copy` is the builtin with a declared output, written from
+   zero.
 
-3. **A raw-arena variant exists and is the fallback where the element type is a
-   struct the allocator must zero the same way the emitter does.** It is
-   `_mxc_stage4/compile_exports.mx:5` that already imports `runtime`, and the
+   `_mxc_stage4/compile_exports.mx:5` already imports `runtime`, and the
    bootstrap break was `pkg/mxutil` (a dependency of the loader), not the
-   compiler itself, so the compiler package may do this:
+   compiler itself, so the compiler package may call `runtime.alloc`. Mirror
+   the nulls the emitter passes so the arena sees the same call its own
+   lowering produces.
 
-   ```
-   // grow s to newCap, keeping len(s) elements
-   np := runtime.alloc(uintptr(newCap)*unsafe.Sizeof(T), nil, nil)
-   copy(unsafe.Slice((*T)(np), len(s)), s)
-   s = resize(unsafe.Slice((*T)(np), newCap), len(s))
-   ```
-
-   Mirror the nulls the emitter passes to `runtime.alloc` so the arena sees the
-   same call the compiler's own lowering produces. `unsafe` here is exactly for
-   the header.
-
-4. **The counting pass is a special case**, not the default: use it when a bound
+3. **The counting pass is a special case**, not the default: use it when a bound
    is cheap to count but expensive to over-allocate. Two loops, never one
    growable.
 
@@ -362,7 +497,8 @@ whole reason a helper is worth writing.
 
 ### Gate
 
-- Every commit: builds, 15/15, census unchanged or lower.
+- Every commit: builds, 15/15, census recorded. It will rise by the helper
+  count, not fall - see the next bullet.
 - **The census gate changes for this work.** It cannot say "unchanged or lower",
   because growing in nano is growth by `unsafe`, on purpose. It becomes: push
   count 0, `unsafe` references up by the number of helpers, that number recorded
@@ -471,6 +607,8 @@ From before this change set, for orientation only — they are not a baseline:
 
 ## 7. Order of work
 
+0. Part 0.1: close the constant-`+` hole and add the three R1-R3 fixtures. It is
+   part 0's gate, not a later part.
 1. Part 1: gate the landed change (build, 15/15, fixpoint, census). Fix what
    falls out of it. Nothing else is worth doing while the base is unverified.
 2. Part 2: the boundary rule. Small, self-contained, has its fixtures written.
@@ -478,3 +616,14 @@ From before this change set, for orientation only — they are not a baseline:
    silent-write class introduced by part 0.
 4. Part 3: `push`, staged, one file per commit, starting with the audit script
    and the decision about `pkg/`.
+
+---
+
+## 8. Session log
+
+Append-only. One line per stop: date, head sha, what ran, what it printed.
+
+- 2026-11-23, head `73e81141`. Assessed the handoff against the tree. Amended:
+  0.1 (constant-`+` hole, missing R1-R3 fixtures, `iota` binding), the bisect
+  plan, part 3's grow shape (no `make`, unsafe only) and its gate bullet, and
+  136 to 137. No build was run in this session.

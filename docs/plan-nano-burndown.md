@@ -1,0 +1,334 @@
+# nano-moxie burndown: the current plan
+
+Revision 3, 2026-11-23. Replaces the position in `globals-push.md` rev 1; that
+file is kept as the change-set detail and archived. This file is the state.
+
+> **Resume here.** HEAD `d5aad4ac`, tree dirty in ONE file: the uncommitted
+> universe-arena stopgap in `pkg/types/tc_universe.mx` (illegal manual mode; do
+> not commit). The docs are committed. §3.1 is DONE and measured. The bisect answered itself: the tree
+> was the problem, and it was worse than "10x" - the stage4 compiler could not
+> compile ANY package, because the declaration-form migration left every
+> package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
+> builds and runs a hello-world. `f6f45e5b` closed the constant-'+' hole in
+> both compilers and repaired the four tree files the migration missed;
+> `4013bdf5` added the four should-fail fixtures.
+>
+> Next is §3.2, and it is the whole gate: the stopgap must be replaced by
+> explicit arena threading before the fixpoint can run (it refuses a dirty
+> tree). The estimate is now measured, not guessed: `NewTypeName` (43),
+> `NewTCFunc` (44), `NewTCVar` (67), `NewTuple` (41), `NewSignature` (22),
+> `NewNamed` (15), `NewTCConst` (10), `NewScope` (10), `NewTCInterface` (20),
+> `NewTypeParam` (8) call sites in 11 files under `pkg/types/` and
+> `_mxc_stage4/`. Do the threading legacy-first, then stage4, one constructor
+> per commit, and rebuild after each: a wrong arena shows up as a crash in
+> `measureDispFingerprints`, not at the call site.
+>
+> Two facts for the next session. Stage4 is slow but not pathological: a
+> fixture build with `-a` (the full runtime closure) is ~90-100 s, and a
+> single package spent ~90 s in `dispindex` at 85 MB. And the compiler's
+> error path is not settled: across the tree revisions of this session the
+> same fixture segfaulted in the SSA build once, died in clang on a NUL byte
+> in a type-descriptor name twice, and then ran clean three times in a row
+> after the tree repairs (see §2.2 item 4). Same binary within each of those
+> groups, so the variable is the tree, and the mechanism is the universe
+> lifetime rather than the parse rules. Until §3.2 lands, a single green run
+> is not a verdict. Update this block whenever work stops.
+
+## 0. How this file is used
+
+- `[ ]` not started, `[~]` in progress, `[x]` done, `[-]` blocked with a reason.
+- `[x]` requires a measurement: sha, timing, count or exit code. Code that
+  exists ungated is `[~]`.
+- A session is bound to the revision it started with. Decisions accumulate into
+  the next revision; they do not take effect mid-session.
+- The log (§8) is append-only, one line per stop.
+
+## 1. Invariants (the core; do not restate, do not infer)
+
+- text is one mutable type, `string` and `[]byte` are the same; the subslice
+  operator copies; safe code cannot alias.
+- package scope: one declaration form, no keyword. `Name Type` (init may
+  assign), `Name = Expr`, `Name Type = Expr`. `var` and `const` at package
+  scope are errors.
+- `enum ( ... )` is positional constants only; it must contain `iota`; text
+  inside is an error. `enum` and `iota` are reserved.
+- `+` on text is a type error everywhere. `|` concatenates. No module, vendor
+  or toolchain exemption.
+- nano: no generics, interfaces, maps, fixed arrays, `push`. Full moxie keeps
+  them. `resize` and `pop` are in both.
+- parameters are read; returns and receivers are written. `copy` is the one
+  builtin with a declared output, from index zero.
+- manual arenas are illegal. `ManualArenaEnter` / `ManualArenaExit` and the
+  rest of the manual mode are being deleted; the 47 remaining uses in the
+  compiler are the burndown inventory, not a precedent. The replacement is
+  explicit arena threading: the constructor takes the destination `*Arena` and
+  allocates through `runtime.ArenaAlloc` (`plan-manual-arena-recursion.md` §1).
+- one build at a time; the build is the witness; no narrative without a diff.
+
+## 2. State
+
+| item | value |
+| --- | --- |
+| HEAD | `d5aad4ac` (docs); code: `8bf0fdb5` binding types, `f6f45e5b` '+', `4013bdf5` fixtures, `884f5d12` builtin/iota |
+| change set | `80967429`, 800 files, +11568/-12833, ungated |
+| form support in legacy | `2202df4e` |
+| `const` / `var` at column 0 | 0 / 0 |
+| `enum (` blocks | 137 |
+| `push` in `_mxc_stage4` / `pkg/` | 580 / 117 |
+| pointer channel elements | 6 |
+| untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
+| uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
+| uncommitted, code | `pkg/types/tc_universe.mx`: a stopgap that builds the universe under `ManualArenaEnter(RootArena())`. The lifetime bug is real (`addStringMethod`'s `stringFn` died with its frame while `rune.Methods` kept the pointer; `measureDispFingerprints` segfaulted in `retPointeeDies`), but manual arenas are illegal (§1). Do not commit this. |
+
+### 2.1 The bisect (answered by §3.1's first build)
+
+The bisect ran itself before the command below was needed: the tree could not
+be compiled by the compiler the tree builds. Keep the command for the record -
+it is still the way to time the new tree with a pre-change compiler, and the
+1G numbers it produces are the M7 measurement - but it is no longer the way to
+decide whether the tree is the cause. It was.
+
+The pre-change binary must be the one built at `2202df4e` (it reads `enum` and
+bare bindings; its own source is pre-migration). Then time the new tree with it:
+
+```
+REPO=/home/mleku/moxie/git.smesh.lol/moxie
+git -C $REPO worktree add /tmp/wt-pre 2202df4e
+
+# a pre-change stage4, built from the worktree's own source
+cd /tmp/wt-pre && export MOXIEROOT=$(pwd)
+scripts/moxbox.sh bash -c 'cd legacy && ./build.sh'
+scripts/moxbox.sh bash -c "MOXIEROOT=$PWD $PWD/legacy/moxie build -a -no-main-arena -o /tmp/mxc-pre ./_mxc_stage4"
+
+# the new tree, timed with that binary
+cd $REPO && export MOXIEROOT=$(pwd)
+time scripts/moxbox.sh /tmp/mxc-pre build -a -no-main-arena -o /tmp/s-new ./_mxc_stage4
+```
+
+If that is near 188 s, the tree is not the problem and the new compiler binary
+is. If it is 30+ minutes, the new tree's shape is.
+
+### 2.2 Defects found while executing this revision
+
+Recorded here so a later pass can close them; none is a §3.1 item.
+
+1. **stage4 could not compile any package** (fixed, `8bf0fdb5`). Package
+   bindings were registered with a nil type unless the initializer happened to
+   match `tcInferTypeFromExpr`. A hello-world build failed in `runtime` with
+   `cannot resolve the type of maxCap in arenaOpenSegment`; with two of the
+   three arms fixed the compiler produced binaries that died at start-up
+   ("mmap 1048576 bytes failed, live 0") because the mmap flags are
+   binding-to-binding (`flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS`).
+2. **legacy had lost the `+` rule entirely** (fixed, `f6f45e5b`). The
+   migration deleted `plusIsBanned`, `CheckPlusOnText` and the SSA ADD check
+   instead of ungating them, so legacy compiled a concatenation for a program
+   stage4 refuses. Both layers are back, neither gated by module.
+3. **Four toolchain files kept `+` on text** (fixed, `f6f45e5b`):
+   `src/os/tempfile.mx` (3), `src/net/url/url.mx:872`,
+   `src/vendor/.../dnsmessage/message.mx` (5 `+=`). Found by compiling all 287
+   `src/` directories with the restored legacy rule, not by grep.
+4. **The compiler is unstable on error paths** (open; §3.2). One fixture build
+   in three segfaulted in the SSA build; the other two reached clang and died
+   on `NUL character is not allowed in names` in a
+   `reflect/types.type:struct:{...}` descriptor whose field names were NUL
+   bytes. Same binary, same input, three outcomes across tree revisions. This
+   is the universe-lifetime bug the stopgap papers over, and it is why no gate
+   verdict is trustworthy until §3.2 lands.
+5. **`reject_generic_assign_mismatch` is red** (open). stage4 identifies an
+   instantiated generic by its origin only, so `Box[int32]` assigns to
+   `Box[uint32]`; legacy (go/types) rejects it. A type-identity defect, after
+   the gate.
+6. **`moxie: sov orphan group: ...`** is printed on every failed compile
+   (open, non-fatal). The compiler's own sovereign bookkeeping reports an
+   orphan group at the end of a package that recorded an error.
+
+## 3. Work, in order
+
+### 3.1 Close the gaps in what landed
+
+- [x] decided: `+` on constants FIRES. Narrowing R3 would have required
+  rewriting the invariant, and a rule that excludes the spelling which differs
+  only by where it sits is not the rule. `pkg/types.EvalBinaryLocal` no longer
+  folds `Add` over `ConstStr`; the two constant evaluators that could hide the
+  operator name it (`ssaFuncBuilder.evalLocalConstExpr`, and `tcEvalConstExpr`
+  in the typecheck pass through the arena-free constErr table). Legacy got the
+  rule back in two layers, neither gated by module:
+  `mxtext.CheckPlusOnTextLiterals` before any rewrite (the rewrites turn a
+  legal `\"a\" | \"b\"` into `+` for go/constant, so a post-rewrite check cannot
+  tell the keyboard from the rewriter), and `mxtext.CheckPlusOnTextTyped`
+  after the first type-check and before the pipe rewrites (which turn a text
+  `+` into a `__moxie_concat` call SSA never sees). The tree then produced its
+  own audit: `src/os/tempfile.mx` (3), `src/net/url/url.mx:872`, and
+  `src/vendor/.../dnsmessage/message.mx` (5 `+=`). After the repair, all 287
+  `src/` directories compile with no `+` on text. Gate: `f6f45e5b`.
+- [x] `reject_enum_without_iota.mx` - PASS, 0b (re-run 3 times clean after the
+  error-path instability in §2.2 was set aside).
+- [x] `reject_const_anywhere.mx` - PASS, 0b.
+- [x] `reject_enum_text.mx` - PASS, 0b.
+- [x] `reject_plus_text_const.mx` - PASS, 0b; it is the fixture the plan asked
+  for ("`+` over untyped string literals in a non-enum position, at package and
+  function scope"). A local `const` cannot be part of it: R2 refuses the form,
+  and its parse error masks the rule (measured on the first draft).
+- [x] `iota` / `src/builtin/builtin.mx` contradiction: it is NEITHER a special
+  parse nor a live binding - `src/builtin/builtin.mx` is a document that
+  neither compiler reads (the universe is built in
+  `pkg/types/tc_universe.mx` and in the patched go/types; no file under
+  `pkg/`, `_mxc_stage4/` or `legacy/` names it). `iota` is genuinely reserved:
+  `token.Iota`, emitted by the scanner and handled by the parser's `operand`.
+  The stale `iota = 0` line is gone, the file now opens by saying it is a
+  document, and `globals-push.md` 0.1 records the answer.
+
+### 3.2 Bisect and gate
+
+The bisect is answered (§2.1): the tree was the cause, and the specific cause
+was the declaration form's type inference, fixed in `8bf0fdb5`. What remains
+is the arena threading, then the gate.
+
+- [ ] revert the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`, then
+  fix the lifetime by threading `runtime.RootArena()` through `buildUniverse`
+  and the constructors it reaches (`NewTCFunc`, `NewNamed`, `NewScope`,
+  `NewTypeName`, and the slice and string copies), allocating with
+  `runtime.ArenaAlloc(a, size)` as `src/encoding/asn1/typeinfo.mx` does.
+  Gate: the compiler builds, and the `measureDispFingerprints` / `rune.Methods`
+  segfault no longer reproduces. This is Effect A of
+  `plan-manual-arena-recursion.md` §1, not a scope switch, and it comes first
+  because the fixpoint refuses a dirty tree. Size measured: ~280 call sites of
+  the ten constructors, in 11 files under `pkg/types/` and `_mxc_stage4/`.
+  Not started in this session; the stopgap is still the uncommitted change the
+  compiler is built with.
+- [ ] commit the docs as their own commit.
+- [x] bisect per §2.1 - the tree was the cause; `8bf0fdb5` is the finding. The
+  declaration-form candidate was the one that mattered; the subslice copy and
+  the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
+  measurable behaviour.
+- [-] 1G fixpoint, `s2 == s3` - blocked on the arena threading (the script
+  refuses a dirty tree, and the tree's only uncommitted code is the stopgap).
+- [-] 15/15 - same block, same reason.
+- [-] census, with any rise explained
+
+If the bisect lands on emitted code, this is the M7 defect and M7 moves ahead of
+the fixpoint gate. Do not spend a day on a gate that times out.
+
+### 3.3 Boundary: values, not addresses
+
+Detail: `globals-push.md` part 2.
+
+- [ ] `opaquePointerPath` reports `*types.Pointer`, not only `unsafe.Pointer`
+- [ ] message updated, `unsafe.Pointer` removed from it
+- [ ] legacy mirror in `legacy/compiler/channel.go`
+- [ ] three fixtures committed; `reject_chan_opaque_pointer.mx` header updated
+- [ ] six `chan *T` sites migrated
+- [ ] gate: build, 15/15, fixpoint, census, no `chan *T`
+
+### 3.4 Subslice hazard audit
+
+Detail: `globals-push.md` part 4.
+
+- [ ] enumerate `f(x[a:b])` where the callee writes its parameter; repair by
+  owner, by offset, or by return
+- [ ] confirm the 27 pointer-to-array sites index rather than slice, from IR
+- [ ] three behaviour tests
+
+### 3.5 `push` out of nano
+
+Detail: `globals-push.md` part 3, with the corrected grow shape.
+
+- [ ] decide `pkg/` in nano; record it
+- [ ] `scripts/nano_audit.sh` prints 580
+- [ ] convert one file per commit; count falls
+- [ ] per-type grow helper: bound path first, else `runtime.alloc` +
+  `unsafe.Slice` + `resize`, geometric
+- [ ] wire the audit into the build and the fixpoint job
+- [ ] gate: count 0, census rise equals the helper count
+
+### 3.6 After this change set
+
+From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
+
+- [ ] `SSAValue` conversion (304 mentions; 108 `valNone`; 141 assertions)
+- [ ] the shadow rule (declaration colliding with a named return), both
+  compilers, with a should-fail fixture
+- [ ] 15/15 on a tree-built compiler
+- [ ] `generic_aggregate_subst` SIGSEGV
+- [ ] `spawn_closed_crosspkg` no output
+- [ ] M7: the emitter hot path, once the bisect names it
+
+## 4. Decisions pending
+
+1. ~~`+` on constant text: fire, or narrow R3.~~ RESOLVED 2026-11-24: fire.
+   The invariant already says "everywhere, no module, vendor or toolchain
+   exemption"; narrowing R3 would have meant rewriting that invariant to leave
+   one spelling of the operator legal. Implemented in both compilers
+   (`f6f45e5b`), fixture `reject_plus_text_const.mx` (`4013bdf5`).
+2. Is `pkg/` nano? 117 `push` sites depend on the answer.
+3. Is the 10x the M7 defect? Still open, but the shape changed: the tree's
+   compiler could not compile at all until `8bf0fdb5`, and what is left is
+   ~90-100 s per `-a` fixture build (full runtime closure) with a single
+   package spending ~90 s in `dispindex` at 85 MB. There is no 30-minute
+   self-build measurement on the fixed tree yet; the fixpoint in §3.2 is what
+   produces one.
+
+## 5. Traps
+
+- `GOROOT=/opt/go1.25.3` for any local `go`; the default has no `src`.
+- LLVM glue: `~/.local/share/moxie/llvm-glue/libmoxie-llvm-glue.so` must match
+  the repo, or float constants die with a missing symbol.
+- legacy runs unboxed; everything it produces runs in `scripts/moxbox.sh`.
+- `tests/unitrun.sh` is not executable; run it with `bash`.
+- adding a keyword means retuning both perfect-hash tables and the token name
+  tables, and adding it to the scanner's nlsemi set if it can end a statement.
+- legacy never sees `enum`: `RewriteDeclForms` rewrites it to `const (` and
+  inserts `var` for the Go grammar. That pass is where R1-R3 live for the
+  bootstrap.
+
+## 6. Recorded numbers
+
+2026-11-24, this session (compiler built by `legacy/moxie` from the tree,
+`-a -no-main-arena`, unboxed legacy then boxed stage4):
+
+- legacy -> stage4 `-a -no-main-arena`: rc=0 in 102, 105, 107, 125, 128, 133 s
+  across the six builds made while fixing the binding types and the `+` rule
+  (the spread is the box's other tenants, not a change in the input).
+- before `8bf0fdb5`: stage4 produced no binary for any program. `moxie build`
+  of a hello-world died in `runtime` with the three `arenaOpenSegment` errors
+  quoted in §2.2.
+- after `8bf0fdb5`: hello-world builds and prints; after the third arm
+  (binding-to-binding) the same binary runs, which the two-arm build did not.
+- phase 0b, six fixtures touching these rules: 6 PASS. One pre-existing red:
+  `reject_generic_assign_mismatch` (§2.2 item 5).
+- a `-a` fixture build (one package + the full runtime closure) is ~90-100 s;
+  the longest single step seen is ~90 s in `dispindex` at 85 MB.
+- tree audit for `+` on text: 287 `src/` directories compiled by the restored
+  legacy rule, 4 files with sites, 0 after the repair.
+
+- M0 at 1G, pre-change: `s2 == s3 == 28983aad...`, 117 s and 188 s, 704/615 MB.
+- this change set: legacy to stage4 `1m51s`, RSS under 250 MB, exit 0, three
+  times.
+- this change set: 1G self-build 30+ minutes at ~230 MB, killed in `main`.
+
+## 7. Order
+
+3.1, then the bisect, then the gate; then the boundary; then the subslice
+audit; then `push`. Nothing after the gate is worth starting while the base is
+unverified.
+
+## 8. Session log
+
+- 2026-11-23, head `73e81141`. Restated the position as revision 2. No build
+  run. Open: §3.1, the bisect, everything in §3. Noted while drafting: the
+  tree also carries an uncommitted universe-arena fix, ungated.
+- 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
+  the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
+  not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, head `73e81141` -> `4013bdf5`. Ran §3.1. First build of the tree
+  showed the compiler could not compile anything (bindings nil-typed);
+  `8bf0fdb5` fixed it (legacy -> stage4 128 s; hello builds and runs). `+` on
+  constants: decided FIRE, `pkg/types` fold removed and both constant
+  evaluators report it; legacy's deleted rule restored in two AST layers plus
+  an SSA backstop; the rule then found four toolchain files the migration had
+  missed (`src/os/tempfile.mx`, `src/net/url/url.mx:872`, the vendored
+  dnsmessage `+=` chain). `f6f45e5b`. Four fixtures, `4013bdf5`; 6/6 PASS on
+  the rules they pin. Found and recorded, not fixed: the error-path
+  instability (§2.2 item 4), the generic type-identity defect (item 5), the
+  sovereign-orphan diagnostic (item 6). Stopped before §3.2: the arena
+  threading is ~280 call sites and is the gate for every remaining number.

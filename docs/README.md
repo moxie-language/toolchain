@@ -31,16 +31,20 @@ a rule.
 | 18 | [trusted-base.md](trusted-base.md) | the audit surface: compiler + runtime + `unsafe` + syscalls, and why `unsafe` is a role (implementation of an erased abstraction) rather than a location |
 | 18 | [dark-patterns.md](dark-patterns.md) | the impedance principle: a dark pattern is a boundary crossed without impedance; the removed mechanisms, the measurement that found each one, and the limit of the metaphor |
 | 19 | [plan-manual-arena-recursion.md](plan-manual-arena-recursion.md) | the working plan for this change: delete manual arenas, convert recursion to loops and explicit stacks; inventory, sequencing, gates |
-| 20 | [globals-push.md](globals-push.md) | the handoff plan: what landed in the one-declaration-form change, then the boundary-carries-values rule, the subslice hazard audit, and `push` out of nano; environment traps and recorded numbers |
+| 20 | [globals-push.md](globals-push.md) | archived: the change-set handoff, kept as the detail for 22 - what landed, the boundary rule, the subslice audit, `push` out of nano |
+| 21 | [plan-stage-two-pipeline.md](plan-stage-two-pipeline.md) | the stage-two pipeline burn-down: the line, the feature fixture stack, the gates |
+| 22 | [plan-nano-burndown.md](plan-nano-burndown.md) | the current plan: state, markers, the next command, and the order of work for the nano burndown |
 
 `claude.md` at the repository root is the same normative content as 1-6 in rule
 form, for an agent that must act without reading the set. Where it disagrees
 with 2-6, the docs are the record and `claude.md` is the bug.
 
-18 is normative: it states the rule that new code is measured against. 19 is a
-working plan, listed because `claude.md` cites it and a citation to an unlisted
-document is a dangling reference; it binds the sequencing of one change, not the
-language, and it leaves this list when the change lands.
+18 is normative: it states the rule that new code is measured against. 19, 21 and
+22 are working plans; 20 is the archived handoff that 22 draws its detail from.
+A working plan is a position: it is named when a session starts, it carries its
+own status and checklist, and it binds the sequencing of one change rather than
+the language. None is cited from `claude.md`; that file states rules, so it
+reads the same at every point in a change.
 
 ## What the language enforces, and what it hands back
 

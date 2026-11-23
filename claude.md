@@ -7,9 +7,12 @@ COMPACTION: ;always preserve: moxie is not Go, no stubs - remove dead references
 The weekly schedule, the stall policy, the moxie/NLnet priority, and the
 declared Rule 1 exception for the pipeline phase are in
 [docs/operating-rhythm.md](docs/operating-rhythm.md). Paid commitments come
-first; moxie gets the five-minute checks and the weekend blocks. The
-stage-two pipeline plan is
-[docs/plan-stage-two-pipeline.md](docs/plan-stage-two-pipeline.md).
+first; moxie gets the five-minute checks and the weekend blocks.
+
+Working plans are not cited here. A plan is a position: it is named when a
+session starts, it carries its own status and checklist, and it lives in
+`docs/`, where the index lists it. This file states invariants and rules only,
+so it reads the same at every point in a change.
 
 ## Rule 1: No Parallel Anything Unless Parallelism Is Being Tested
 
@@ -506,8 +509,8 @@ govern how it is used. A rule for shared protocol code belongs here, not in a cl
   per-target copy.
 - `docs/compiler.md` -- per-package arenas, the disk cache, the type database. Read it before
   making one package serve two targets.
-- `docs/plan-manual-arena-recursion.md` -- the manual-arena inventory and the identifier lint gate.
-  Same shape of rule as this one: the constraint is a grep, not a paragraph.
+- the manual-arena identifier lint -- the constraint is a grep, not a paragraph. The
+  inventory, the names and the sequencing live in the plan that is active, not here.
 - `../smesh/CLAUDE.md` -- the client's rule file. Its `## Repositories` section defers here for
   anything shared with the relay; its `pkg/`-vs-`web/` split is where the copies live.
 - `../morly` -- the relay. No rule file of its own, so this section is it.
