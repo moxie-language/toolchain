@@ -1,6 +1,6 @@
 # Stage Two — Pipeline Burn-down (rev. 3)
 
-**Revision notes.** rev. 3 adds the feature fixture stack (§10). rev. 2 added the prebuilt-component (`mxh`) path; dropped wasm as a target for the compiler; `main` now owns the line instead of stages spawning their successors; failure reporting goes through stdout plus channel close.
+**Revision notes.** rev. 3 adds the feature fixture stack (§10) and splits P0 into instruments (P0a) and stage extraction (P0b). rev. 2 added the prebuilt-component (`mxh`) path; dropped wasm as a target for the compiler; `main` now owns the line instead of stages spawning their successors; failure reporting goes through stdout plus channel close.
 
 ## 0. Preconditions
 
@@ -69,7 +69,8 @@ The compiler runs native only. No wasm build of the compiler, no host bridge, no
 
 | P | deliverable | gate |
 |---|---|---|
-| P0 | stages as functions, serial only | byte-identical to `nano-1.0` |
+| P0a | instruments: the census counts every feature in §10, the fixture stack exists with a runner, legacy runs the whole stack | counts committed with tree + compiler; every fixture green on legacy |
+| P0b | stages as functions, serial only | byte-identical to `nano-1.0` |
 | P1 | package scan + mxh hit/miss + mxh-parse | component and source paths produce identical call refs |
 | P2 | parse + G + I under `main` | byte-identical; cross-package fixtures |
 | P3 | M + C | byte-identical |
@@ -113,9 +114,9 @@ tests/features/<feature>/
 | generics | G | fn, struct, method, recursion, mutual recursion, cross-package, nested arg (refused) | 0 |
 | interfaces | I | simple, embed, cross-package satisfaction, nil interface, method set | 3, being removed |
 | maps | M | string/int keys, growth, delete, nil map, stable iteration | 351, being removed |
-| closures | C | capture, escape, recursive, nil fn | to be counted |
+| closures | C | capture, escape, recursive, nil fn | counted in P0a |
 | channels/select | D | SPSC, close, select, blocked send | 0 |
-| floats | core | arithmetic, NaN, conversions, subnormals | to be counted |
+| floats | core | arithmetic, NaN, conversions, subnormals | counted in P0a |
 | slices/bufs | core | growth, subslice copy rule, bounds | many |
 | tagged unions | core | tag check, nil payload, copy | many |
 
