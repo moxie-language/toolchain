@@ -142,6 +142,16 @@ Recorded here so a later pass can close them; none is a §3.1 item.
 6. **`moxie: sov orphan group: ...`** is printed on every failed compile
    (open, non-fatal). The compiler's own sovereign bookkeeping reports an
    orphan group at the end of a package that recorded an error.
+7. **A legal replacement for the stopgap may be one line, not a threading**
+   (lead, unverified, reverted). `SetCurrentArena(RootArena())` around
+   `buildUniverse()` - letting the return protocol decode the graph into the
+   root - is not manual mode: it built (`/tmp/mxc-exp`, 116 s), a hello-world
+   built and ran, and a self-build reached `dispindex` on `main` with no
+   segfault. It was NOT verified (the self-build never finished, because of
+   item 4's slowness) and is not in the tree. If a later session can finish a
+   self-build, try it again before committing to ~280 call sites of threading:
+   a root-resident universe via the return codec would make the threading
+   unnecessary for this graph.
 
 ## 3. Work, in order
 
@@ -202,9 +212,15 @@ is the arena threading, then the gate.
   declaration-form candidate was the one that mattered; the subslice copy and
   the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
   measurable behaviour.
-- [-] 1G fixpoint, `s2 == s3` - blocked on the arena threading (the script
-  refuses a dirty tree, and the tree's only uncommitted code is the stopgap).
-- [-] 15/15 - same block, same reason.
+- [-] 1G fixpoint, `s2 == s3` - blocked on TWO things now. (a) The arena
+  threading: the script refuses a dirty tree and the tree's only uncommitted
+  code is the stopgap. (b) M7: a self-build of the committed tree (`8bf0fdb5`
+  + `f6f45e5b`, stopgap in place) spent >600 s in `dispindex` on the `main`
+  package alone at 228 MB RSS and was killed, against the pre-change record of
+  117 s and 188 s for a WHOLE generation. §3.6's M7 bullet is therefore
+  promoted: the fixpoint cannot be run until `dispindex` is back in seconds,
+  and the gate order becomes §3.2 threading, then M7, then the fixpoint.
+- [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
 If the bisect lands on emitted code, this is the M7 defect and M7 moves ahead of
@@ -252,7 +268,11 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
 - [ ] 15/15 on a tree-built compiler
 - [ ] `generic_aggregate_subst` SIGSEGV
 - [ ] `spawn_closed_crosspkg` no output
-- [ ] M7: the emitter hot path, once the bisect names it
+- [ ] M7: measured 2026-11-24 as `dispindex` (measureDispFingerprints), not
+  the emitter: >600 s on the compiler's own `main` package, 228 MB, killed.
+  The bisect did not name it - it named the declaration form, which was a
+  compile failure and is fixed - so M7 gets its own measurement before any
+  guess about the emitter hot path.
 
 ## 4. Decisions pending
 
@@ -301,6 +321,13 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   the longest single step seen is ~90 s in `dispindex` at 85 MB.
 - tree audit for `+` on text: 287 `src/` directories compiled by the restored
   legacy rule, 4 files with sites, 0 after the repair.
+- self-build of the committed tree (stopgap in place): `dispindex` on `main`
+  for >600 s at 228 MB, killed. Pre-change record for comparison: 117 s and
+  188 s per generation. That is M7, and it is the reason the fixpoint has no
+  verdict.
+- `SetCurrentArena(root)`-around-`buildUniverse` experiment (§2.2 item 7):
+  legacy -> stage4 116 s, hello builds and runs, self-build reaches `dispindex`
+  without a segfault, then the same M7 stall. Reverted, unverified.
 
 - M0 at 1G, pre-change: `s2 == s3 == 28983aad...`, 117 s and 188 s, 704/615 MB.
 - this change set: legacy to stage4 `1m51s`, RSS under 250 MB, exit 0, three
@@ -321,6 +348,13 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, second stop, head `9c4cb768` (docs; code `8bf0fdb5`,
+  `f6f45e5b`, `4013bdf5`, `884f5d12`). Ran the self-build on the committed
+  tree and killed it in `dispindex` after >600 s (`main`, 228 MB). Tried
+  `SetCurrentArena(root)` around `buildUniverse` as a legal one-line
+  replacement for the stopgap: builds, hello runs, self-build reaches
+  `dispindex` with no segfault, then stalls the same way. Reverted, unverified,
+  recorded as §2.2 item 7. Tree is back to the stopgap as its only dirty file.
 - 2026-11-24, head `73e81141` -> `4013bdf5`. Ran §3.1. First build of the tree
   showed the compiler could not compile anything (bindings nil-typed);
   `8bf0fdb5` fixed it (legacy -> stage4 128 s; hello builds and runs). `+` on
