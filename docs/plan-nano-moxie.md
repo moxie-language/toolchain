@@ -1,8 +1,9 @@
 # nano-Moxie — the stage4 rewrite plan
 
-Status: M1 complete (checker + compiler census), M0 in flight on the workhorse
-build host. Revised 2026-11-23 with the dependency closure: the compiler's own
-source is no longer the whole target.
+Status: M1, M1.6 and M1.5 complete (checker, dot imports, and the two
+dependency edge cuts), M0 in flight on the workhorse build host. Revised
+2026-11-23 with the dependency closure: the compiler's own source is no longer
+the whole target.
 
 ## 0. Premise
 
@@ -66,24 +67,33 @@ touches for one helper does not enter the rewrite whole: the helper is rewritten
 or inlined, and the package leaves the surface.
 
 The first estimate resolved `moxielang.dev/pkg/*` wrongly and counted only
-`src/*` edges; the corrected import closure of `_mxc_stage4` is **47 packages,
-420 non-test `.mx` files, 143,719 lines** — 3.0× the compiler. That is the
-ceiling, not the work list.
+`src/*` edges; the corrected import closure of `_mxc_stage4` was **47 packages,
+420 non-test `.mx` files, 143,719 lines**. Two edge cuts (§3.1) took it to
+**41 packages, 370 files, 121,411 lines** — 2.5× the compiler. That is the
+ceiling, not the work list. Measure it over the closure packages' own files:
+passing a package directory to `mxcore` recurses into its subpackages, so
+`src/math` pulls in `src/math/big` and for a while the census said the cut had
+not happened.
 
 ### The ceiling
 
 | construct | compiler | import closure | total |
 | --- | ---: | ---: | ---: |
-| type parameters | 1 | 110 | 111 |
-| interfaces | 4 | 77 | 81 |
-| maps | 351 | 57 | 408 |
-| fixed arrays | 2 | 125 | 127 |
-| **total** | **358** | **369** | **727** |
+| type parameters | 1 | 21 | 22 |
+| interfaces | 4 | 67 | 71 |
+| maps | 351 | 45 | 396 |
+| fixed arrays | 2 | 110 | 112 |
+| **total** | **358** | **243** | **601** |
 
-Largest contributors outside the compiler: `pkg/types` 30 sites (24 maps),
-`src/syscall` 35, `src/unicode` 19 (12 maps), `src/time` 16, `src/io/fs` 13,
-`src/math` 10, `src/fmt` 8, `pkg/syntax` 7, `src/os` 6, `src/slices` 80
-(type parameters), `src/runtime` 70, `src/math/big` 3.
+Largest contributors outside the compiler: `src/runtime` 70 (66 arrays),
+`src/syscall` 35, `pkg/types` 30 (24 maps), `src/io` 22 (all interfaces),
+`src/time` 16, `src/io/fs` 13, `src/math` 10, `pkg/mxutil` 8, `pkg/syntax` 7,
+`src/os` 6, `src/errors` 5.
+
+The generics number is the cut edge's payoff: 80 of the old 110 were
+`src/slices`, reached only through `math/big`, and `math/big` reached the
+compiler only through the constant folder. `fmt`, `math/rand`, `unicode`,
+`bytes`, `iter` and `slices` left with it.
 
 ### What is actually used
 
@@ -130,6 +140,39 @@ exactly why the cheap move is to remove the *edge* (25 call sites in one file),
 not to rewrite the package. `syscall` (27% of lines) and `unicode` (8%) are the
 places where only a used subset matters.
 
+### The two edges, cut (M1.5, 2026-11-23)
+
+| edge | was | now |
+| --- | --- | --- |
+| `pkg/types` → `math/big` | 25 call sites in `tc_const.mx` | `pkg/mxexact`, 1,096 lines, no imports but `math/bits` and `unsafe` |
+| `pkg/syntax`/`pkg/types` → `bytes` | `Buffer`, `HasPrefix`, `LastIndexByte` | in-package `strbuf` and two parser helpers |
+
+`pkg/mxexact` is exact integer and rational arithmetic written in the core
+language - limb slices, sign-magnitude, two's complement bitwise ops, binary
+gcd, and a float64 conversion rounded once at the target precision. It is not a
+port of `math/big`: the folder needs add, sub, mul, quo, rem, and/or/xor/andnot,
+shifts, compare, decimal and hex parse/format, and rationals from decimal text
+and from float64. Go's semantics are what it reproduces, because the folder is
+what decides whether `0.1+0.2 == 0.3` is true and whether `2.5 > 1<<129` is
+false.
+
+Verification is the fixture `tests/regressions/should_compile/exact_arith.mx`:
+545 vectors whose expected values came from Go's `math/big`, plus the folding
+cases the old code's comments name. The differential run was 0 differences; the
+fixture holds a curated subset of those vectors permanently.
+
+Two defects surfaced while building the fixture, neither of them the folder's:
+
+1. `r[i], c2 := bits.Add64(...)` compiles and silently drops the indexed store.
+   `var c2 uint64; r[i], c2 = ...` is correct. This is a compiler defect that
+   produces wrong arithmetic with no diagnostic, and it belongs in the
+   restrictions suite until it is fixed.
+2. A stage4 compiler built by an earlier stage4 (a legacy-built one) emitted
+   `sext {slice,bool} to i64` for the combined fixture and refused the object,
+   while the legacy-built compiler from the same source compiled and ran it.
+   That is the s1 != s2 settling the bootstrap chain already has; the fixture is
+   green under every generation from s2 on.
+
 ### No dot imports (removed 2026-11-23)
 
 The used-declaration search attributes a name to a package by its qualifier. A
@@ -166,11 +209,11 @@ the edge cuts the target is the reachable set):
 
 | # | cut | compiler | ceiling | total | replacement |
 | --- | --- | ---: | ---: | ---: | --- |
-| 1 | generics | 1 | 110 | 111 | `mxcgen` monomorphisation; most of the closure count is `src/slices`, removed by the big edge |
-| 2 | interfaces | 4 | 77 | 81 | tagged union + `switch`; `error`/`io` shape first (§9.5) |
-| 3 | maps | 351 | 57 | 408 | `Map` library type, open addressing, arena-backed |
-| 4 | fixed arrays | 2 | 125 | 127 | presized buffers; no resize |
-| | **total** | **358** | **369** | **727** |
+| 1 | generics | 1 | 21 | 22 | `mxcgen` monomorphisation; 80 of the old 111 left with the `math/big` edge |
+| 2 | interfaces | 4 | 67 | 71 | tagged union + `switch`; `error`/`io` shape first (§9.5) |
+| 3 | maps | 351 | 45 | 396 | `Map` library type, open addressing, arena-backed |
+| 4 | fixed arrays | 2 | 110 | 112 | presized buffers; no resize; 66 of the 110 are `src/runtime` layout |
+| | **total** | **358** | **243** | **601** |
 
 The compiler's 351 map sites are still the bulk of the raw count, but the
 closure's 77 interfaces and 125 arrays are the design work: `error` is an
@@ -192,7 +235,8 @@ a tree out through the return protocol without losing pointees (the A1 defect),
 and a token scan is exact for these four constructs.
 
 Baseline: `_mxc_stage4` 358 (1 / 4 / 351 / 2), recorded in
-[core-census.md](core-census.md). The closure's 551 is the table in §3.
+[core-census.md](core-census.md). The closure adds 243 (22 / 71 / 396 / 112 in
+total, §3); it has not moved on the compiler since M1.
 
 **M1.5:** `mxused` — build the compiler, read the retained symbols from the
 `--gc-sections` link, map them back to declarations (package/function, method,
@@ -245,7 +289,7 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 | --- | --- | --- |
 | M0 | branch + fixpoint reproduced | `s2 == s3` on workhorse; hash and time recorded |
 | M1 | checker + compiler census | done: 358 sites committed |
-| M1.5 | used-surface census + the two edge cuts | `mxused` (post-link symbol map) counts only reachable declarations; `pkg/types` no longer imports `math/big`, `pkg/syntax`/`pkg/types` no longer import `bytes`; legacy build green |
+| M1.5 | used-surface census + the two edge cuts | done: `bytes` and `math/big` out of the surface, `pkg/mxexact` in its place, closure 41 packages / 601 sites, legacy build green, 545-vector differential at 0. `mxused` (symbol-granular counting) is deferred to M6: the ceiling is now small enough to work from |
 | M1.6 | no dot imports | done: 21 files converted, 0 dot imports, stripped binary identical |
 | M2 | generics gone | 0 tparam across the closure; legacy build green |
 | M3 | interfaces gone | 0 iface across the closure; `error`/`io` shape decided and applied |
@@ -283,16 +327,21 @@ Each cut's gate includes the corpus and the differential tests; a cut is not
    structs are read at a fixed width by emitted code and by the kernel. The
    buffer must be layout-compatible where the ABI is, and a slice where it is
    not.
-7. **Cut the edge, or rewrite the package.** The default is cut: a dependency
-   used for a handful of helpers is replaced by those helpers written in the
-   compiler (§3's two edges), not rewritten whole. A package stays in the
+7. **Cut the edge, or rewrite the package.** Decided and applied for the two
+   edges (§3.1): a dependency used for a handful of helpers is replaced by those
+   helpers written in the compiler, not rewritten whole. A package stays in the
    surface only when the used part is the shared substrate (`runtime`, `os`,
    `syscall`, `time`, `io`). The decision per package is recorded with its used
    declaration list.
-8. **The constant folder without `math/big`.** `tc_const.mx` folds untyped
-   constants exactly (`1 << 129`, rational floats). Before replacing it, the
-   compiler's own tests must say which precisions are actually required; a
-   fixed-width path plus a small rational is the expected shape.
+8. **The constant folder without `math/big`.** Settled: unbounded limbs with no
+   precision cap, because the folder's precision is the folder's policy, not the
+   arithmetic's - `intFoldBig` keeps refusing shifts past 512 bits and the
+   arithmetic itself does not. The expected-shape note in the first revision was
+   right about the rational and wrong about the width.
+9. **A construct that compiles and miscompiles.** `r[i], c2 := f()` drops the
+   indexed store (§3.1). It is a language-surface defect: the fix is either to
+   reject the form or to emit the store, and the restrictions suite should pin
+   whichever is chosen.
 
 ## 10. Discipline
 

@@ -5,8 +5,9 @@ scanner that counts the four constructs the core removes: type parameters,
 interface types, map types and fixed array types. This file is the baseline
 table on the compiler's own source; every commit that changes a count updates
 it, and the gate is zero before a feature is pruned from the compiler. The
-compiler's dependency closure is now part of the target: its census (31
-packages, 336 files, 551 sites) is in
+compiler's dependency closure is part of the target: after the M1.5 edge cuts
+(`bytes` and `math/big` out, `pkg/mxexact` in) it is 41 packages, 370 files, 601
+sites including the compiler - 243 outside it - in
 [plan-nano-moxie.md](plan-nano-moxie.md) §3.
 
 ## The instrument
