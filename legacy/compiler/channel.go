@@ -28,6 +28,9 @@ func (b *builder) createMakeChan(expr *ssa.MakeChan) llvm.Value {
 		b.addError(expr.Pos(), "channel capacity must be at least 1: a Moxie domain has one thread, so an unbuffered channel has no possible listener")
 	}
 	elemType := expr.Type().Underlying().(*types.Chan).Elem()
+	if w := opaquePointerPath(elemType); w != "" {
+		b.addError(expr.Pos(), opaquePointerCrossing("channel element type", elemType, w))
+	}
 	elementSize := b.targetData.TypeAllocSize(b.getLLVMType(elemType))
 	elementSizeValue := llvm.ConstInt(b.uintptrType, elementSize, false)
 	budget := b.frameBudget(elemType, nil, 0, expr.Pos())
@@ -271,6 +274,65 @@ func (b *builder) frameBudgetDepth(t types.Type, dims []int64, di int, pos token
 		// every make(chan) in the tree report a diagnostic.
 	}
 	return frameBudgetDefault
+}
+
+
+// opaquePointerPath reports where t carries an unsafe.Pointer the codec will
+// not follow - "raw", "next.raw", "[]unsafe.Pointer" - or "" when it carries
+// none. This is the BOUNDARY test, and the criterion is OPACITY, not
+// boundability: `unsafe.Pointer` is a basic kind to the codec (codecEncodeValue
+// writes its eight bytes raw and never follows), so a value carrying one across
+// a channel or a spawn copies an ADDRESS into the sender's arena and the
+// receiver ends up holding a dangling alias. Eight bytes are perfectly
+// boundable, which is why the frame budget accepts it and why this check has to
+// exist: a pointer the codec does not follow cannot cross a domain boundary.
+// Inside one domain the same pointer is exactly what the tagged-union IR needs.
+//
+// Structs, arrays, slices and pointers are walked because the codec follows
+// each of them and then stops at the unsafe pointer inside.
+func opaquePointerPath(t types.Type) (where string) {
+	return opaquePointerPathDepth(t, 0)
+}
+
+func opaquePointerPathDepth(t types.Type, depth int) (where string) {
+	if depth > 16 || t == nil {
+		return ""
+	}
+	switch ut := t.Underlying().(type) {
+	case *types.Basic:
+		if ut.Kind() == types.UnsafePointer {
+			return "unsafe.Pointer"
+		}
+	case *types.Pointer:
+		if w := opaquePointerPathDepth(ut.Elem(), depth+1); w != "" {
+			return "*" + w
+		}
+	case *types.Slice:
+		if w := opaquePointerPathDepth(ut.Elem(), depth+1); w != "" {
+			return "[]" + w
+		}
+	case *types.Array:
+		if w := opaquePointerPathDepth(ut.Elem(), depth+1); w != "" {
+			return "[" + strconv.FormatInt(ut.Len(), 10) + "]" + w
+		}
+	case *types.Struct:
+		for i := 0; i < ut.NumFields(); i++ {
+			f := ut.Field(i)
+			if w := opaquePointerPathDepth(f.Type(), depth+1); w != "" {
+				return f.Name() + "." + w
+			}
+		}
+	}
+	return ""
+}
+
+// opaquePointerCrossing is the one diagnostic for the three boundaries that hand
+// a value to another domain: a channel element, an edge endpoint and a spawn
+// value parameter.
+func opaquePointerCrossing(what string, t types.Type, w string) string {
+	return fmt.Sprintf("%s %s carries %s: unsafe.Pointer cannot cross a domain boundary - "+
+		"the codec copies the address and never follows it, so the receiver would alias this "+
+		"sender's arena; send the data the message needs, not an address", what, t, w)
 }
 
 // dimCount is the stated count for the dimension at di, or 0 when unstated.
@@ -1183,6 +1245,12 @@ func (b *builder) createEdgeAlloc(instr *ssa.Call) (llvm.Value, error) {
 	}
 	inElem := recvCh.Elem()
 	outElem := sendCh.Elem()
+	if w := opaquePointerPath(inElem); w != "" {
+		b.addError(pos, opaquePointerCrossing("edge receive element type", inElem, w))
+	}
+	if w := opaquePointerPath(outElem); w != "" {
+		b.addError(pos, opaquePointerCrossing("edge send element type", outElem, w))
+	}
 	inSize := llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(b.getLLVMType(inElem)), false)
 	outSize := llvm.ConstInt(b.uintptrType, b.targetData.TypeAllocSize(b.getLLVMType(outElem)), false)
 	inBudget := b.frameBudget(inElem, nil, 0, pos)

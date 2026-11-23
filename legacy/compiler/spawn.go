@@ -501,6 +501,9 @@ func isSpawnTargetSig(sig *types.Signature) bool {
 // pointers do not point into this frame. The value is then loaded out of the
 // copy, which is what the bundle carries and the child receives.
 func (b *builder) spawnArgCopy(t types.Type, v llvm.Value, pos token.Pos) []llvm.Value {
+	if w := opaquePointerPath(t); w != "" {
+		b.addError(pos, opaquePointerCrossing("spawn value parameter of type", t, w))
+	}
 	llvmType := b.getLLVMType(t)
 	alloca, size := b.createTemporaryAlloca(llvmType, "spawn.arg")
 	b.CreateStore(v, alloca)

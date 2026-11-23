@@ -89,6 +89,26 @@ warning, it is a name that resolves to nothing, so a program may declare its own
   structural codec. A raw `int32` or `bool` element is legal - `moxie.Codec`
   wrappers are a convenience, not a requirement (see
   `src/net/http/chanpool.mx`, whose spawn targets take `chan int32`).
+- **A type carrying `unsafe.Pointer` cannot cross a domain boundary.** A channel
+  element, an edge endpoint and a spawn value parameter are refused when the
+  type carries an `unsafe.Pointer` anywhere the codec will reach - a struct
+  field, a slice or array element, a pointer's target:
+
+  ```
+  channel element type main.Msg carries raw.unsafe.Pointer: unsafe.Pointer cannot
+  cross a domain boundary - the codec copies the address and never follows it, so
+  the receiver would alias this sender's arena; send the data the message needs,
+  not an address
+  ```
+
+  The criterion is **opacity, not boundability**: eight bytes are perfectly
+  boundable, which is why the frame budget accepted the element before this rule
+  existed. But the codec copies the address and never follows it, so the
+  receiver would hold a pointer into the sender's arena. Inside one domain the
+  same pointer is fine - returning it from an accessor, casting it under a tag,
+  holding it in a field - and that is not restricted. **The rule has no
+  exemption list**: it is checked on every channel, edge and spawn in every
+  package, the runtime included.
 
 ## 6. Exemptions
 

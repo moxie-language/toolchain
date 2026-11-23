@@ -753,6 +753,9 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 		}
 		elem = ch.Elem
 	}
+	if w := opaquePointerPath(elem, 0); w != "" {
+		reportCompileError(opaquePointerCrossing("channel element type", elem, w))
+	}
 	e.nextReg++
 	elemSz := "%mc" | irItoa(e.nextReg)
 	e.w("  ") ; e.w(elemSz) ; e.w(" = ptrtoint ptr getelementptr (")
@@ -804,6 +807,59 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	// The channel's storage is the runtime allocator's; the byte size is not
 	// known here, so the site is counted with a zero size.
 	e.emitLogAlloc("0")
+}
+
+// opaquePointerPath reports where t carries an unsafe.Pointer the codec will
+// not follow - "raw.unsafe.Pointer", "[]unsafe.Pointer", "*unsafe.Pointer" -
+// or "" when it carries none. This is the BOUNDARY test, and the criterion is
+// OPACITY, not boundability: `unsafe.Pointer` is a basic kind to the codec
+// (codecEncodeValue writes its eight bytes raw and never follows), so a value
+// carrying one across a channel, a spawn or an export copies an ADDRESS into
+// the sender's arena and the receiver keeps a dangling alias. Eight bytes are
+// perfectly boundable, which is why the frame budget accepts it and why this
+// check has to exist. Inside one domain the same pointer is exactly what the
+// tagged-union IR needs; across a boundary it is the isolation axiom broken by
+// the escape hatch itself.
+//
+// Structs, arrays, slices and pointers are walked because the codec follows
+// each of them and then stops at the unsafe pointer inside.
+func opaquePointerPath(t types.Type, depth int32) (where string) {
+	if t == nil || depth > 16 {
+		return ""
+	}
+	switch u := types.SafeUnderlying(t).(type) {
+	case *types.Basic:
+		if u.Kind == types.UnsafePointer {
+			return "unsafe.Pointer"
+		}
+	case *types.Pointer:
+		if w := opaquePointerPath(u.Base, depth+1); w != "" {
+			return "*" | w
+		}
+	case *types.Slice:
+		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
+			return "[]" | w
+		}
+	case *types.Array:
+		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
+			return "[" | irItoa64(u.Len) | "]" | w
+		}
+	case *types.TCStruct:
+		for i := int32(0); i < u.NumFields(); i++ {
+			f := u.Field(i)
+			if w := opaquePointerPath(f.Typ, depth+1); w != "" {
+				return f.Name | "." | w
+			}
+		}
+	}
+	return ""
+}
+
+// opaquePointerCrossing is the one diagnostic for the boundaries that hand a
+// value to another domain: a channel element, an edge endpoint and a spawn
+// value parameter.
+func opaquePointerCrossing(what string, t types.Type, w string) (msg string) {
+	return what | " " | t.String() | " carries " | w | ": unsafe.Pointer cannot cross a domain boundary - the codec copies the address and never follows it, so the receiver would alias this sender's arena; send the data the message needs, not an address"
 }
 
 // frameBudget is an upper bound, in bytes, on the structural encoding of one
@@ -1156,6 +1212,12 @@ func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 	e.w("  ") ; e.w(outSz) ; e.w(" = ptrtoint ptr getelementptr (") ; e.w(outT)
 	e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
 
+	if w := opaquePointerPath(inElem, 0); w != "" {
+		reportCompileError(opaquePointerCrossing("edge receive element type", inElem, w))
+	}
+	if w := opaquePointerPath(outElem, 0); w != "" {
+		reportCompileError(opaquePointerCrossing("edge send element type", outElem, w))
+	}
 	inBudget := int32(4096)
 	if inElem != nil {
 		inBudget = e.frameBudget(inElem, nil, 0)
