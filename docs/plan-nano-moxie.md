@@ -313,6 +313,49 @@ deep-copied *within* a domain must not cross out of one at all.
 `SSAMember` stays as it is: four variants fit inline in 40 bytes and a pointer
 would add an indirection for nothing. The rule is payload count, not symmetry.
 
+### SSAValue: the last interface (design, measured 2026-11-23)
+
+The compiler's last interface, and the largest conversion of the three even
+though the union is the smallest. `SSAValue` has five methods (`SSAName`,
+`String`, `SSAType`, `SSAParent`, `SSAPos`) and the same `{kind int32; ptr
+unsafe.Pointer}` shape as `SSAInstruction`: sixteen bytes, two basic fields, one
+raw word at the codec. The kinds are eight constants - a zero value and seven
+classes, not forty-two types - because every register instruction shares
+`ssaRegister`'s method set:
+
+    valNone | valRegister | valConst | valBuiltin | valParam | valGlobal | valFreeVar | valFunc
+
+`valRegister` is any instruction payload (its first field is `ssaRegister`), so
+`SSAName`/`SSAType`/`SSAPos`/`SSAParent`/`String` cast to `*ssaRegister` and call
+the methods that already exist. The other six are one cast each.
+
+Measured surface:
+
+| what | count |
+| --- | ---: |
+| `SSAValue` mentions (fields, params, returns, slice and map elements) | 304 |
+| `.SSAType()` call sites | 496 |
+| `.SSAName()` call sites | 75 |
+| `.SSAParent()` / `.SSAPos()` call sites | 0 / 0 |
+| nil comparisons on value-typed expressions | **108** |
+| type assertions `.(*SSA…)` on value expressions | **141** |
+| functions in `ssa_builder.mx` returning `SSAValue` | 39 |
+
+Because the type *name* does not change, nothing forces a declaration to move -
+which is exactly why the 108 nil comparisons are the work. They stop compiling
+the moment the type becomes a struct, and each one is a decision: the zero value
+is a meaningful `valNone`, `valNone(v)` is the only nil test, and `SSAValue{}`
+is the only nil assignment. The 141 assertions become `as<Kind>(v)` accessors
+that return `unsafe.Pointer` (the §3.1 rule: a `*T` result is re-encoded and
+deep-copies a sovereign-arena payload) and the caller casts under the tag just
+checked. The 39 returners are fine: a 16-byte struct of two basic fields is one
+raw word to the codec, no deep copy.
+
+Gate for the step: `scripts/ssa_union_gate.sh` extended with the valNone rule
+(no nil comparison on an `SSAValue`, no direct field access, casts only through
+accessors), the census with compiler interfaces 1 -> 0, and the 13 green
+fixtures (14 with the one known-broken).
+
 ### Where the numbers come from (one command)
 
 `scripts/census.sh` builds `cmd/mxcore` from the tree and prints both numbers -
@@ -506,6 +549,33 @@ Order of adoption: make stage4 (and then the closure) nano-clean, then make
 
 Each cut's gate includes the corpus and the differential tests; a cut is not
 "done" because the checker is zero but the corpus is red.
+
+### M7 measurement of record (2026-11-23)
+
+Two fixpoint runs of the same chain on the same host, different trees and
+different caps:
+
+| run | tree | box | s1 | s2 | s3 | s2 peak (rss / arena net) | s3 peak |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| M0 | `40cf97c0a` | 2G | 129 s | 8,063 s | 33,261 s | 910 / 924 MB | 913 / 989 MB |
+| 1G | `b8e3da57` | 1G | 117 s | **188 s** | this run | **704 / 615 MB** | — |
+
+s2 is 43x faster and 200 MB lighter on the second tree. **The cause is not
+isolated, and this is a measurement, not a claim.** The trees differ by M3a
+(`SSAMember` union) and M3b (`SSAInstruction` union), so the candidates are:
+
+- **interface method dispatch** in the builder and emitter - every
+  `.SSAName()` / `.SSAType()` on an interface value is an indirect call, and
+  `SSAType()` alone has 496 static call sites;
+- **the codec walking interface returns** - a `SSAValue` or `SSAInstruction`
+  returned from a function used to be an interface whose dynamic payload the
+  return protocol could deep-copy, while the union's `{kind, ptr}` header is two
+  basic fields and one raw word (the accessor finding in §3.1 is the same
+  mechanism at a finer grain).
+
+The cap cannot explain a speedup: a tighter cap can only slow a run. Chasing
+the cause is M7 work, not this round - the point of recording both data points
+is that the 43x is an observation with two named candidates and no winner yet.
 
 ## 9. Open decisions
 
