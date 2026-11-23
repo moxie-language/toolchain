@@ -3279,6 +3279,31 @@ func copyFileBody(dst []byte, off int32, path string, size, bodyStart int32) (n 
 // The text is byte-identical to that previous shape, so the line numbers
 // recorded for the source map and the per-file import segments still point
 // where the parser will look.
+// CopySegSpecs copies an import segment's spec strings into arena a, each with
+// its own backing array, and names the destination at the call site. It lives
+// here rather than in mxutil because mxutil cannot import runtime: it is
+// loaded before runtime and the legacy loader's Package.Import answers only
+// from p.program.Packages, so `import "runtime"` in pkg/mxutil is a bootstrap
+// error ("could not import runtime").
+//
+// The specs are carved out of a source buffer that belongs to the concat
+// phase's arena, so they cannot be stored by reference; and they must land in
+// the ROOT arena because the reader (buildImportSegScopes) runs in a LATER
+// phase and reaches them through the return protocol. Root data never moves, so
+// that read is stable and the codec's fast path returns the same addresses.
+// Without it: a []byte encode at 0x100000, the bad-pointer floor.
+func CopySegSpecs(a *runtime.Arena, specs []string) (out []string) {
+	n := len(specs)
+	out = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	for i := int32(0); i < n; i++ {
+		sp := specs[i]
+		b := unsafe.Slice((*byte)(runtime.ArenaAlloc(a, uintptr(len(sp)))), len(sp))
+		copy(b, sp)
+		out[i] = string(b)
+	}
+	return out
+}
+
 func concatSources(dir string, files []string) (buf []byte) {
 	imports := map[string]bool{}
 	pkgName := ""
@@ -3367,7 +3392,7 @@ func concatSources(dir string, files []string) (buf []byte) {
 		})
 		mxutil.AppendConcatImportSeg(mxutil.ImportSeg{
 			OutStart: outLine,
-			Specs:    sp.fimps,
+			Specs:    CopySegSpecs(runtime.RootArena(), sp.fimps),
 		})
 		runtime.SetCurrentArena(segArena)
 		n := copyFileBody(out, w, sp.path, sp.size, sp.bodyStart)
@@ -7463,7 +7488,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 		runtime.SetCurrentArena(runtime.RootArena())
 		mxutil.AppendConcatImportSeg(mxutil.ImportSeg{
 			OutStart: outLine,
-			Specs:    bodyImports[i],
+			Specs:    CopySegSpecs(runtime.RootArena(), bodyImports[i]),
 		})
 		runtime.SetCurrentArena(segArena)
 		for j := int32(0); j < int32(len(b)); j++ {
