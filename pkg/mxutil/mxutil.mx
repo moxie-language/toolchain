@@ -1,6 +1,7 @@
 package mxutil
 
 import (
+	"runtime"
 	"unsafe"
 
 	"moxielang.dev/pkg/mxregexp"
@@ -73,6 +74,36 @@ func (c *targetConfig) setTarget(os, arch string) {
 // 0x100000, the bad-pointer floor). Root data is never moved, so the read is
 // stable and the codec's fast path returns the same addresses - this is
 // build-wide state that outlives the phase that wrote it.
+
+// copySegSpecsInto returns fresh copies of specs allocated IN ARENA a, each
+// copy with its own backing array, so the caller names the lifetime instead of
+// inheriting whichever arena the return protocol would have picked.
+//
+// A FREE function, not a method: appendSeg is a method of a sovereign
+// self-mutating type, and a declaration inside a loop body of such a method
+// allocates in the receiver's sovereign arena once per iteration - which the
+// language refuses (ir_scope.mx checkSovereignLoopDeclOf, mirrored by
+// legacy/compiler/restrict.go). The loop scratch therefore lives here.
+//
+// a is the ROOT arena when the caller is appendSeg: the seg list is read in a
+// LATER phase than the one that appends to it, and the reader reaches it
+// through the return protocol, which encodes it. Root data never moves, so the
+// read is stable and the codec's fast path returns the same addresses (measured
+// without it: a []byte encode at 0x100000, the bad-pointer floor). Returning
+// through the protocol into the caller's frame would NOT give that guarantee -
+// which is why the arena is a parameter and not a detail.
+func copySegSpecsInto(a *runtime.Arena, specs []string) (out []string) {
+	n := len(specs)
+	out = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	for i := int32(0); i < n; i++ {
+		sp := specs[i]
+		b := unsafe.Slice((*byte)(runtime.ArenaAlloc(a, uintptr(len(sp)))), len(sp))
+		copy(b, sp)
+		out[i] = string(b)
+	}
+	return out
+}
+
 func (c *targetConfig) appendSeg(seg ImportSeg) {
 	// ROOT arena, not the receiver's sovereign arena.
 	//
@@ -88,13 +119,7 @@ func (c *targetConfig) appendSeg(seg ImportSeg) {
 	// every call. The list is build-wide state that outlives the phase that
 	// wrote it, which is the same reason cctx.constValMap lives in the root.
 	if len(seg.Specs) > 0 {
-		specs := []string{:0:len(seg.Specs)}
-		for _, sp := range seg.Specs {
-			b := []byte{:len(sp)}
-			copy(b, sp)
-			push(specs, string(b))
-		}
-		seg.Specs = specs
+		seg.Specs = copySegSpecsInto(runtime.RootArena(), seg.Specs)
 	}
 	push(c.segs, seg)
 }

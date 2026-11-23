@@ -85,6 +85,14 @@ cp -a sysroot "$STAGE/sysroot"
 # stdlib source
 cp -a src "$STAGE/src"
 
+# toolchain packages - pkg/syntax, pkg/types, pkg/mxutil and friends, which the
+# compiler imports by their moxielang.dev/pkg/... paths. Resolved against
+# MOXIEROOT (discoverPkg: "moxielang.dev/" + rel -> globalModDir), so a tree
+# without pkg/ cannot compile anything: measured as
+#   mxc: cannot find package moxielang.dev/pkg/mxregexp (imported by .../mxutil)
+# even for a `println(1)` program, because the runtime's own mxutil imports it.
+cp -a pkg "$STAGE/pkg"
+
 # jsruntime - WASM browser shims
 cp -a jsruntime "$STAGE/jsruntime"
 

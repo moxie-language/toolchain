@@ -56,7 +56,12 @@ ASSET="moxie-${VERSION}-${OS}-${ARCH}.tar.gz"
 echo "installing $VERSION ($ASSET) ..." >&2
 
 DL=$(mktemp -d)
-trap 'rm -rf "$DL"' EXIT
+CHECK=""
+on_exit() {
+    rm -rf "$DL"
+    if [ -n "$CHECK" ]; then rm -rf "$CHECK"; fi
+}
+trap on_exit EXIT
 
 if ! command -v gh >/dev/null 2>&1 || ! gh release download "$VERSION" --repo "$REPO" \
         --pattern "$ASSET" --dir "$DL" >/dev/null 2>&1; then
@@ -71,7 +76,7 @@ rm -rf "$VROOT"
 mkdir -p "$VROOT"
 tar xzf "$DL/$ASSET" --strip-components=1 -C "$VROOT"
 
-for need in bin/moxie src sysroot; do
+for need in bin/moxie src pkg sysroot; do
     if [ ! -e "$VROOT/$need" ]; then
         echo "error: release is missing $need" >&2
         exit 1
@@ -88,7 +93,7 @@ if [ -d "$INSTALL_ROOT/src" ] && [ ! -L "$INSTALL_ROOT/src" ]; then
 fi
 
 ln -sfn "versions/$VERSION" "$INSTALL_ROOT/current"
-for name in src sysroot llvm-glue compiler bin; do
+for name in src pkg sysroot llvm-glue compiler bin; do
     rm -rf "$INSTALL_ROOT/$name"
     if [ -e "$VROOT/$name" ]; then
         ln -sfn "current/$name" "$INSTALL_ROOT/$name"
@@ -110,6 +115,35 @@ MOXIEROOT="$INSTALL_ROOT" LLVM_GLUE_PATH="$INSTALL_ROOT/llvm-glue/libmoxie-llvm-
 echo "warming stdlib cache ..." >&2
 MOXIEROOT="$INSTALL_ROOT" LLVM_GLUE_PATH="$INSTALL_ROOT/llvm-glue/libmoxie-llvm-glue.so" \
     "$BINDIR/moxie" cache warm
+
+# pkg/ must be reachable through MOXIEROOT, not just present in the tarball: the
+# compiler resolves `moxielang.dev/pkg/...` against globalModDir (= MOXIEROOT),
+# so a tree whose pkg/ is missing cannot compile anything - not even a
+# `println(1)` program, because the runtime's own mxutil imports mxregexp. This
+# is the check that would have caught the defect: build a target that imports
+# pkg/mxutil, from a clean environment and a scratch dir outside the install.
+echo "checking pkg/ resolves through MOXIEROOT ..." >&2
+CHECK=$(mktemp -d)
+cat > "$CHECK/main.mx" <<'MXEOF'
+package main
+
+import "moxielang.dev/pkg/mxutil"
+
+func main() {
+	println(mxutil.JoinPath("a", "b"))
+}
+MXEOF
+if ! ( cd "$CHECK" && env -u MOXIEPATH -u LLVM_GLUE_PATH \
+        MOXIEROOT="$INSTALL_ROOT" \
+        LLVM_GLUE_PATH="$INSTALL_ROOT/llvm-glue/libmoxie-llvm-glue.so" \
+        "$BINDIR/moxie" build -o "$CHECK/bin" "$CHECK" ) >"$CHECK/build.log" 2>&1; then
+    echo "error: the installed tree cannot resolve moxielang.dev/pkg/mxutil" >&2
+    echo "       MOXIEROOT=$INSTALL_ROOT must contain pkg/ (it resolves" >&2
+    echo "       moxielang.dev/pkg/... -> \$MOXIEROOT/pkg/...)" >&2
+    tail -5 "$CHECK/build.log" >&2
+    exit 1
+fi
+echo "pkg/ resolves: $(ls "$INSTALL_ROOT/pkg" | wc -l) package(s)" >&2
 
 echo "" >&2
 echo "installed $VERSION:" >&2
