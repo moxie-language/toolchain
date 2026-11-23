@@ -546,9 +546,24 @@ func unquote(in []byte, unescape bool) (out, rem []byte, err error) {
 	}
 }
 
-// bsearch is semantically the same as [slices.BinarySearch] (without NaN checks)
-// We copied this function because we can not import "slices" here.
-func bsearch[S ~[]E, E ~uint16 | ~uint32](s S, v E) (ret int32, okay bool) {
+// bsearch16 and bsearch32 are the same binary search over the two table widths
+// this file carries. Go writes it once with a type parameter; nano-Moxie has no
+// generics, and a copy of thirteen lines is cheaper than an instrument.
+func bsearch16(s []uint16, v uint16) (ret int32, okay bool) {
+	n := len(s)
+	i, j := 0, n
+	for i < j {
+		h := i + (j-i)>>1
+		if s[h] < v {
+			i = h + 1
+		} else {
+			j = h
+		}
+	}
+	return i, i < n && s[i] == v
+}
+
+func bsearch32(s []uint32, v uint32) (ret int32, okay bool) {
 	n := len(s)
 	i, j := 0, n
 	for i < j {
@@ -1312,16 +1327,16 @@ func IsPrint(r rune) (okay bool) {
 
 	if 0 <= r && r < 1<<16 {
 		r16, pr16, np16 := uint16(r), isPrint16, isNotPrint16
-		i16, _ := bsearch(pr16, r16)
+		i16, _ := bsearch16(pr16, r16)
 		if i16 >= len(pr16) || r16 < pr16[i16&^1] || pr16[i16|1] < r16 {
 			return false
 		}
-		_, f16 := bsearch(np16, r16)
+		_, f16 := bsearch16(np16, r16)
 		return !f16
 	}
 
 	r32, pr32, np32 := uint32(r), isPrint32, isNotPrint32
-	i32, _ := bsearch(pr32, r32)
+	i32, _ := bsearch32(pr32, r32)
 	if i32 >= len(pr32) || r32 < pr32[i32&^1] || pr32[i32|1] < r32 {
 		return false
 	}
@@ -1329,7 +1344,7 @@ func IsPrint(r rune) (okay bool) {
 		return true
 	}
 	r -= 0x10000
-	_, f32 := bsearch(np32, uint16(r))
+	_, f32 := bsearch16(np32, uint16(r))
 	return !f32
 }
 
@@ -1369,6 +1384,6 @@ func isInGraphicList(r rune) (okay bool) {
 	if r > 0xFFFF {
 		return false
 	}
-	_, found := bsearch(isGraphic, uint16(r))
+	_, found := bsearch16(isGraphic, uint16(r))
 	return found
 }
