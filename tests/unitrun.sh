@@ -311,16 +311,48 @@ done
 # Preflight: two traps the 1.0.0 sweep proved cost a whole run. Both are checked
 # here, before any unit runs, with a message that names the trap rather than the
 # symptom it produces later.
-banner="$("$MOXIE" version 2>&1 | head -1)"
-case "$banner" in
-mxc\ *) ;;
-*)
-	echo "unitrun: MOXIE ($MOXIE) reports '$banner', which is the legacy bootstrap." >&2
+#
+# STDOUT ONLY, and the banner PATTERN, not the first line of merged output.
+# `2>&1 | head -1` used to read a runtime diagnostic (the codec-arena-escape
+# warning) as the compiler's identity and refuse a perfectly good compiler as
+# "the legacy bootstrap". A diagnostic is not an identity.
+banner="$("$MOXIE" version 2>/dev/null | grep -m1 -E '^mxc ' || true)"
+if [ -z "$banner" ]; then
+	# Nothing on stdout at all: the bootstrap prints "moxie version ...", and a
+	# binary that prints nothing is broken. Name what it actually said.
+	said="$("$MOXIE" version 2>&1 | head -1)"
+	echo "unitrun: MOXIE ($MOXIE) did not print an 'mxc <version> (<hash>)' banner." >&2
+	echo "         it said: ${said:-<nothing>}" >&2
 	echo "         ./moxie must be the self-hosted stage4 build (build.sh installs it;" >&2
 	echo "         legacy/moxie is only the bootstrap)." >&2
 	exit 1
-	;;
-esac
+fi
+if ! printf '%s' "$banner" | grep -qE '^mxc [^ ]+ \([0-9a-f]+\)$'; then
+	echo "unitrun: MOXIE ($MOXIE) banner is malformed: '$banner'." >&2
+	echo "         expected 'mxc <version> (<source-hash>)'." >&2
+	exit 1
+fi
+
+# The build id: the banner's source hash is the TREE's hash (compilerHash hashes
+# _mxc_stage4 + src/runtime under MOXIEROOT), so two binaries built from
+# different trees report different hashes - but two binaries built from the SAME
+# tree, one stale, report the SAME hash. Measured: ./moxie from Nov 8 and a
+# fresh build both printed '5951c889'. So the banner alone cannot catch a stale
+# binary, and this is the third stale-binary incident. The binary's own digest
+# is the identity that changes when the binary changes.
+bin_id="$(sha256sum "$MOXIE" 2>/dev/null | cut -c1-12)"
+src_id="$(printf '%s' "$banner" | sed -E 's/.*\(([0-9a-f]+)\)$/\1/')"
+stamp="$ROOT/tmp/unitrun/.compiler-id"
+if [ ! -f "$stamp" ]; then
+	printf '%s %s\n' "$src_id" "$bin_id" > "$stamp"
+elif ! grep -qF "$src_id $bin_id" "$stamp"; then
+	echo "unitrun: MOXIE ($MOXIE) is not the compiler this tree's gate recorded." >&2
+	echo "         banner source hash: $src_id   binary digest: $bin_id" >&2
+	echo "         recorded for this tree: $(cat "$stamp")" >&2
+	echo "         Rebuild it from this tree (build.sh installs ./moxie), or" >&2
+	echo "         re-record with: rm $stamp   - only after rebuilding." >&2
+	exit 1
+fi
 need_go=0
 for i in "${SELECTED[@]}"; do
 	case "${UNITS[$i]}" in 6/*) need_go=1 ;; esac
