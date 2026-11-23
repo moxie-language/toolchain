@@ -92,12 +92,10 @@ func (c *targetConfig) appendSeg(seg ImportSeg) {
 		for _, sp := range seg.Specs {
 			b := []byte{:len(sp)}
 			copy(b, sp)
-			specs = Ensure(specs, 1)
 			push(specs, string(b))
 		}
 		seg.Specs = specs
 	}
-	c.segs = Ensure(c.segs, 1)
 	push(c.segs, seg)
 }
 
@@ -147,7 +145,6 @@ func (t *allocSiteTable) add(fn string) (id int32) {
 	seq := t.seq[key]
 	t.seq[key] = seq + 1
 	id = int32(len(t.names))
-	t.names = Ensure(t.names, 1)
 	// A name is a package path, an identifier and an ordinal, none of which
 	// can carry a JSON metacharacter, so it goes into the file verbatim.
 	push(t.names, key|"@"|itoa32(seq))
@@ -170,12 +167,10 @@ func itoa32(n int32) (s string) {
 	}
 	buf := []byte{:0:12}
 	for n > 0 {
-		buf = Ensure(buf, 1)
 		push(buf, byte('0'+n%10))
 		n /= 10
 	}
 	if neg {
-		buf = Ensure(buf, 1)
 		push(buf, '-')
 	}
 	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
@@ -425,14 +420,12 @@ func SplitLines(s string) (ss []string) {
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == '\n' {
 			if i > start {
-				result = Ensure(result, 1)
 				push(result, s[start:i])
 			}
 			start = i + 1
 		}
 	}
 	if start < int32(len(s)) {
-		result = Ensure(result, 1)
 		push(result, s[start:])
 	}
 	return result
@@ -494,12 +487,10 @@ func SplitSlash(s string) (ss []string) {
 	start := int32(0)
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == '/' {
-			parts = Ensure(parts, 1)
 			push(parts, s[start:i])
 			start = i + 1
 		}
 	}
-	parts = Ensure(parts, 1)
 	push(parts, s[start:])
 	return parts
 }
@@ -514,7 +505,6 @@ func CleanPath(path string) (s string) {
 		if p == ".." && len(out) > 0 && out[len(out)-1] != ".." {
 			out = resize(out, len(out)-1)
 		} else {
-			out = Ensure(out, 1)
 			push(out, p)
 		}
 	}
@@ -543,10 +533,8 @@ func JoinStrings(ss []string, sep string) (s string) {
 	buf := []byte{:0:n}
 	for i, sv := range ss {
 		if i > 0 {
-			buf = Ensure(buf, 1)
 			push(buf, sep...)
 		}
-		buf = Ensure(buf, 1)
 		push(buf, sv...)
 	}
 	return string(buf)
@@ -558,7 +546,6 @@ func AppendUniq(ss []string, s string) (ss2 []string) {
 			return ss
 		}
 	}
-	ss = Ensure(ss, 1)
 	push(ss, s)
 	return ss
 }
@@ -570,7 +557,6 @@ func SplitBySpace(s string) (ss []string) {
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == ' ' || s[i] == '\t' {
 			if inWord {
-				result = Ensure(result, 1)
 				push(result, s[start:i])
 				inWord = false
 			}
@@ -582,7 +568,6 @@ func SplitBySpace(s string) (ss []string) {
 		}
 	}
 	if inWord {
-		result = Ensure(result, 1)
 		push(result, s[start:])
 	}
 	return result
@@ -720,84 +705,6 @@ func IsRemotePath(path string) (ok bool) {
 	return false
 }
 
-// GrowCap returns s with capacity at least len(s)+1, doubling (min 16)
-// when full. Explicit growth only - no automatic grow. Old backing
-// arrays are left to the arena.
-// Ensure returns s with at least n spare elements of capacity, growing
-// geometrically when it must. push does not grow and its bound check fails
-// loud, so a spread push needs Ensure(s, len(src)): the older
-// `if len(s) >= cap(s) { GrowCap(s) }` idiom only reserves ONE element and
-// panics for any longer spread.
-// Growable reports whether a slice's storage may be grown. It is the ONE
-// predicate that reads the raw capacity word: cap() reports len for a
-// //:linkdata slice (the 0 <= len <= cap invariant holds), so the sentinel is
-// invisible to generic code, and a growth path that invented its own test would
-// make the storage classes uncountable. Every growth helper calls this.
-func Growable[T comparable](s []T) (ok bool) {
-	hdr := unsafe.Pointer(&s)
-	if hdr == nil {
-		return false
-	}
-	capWord := (*uintptr)(unsafe.Pointer(uintptr(hdr) + 2*unsafe.Sizeof(uintptr(0))))
-	return *capWord != ^uintptr(0)
-}
-
-func sliceFixedPanic() {
-	panic("linkdata slice: cap is foreign (copy it first)")
-}
-
-func Ensure[T comparable](s []T, n int32) (r0 []T) {
-	if !Growable(s) {
-		sliceFixedPanic()
-	}
-	if n <= 0 || cap(s)-len(s) >= n {
-		return s
-	}
-	nc := cap(s) * 2
-	if nc < 16 {
-		nc = 16
-	}
-	for nc-len(s) < n {
-		nc = nc * 2
-	}
-	// resize then copy the whole slice: nb[:len(s)] is a sub-slice, which is a
-	// copy, so both the write and the returned value would lose the parent.
-	nb := resize([]T{:0:nc}, len(s))
-	copy(nb, s)
-	return nb
-}
-
-// Reserve returns s with capacity for at least total elements, allocating
-// exactly that much when it has to grow. Use it when the final size is known:
-// unlike Ensure it leaves no doubling slack, and an arena is never reused
-// within a frame, so slack is spent space rather than spare space.
-func Reserve[T comparable](s []T, total int32) (r0 []T) {
-	if !Growable(s) {
-		sliceFixedPanic()
-	}
-	if total <= cap(s) {
-		return s
-	}
-	nb := resize([]T{:0:total}, len(s))
-	copy(nb, s)
-	return nb
-}
-
-func GrowCap[T comparable](s []T) (r0 []T) {
-	if !Growable(s) {
-		sliceFixedPanic()
-	}
-	if len(s) < cap(s) {
-		return s
-	}
-	nc := cap(s) * 2
-	if nc < 16 {
-		nc = 16
-	}
-	nb := resize([]T{:0:nc}, len(s))
-	copy(nb, s)
-	return nb
-}
 
 // CopyAt stores src into dst at off and returns the number of bytes stored,
 // bounded by dst[off:] and len(src).

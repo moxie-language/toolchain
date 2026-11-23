@@ -1749,10 +1749,8 @@ func (e *irEmitter) dedupBuf() {
 			continue
 		}
 		if isDeclare || isDefine || isDesc {
-			seen = mxutil.Ensure(seen, 1)
 			seen = push(seen, lineName)
 		}
-		out = mxutil.Ensure(out, len(line))
 		out = push(out, line...)
 		ls = le
 	}
@@ -1855,8 +1853,8 @@ func (e *irEmitter) mergeAccumulators() {
 // graph - every member reaches its block, its instructions and its types, and
 // that is the whole package. Measured: a member accessor returning e.members
 // cost one full package encode per call, five calls per package, 28-deep
-// codecEncodeValue; and growing the slice through mxutil.Ensure paid the same
-// walk at every doubling. That walk is what stalled `math` (272 members) inside
+// codecEncodeValue; and growing the slice through a helper that returned it
+// paid the same walk at every doubling. That walk is what stalled `math` (272 members) inside
 // the member builder: the emitter sat in codecSeenLookup <- codecEncodeValue
 // for minutes per call even though the map lookups themselves were instant.
 //
@@ -2513,12 +2511,12 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			}
 		}
 	}
-	// Presized, then written through a cursor. Growing this with
-	// `hoistList = mxutil.Ensure(hoistList, 1); push(...)` was quadratic:
-	// Ensure RETURNS []*SSAAlloc, and a returned slice of pointers is deep-copied
-	// by the return protocol - every element reaches its block, its function and
-	// through that the package - so each push copied the whole list. Measured:
-	// `math.Erfinv`, 22 blocks, 2 GB inside one function's emit.
+	// Presized, then written through a cursor. Growing this with `push(...)` in
+	// a helper was quadratic: a helper that RETURNS []*SSAAlloc hands the caller
+	// a slice the return protocol deep-copies - every element reaches its block,
+	// its function and through that the package - so each push copied the whole
+	// list. Measured: `math.Erfinv`, 22 blocks, 2 GB inside one function's
+	// emit.
 	hoistN := int32(0)
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
@@ -4819,9 +4817,9 @@ func (e *irEmitter) instrOperands(instr SSAInstruction) {
 		push(e.operandBuf, i.X)
 	case *SSASlice:
 		push(e.operandBuf, i.X)
-		if i.Low != nil { e.operandBuf = mxutil.Ensure(e.operandBuf, 1); push(e.operandBuf, i.Low) }
-		if i.High != nil { e.operandBuf = mxutil.Ensure(e.operandBuf, 1); push(e.operandBuf, i.High) }
-		if i.Max != nil { e.operandBuf = mxutil.Ensure(e.operandBuf, 1); push(e.operandBuf, i.Max) }
+		if i.Low != nil { push(e.operandBuf, i.Low) }
+		if i.High != nil { push(e.operandBuf, i.High) }
+		if i.Max != nil { push(e.operandBuf, i.Max) }
 	case *SSAMapUpdate:
 		push(e.operandBuf, i.Map, i.Key, i.Value)
 	case *SSALookup:
@@ -4834,8 +4832,8 @@ func (e *irEmitter) instrOperands(instr SSAInstruction) {
 		push(e.operandBuf, i.Chan, i.X)
 	case *SSAMakeSlice:
 		push(e.operandBuf, i.Len)
-		if i.Cap != nil { e.operandBuf = mxutil.Ensure(e.operandBuf, 1); push(e.operandBuf, i.Cap) }
-		if i.Data != nil { e.operandBuf = mxutil.Ensure(e.operandBuf, 1); push(e.operandBuf, i.Data) }
+		if i.Cap != nil { push(e.operandBuf, i.Cap) }
+		if i.Data != nil { push(e.operandBuf, i.Data) }
 	}
 }
 

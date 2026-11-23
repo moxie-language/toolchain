@@ -975,7 +975,6 @@ func http2filterOutClientConn(in []*http2ClientConn, exclude *http2ClientConn) (
 	out := resize(in, 0)
 	for _, v := range in {
 		if v != exclude {
-			out = mxutil.Ensure(out, 1)
 			out = push(out, v)
 		}
 	}
@@ -1304,7 +1303,6 @@ func (b *http2dataBuffer) lastChunkOrAlloc(want int64) (rb []byte) {
 		}
 	}
 	chunk := http2getDataBufferChunk(want)
-	b.chunks = mxutil.Ensure(b.chunks, 1)
 	b.chunks = push(b.chunks, chunk)
 	b.w = 0
 	return chunk
@@ -1926,7 +1924,6 @@ func (f *http2Framer) writeBytes(v []byte) { f.wbuf = push(f.wbuf, v...) }
 func (f *http2Framer) writeUint16(v uint16) { f.wbuf = push(f.wbuf, byte(v>>8), byte(v)) }
 
 func (f *http2Framer) writeUint32(v uint32) {
-	f.wbuf = mxutil.Ensure(f.wbuf, 1)
 	f.wbuf = push(f.wbuf, byte(v>>24), byte(v>>16), byte(v>>8), byte(v))
 }
 
@@ -2232,12 +2229,9 @@ func (f *http2Framer) startWriteDataPadded(streamID uint32, endStream bool, data
 	}
 	f.startWrite(http2FrameData, flags, streamID)
 	if pad != nil {
-		f.wbuf = mxutil.Ensure(f.wbuf, 1)
 		f.wbuf = push(f.wbuf, byte(len(pad)))
 	}
-	f.wbuf = mxutil.Ensure(f.wbuf, len(data))
 	f.wbuf = push(f.wbuf, data...)
-	f.wbuf = mxutil.Ensure(f.wbuf, len(pad))
 	f.wbuf = push(f.wbuf, pad...)
 	return nil
 }
@@ -2681,10 +2675,8 @@ func (f *http2Framer) WriteHeaders(p http2HeadersFrameParam) (rerr error) {
 		f.writeUint32(v)
 		f.writeByte(p.Priority.Weight)
 	}
-	f.wbuf = mxutil.Ensure(f.wbuf, len(p.BlockFragment))
 	f.wbuf = push(f.wbuf, p.BlockFragment...)
 	http2padZeros := _http2padZeros()
-	f.wbuf = mxutil.Ensure(f.wbuf, len(http2padZeros[:p.PadLength]))
 	f.wbuf = push(f.wbuf, http2padZeros[:p.PadLength]...)
 	return f.endWrite()
 }
@@ -2832,7 +2824,6 @@ func (f *http2Framer) WriteContinuation(streamID uint32, endHeaders bool, header
 		flags |= http2FlagContinuationEndHeaders
 	}
 	f.startWrite(http2FrameContinuation, flags, streamID)
-	f.wbuf = mxutil.Ensure(f.wbuf, len(headerBlockFragment))
 	f.wbuf = push(f.wbuf, headerBlockFragment...)
 	return f.endWrite()
 }
@@ -2942,10 +2933,8 @@ func (f *http2Framer) WritePushPromise(p http2PushPromiseParam) (rerr error) {
 		return http2errStreamID
 	}
 	f.writeUint32(p.PromiseID)
-	f.wbuf = mxutil.Ensure(f.wbuf, len(p.BlockFragment))
 	f.wbuf = push(f.wbuf, p.BlockFragment...)
 	http2padZeros := _http2padZeros()
-	f.wbuf = mxutil.Ensure(f.wbuf, len(http2padZeros[:p.PadLength]))
 	f.wbuf = push(f.wbuf, http2padZeros[:p.PadLength]...)
 	return f.endWrite()
 }
@@ -3132,7 +3121,6 @@ func (s *http2metaHeaderSink) EmitField(hf hpack.HeaderField) {
 	}
 	s.remainSize -= size
 
-	s.mh.Fields = mxutil.Ensure(s.mh.Fields, 1)
 	s.mh.Fields = push(s.mh.Fields, hf)
 }
 
@@ -3751,7 +3739,6 @@ func (s *http2sorter) Less(i, j int32) (rok bool) { return s.v[i] < s.v[j] }
 func (s *http2sorter) Keys(h Header) (rbyte [][]byte) {
 	keys := resize(s.v, 0)
 	for k := range h {
-		keys = mxutil.Ensure(keys, 1)
 		keys = push(keys, k)
 	}
 	s.v = keys
@@ -4293,11 +4280,9 @@ func http2ConfigureServer(s *Server, conf *http2Server) (rerr error) {
 	s.TLSConfig.PreferServerCipherSuites = true
 
 	if !http2strSliceContains(s.TLSConfig.NextProtos, http2NextProtoTLS) {
-		s.TLSConfig.NextProtos = mxutil.Ensure(s.TLSConfig.NextProtos, 1)
 		s.TLSConfig.NextProtos = push(s.TLSConfig.NextProtos, http2NextProtoTLS)
 	}
 	if !http2strSliceContains(s.TLSConfig.NextProtos, "http/1.1") {
-		s.TLSConfig.NextProtos = mxutil.Ensure(s.TLSConfig.NextProtos, 1)
 		s.TLSConfig.NextProtos = push(s.TLSConfig.NextProtos, "http/1.1")
 	}
 
@@ -4931,7 +4916,6 @@ func (sc *http2serverConn) serve(conf http2http2Config) {
 		{http2SettingInitialWindowSize, uint32(sc.initialStreamRecvWindowSize)},
 	}}
 	if !http2disableExtendedConnectProtocol {
-		settings.settings = mxutil.Ensure(settings.settings, 1)
 		settings.settings = push(settings.settings, http2Setting{http2SettingEnableConnectProtocol, 1})
 	}
 	sc.writeFrame(http2FrameWriteRequest{
@@ -6425,7 +6409,6 @@ func (sc *http2serverConn) scheduleHandler(streamID uint32, rw *http2responseWri
 	if len(sc.unstartedHandlers) > int32(4*sc.advMaxStreams) {
 		return sc.countError("too_many_early_resets", http2ConnectionError(http2ErrCodeEnhanceYourCalm))
 	}
-	sc.unstartedHandlers = mxutil.Ensure(sc.unstartedHandlers, 1)
 	sc.unstartedHandlers = push(sc.unstartedHandlers, http2unstartedHandler{
 		streamID: streamID,
 		rw:       rw,
@@ -6694,7 +6677,6 @@ func (rws *http2responseWriterState) declareTrailer(k string) {
 		return
 	}
 	if !http2strSliceContains(rws.trailers, k) {
-		rws.trailers = mxutil.Ensure(rws.trailers, 1)
 		rws.trailers = push(rws.trailers, k)
 	}
 }
@@ -7649,7 +7631,6 @@ func http2configureTransports(t1 *Transport) (rhttp2Transport *http2Transport, r
 		t1.TLSClientConfig.NextProtos = push([][]byte{"h2"}, t1.TLSClientConfig.NextProtos...)
 	}
 	if !http2strSliceContains(t1.TLSClientConfig.NextProtos, "http/1.1") {
-		t1.TLSClientConfig.NextProtos = mxutil.Ensure(t1.TLSClientConfig.NextProtos, 1)
 		t1.TLSClientConfig.NextProtos = push(t1.TLSClientConfig.NextProtos, "http/1.1")
 	}
 	if t1.TLSNextProto == nil {
@@ -8235,14 +8216,11 @@ func (t *http2Transport) newClientConn(c net.Conn, singleUse bool) (rhttp2Client
 		{ID: http2SettingEnablePush, Val: 0},
 		{ID: http2SettingInitialWindowSize, Val: uint32(cc.initialStreamRecvWindowSize)},
 	}
-	initialSettings = mxutil.Ensure(initialSettings, 1)
 	initialSettings = push(initialSettings, http2Setting{ID: http2SettingMaxFrameSize, Val: conf.MaxReadFrameSize})
 	if maxHdr := t.maxHeaderListSize(); maxHdr != 0 {
-		initialSettings = mxutil.Ensure(initialSettings, 1)
 		initialSettings = push(initialSettings, http2Setting{ID: http2SettingMaxHeaderListSize, Val: maxHdr})
 	}
 	if maxHeaderTableSize != http2initialHeaderTableSize {
-		initialSettings = mxutil.Ensure(initialSettings, 1)
 		initialSettings = push(initialSettings, http2Setting{ID: http2SettingHeaderTableSize, Val: maxHeaderTableSize})
 	}
 
@@ -10989,7 +10967,6 @@ type http2writeQueue struct {
 func (q *http2writeQueue) empty() (rok bool) { return len(q.s) == 0 }
 
 func (q *http2writeQueue) push(wr http2FrameWriteRequest) {
-	q.s = mxutil.Ensure(q.s, 1)
 	q.s = push(q.s, wr)
 }
 
@@ -11042,7 +11019,6 @@ func (p *http2writeQueuePool) put(q *http2writeQueue) {
 		q.s[i] = http2FrameWriteRequest{}
 	}
 	q.s = resize(q.s, 0)
-	p.q = mxutil.Ensure(p.q, 1)
 	p.q = push(p.q, q)
 }
 
