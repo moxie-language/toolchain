@@ -42,9 +42,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
 >   is left in the interface step is `SSAValue` and the syntax AST (6
 >   declarations, the largest). The `SSAValue` WIP is stashed as
->   `ssa-value-wip` - it converts the interface to the tag and rewrites the
->   call sites; it was interrupted by the build-host move, not by a defect of
->   its own.
+>   `ssa-value-wip-2`: it converts the interface to the tag and rewrites the
+>   ~570 call sites, and `legacy` builds it, but the SECOND generation hangs
+>   inside `pkg/mxregexp`'s `classFrag` (27 minutes, RSS static at 131 MB - an
+>   infinite loop in the SSA build, not allocation). It is not committed; the
+>   next attempt must localise that loop first (the diff is in the stash).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -255,7 +257,12 @@ Order, with the reason each step is where it is:
    unsafe.Pointer (NOT over `*CNode`: the return protocol deep-copies a typed
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
    4-byte tag - §8 records the measurement).
-   THE NEXT ONE, `SSAValue` (measured 2026-11-24: 501 `.SSAType()` calls, 72
+   `SSAValue` WAS ATTEMPTED 2026-11-24 and is stashed (`ssa-value-wip-2`):
+   the conversion itself is complete enough that `legacy` builds it, but the
+   rebuilt compiler hangs building `pkg/mxregexp`'s `classFrag` (static RSS,
+   27 min), so it is not landable as-is. The measured shape below still holds;
+   the loop is the first thing to localise, and the stash is the reference
+   diff. Measured numbers: 501 `.SSAType()` calls, 72
    `.SSAName()`, 24 `.String()`, 141 assertions, ~1000 constructions of the six
    standalone kinds, and 36 instruction payloads that already share
    `ssaRegister`). **The named-pointer-with-methods shape is IMPOSSIBLE and was
@@ -761,6 +768,16 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-eighth stop (goal round 3), code head `1fc8c49a`
+  (code `a3d357eb`). The workhorse gate is GREEN and fast: with the sorted
+  file list, `./moxie` (6,104,760, installed) builds s1, s1 -> s2 and
+  s2 -> s3 in about 5m30 total, `cmp s2 s3` byte-identical. The `SSAValue`
+  WIP was re-applied on top of the fix and gated: `legacy` builds it and the
+  first generation builds the tree up to `pkg/mxregexp`'s `classFrag`, where
+  it hangs (27 min, RSS static at 131 MB - an infinite loop in the SSA build).
+  Killed, reverted, stashed as `ssa-value-wip-2`; not committed. Also cleaned
+  the local `/tmp` (7.7 GB -> 742 MB, keeping the registered git worktrees and
+  live runtime paths) since builds no longer run there.
 - 2026-11-24, twenty-seventh stop (goal round 2 of the goal), code head
   `a3d357eb`. Two things: the owner moved ALL builds to `root@workhorse`
   (recorded as a rule in the Resume block; the local tree is now the editing
