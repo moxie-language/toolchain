@@ -3,87 +3,40 @@
 Revision 3, 2026-11-23. Replaces the position in `globals-push.md` rev 1; that
 file is kept as the change-set detail and archived. This file is the state.
 
-> **Resume here.** HEAD is the commit after `a8813ee7`/`89f385de` (the plan
-> cannot name its own hash; read `git log -1`). Tree dirty in ONE file: the uncommitted
-> universe-arena stopgap in `pkg/types/tc_universe.mx` (illegal manual mode; do
-> not commit). The docs are committed.
+> **Resume here - PRIORITY ONE IS NANO-IZING THE COMPILER.** The base is
+> verified (below), so the next work is not more compiler repair: it is
+> removing every non-nano feature from the compiler's import closure -
+> generics, interfaces, maps, fixed arrays, `push` - one file and one commit at
+> a time, with the compiler building ITSELF after each step. §3.0 carries the
+> inventory and the order; the design is `plan-nano-moxie.md`.
 >
-> M7 IS FIXED, in two commits. The dispatch-fingerprint phase of a hello build
-> was 169 s of a 200 s build because `newIREmitter` returned a pointer-bearing
-> emitter and one field (`compileArena *runtime.Arena`) made the return protocol
-> walk the live-arena linked list on every construction; the emitter is now
-> filled at its destination (`89f385de`) and that phase is under a second, the
-> whole build 30 s. `a8813ee7` taught the binding inference two more shapes
-> (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
-> packages needed.
+> Why this order (decision recorded 2026-11-24, from the project owner): the
+> compiler compiles itself, so the features it does not use are not exercised
+> by the bootstrap at all. Nano-izing makes that set explicit and small; the
+> step AFTER it is writing fixtures to debug the code the bootstrap no longer
+> runs (§3.7). Do not spend nano time on standard-library debugging.
 >
-> **THE FIXPOINT IS REACHED, THE SELF-BUILD IS CLEAN, AND THE TREE COMPILES
-> FROM SOURCE (re-measured 2026-11-24, round 18: cold 159 s, s2 == s3, 6.4 MB).** `legacy/moxie` ->
-> s1 -> s2 in **132 s**, s2 -> s3 in **123 s**, and `cmp s2 s3` is **identical**
-> (6,406,608 bytes each) - the M0 gate, measured on the current working tree
-> (`3d72d82f`). The last defect was the sovereign batch: a VALUE return from a
-> mutating method restored the arena and the stable register but never called
-> `codecSovereignEndCall`, so the group stayed marked borrowed for the life of
-> the process - un-compactable, and every drain marked every record the call
-> ever made. Measured: 103 enter sites against 67 end-call sites in the
-> compiler binary, 50 of 88 borrowing functions in one build with no end call at
-> all; one hello build spent 41.5 s in drains under that binary against <1 ms
-> under the legacy-built one, holding 14x the live sovereign records. Legacy
-> already emitted it (`legacy/compiler/compiler.go:4778`); stage4 now does too.
->
-> The three quadratic emission sites found before it are also closed:
-> `inferAllocTypeFrom*` rescanning the member per call (`f8555896`) and
-> `findIfaceImpls` per invoke at 6.3 s each (`ea50cb62`), plus the leftover
-> diagnostics (`63f3ce14`, `e06818f6`). Together they took the self-build from
-> "killed at 600 s" to 123-132 s per generation.
->
-> **What still stands between this and a committed clean-tree gate:** the tree's
-> only uncommitted file is the `ManualArenaEnter` stopgap in
-> `pkg/types/tc_universe.mx`, and manual arenas are illegal (§1). The fixpoint
-> above was measured WITH it in place.
->
-> It is still REQUIRED - tested, not assumed. With the stopgap reverted (plain
-> `SovereignSetArena(RootArena())` around `buildUniverse`), the compiler builds,
-> but the FIRST self-build dies compiling `runtime`:
->
->     ; undefined: n
->     ; line:549 in (*uintptr).String: not enough arguments in call (want 1, have 0)
->
-> That is the universe lifetime defect the stopgap's comment describes, not a
-> consequence of the sovereign batch bug: the batch fix (`3d72d82f`) did not
-> remove the need for it. So the cheap path is closed and §3.2 is what remains:
-> either thread the arena through the ~280 constructor sites in 11 files, or
-> find a legal way to make one call tree allocate into the root arena. The
-> stopgap stays uncommitted until one of those lands.
-The arena threading (§3.2) is still required in parallel because the fixpoint
-> script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
-> was the problem, and it was worse than "10x" - the stage4 compiler could not
-> compile ANY package, because the declaration-form migration left every
-> package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
-> builds and runs a hello-world. `f6f45e5b` closed the constant-'+' hole in
-> both compilers and repaired the four tree files the migration missed;
-> `4013bdf5` added the four should-fail fixtures.
->
-> Next is §3.2, and it is the whole gate: the stopgap must be replaced by
-> explicit arena threading before the fixpoint can run (it refuses a dirty
-> tree). The estimate is now measured, not guessed: `NewTypeName` (43),
-> `NewTCFunc` (44), `NewTCVar` (67), `NewTuple` (41), `NewSignature` (22),
-> `NewNamed` (15), `NewTCConst` (10), `NewScope` (10), `NewTCInterface` (20),
-> `NewTypeParam` (8) call sites in 11 files under `pkg/types/` and
-> `_mxc_stage4/`. Do the threading legacy-first, then stage4, one constructor
-> per commit, and rebuild after each: a wrong arena shows up as a crash in
-> `measureDispFingerprints`, not at the call site.
->
-> Two facts for the next session. Stage4 is slow but not pathological: a
-> fixture build with `-a` (the full runtime closure) is ~90-100 s, and a
-> single package spent ~90 s in `dispindex` at 85 MB. And the compiler's
-> error path is not settled: across the tree revisions of this session the
-> same fixture segfaulted in the SSA build once, died in clang on a NUL byte
-> in a type-descriptor name twice, and then ran clean three times in a row
-> after the tree repairs (see §2.2 item 4). Same binary within each of those
-> groups, so the variable is the tree, and the mechanism is the universe
-> lifetime rather than the parse rules. Until §3.2 lands, a single green run
-> is not a verdict. Update this block whenever work stops.
+> State at this handoff (`git log -1` is authoritative):
+> - HEAD `bd94d137`, one dirty file: the `ManualArenaEnter` stopgap in
+>   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
+>   do not lose it - without it the first self-build dies in `runtime` with
+>   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
+> - **Cold self-build 159 s, zero diagnostics**: `./moxie clean`, then
+>   `./moxie build -a -no-main-arena -o out ./_mxc_stage4` (inside
+>   `scripts/moxbox.sh`).
+> - **Fixpoint re-measured: `s2 == s3`, byte-identical, 6,409,096 bytes**, the
+>   stage4-built generation in under 260 s. `./moxie` in the tree IS the
+>   fixpoint binary; keep both facts holding at every nano commit.
+> - The five census units that were failing all pass: `arena_deep_nest`,
+>   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
+>   `jpeg_progressive_cmyk`.
+> - A 0a fixture run costs 1-15 min per unit; give the runner 550 s or it
+>   reports the last progress line as the failure.
+> - The standard library still holds ~60 non-constant array lengths (crypto,
+>   vendor, net, tar, compress, ...) that a cold typecheck now rejects, plus a
+>   bzip2 runtime SIGSEGV. That is the §3.7 backlog, not nano work.
+> - M7 and the other defects of this revision are closed; §6 keeps the numbers,
+>   §8 the history. Update this block whenever work stops.
 
 ## 0. How this file is used
 
@@ -120,7 +73,7 @@ The arena threading (§3.2) is still required in parallel because the fixpoint
 
 | item | value |
 | --- | --- |
-| HEAD | docs commit after `884f5d12`; code: `8bf0fdb5` binding types, `f6f45e5b` '+', `4013bdf5` fixtures, `884f5d12` builtin/iota |
+| HEAD | `bd94d137` (stdlib array lengths) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,409,096 bytes, cold self-build 159 s |
 | change set | `80967429`, 800 files, +11568/-12833, ungated |
 | form support in legacy | `2202df4e` |
 | `const` / `var` at column 0 | 0 / 0 |
@@ -206,6 +159,65 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    unnecessary for this graph.
 
 ## 3. Work, in order
+
+**§3.0 is the current work.** §3.1-§3.6 are recorded history and the gate that
+§3.0 starts from; §3.7 is what comes after nano-izing. Do not reorder them back.
+
+### 3.0 Priority one: nano-ize the compiler's import closure
+
+Target: every package the compiler compiles itself with - `_mxc_stage4` plus its
+closure, 40 packages measured from a cold build: the nine
+`moxielang.dev/pkg/*` (`mxcover`, `mxexact`, `mxregexp`, `mxsrc`, `mxutil`,
+`syntax`, `token`, `typeapi`, `types`), `runtime`, `os`, `syscall`, `strconv`,
+`time`, `math`, `io`, `unicode/utf8`, `array`, `errors` and `internal/*`.
+"Nano" means `plan-nano-moxie.md` §0: structs, tagged unions, slices, pointers,
+numbers, function values, arenas, channels - **no generics, no interfaces, no
+maps, no fixed arrays, no `push`**.
+
+This is a SOURCE refactor: both compilers keep supporting those features for
+everything else in the tree, so wood law is untouched. The only thing that moves
+is what the compiler's own source is allowed to use, and the proof that it still
+works is the compiler building itself.
+
+Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
+`map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
+
+| package | maps | interfaces | push | fixed arrays | generics |
+| --- | --- | --- | --- | --- | --- |
+| `_mxc_stage4` | 370 | 7 | 582 | 518 | 3 |
+| `pkg/types` | 26 | 4 | 40 | 37 | 0 |
+| `pkg/syntax` | 0 | 6 | 17 | 32 | 1 |
+| `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
+| `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
+| `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
+| `pkg/typeapi`, `pkg/token` | 0 | 2 | 3 | 0 | 0 |
+| `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
+| **total** | **409** | **19** | **699** | **618** | **4** |
+
+Order, with the reason each step is where it is:
+
+1. **Interfaces** (`types.Type` is the big one, 19 declarations). They dictate
+   the shapes every map and slice holds, so converting them last would mean
+   converting everything twice. The designs are already measured in
+   `plan-nano-moxie.md` §3: `SSAInstruction` and `SSAValue` become tagged
+   structs with an accessor that returns the raw pointer, not `*T`.
+2. **Maps** (409). The runtime already exposes the explicit API
+   (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
+   so each `map[K]V` becomes a typed wrapper over it. Most of the 409 are
+   member/type tables, which is what that API is for.
+3. **Generics** (4 sites) - mechanical once the shapes settle.
+4. **Fixed arrays** (618) - slices replace them. The array-length rule is
+   fail-loud since `a2107f25`, so this step also removes the last reason to
+   keep the `-1` fallback around.
+5. **`push`** (699) - last, because the replacement is a helper API whose shape
+   depends on 1-4 (the per-type grow helper is §3.5's design; `resize` already
+   exists in nano).
+
+Gate at EVERY commit, not at the end: the compiler still builds itself
+(`./moxie build -a -no-main-arena -o out ./_mxc_stage4`) and the fixpoint still
+holds (`s2 == s3`). A step that cannot keep both is reverted, not fixed
+forward. The count in the table must fall with each commit; paste the new row
+into §8 as it does.
 
 ### 3.1 Close the gaps in what landed
 
@@ -364,6 +376,38 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   superlinear in them. Compare the emitted prologue/epilogue of one
   self-mutating emitter method between the two compilers next.
 
+### 3.7 After nano-izing: fixtures for what the bootstrap no longer runs
+
+Recorded 2026-11-24, from the project owner, as the reason the order is nano
+first: once the compiler is nano, everything outside the core - generics,
+interfaces, maps, fixed arrays, `push`, and the stdlib packages that use them -
+stops being exercised by the bootstrap. Nothing that builds the compiler will
+run it, so a defect there can live indefinitely (measured this session: the
+`//:extern` scanner had been missing EVERY binding for months because the
+compiler reads its environment through `mxutil.Getenv` and never touched
+`syscall_runtime_envs`, which had been segfaulting on a null `environ`; and the
+`.mxh` export cache hid ~60 non-constant array lengths from both compilers).
+
+The work here is therefore FIXTURES FIRST, then fixes - each fixture pins one
+feature the bootstrap does not use, so the feature has a witness:
+
+- [ ] one fixture per non-nano feature, kept in `tests/regressions/`, each
+      failing loudly if the feature regresses: generics (instantiation through
+      aggregates is `generic_aggregate_subst`, already passing), interfaces
+      (dispatch, assertion, embedding), maps (grow, delete, iteration order
+      stability), fixed arrays (indexing, address-of, struct fields), `push`
+      (growth, spread, pop).
+- [ ] the standard-library backlog the fail-loud array-length rule exposed:
+      ~60 non-constant array lengths in `src/` (crypto, vendor, net, tar,
+      compress, math/rand, ...), each fixed to a literal or to an `enum`
+      constant. The compiler's own closure is already clean (cold build is
+      green); these are the packages it does not import.
+- [ ] `0a/bzip2_gif_roundtrip` dies SIGSEGV at runtime - a codegen defect, not a
+      source one, and the only census unit in the sample that still fails.
+- [ ] re-run the whole 0a phase cold: 147 units, hours, one session.
+- [ ] `15/15 on a tree-built compiler` (§3.6) becomes meaningful only after the
+      above: it is the census of features the bootstrap does not need.
+
 ## 4. Decisions pending
 
 1. ~~`+` on constant text: fire, or narrow R3.~~ RESOLVED 2026-11-24: fire.
@@ -371,7 +415,10 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
    exemption"; narrowing R3 would have meant rewriting that invariant to leave
    one spelling of the operator legal. Implemented in both compilers
    (`f6f45e5b`), fixture `reject_plus_text_const.mx` (`4013bdf5`).
-2. Is `pkg/` nano? 117 `push` sites depend on the answer.
+2. ~~Is `pkg/` nano?~~ RESOLVED 2026-11-24: YES. The compiler's import closure
+   is the target (`plan-nano-moxie.md` §0 says the same), so the nine
+   `moxielang.dev/pkg/*` packages it imports must be nano too. §3.0's table
+   counts them; the 117 `push` sites there are part of the 699.
 3. Is the 10x the M7 defect? Still open, but the shape changed: the tree's
    compiler could not compile at all until `8bf0fdb5`, and what is left is
    ~90-100 s per `-a` fixture build (full runtime closure) with a single
@@ -628,6 +675,20 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, PIVOT: nano-izing is priority one (decision by the project
+  owner; this closes the revision). The order is not the §3.1-§3.6 sequence any
+  more: the compiler's import closure is made nano FIRST - generics,
+  interfaces, maps, fixed arrays, `push` removed from the compiler's own source,
+  with the compiler building itself and the fixpoint holding at every commit -
+  and the standard-library/fixture debugging becomes §3.7, because those paths
+  stop being exercised by the bootstrap once the compiler is nano. Recorded the
+  reason in the Resume block and §3.7, the measured inventory in §3.0 (409
+  maps, 19 interfaces, 699 `push`, 618 fixed arrays, 4 generics across
+  `_mxc_stage4` and its nine `pkg/*` packages), and resolved §4.2 (`pkg/` IS
+  nano, since it is in the closure). State handed over: HEAD `bd94d137` + the
+  one dirty stopgap, cold self-build 159 s, `s2 == s3` 6,409,096 bytes, the five
+  census units green, and the stdlib backlog (~60 non-constant array lengths,
+  one bzip2 SIGSEGV) parked in §3.7.
 - 2026-11-24, twenty-third stop (goal round 18), head `bd94d137`. Re-measured
   the fixpoint rather than carrying the old claim: with the stdlib array
   lengths fixed and the cache cold, the installed compiler builds s2 in 159 s,
