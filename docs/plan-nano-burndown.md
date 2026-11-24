@@ -17,17 +17,22 @@ file is kept as the change-set detail and archived. This file is the state.
 > (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
 > packages needed.
 >
-> The self-build now compiles all 39 non-`main` packages in **14 s** and then
-> stops inside ONE member of `main`'s emission: `(*irEmitter).emitBinOp`, 736
-> basic blocks, the largest body in the tree. It had emitted 8192 segments of
-> IR with no further output for **268 s**. Every other member of `main` emits
-> at ~28 ms, so the cost is that member's emission, not the loop around it
-> (`e06818f6` names the member in the PH4 line and puts the per-function
-> diagnostics behind `MOXIE_EMIT_DIAG`; they were not the wall). That 736-block
-> member is the last M7 site, and it is what the fixpoint waits on now that the
-> fingerprint pass and the return-relocation walk are gone. The arena threading
-> (§3.2) is still required in parallel because the fixpoint refuses a dirty
-> tree. §3.1 is DONE and measured. The bisect answered itself: the tree
+> The self-build compiles all 39 non-`main` packages in **14 s** and then
+> emits `main`, where ONE member - `(*irEmitter).emitBinOp`, 736 basic blocks,
+> the largest body in the tree - still dominates. Every other member emits in
+> ~28 ms; this one was taking minutes, and the reason is now known and partly
+> fixed: three `inferAllocTypeFrom*` helpers rescanned every instruction of the
+> member per call site, so their cost was quadratic in it. They use the
+> member's own index now (`f8555896`; hello-world's IR for all 17 packages is
+> byte-identical before and after), which moved the wall from `instrUnOp`
+> (~30 ms each) to **`instrBinOp` at ~114 ms each** - and the only
+> full-function scan on that path is the `b.X == nil` recovery in `emitBinOp`
+> (`ir_binop.mx:147`), which runs for any binop whose left operand is nil.
+> Instrument that count next: if the binops have nil operands, the defect is
+> upstream in the SSA builder and this emitter path is the symptom.
+>
+> The arena threading (§3.2) is still required in parallel because the fixpoint
+> refuses a dirty tree. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
 > compile ANY package, because the declaration-form migration left every
 > package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
@@ -290,19 +295,20 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
 - [ ] 15/15 on a tree-built compiler
 - [ ] `generic_aggregate_subst` SIGSEGV
 - [ ] `spawn_closed_crosspkg` no output
-- [~] M7: two of its sites are fixed and one remains. FIXED, `89f385de`: the
+- [~] M7: four of its sites are fixed and one remains. FIXED, `89f385de`: the
   fingerprint pass constructed one emitter per package by value, so the return
   protocol walked the live-arena graph through `compileArena *runtime.Arena`
   (~15 s per construction; phase 169 s -> <1 s, hello build 200 s -> 30 s).
   FIXED, `a8813ee7`: `^uintptr(0)` and `unsafe.Sizeof` initializers lost their
   type in a binding, which stopped the self-build at `syscall` and then `os`.
-  REMAINING: one member of `main` - `(*irEmitter).emitBinOp`, 736 blocks.
-  All 39 other packages compile in 14 s and every other member of `main` emits
-  in ~28 ms; this one produced 8192 segments and then nothing for 268 s. The
-  two diagnostics removed before it (`DISP`, `63f3ce14`; the per-function EAF
-  block, `e06818f6`) did not move the allocation histogram, so the cost is in
-  that member's own emission - most likely its SSAType dispatch chains (64 arms
-  each) or the descriptor/type-ID work they do per arm. Profile there next.
+  FIXED, `f8555896`: three `inferAllocTypeFrom*` helpers walked every block
+  and instruction of the member per call site (quadratic); they read the
+  per-member index instead (devByAddr / retLoadIdx / mulByBase+calls), with
+  hello-world's 17 package `.ll` files byte-identical before and after.
+  REMAINING: the same member, now at `instrBinOp` ~114 ms per instruction.
+  The only O(function) scan left on that path is the `b.X == nil` recovery in
+  `ir_binop.mx:147`; count the nil operands first - if they are real, the SSA
+  builder is the defect and the emitter path is the symptom.
 
 ## 4. Decisions pending
 
@@ -368,6 +374,17 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   segments with no output for 268 s and had not finished at 400 s in a 1 G box
   at ~950 MB. The 111M allocations in the 16-32 byte bin did not move when the
   two diagnostics before it were removed.
+- M7, indexed inference (`f8555896`): self-build advanced from 90k segments
+  (killed, stalled in `emitBinOp`) to 139k segments in 451 s (still killed,
+  still inside that member); per-kind inside the member, `instrUnOp` fell from
+  ~30 ms to ~15 ms each and `instrBinOp` is now the top at ~114 ms each
+  (57.7 s for 506 of them). IR equivalence: 17/17 hello-world packages
+  byte-identical against the previous compiler.
+- 15/15 gap, measured (not from this round's changes - the same failures occur
+  with the previous binary): `0a/abi_arrays_pipe_times`,
+  `0a/addr_of_composite_lit`, `0a/arena_deep_nest`, `0a/jpeg_progressive_cmyk`
+  fail in `fmt.ll` with `invalid getelementptr indices`;
+  `0a/generic_aggregate_subst` SIGSEGVs. `0a/array_elem_addr` passes.
 
 - M0 at 1G, pre-change: `s2 == s3 == 28983aad...`, 117 s and 188 s, 704/615 MB.
 - this change set: legacy to stage4 `1m51s`, RSS under 250 MB, exit 0, three
@@ -388,6 +405,16 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, sixth stop (goal round 3), head `f8555896`. Timed the emission
+  per instruction kind (MOXIE_BLK_DIAG): inside `(*irEmitter).emitBinOp`,
+  `instrUnOp` cost ~30 ms and `instrCall` ~20 ms each. Both are served by
+  `inferAllocTypeFrom*` helpers that rescanned the whole member per call site
+  (three of them, one doing two scans); they now use the per-member index the
+  emitter already builds, with two fields added (retLoadIdx, calls). IR for
+  hello's 17 packages byte-identical afterwards; the self-build gets past the
+  old wall and is now limited by `instrBinOp` (~114 ms each). Also measured the
+  15/15 gap: four 0a units fail in `fmt.ll` on invalid GEPs, one SIGSEGVs, all
+  pre-existing.
 - 2026-11-24, fifth stop (goal round 2), head `e06818f6`. Timestamped a
   self-build through a lean pipe (the earlier timing was distorted by a
   `date`-per-line reader): 39 packages in 14 s, `main` at ~28 ms per member,
