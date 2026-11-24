@@ -1090,7 +1090,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		if cctx.compileArena != nil {
 			uA = runtime.ArenaUsed(cctx.compileArena)
 		}
-		mxutil.WriteStr(2, "    PH4 nf="|mxutil.SimpleItoa(nf)|" sel="|mxutil.SimpleItoa64((int64(uI)-int64(uP3Prev))>>10)|"KB mark="|mxutil.SimpleItoa64((int64(uJ)-int64(uI))>>10)|"KB fsel="|mxutil.SimpleItoa64((int64(uH)-int64(uJ))>>10)|"KB enter="|mxutil.SimpleItoa64((int64(uA)-int64(uH))>>10)|"KB\n")
+		mxutil.WriteStr(2, "    PH4 nf="|mxutil.SimpleItoa(nf)|" fn="|name|" sel="|mxutil.SimpleItoa64((int64(uI)-int64(uP3Prev))>>10)|"KB mark="|mxutil.SimpleItoa64((int64(uJ)-int64(uI))>>10)|"KB fsel="|mxutil.SimpleItoa64((int64(uH)-int64(uJ))>>10)|"KB enter="|mxutil.SimpleItoa64((int64(uA)-int64(uH))>>10)|"KB\n")
 		e.pkg.BuildBody(name)
 		// A build opens and closes its own durable scopes; an unbalanced one
 		// leaves a package-arena frame on the fn stack, and then the codec sees
@@ -1168,33 +1168,49 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		// outlive it. The method sets it needs are complete because
 		// CreatePackage recorded every declaration before the first body.
 		checkIfaceAssignments()
-		cau2, cac2 := uint64(0), uint64(0)
-		if cctx.compileArena != nil {
-			cau2 = runtime.ArenaUsed(cctx.compileArena)
-			cac2 = runtime.ArenaCap(cctx.compileArena)
-		}
-		cnts, byts := runtime.AllocHistogram()
-		hist := ""
-		totAlloc := int32(0)
-		for bi := int32(0); bi < int32(len(byts)); bi++ {
-			totAlloc += int32(cnts[bi])
-			if bi >= 12 && bi < 21 {
-				hist = hist | " " | mxutil.SimpleItoa(bi) | ":" | mxutil.SimpleItoa(int32((byts[bi] >> 20)))
+		// The per-function emission diagnostics are behind MOXIE_EMIT_DIAG.
+		// They were unconditional, and the line leading this block called
+		// runtime.LiveArenaCap (a walk of every live arena) plus SysMapNet and
+		// rssKB and AllocHistogram for EVERY function: while the compiler
+		// emitted its own `main`, that walk ran over thousands of sovereign
+		// groups per function, which is where the self-build's wall time went
+		// (the TIME lines showed build 1-5 ms and emit 0-1 ms for the same
+		// functions, so the cost was here, between them).
+		if cctx.emitDiag {
+			cau2, cac2 := uint64(0), uint64(0)
+			if cctx.compileArena != nil {
+				cau2 = runtime.ArenaUsed(cctx.compileArena)
+				cac2 = runtime.ArenaCap(cctx.compileArena)
 			}
+			cnts, byts := runtime.AllocHistogram()
+			hist := ""
+			totAlloc := int32(0)
+			for bi := int32(0); bi < int32(len(byts)); bi++ {
+				totAlloc += int32(cnts[bi])
+				if bi >= 12 && bi < 21 {
+					hist = hist | " " | mxutil.SimpleItoa(bi) | ":" | mxutil.SimpleItoa(int32((byts[bi] >> 20)))
+				}
+			}
+			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(len(e.strMap)))|" edecl="|mxutil.SimpleItoa(int32(len(e.extDecls)))|" eglob="|mxutil.SimpleItoa(int32(len(e.extGlobals)))|" tid="|mxutil.SimpleItoa(int32(len(e.typeIDs)))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
 		}
-		mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(len(e.strMap)))|" edecl="|mxutil.SimpleItoa(int32(len(e.extDecls)))|" eglob="|mxutil.SimpleItoa(int32(len(e.extGlobals)))|" tid="|mxutil.SimpleItoa(int32(len(e.typeIDs)))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
 		// Fork C: the durable counters cover the member that was just built plus
 		// whatever the previous member's emit opened; printed here and zeroed so
 		// the next line reports its own member instead of a running total.
 		cctx.durScopes = 0
 		cctx.durBytes = 0
-		if rssPeak("emit " | fn.name) {
+		if cctx.emitDiag && rssPeak("emit " | fn.name) {
 			mxutil.WriteStr(2, "    NEWPEAK rss=" | mxutil.SimpleItoa(int32(cctx.peakRSSKB/1024)) | "MB at emit " | fn.name | " pool=" | mxutil.SimpleItoa(e.strPoolBytes()>>10) | "KB nstr=" | mxutil.SimpleItoa(int32(len(e.strConst)+len(e.pendStrConsts))) | "\n")
 		}
-		tM1 := runtime.NowNano()
+		tM1 := int64(0)
+		if cctx.emitDiag {
+			tM1 = runtime.NowNano()
+		}
 		emitBuiltMember(e, fn)
-		tM2 := runtime.NowNano()
-		if nf <= 24 || nf%64 == 0 {
+		tM2 := int64(0)
+		if cctx.emitDiag {
+			tM2 = runtime.NowNano()
+		}
+		if cctx.emitDiag && (nf <= 24 || nf%64 == 0) {
 			mxutil.WriteStr(2, "    TIME nf=" | mxutil.SimpleItoa(nf) | " build=" | mxutil.SimpleItoa(int32((tM1-tM0)/1000000)) | "ms emit=" | mxutil.SimpleItoa(int32((tM2-tM1)/1000000)) | "ms\n")
 		}
 		// Clones this build created have their bodies in THIS arena; emit them
@@ -1244,7 +1260,9 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		// reset that reclaims it. This is the number that says whether the
 		// per-function cost is real or is a 64MB segment grabbed for a few
 		// megabytes: `acap` cannot tell those apart, `used` can.
-		mxutil.WriteStr(2, "    EAFU nf="|mxutil.SimpleItoa(nf)|" used="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(fnArena)>>20))|"MB pre="|mxutil.SimpleItoa64(int64(uA)>>10)|"KB bc="|mxutil.SimpleItoa64((int64(cau2)-int64(uA))>>10)|"KB em="|mxutil.SimpleItoa64((int64(uE)-int64(cau2))>>10)|"KB fe="|mxutil.SimpleItoa(int32(fE>>20))|"MB\n")
+		if cctx.emitDiag {
+			mxutil.WriteStr(2, "    EAFU nf="|mxutil.SimpleItoa(nf)|" used="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(fnArena)>>20))|"MB pre="|mxutil.SimpleItoa64(int64(uA)>>10)|"KB bc="|mxutil.SimpleItoa64((int64(uE)-int64(uA))>>10)|"KB em=0KB fe="|mxutil.SimpleItoa(int32(fE>>20))|"MB\n")
+		}
 		uP2 := uint64(0)
 		if cctx.compileArena != nil {
 			uP2 = runtime.ArenaUsed(cctx.compileArena)
