@@ -42,12 +42,12 @@ file is kept as the change-set detail and archived. This file is the state.
 >   `cmp s2 s3` byte-identical, **5,233,184 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
->   is left in the interface step is `SSAValue` and the syntax AST (6
->   declarations, the largest). `SSAValue` LANDED (`27724c3a`): the compiler
->   itself has NO interfaces left. The AST's two marker interfaces are also
->   gone (`1204089d`): **4 left**, `Node`, `Decl`, `Expr`, `Stmt` - the four
->   that carry the parser's dispatch, and the next step.
+> - Steps 1-5 and maps step 1 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 393 by the code-only method). What is
+>   left in the interface step is the AST's four declarations - `Node`,
+>   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
+>   other, so they convert as one step. Then the rest of the maps, the fixed
+>   arrays, and `push` (generics are already zero).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -252,7 +252,8 @@ converted in `08f347d0`).
 
 Order, with the reason each step is where it is:
 
-1. **Interfaces** (10 declarations left). They dictate the shapes every map
+1. **Interfaces** (4 declarations left, all the AST's). They dictate the
+   shapes every map
    and slice holds, so converting them last would mean converting everything
    twice. The designs are already measured in `plan-nano-moxie.md` §3:
    `SSAInstruction` and `SSAValue` become tagged structs with an accessor that
