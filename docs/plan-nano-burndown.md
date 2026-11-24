@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `00de748e` (nano steps 1-5 plus six maps conversions and the
+> - Code HEAD `0df4e940` (nano steps 1-5 plus seven maps conversions and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
@@ -40,11 +40,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,238,568 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,238,296 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps steps 1-6 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 370 by the code-only method). What is
+> - Steps 1-5 and maps steps 1-7 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 363 by the code-only method). What is
 >   left in the interface step is the AST's four declarations - `Node`,
 >   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
 >   other, so they convert as one step. Then the rest of the maps, the fixed
@@ -224,11 +224,11 @@ Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and maps steps 1-6:
+and maps steps 1-7:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 338 | 0 | 566 | 494 | 0 |
+| `_mxc_stage4` | 331 | 0 | 566 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -236,7 +236,7 @@ and maps steps 1-6:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **370** | **4** | **686** | **587** | **0** |
+| **total** | **363** | **4** | **686** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -247,8 +247,9 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 370 (mostly this recount; one table
-converted in `08f347d0`, then six files of sets against `mxutil.StrTab`).
+interfaces 19 -> 4 and maps 409 -> 363 (mostly this recount; one table
+converted in `08f347d0`, then seven steps of sets/tables against
+`mxutil.StrTab`).
 
 
 Order, with the reason each step is where it is:
@@ -816,6 +817,24 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-ninth stop (goal round 14), code head `0df4e940`. MAPS
+  STEP 7: three `compileCtx` FIELDS - the first maps conversion where the map
+  outlives the frame that writes it. `recvClassCache`, `recvClassProvisional`
+  and `scannedGeneric` are StrTabs; the dead `graphReloadOK` field is deleted
+  (declared, never read or written - the same finding as step 5's three dead
+  sets). Lifetime is carried by the INSERT: each write runs inside the scope
+  the map literal used to be created in (`durableBegin`/`durableEnd` for the
+  package arena, `ManualArenaEnter(RootArena())` for the scan table), and reads
+  allocate nothing. MEASURED THE HARD WAY FIRST: giving StrTab an owner arena
+  (`Owner(a)` plus a manual frame inside growth) needs `pkg/mxutil` to import
+  `runtime`, and that edge reorders the closure's compile - two runs died with
+  SIGSEGV in `runtime.hashmapContentGet`, disassembled at the faulting
+  instruction into its FNV byte loop over a bucket pointer, while emitting
+  stdlib `errors`; the pristine tree with the same bootstrap builds and
+  fixpoints at 5,238,568, so the edge moved the lifetime window onto a stale
+  map (§2.2 item 8's defect class, now with a disassembly). Do not add import
+  edges to `pkg/mxutil` as a convenience. Gate: s1 -> s2 -> s3, cmp identical at
+  5,238,296 bytes. Maps 370 -> 363.
 - 2026-11-24, thirty-eighth stop (goal round 14), code head `00de748e`. MAPS
   STEP 6: nine frame-local sets in `ir_iface.mx` are StrTabs - `seenIf`,
   `seenSym`, `hasType`, `seenPkg`, the `pkgDispFingerprint` seen-set,
