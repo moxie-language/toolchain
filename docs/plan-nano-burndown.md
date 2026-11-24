@@ -17,10 +17,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - HEAD `bd94d137`, one dirty file: the `ManualArenaEnter` stopgap in
->   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
->   do not lose it - without it the first self-build dies in `runtime` with
->   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
+> - Code HEAD `bd94d137` (the commits after it are plan-only), one dirty file:
+>   the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`. Illegal manual
+>   mode (§1): do not commit it, and do not lose it - without it the first
+>   self-build dies in `runtime` with `undefined: n` / `not enough arguments in
+>   call`. §3.2 owns that work.
 > - **Cold self-build 159 s, zero diagnostics**: `./moxie clean`, then
 >   `./moxie build -a -no-main-arena -o out ./_mxc_stage4` (inside
 >   `scripts/moxbox.sh`).
