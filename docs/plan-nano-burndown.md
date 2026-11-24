@@ -451,8 +451,17 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
-- **NEW DEFECT, root-caused (round 14): `syscall.Getenv` segfaults, and it is
-  why 0a/abi_arrays_pipe_times dies.** Minimal reproducer (10 lines, crashes
+- **`syscall.Getenv` SEGFAULT, FIXED (`c442d257`).** Root cause: stage4's
+  `scanExternGlobals` required `var name` on the declaration line, and the
+  declaration form has no `var`, so every `//:extern` binding was missed and
+  `environ` was emitted as a zeroed DEFINITION
+  (`@runtime.environ = hidden thread_local(initialexec) global ptr
+  zeroinitializer`) that shadowed libc's. The scanner accepts both spellings;
+  `0a/abi_arrays_pipe_times` now PASSES (four of six), hello builds and runs,
+  and the compiler self-builds in 145 s. Below is the original diagnosis,
+  kept because the env-table defect it describes was real as well.
+- **DEFECT (round 14): `syscall.Getenv` segfaults, and it is why
+  0a/abi_arrays_pipe_times dies.** Minimal reproducer (10 lines, crashes
   under every compiler built this session, including the pre-change
   `/tmp/mxc-dc2`):
 
@@ -599,6 +608,14 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, twenty-first stop (goal round 16), head `c442d257`. Fixed the
+  Getenv crash. The emitter's IR gave it away in one line: `environ` was a
+  zeroed local definition, not an external reference, because
+  `scanExternGlobals` matched only `var name` and R2 removed `var` at package
+  scope. Accepting the binding form makes `environ` a real extern. Reproducer
+  now prints all its checkpoints; `0a/abi_arrays_pipe_times` PASSES (four of
+  six census units); hello runs; the compiler self-builds in 145 s. Only
+  `0a/jpeg_progressive_cmyk` (progressive decode) remains in the census.
 - 2026-11-24, twentieth stop (goal round 15), head `045c08bd`. Tried to fix the
   Getenv crash at the env-table level (allocations moved into methods on the
   self-mutating envStore so they land in the sovereign arena). It did not stop
