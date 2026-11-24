@@ -28,7 +28,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `356cfcd1` (nano steps 1-5 plus nine maps conversions and the
+> - Code HEAD `e7123b94` on branch `nano-moxie` (nano steps 1-5 plus ten maps
+>   conversions and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
@@ -40,11 +41,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,243,768 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,245,216 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps steps 1-9 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 336 by the code-only method). What is
+> - Steps 1-5 and maps steps 1-10 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 334 by the code-only method). What is
 >   left in the interface step is the AST's four declarations - `Node`,
 >   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
 >   other, so they convert as one step. Then the rest of the maps, the fixed
@@ -224,11 +225,11 @@ Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and maps steps 1-9:
+and maps steps 1-10:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 304 | 0 | 567 | 494 | 0 |
+| `_mxc_stage4` | 302 | 0 | 568 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -236,7 +237,7 @@ and maps steps 1-9:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **336** | **4** | **687** | **587** | **0** |
+| **total** | **334** | **4** | **688** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -247,8 +248,8 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 336 (mostly this recount; one table
-converted in `08f347d0`, then nine steps of sets/tables against
+interfaces 19 -> 4 and maps 409 -> 334 (mostly this recount; one table
+converted in `08f347d0`, then ten steps of sets/tables against
 `mxutil.StrTab`).
 
 
@@ -816,6 +817,21 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-24, forty-second stop (goal round 15), code head `e7123b94`. MAPS
+  STEP 10: `dispProviders` (`map[string][]string`, method -> the package keys
+  whose mxh declares it) is now a slice of `dispProvider{method, pkgs}` plus a
+  StrTab name index, so a dispatch's lookup stays one probe and a walk over every
+  provider list is a slice loop rather than a map walk. Built once per build from
+  the flat index under one root scope; elements are mutated by
+  read-push-writeback, as every other slice-of-struct site here does. Gate:
+  s1 -> s2 -> s3, cmp identical at 5,245,216 bytes. Maps 336 -> 334.
+- 2026-11-24, HOUSEKEEPING (same round): eleven agents' worth of nano commits -
+  211 past `dev`, 100 past `origin/nano-moxie` - were sitting on a DETACHED HEAD
+  based at `nano-moxie`'s old tip `d782588e`, so no branch name reached them and
+  one `git checkout` would have orphaned the lot. `nano-moxie` was fast-forwarded
+  to HEAD and checked out; the branch is now the authority the Resume block
+  quotes.
 
 - 2026-11-24, forty-first stop (goal round 15), code head `356cfcd1`. MAPS
   STEP 9: the dispatch index is ONE flat StrTab. `dispMethodsByPkg` was
