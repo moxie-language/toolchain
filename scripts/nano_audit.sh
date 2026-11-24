@@ -18,9 +18,17 @@ cd "$(dirname "$0")/.." || exit 1
 # The nine pkg/* packages in the compiler's closure.
 PKGS=${*:-"_mxc_stage4 pkg/types pkg/syntax pkg/mxcover pkg/mxutil pkg/mxsrc pkg/typeapi pkg/token pkg/mxregexp pkg/mxexact"}
 
-count_maps() { grep -rho "map\[" --include=*.mx "$@" 2>/dev/null | wc -l; }
-count_push() { grep -rho "push(" --include=*.mx "$@" 2>/dev/null | wc -l; }
-count_arrays() { grep -rhoE "\[[0-9]+\]" --include=*.mx "$@" 2>/dev/null | wc -l; }
+
+# code_only drops comment lines before counting: an inventory of what the
+# compiler's source USES must not be inflated by prose that mentions the
+# construct. Only whole-line comments are dropped, so a trailing comment on a
+# code line still counts its code; that errs towards over-counting, which is
+# the safe direction for a burndown.
+code_only() { grep -rh --include=*.mx -e '' "$@" 2>/dev/null | grep -vE '^[[:space:]]*//'; }
+
+count_maps() { code_only "$@" | grep -o "map\[" | wc -l; }
+count_push() { code_only "$@" | grep -o "push(" | wc -l; }
+count_arrays() { code_only "$@" | grep -oE "\[[0-9]+\]" | wc -l; }
 count_ifaces() {
 	# A declaration is a line that names a type and the interface keyword:
 	# `type X interface {`, `X interface {` (inside a type block) and the
