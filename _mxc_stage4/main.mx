@@ -6275,6 +6275,28 @@ func dispPkgKey(pkg *pkgInfo) (s string) {
 	return s
 }
 
+// dispKey is the flat dispatch index's key for one method of one package. The
+// separator cannot occur in a package path or a method name, and it is the same
+// form genericMethodInsts uses ("<caller>|<symbol>").
+func dispKey(pkg string, method string) (k string) { return pkg | "|" | method }
+
+// dispSplitKey splits a flat key back into its package and method. The bare
+// package key (the per-package method count) carries no separator and reports
+// false, which is how the walks skip it.
+func dispSplitKey(k string) (pkg string, method string, ok bool) {
+	bar := int32(-1)
+	for i := 0; i < len(k); i++ {
+		if k[i] == '|' {
+			bar = int32(i)
+			break
+		}
+	}
+	if bar < 0 {
+		return "", "", false
+	}
+	return k[:bar], k[bar+1:], true
+}
+
 // copyGenericsToRoot repoints a package's recorded generic-declaration names at
 // root-lifetime memory. loadMxhDataIn copies the mxh text into the arena it is
 // given, and mxhGenerics keys are substrings of that text; once a package's
@@ -6303,7 +6325,7 @@ func copyGenericsToRoot(pkgPath string) {
 // only: embedded promotion lives in findExtEmbedMethod and is folded in when
 // the consumer switches. Registry entries outside the closure (runtime, unsafe,
 // os builtins) are ignored on both sides.
-func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods map[string]bool, pkgMethods map[string]map[string]bool) {
+func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab) {
 	closure := map[string]bool{}
 	for _, pkg := range pkgs {
 		closure[dispPkgKey(pkg)] = true
@@ -6350,10 +6372,19 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods map[string]b
 	}
 	okCount := int32(0)
 	badCount := int32(0)
-	for name := range ifaceMethods {
+	for ii := int32(0); ii < ifaceMethods.Slots(); ii++ {
+		name, nameOK := ifaceMethods.KeyAt(ii)
+		if !nameOK {
+			continue
+		}
 		idx := map[string]bool{}
-		for path, m := range pkgMethods {
-			if m[name] {
+		for si := int32(0); si < pkgMethods.Slots(); si++ {
+			k, kOK := pkgMethods.KeyAt(si)
+			if !kOK {
+				continue
+			}
+			path, method, split := dispSplitKey(k)
+			if split && method == name {
 				idx[path] = true
 			}
 		}
@@ -6388,7 +6419,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods map[string]b
 			}
 		}
 	}
-	mxutil.WriteStr(1, "dispindex-check: ifaceMethods=" | simpleItoa(len(ifaceMethods)) |
+	mxutil.WriteStr(1, "dispindex-check: ifaceMethods=" | simpleItoa(ifaceMethods.Len()) |
 		" match=" | simpleItoa(okCount) | " mismatch=" | simpleItoa(badCount) |
 		" mxhLoaded=" | simpleItoa(loaded) | "\n")
 	// Release: drop every entry this call materialised, then the arena. The
@@ -6403,13 +6434,13 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods map[string]b
 	runtime.ArenaFree(arena)
 }
 
-// dispParseMethods returns the non-generic method names a package's mxh
-// declares. Generic types' methods are never emitted as standalone symbols and
-// findIfaceImpls skips them, so the index does too; mxh records the parameters
-// in the declaration ("type Array[$T]").
-func dispParseMethods(d string) (m map[string]bool) {
-	m = map[string]bool{}
-	generic := map[string]bool{}
+// dispParseMethods adds one package's declared method names to the flat
+// dispatch index under key, and records the count under the bare key so a walk
+// can tell "indexed, no such method" from "never indexed". Generic types and a
+// generic type's own methods are skipped: an instantiation is emitted under the
+// clone's name, not the declaration's.
+func dispParseMethods(d string, key string, out *mxutil.StrTab) (n int32) {
+	var generic []string
 	pos := int32(0)
 	for pos < int32(len(d)) {
 		ls, le, next := mxhNextLine(d, pos)
@@ -6417,7 +6448,7 @@ func dispParseMethods(d string) (m map[string]bool) {
 		if mxhHasPrefix(d, ls, le, "type ") {
 			ws, we := mxhNextWord(d, ls+5, le)
 			if ws != we && we < le && d[we] == '[' {
-				generic[string(d[ws:we])] = true
+				generic = push(generic, string(d[ws:we]))
 			}
 		}
 	}
@@ -6430,21 +6461,23 @@ func dispParseMethods(d string) (m map[string]bool) {
 			if ws == we {
 				continue
 			}
-			if generic[string(d[ws:we])] {
+			if hasString(generic, string(d[ws:we])) {
 				continue
 			}
 			ns, ne := mxhNextWord(d, we, le)
 			if ns == ne {
 				continue
 			}
-			m[string(d[ns:ne])] = true
+			out.Set(dispKey(key, string(d[ns:ne])), 1)
+			n = n + 1
 		}
 	}
-	return m
+	out.Set(key, n)
+	return n
 }
 
 // dispParseIfaceMethods adds every method name declared by an iface line.
-func dispParseIfaceMethods(d string, out map[string]bool) {
+func dispParseIfaceMethods(d string, out *mxutil.StrTab) {
 	pos := int32(0)
 	for pos < int32(len(d)) {
 		ls, le, next := mxhNextLine(d, pos)
@@ -6464,7 +6497,7 @@ func dispParseIfaceMethods(d string, out map[string]bool) {
 					j--
 				}
 				if j < i {
-					out[string(d[j:i])] = true
+					out.Set(string(d[j:i]), 1)
 				}
 			}
 			i++
@@ -6489,8 +6522,8 @@ func cmdDispIndex() {
 	bst.linkSetKey = linkSetHash(pkgs)
 	setLlSubDir(bst.linkSetKey)
 	cacheBase := pkgCacheDir()
-	ifaceMethods := map[string]bool{}
-	pkgMethods := map[string]map[string]bool{}
+	ifaceMethods := mxutil.StrTab{}
+	pkgMethods := mxutil.StrTab{}
 	scanned := int32(0)
 	methodLines := int32(0)
 	for _, pkg := range pkgs {
@@ -6501,39 +6534,44 @@ func cmdDispIndex() {
 		}
 		scanned++
 		d := string(data)
-		m := dispParseMethods(d)
-		methodLines += int32(len(m))
-		dispParseIfaceMethods(d, ifaceMethods)
-		pkgMethods[dispPkgKey(pkg)] = m
+		methodLines += dispParseMethods(d, dispPkgKey(pkg), &pkgMethods)
+		dispParseIfaceMethods(d, &ifaceMethods)
 	}
-	relevant := int32(0)
-	methodPackages := map[string]int32{}
-	for _, m := range pkgMethods {
-		hit := false
-		for name := range m {
-			methodPackages[name]++
-			if ifaceMethods[name] {
-				hit = true
-			}
+	// One entry per (package, method), plus one bare key per package carrying
+	// its method count: the walk keeps the method entries and skips the counts.
+	methodPackages := mxutil.StrTab{}
+	hitPkgs := mxutil.StrTab{}
+	for slot := int32(0); slot < pkgMethods.Slots(); slot++ {
+		k, ok := pkgMethods.KeyAt(slot)
+		if !ok {
+			continue
 		}
-		if hit {
-			relevant++
+		pkgKey, name, split := dispSplitKey(k)
+		if !split {
+			continue
+		}
+		cnt, _ := methodPackages.Get(name)
+		methodPackages.Set(name, cnt+1)
+		if ifaceMethods.Has(name) {
+			hitPkgs.Set(pkgKey, 1)
 		}
 	}
+	relevant := hitPkgs.Len()
 	mxutil.WriteStr(1, "dispindex: packages=" | simpleItoa(len(pkgs)) | " mxh=" | simpleItoa(scanned) |
-		" methodLines=" | simpleItoa(methodLines) | " methods=" | simpleItoa(len(methodPackages)) |
-		" ifaceMethods=" | simpleItoa(len(ifaceMethods)) |
+		" methodLines=" | simpleItoa(methodLines) | " methods=" | simpleItoa(methodPackages.Len()) |
+		" ifaceMethods=" | simpleItoa(ifaceMethods.Len()) |
 		" dispatchRelevantPkgs=" | simpleItoa(relevant) | "\n")
 	for _, name := range []string{"String", "Error", "EncodeTo", "DecodeFrom", "Read", "Write"} {
 		mxutil.WriteStr(1, "  " | name | ": iface=")
-		if ifaceMethods[name] {
+		if ifaceMethods.Has(name) {
 			mxutil.WriteStr(1, "yes")
 		} else {
 			mxutil.WriteStr(1, "no")
 		}
-		mxutil.WriteStr(1, " pkgs=" | simpleItoa(methodPackages[name]) | "\n")
+		pk, _ := methodPackages.Get(name)
+		mxutil.WriteStr(1, " pkgs=" | simpleItoa(pk) | "\n")
 	}
-	dispIndexCheck(pkgs, cacheBase, ifaceMethods, pkgMethods)
+	dispIndexCheck(pkgs, cacheBase, &ifaceMethods, &pkgMethods)
 
 	// planTransientTier simulates the two-tier loading plan on this closure:
 	// tier 1 (defines an interface method) is loaded up front for dispatch, tier
@@ -6550,7 +6588,7 @@ func cmdDispIndex() {
 	}
 	for i, pkg := range pkgs {
 		key := dispPkgKey(pkg)
-		if !tier1(key, ifaceMethods, pkgMethods) {
+		if !tier1(key, &ifaceMethods, &pkgMethods) {
 			live[key] = true
 		}
 		if int32(len(live)) > peakLive {
@@ -6573,7 +6611,7 @@ func cmdDispIndex() {
 	}
 	tier1N := int32(0)
 	for _, pkg := range pkgs {
-		if tier1(dispPkgKey(pkg), ifaceMethods, pkgMethods) {
+		if tier1(dispPkgKey(pkg), &ifaceMethods, &pkgMethods) {
 			tier1N++
 		}
 	}
@@ -6592,7 +6630,7 @@ func cmdDispIndex() {
 	for _, pkg := range pkgs {
 		seen := map[string]bool{}
 		out := map[string]bool{}
-		dispTier2Closure(pkg, byPath, ifaceMethods, pkgMethods, seen, out)
+		dispTier2Closure(pkg, byPath, &ifaceMethods, &pkgMethods, seen, out)
 		if int32(len(out)) > peakPerCompile {
 			peakPerCompile = int32(len(out))
 		}
@@ -6603,7 +6641,7 @@ func cmdDispIndex() {
 // dispTier2Closure collects the tier-2 packages in pkg's transitive import
 // closure. Free function with explicit parameters: moxie closures do not capture
 // outer scope, so recursion needs its state passed in.
-func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods map[string]bool, pkgMethods map[string]map[string]bool, seen map[string]bool, out map[string]bool) {
+func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab, seen map[string]bool, out map[string]bool) {
 	for _, imp := range pkg.imports {
 		p := byPath[imp]
 		if p == nil {
@@ -6622,10 +6660,17 @@ func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods map
 }
 
 // tier1 reports whether a package defines any method an interface in the
-// closure declares, i.e. whether a dispatch can reach it.
-func tier1(key string, ifaceMethods map[string]bool, pkgMethods map[string]map[string]bool) (b bool) {
-	for name := range pkgMethods[key] {
-		if ifaceMethods[name] {
+// closure declares, i.e. whether a dispatch can reach it - the test that decides
+// whether the package's graph has to be loaded up front. It walks the
+// interface-method universe and asks the flat index, which is that table's
+// smaller side.
+func tier1(key string, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab) (b bool) {
+	for i := int32(0); i < ifaceMethods.Slots(); i++ {
+		name, ok := ifaceMethods.KeyAt(i)
+		if !ok {
+			continue
+		}
+		if pkgMethods.Has(dispKey(key, name)) {
 			return true
 		}
 	}
@@ -7012,11 +7057,12 @@ func cmdTest(args []string) {
 	if testMxh != "" {
 		if data, tok := mxutil.ReadFile(testMxh); tok {
 			d := string(data)
-			if cctx.dispMethodsByPkg == nil {
-				rootNestedFlagMap(&cctx.dispMethodsByPkg)
-			}
-			cctx.dispMethodsByPkg[dispPkgKey(pkg)] = dispParseMethods(d)
-			dispParseIfaceMethods(d, cctx.dispIfaceMethods)
+			// Root-lifetime, like the build's own index: read until the last
+			// package is emitted.
+			runtime.ManualArenaEnter(runtime.RootArena())
+			dispParseMethods(d, dispPkgKey(pkg), &cctx.dispMethodsByPkg)
+			dispParseIfaceMethods(d, &cctx.dispIfaceMethods)
+			runtime.ManualArenaExit(runtime.RootArena())
 		}
 	}
 
@@ -7589,10 +7635,8 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		mxutil.WriteStr(2, "  pre "|pkg.path|" needs="|simpleItoa(int32(len(needs)))|" reg "|simpleItoa(before)|"->"|simpleItoa(int32(len(cctx.universe.Registry)))|"\n")
 		typeCheckPkgSource(cacheBase, pkg.dir, pkg.files, pkg.path, compilePath, cachedMxh)
 	}
-	cctx.dispIfaceMethods = map[string]bool{}
-	if cctx.dispMethodsByPkg == nil {
-		rootNestedFlagMap(&cctx.dispMethodsByPkg)
-	}
+	cctx.dispIfaceMethods.Clear()
+	cctx.dispMethodsByPkg.Clear()
 	if cctx.typeDB == nil {
 		cctx.typeDB = typeDBNew()
 	}
@@ -7602,19 +7646,29 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		}
 		if data, ok := mxutil.ReadFile(cachedMxhPath(cacheBase, ipkg)); ok {
 			d := string(data)
-			cctx.dispMethodsByPkg[dispPkgKey(ipkg)] = dispParseMethods(d)
-			dispParseIfaceMethods(d, cctx.dispIfaceMethods)
+			// The dispatch index is root-lifetime: it is read by every package's
+			// emit, and an insert that grew the table in this frame would dangle.
+			runtime.ManualArenaEnter(runtime.RootArena())
+			dispParseMethods(d, dispPkgKey(ipkg), &cctx.dispMethodsByPkg)
+			dispParseIfaceMethods(d, &cctx.dispIfaceMethods)
+			runtime.ManualArenaExit(runtime.RootArena())
 			typeDBLoadMxh(cctx.typeDB, data)
 		}
 	}
 	typeDBCheck(cctx.typeDB)
 	cctx.dispProviders = map[string][]string{}
-	for key, methods := range cctx.dispMethodsByPkg {
-		for name := range methods {
-			ps := cctx.dispProviders[name]
-			ps = push(ps, key)
-			cctx.dispProviders[name] = ps
+	for si := int32(0); si < cctx.dispMethodsByPkg.Slots(); si++ {
+		k, ok := cctx.dispMethodsByPkg.KeyAt(si)
+		if !ok {
+			continue
 		}
+		key, name, split := dispSplitKey(k)
+		if !split {
+			continue
+		}
+		ps := cctx.dispProviders[name]
+		ps = push(ps, key)
+		cctx.dispProviders[name] = ps
 	}
 	for name := range cctx.dispProviders {
 		ps := cctx.dispProviders[name]
@@ -9025,7 +9079,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			}
 			mxutil.WriteStr(2, "  ws " | pkg.path | " need=" | simpleItoa(int32(len(needs))) | " missing=" | miss | "\n")
 		}
-		isTier2 := !tier1(pkgKey, cctx.dispIfaceMethods, cctx.dispMethodsByPkg)
+		isTier2 := !tier1(pkgKey, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg)
 		// Lazily materialise the tier-2 packages this one names, each in its own
 		// arena, and give this package's own graph a transient arena too if it
 		// is tier 2. Released below once their last user has been emitted.
@@ -9039,7 +9093,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 				if cctx.dispTier2Arena[ik] != nil || cctx.universe.Registry[ik] != nil {
 					continue
 				}
-				if tier1(ik, cctx.dispIfaceMethods, cctx.dispMethodsByPkg) {
+				if tier1(ik, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg) {
 					continue
 				}
 				if data, ok := mxutil.ReadFile(cachedMxhPath(cacheBase, ip)); ok {

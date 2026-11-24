@@ -169,10 +169,13 @@ type compileCtx struct {
 	// graph for the life of the build - which the serial path did for every
 	// package (whole-link pre-pass, then again per package).
 	mxhLoaded            map[string]bool
-	// dispMethodsByPkg is the mxh-derived dispatch index: package key -> the
-	// non-generic method names its mxh declares. findIfaceImpls uses it to skip
-	// packages that cannot contribute an impl of the method being dispatched.
-	dispMethodsByPkg     map[string]map[string]bool
+	// dispMethodsByPkg is the mxh-derived dispatch index, FLAT: one key
+	// "pkg|method" per non-generic method an mxh declares, plus one bare "pkg"
+	// key carrying that package's method count (the presence marker that keeps
+	// "indexed, no such method" distinct from "never indexed"). findIfaceImpls
+	// uses it to skip packages that cannot contribute an impl of the method
+	// being dispatched. Root arena, like its writes.
+	dispMethodsByPkg     mxutil.StrTab
 	// dispIfaceMethods: the closure's interface-method universe (tier-1 test).
 	// dispLastUse: for each tier-2 package, the last package index that uses it
 	// (transitively) in emission order - the release point.
@@ -181,11 +184,10 @@ type compileCtx struct {
 	// keyed nominally with per-kind forward/reverse edge tables. It is built
 	// from the .mxh files without materialising a TCPackage.
 	typeDB               *TypeDB
-	dispIfaceMethods     map[string]bool
+	dispIfaceMethods     mxutil.StrTab
 	dispLastUse          mxutil.StrTab
 	dispTier2Arena       map[string]*runtime.Arena
 	// dispProviders: method name -> the package keys whose mxh declares it.
-	// pkgMentioned: the selector-method names each package's source calls.
 	// pkgNeeds: per package, the graphs that must be loaded for its typecheck
 	// and emission (transitive imports plus the providers of its methods).
 	// ssaProbeNet is the mapped-bytes value at the last SSA growth line. It
@@ -227,7 +229,6 @@ type compileCtx struct {
 	binopNilX   int32
 	binopRecNano int64
 	dispProviders        map[string][]string
-	pkgMentioned         map[string]map[string]bool
 	pkgNeeds             map[string][]string
 	// buildArena is the build function's frame; per-package arena bookkeeping
 	// is allocated there, never in a package compile arena that would die with
