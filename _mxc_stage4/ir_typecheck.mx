@@ -142,12 +142,16 @@ type compileCtx struct {
 	// recvWritesReceiver in ir_deepcopy.mx, and recvClassReset frees the arena
 	// when the package's emit ends.
 	recvClassArena       *runtime.Arena
-	recvClassCache       map[string]bool
+	// recvClassCache is a StrTab whose inserts run in a durable scope, so its
+	// slices belong to the package arena: the classification runs with the
+	// member's arena current, and a table that grew there would be reclaimed by
+	// that member's reset while the next one still reads it.
+	recvClassCache       mxutil.StrTab
 	recvClassBusy        bool
 	// recvClassProvisional marks the members whose live body was built for the
 	// receiver-write classification, so the clone loop does not emit them
 	// without their checks.
-	recvClassProvisional map[string]bool
+	recvClassProvisional mxutil.StrTab
 	parseArena           *runtime.Arena
 	// scanPhase distinguishes the whole-link typecheck pass (1) from the compile
 	// pass (2). It exists because generic-AST retention has to be decided
@@ -156,7 +160,9 @@ type compileCtx struct {
 	// later can instantiate from should not be retained at all.
 	scanPhase            int32
 	genericArena         *runtime.Arena
-	scannedGeneric       map[string]bool
+	// scannedGeneric's insert runs in the ROOT arena: it records which packages
+	// have been scanned, so it outlives every package arena.
+	scannedGeneric       mxutil.StrTab
 	// mxhLoaded records packages whose graph was already materialized from mxh
 	// in this process. loadMxhData allocates on the root arena, which is never
 	// released, so loading the same package twice keeps two copies of its whole
@@ -187,9 +193,6 @@ type compileCtx struct {
 	// package-level pointer, and a package global may not be mutated outside
 	// init().
 	ssaProbeNet          uint64
-	// graphReloadOK memoises whether a package's exports can be read back from
-	// disk, so a release never evicts the only copy of a graph.
-	graphReloadOK map[string]bool
 	// peakRSSKB / peakAt are the process high-water mark of resident memory and
 	// what was running when it was set. The box kills or throttles on the PEAK,
 	// not on the average, so the peak is the number a fix has to move - and a
@@ -1296,22 +1299,16 @@ func rootScopeMap(out *map[string]*types.Scope) {
 }
 
 func ScanGenericDecls(src []byte, name string) {
-	if cctx.scannedGeneric == nil {
-		// Root-allocated: this map records which packages have already been
-		// scanned, so it outlives every package. A literal created here lives in
-		// this function's own frame, and the next package's write then ran
-		// hashmapSet against freed buckets - measured as a SIGSEGV in
-		// hashmapSet on the first package compiled after that memory was reused.
-		// ManualArenaEnter, not SetCurrentArena: FnArenaPush ignores the current
-		// arena and pushes a fresh frame.
-		runtime.ManualArenaEnter(runtime.RootArena())
-		cctx.scannedGeneric = map[string]bool{}
-		runtime.ManualArenaExit(runtime.RootArena())
-	}
+	// Root-allocated: this table records which packages have already been
+	// scanned, so it outlives every package. A table built in this function's
+	// own frame had its backing freed at return, and the next package's write
+	// then ran against it - measured as a SIGSEGV in hashmapSet on the first
+	// package compiled after that memory was reused. The insert below is what
+	// allocates, so that is where the root scope goes; reads never allocate.
 	// A package is scanned in the whole-link pre-pass and again in the compile
 	// pass; the genericArena is never freed, so a second parse would retain a
 	// duplicate AST. Scan each package once.
-	if cctx.scannedGeneric[name] {
+	if cctx.scannedGeneric.Has(name) {
 		return
 	}
 	// Retention is only worth its bytes if something LATER can instantiate from
@@ -1331,7 +1328,9 @@ func ScanGenericDecls(src []byte, name string) {
 			return
 		}
 	}
-	cctx.scannedGeneric[name] = true
+	runtime.ManualArenaEnter(runtime.RootArena())
+	cctx.scannedGeneric.Set(name, 1)
+	runtime.ManualArenaExit(runtime.RootArena())
 	// The mxh records whether a package declares generics. When it is loaded
 	// and says none, skip the probe parse entirely - most packages have no
 	// generics, so this avoids parsing the whole package just to find out.

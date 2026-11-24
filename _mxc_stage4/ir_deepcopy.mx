@@ -168,9 +168,9 @@ func recvClassReset() {
 		runtime.ArenaFree(cctx.recvClassArena)
 		cctx.recvClassArena = nil
 	}
-	cctx.recvClassCache = nil
+	cctx.recvClassCache.Clear()
 	cctx.recvClassBusy = false
-	cctx.recvClassProvisional = nil
+	cctx.recvClassProvisional.Clear()
 }
 
 // recvMethodName reports whether mname names a method of the type called tname,
@@ -201,28 +201,27 @@ func recvNamedOf(fn *SSAFunction) (named *types.Named) {
 }
 
 // markRecvProvisional records a member whose live body was built for the
-// receiver-write classification rather than by the emit loop. The set is
-// package state (the clone loop reads it while emitting a LATER member), so it
-// is created in the package arena.
+// receiver-write classification rather than by the emit loop. The table is
+// package state (the clone loop reads it while emitting a LATER member), so the
+// insert runs in a durable scope: the insert site has the member's arena
+// current, and a table that grew there would be reclaimed by that member's own
+// reset while the next member is still reading it.
 func markRecvProvisional(mname string) {
 	if cctx == nil {
 		return
 	}
-	if cctx.recvClassProvisional == nil {
-		saveD := durableBegin()
-		cctx.recvClassProvisional = map[string]bool{}
-		durableEnd(saveD)
-	}
-	cctx.recvClassProvisional[mname] = true
+	saveD := durableBegin()
+	cctx.recvClassProvisional.Set(mname, 1)
+	durableEnd(saveD)
 }
 
 // recvProvisional reports whether a member's live body was built by the
 // classification rather than by the emit loop.
 func recvProvisional(mname string) (ok bool) {
-	if cctx == nil || cctx.recvClassProvisional == nil {
+	if cctx == nil {
 		return false
 	}
-	return cctx.recvClassProvisional[mname]
+	return cctx.recvClassProvisional.Has(mname)
 }
 
 // ensureRecvBodies builds every method of named that has a declared body and no
@@ -298,17 +297,8 @@ func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
 	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil || cctx == nil {
 		return false
 	}
-	// A nil map is not readable here (hashmapGet on it faults), so the cache is
-	// created before the first lookup - and in the PACKAGE arena, because this
-	// runs with the per-member arena current and a map created there is freed by
-	// the member's own reset while the next member is still reading it.
-	if cctx.recvClassCache == nil {
-		saveD := durableBegin()
-		cctx.recvClassCache = map[string]bool{}
-		durableEnd(saveD)
-	}
-	if v, hit := cctx.recvClassCache[fn.name]; hit {
-		return v
+	if v, hit := cctx.recvClassCache.Get(fn.name); hit {
+		return v != 0
 	}
 	named := recvNamedOf(fn)
 	if named == nil {
@@ -318,6 +308,11 @@ func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
 	// Classify the WHOLE method set of the type now, while every body is alive:
 	// a later ask happens after its own member's emit cleared that body, and
 	// rebuilding it per ask would accumulate copies in the arena.
+	//
+	// Durable: the table's slices belong to the PACKAGE arena, because this runs
+	// with the per-member arena current and a table that grew there would be
+	// reclaimed by the member's own reset while the next member reads it.
+	saveD := durableBegin()
 	for mname, member := range p.Members {
 		if !recvMethodName(mname, named.Obj.Name) {
 			continue
@@ -326,13 +321,18 @@ func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
 		if mfn == nil || len(mfn.Blocks) == 0 {
 			continue
 		}
-		if _, hit := cctx.recvClassCache[mname]; hit {
+		if cctx.recvClassCache.Has(mname) {
 			continue
 		}
-		cctx.recvClassCache[mname] = ssaFuncHasReceiverWrite(mfn)
+		writes := int32(0)
+		if ssaFuncHasReceiverWrite(mfn) {
+			writes = 1
+		}
+		cctx.recvClassCache.Set(mname, writes)
 	}
-	if v, hit := cctx.recvClassCache[fn.name]; hit {
-		return v
+	durableEnd(saveD)
+	if v, hit := cctx.recvClassCache.Get(fn.name); hit {
+		return v != 0
 	}
 	// No live body to judge (a bodyless member, or a type from another package).
 	return false
