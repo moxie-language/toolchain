@@ -470,11 +470,27 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   The general defect behind both source families: under the declaration form a
   literal binding is a VARIABLE, so it cannot be used where a constant is
   required (array length, byte-typed context). `const` gave untyped-constant
-  promotion. Fixing that properly is a compiler change in both compilers -
-  record the value on the TCVar object (not in the name-keyed `constValMap`,
-  which would collide across packages) so array lengths and constant contexts
-  can read it without making the name assignable - and it is the cleanest way
-  to keep surviving Go-heritage source like `[utf8.UTFMax]byte` compiling.
+  promotion, R2 deleted `const` at package scope ("const is not a declaration
+  ... a value is a binding", `legacy/mxtext/rewrite.go:518`), and the only
+  constant form left is the positional `enum ( ... )` block, which cannot
+  express ONE name with an arbitrary value. So the language currently has no
+  way to write a named integer constant at package scope, and the array-length
+  class (`[bucketSize]event` in 0a/addr_of_composite_lit, `[utf8.UTFMax]byte`
+  in the stdlib) has nothing to resolve against. Both compilers accept such a
+  length by falling back to -1 and lowering the array to a slice header; that
+  symmetry is why the tree builds at all, and why the miscompile is silent.
+  This is a LANGUAGE decision, not a patch, and it is now the census's root
+  blocker. Two resolutions, both bilateral:
+  (a) constant-valued bindings - record the value on the TCVar object (not the
+      name-keyed `constValMap`, which collides across packages) and read it in
+      `tcEvalConstExpr`'s Ident case; stage4 is a ~20-line change, legacy must
+      mirror it in the go/types path;
+  (b) restore `const Name = Value` at package scope - stage4 already implements
+      `const` (it fills `constValMap`), legacy's rewrite only needs its R2 error
+      removed, and the sources that need a constant say `const`.
+  (b) is the smaller bilateral change and the one the evidence favours: the
+  `const` machinery exists on both sides and is currently unreachable by
+  source. Whichever is chosen belongs in docs/decisions.md first.
   The jpeg build failure was a SOURCE defect, not IR: its marker bindings
   (`rst0Marker = 0xd0`, ...) were inferred int32 variables, so every byte
   context was a type error; they are typed uint8 now (`9e200d37`).
@@ -524,6 +540,16 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, seventeenth stop (goal round 12), head `cd519599`. Followed the
+  array-length class to its root: the declaration form has NO named-constant
+  spelling (R2 deleted `const`, and `enum` cannot express one arbitrary value),
+  so `[bucketSize]event` and `[utf8.UTFMax]byte` have nothing to resolve
+  against and both compilers silently lower the array to a slice header. That
+  is why the failures are silent and why fixing the four stdlib sites did not
+  move the runtime ones. Recorded the two bilateral resolutions and why (b)
+  (restore package-scope `const`, already implemented on both sides) is
+  smaller than (a) (constant-valued bindings). No code change: this is a
+  language decision and belongs in docs/decisions.md before a patch.
 - 2026-11-24, sixteenth stop (goal round 11), head `e65f0cfd`. Chased the three
   runtime census failures to their source instead of the emitter: array
   declarations sized by a package VARIABLE (`[utf8.UTFMax]byte`) keep no
