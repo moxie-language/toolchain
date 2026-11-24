@@ -17,54 +17,33 @@ file is kept as the change-set detail and archived. This file is the state.
 > (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
 > packages needed.
 >
-> **THE SELF-BUILD COMPLETES.** `legacy/moxie` -> s1, then s1 -> s2: rc=0 in
-> **133 s**, a 6.4 MB binary (`ea50cb62`). The wall was the interface-arm scan:
-> `findIfaceImpls` was called once per invoke, each call scanning every member
-> of the package plus every provider package's scope - measured **6.3 s per
-> invoke**, 29 invokes of the same `SSAType` inside
-> `(*irEmitter).emitBinOp` = 183 s. It is memoised per member now. Two earlier
-> quadratic sites fell before it: three `inferAllocTypeFrom*` helpers that
-> rescanned the member per call (`f8555896`, hello's IR byte-identical), and
-> the two leftover emission diagnostics (`63f3ce14`, `e06818f6`).
+> **THE FIXPOINT IS REACHED AND THE SELF-BUILD IS CLEAN.** `legacy/moxie` ->
+> s1 -> s2 in **132 s**, s2 -> s3 in **123 s**, and `cmp s2 s3` is **identical**
+> (6,406,608 bytes each) - the M0 gate, measured on the current working tree
+> (`3d72d82f`). The last defect was the sovereign batch: a VALUE return from a
+> mutating method restored the arena and the stable register but never called
+> `codecSovereignEndCall`, so the group stayed marked borrowed for the life of
+> the process - un-compactable, and every drain marked every record the call
+> ever made. Measured: 103 enter sites against 67 end-call sites in the
+> compiler binary, 50 of 88 borrowing functions in one build with no end call at
+> all; one hello build spent 41.5 s in drains under that binary against <1 ms
+> under the legacy-built one, holding 14x the live sovereign records. Legacy
+> already emitted it (`legacy/compiler/compiler.go:4778`); stage4 now does too.
 >
-> **The fixpoint is NOT reached, and now we know why.** s2 (stage4-built)
-> compiling s3 exceeds 560 s three times over. Run with `MOXIE_BLK_DIAG=1`,
-> the answer is not a member or an instruction: it is the sovereign compaction
-> groom. In the first 18 packages of s2's own build, `drainMs=136744` over
-> `drains=1088` - **126 ms per drain** - while the same build under the
-> legacy-built s1 reports `drains=6717 drainMs=916`, **0.14 ms per drain**, a
-> ~900x difference in the SAME runtime code path. Same source, same runtime
-> file; the only difference is which compiler built the binary.
+> The three quadratic emission sites found before it are also closed:
+> `inferAllocTypeFrom*` rescanning the member per call (`f8555896`) and
+> `findIfaceImpls` per invoke at 6.3 s each (`ea50cb62`), plus the leftover
+> diagnostics (`63f3ce14`, `e06818f6`). Together they took the self-build from
+> "killed at 600 s" to 123-132 s per generation.
 >
-> **The difference is in the drain's WORK, not the compiler's algorithm.** The
-> same hello-world build under both binaries makes exactly the same number of
-> drains - **1567 both** - but s1 spends <1 ms on them and s2 spends **41.5 s**
-> (26 ms per drain). For the same package (`io`) at the same point the state
-> differs accordingly: s1 `glive=45568 comp=16 pend=1 toplive=2336
-> skipf=12001`; s2 `glive=654560 comp=0 pend=0 toplive=237888 skipf=0`. So the
-> stage4-built compiler holds 14x the live sovereign records and 100x the top
-> arena, with NO completed or pending groups, and the mark walks that instead
-> of nothing.
->
-> That is an arena-routing difference between the two compilers' emitted code
-> for the same source: the sovereign bookkeeping sees a different amount of
-> live data. The prologue/epilogue is emitted by both (legacy calls
-> `codecSovereignArena`/`SovereignSetArena`/`SovereignRestoreArena` in
-> `legacy/compiler/compiler.go:1768-4912`), so the next move is to diff the
-> emitted prologue and the arena slots it uses for ONE self-mutating emitter
-> method under the two compilers and read `roothits=`/`toplive=` there.
->
-> **A 2400 s attempt ruled out "it just needs more time".** s2 building s3 was
-> given 40 minutes: killed (rc=124) still inside `main`, at member 174
-> `(*irEmitter).emitBinOp`, 213k segments, 678 MB. That member again. Its
-> drains there are ~92 x 126 ms = ~12 s, which does not account for the time,
-> so s2 has a SECOND cost inside that member that s1 does not - it must be
-> measured, not guessed: rerun s2's build with `MOXIE_BLK_DIAG=1` (start it
-> early; the member is ~35 minutes in) and read `drainMs`, `nilX` and the
-> per-kind table for it. This is a wood-law mirroring question, and it is the
-> last thing between here and a fixpoint.
->
-> The arena threading (§3.2) is still required in parallel because the fixpoint
+> **What still stands between this and a committed clean-tree gate:** the tree's
+> only uncommitted file is the `ManualArenaEnter` stopgap in
+> `pkg/types/tc_universe.mx`, and manual arenas are illegal (§1). The fixpoint
+> above was measured WITH it in place. Removing it re-opens the universe
+> lifetime defect its comment describes: `InitUniverse`'s helpers allocate the
+> type graph inside their own frames, and the sovereign borrow does not reach
+> them. That is the §3.2 work, and it is now the only thing ahead of the gate.
+The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
 > compile ANY package, because the declaration-form migration left every
@@ -273,11 +252,9 @@ is the arena threading, then the gate.
   declaration-form candidate was the one that mattered; the subslice copy and
   the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
   measurable behaviour.
-- [-] 1G fixpoint, `s2 == s3` - the first generation completes (s1 -> s2,
-  rc=0, 133 s) but s2 -> s3 was given 2400 s and killed (rc=124) still inside
-  `main`, at member 174 `(*irEmitter).emitBinOp`, 213k segments, 678 MB. No
-  verdict to compare. Blocked on s2's speed, and separately on the stopgap
-  (the script refuses a dirty tree).
+- [x] 1G fixpoint, `s2 == s3` - REACHED, `3d72d82f`: s1 -> s2 132 s, s2 -> s3
+  123 s, `cmp` identical (6,406,608 bytes). Measured with the stopgap in the
+  tree; the clean-tree gate waits on §3.2 replacing it.
 - [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
@@ -428,7 +405,14 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   is the sovereign drain under stage4-emitted code.
 - A self-host build WITHOUT `-no-main-arena` timeouts at 400 s (rc=124),
   reconfirming the flag is required.
-- M7, s2 -> s3, 40-minute attempt: killed at 2400 s in `main` member 174
+- M7, sovereign batch close (`3d72d82f`): value returns emitted no
+  `codecSovereignEndCall`; a hello build under the resulting binary spent
+  41.5 s in 1567 drains (26 ms each) and held 14x the live sovereign records,
+  against <1 ms and 1x for the legacy-built binary. After the fix: 1 unclosed
+  borrowing function in a hello build (the runtime's own
+  `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
+  drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- M7, s2 -> s3, 40-minute attempt (before the batch fix): killed at 2400 s in `main` member 174
   `(*irEmitter).emitBinOp`, 213k segments, 678 MB. The member's drains account
   for ~12 s of it, so s2 has another cost there (measure with `MOXIE_BLK_DIAG`,
   per kind). Same-member wall as the s1 run had before `ea50cb62`, but s1 no
@@ -465,6 +449,15 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, eleventh stop (goal round 6), head `3d72d82f`. Found the last
+  defect by counting call sites in the emitted IR rather than by profiling:
+  every borrowing function that RETURNS A VALUE lacked
+  `codecSovereignEndCall` (legacy has it at compiler.go:4778). One line in
+  `emitSovereignEpilogue`, and the drain cost of a stage4-built compiler fell
+  from 41.5 s to <1 ms on the same hello build. Then the fixpoint: 132 s and
+  123 s generations, byte-identical. The remaining item is the stopgap in
+  `pkg/types/tc_universe.mx` (manual arena, illegal) - the fixpoint above was
+  measured with it present.
 - 2026-11-24, tenth stop (goal round 5, continued), head `c82d4bca`. Gave s2
   compiling s3 a 2400 s budget to settle whether the fixpoint only needed
   patience: killed (rc=124) still in `main`, member 174
