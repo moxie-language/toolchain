@@ -28,7 +28,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `a3d357eb` (nano steps 1-3, plus the directory-order fix), one
+> - Code HEAD `27724c3a` (nano steps 1-4: `Type`, `Object`, `ConstVal`,
+>   `SSAValue`, plus the directory-order fix), one
 >   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
@@ -36,17 +37,14 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **6,104,760 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,232,752 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
 > - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
 >   is left in the interface step is `SSAValue` and the syntax AST (6
->   declarations, the largest). The `SSAValue` WIP is stashed as
->   `ssa-value-wip-2`: it converts the interface to the tag and rewrites the
->   ~570 call sites, and `legacy` builds it, but the SECOND generation hangs
->   inside `pkg/mxregexp`'s `classFrag` (27 minutes, RSS static at 131 MB - an
->   infinite loop in the SSA build, not allocation). It is not committed; the
->   next attempt must localise that loop first (the diff is in the stash).
+>   declarations, the largest). `SSAValue` LANDED (`27724c3a`): the compiler
+>   itself has NO interfaces left; the six that remain are all in
+>   `pkg/syntax/nodes.mx`, which is the next step.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -99,7 +97,7 @@ file is kept as the change-set detail and archived. This file is the state.
 | `const` / `var` at column 0 | 0 / 0 |
 | `enum (` blocks | 137 |
 | `push` in `_mxc_stage4` / `pkg/` | 582 / 114 |
-| interfaces in the closure | 7 (was 19; `eb3b7069` `Type`, `d0abad79` `Object`, `81471312` `ConstVal` x2) |
+| interfaces in the closure | 6 (was 19; `Type`, `Object`, `ConstVal` x2, `SSAValue` landed) |
 | pointer channel elements | 6 |
 | untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
 | uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
@@ -225,7 +223,7 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 371 | 1 | 582 | 517 | 0 |
+| `_mxc_stage4` | 371 | 0 | 582 | 517 | 0 |
 | `pkg/types` | 26 | 0 | 40 | 37 | 0 |
 | `pkg/syntax` | 0 | 6 | 17 | 32 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -233,10 +231,9 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **7** | **699** | **617** | **0** |
+| **total** | **410** | **6** | **699** | **617** | **0** |
 
 The seven remaining interface declarations, named because each is a step:
-`_mxc_stage4/ssa_types.mx:101` (`SSAValue`) and
 `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
 `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
 moved by one or two because the conversion added accessors and removed the
@@ -257,8 +254,9 @@ Order, with the reason each step is where it is:
    unsafe.Pointer (NOT over `*CNode`: the return protocol deep-copies a typed
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
    4-byte tag - §8 records the measurement).
-   `SSAValue` WAS ATTEMPTED TWICE 2026-11-24 and is stashed
-   (`ssa-value-wip-3`). First attempt: the rebuilt compiler hung building
+   `SSAValue` LANDED (`27724c3a`) as a struct with pointer-receiver methods -
+   see the traps below, which are what the two failed attempts bought. First
+   attempt: the rebuilt compiler hung building
    `pkg/mxregexp`'s `classFrag` (static RSS, 27 min). Second attempt, with
    MOXIEROOT correct and a verified tree: the WIP COMPILER BUILDS, but the
    compiler's own emission becomes pathological - `main` reached
@@ -806,6 +804,21 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirtieth stop (goal round 6), code head `27724c3a`. NANO STEP
+  4: `SSAValue` - the compiler's own last interface - is a tagged struct. One
+  word (`{p unsafe.Pointer}`), nil for the absent value, three methods
+  (SSAType/SSAName/String) reading the tag from the value's first word, and
+  the accessors returning unsafe.Pointer. The shape matters: a struct with
+  pointer receivers because a defined POINTER type may not have methods in
+  either compiler, and keeping the call sites as methods because turning them
+  into free-function calls is what made the first attempt's emission
+  pathological. 130 `return nil`, ~170 comparisons and five nil arguments
+  became SSAValue{}/ssaIsNil; the dispatch's ValKindFunc arm had been
+  rewritten into infinite recursion, which is what SIGSEGV'd the first
+  rebuild in `classFrag` - found by symbolising the panic addresses. Gate:
+  legacy -> s1 -> s2 -> s3, cmp identical at 5,232,752 bytes (872 KB smaller
+  than the interface build), 6m40; hello builds and runs on the new fixpoint.
+  Interfaces 7 -> 6; the six left are the parser's AST.
 - 2026-11-24, twenty-ninth stop (goal round 4), code head `da52d1e3`
   (code `a3d357eb`), no compiler change. TWO SCRIPTS are committed so the next
   rounds cannot repeat this round's mistakes: `scripts/nano_audit.sh` prints
