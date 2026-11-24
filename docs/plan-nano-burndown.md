@@ -28,19 +28,23 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `81471312` (nano steps 1-3: `Type`, `Object` and `ConstVal` are
->   tagged pointers), one dirty file: the `ManualArenaEnter` stopgap in
->   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
->   do not lose it - without it the first self-build dies in `runtime` with
->   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
-> - **Gate re-measured, whole chain 6m23 at 1G**: `./moxie clean`, then
->   `./moxie build -a -no-main-arena -o s1 ./_mxc_stage4` (rc 0, zero
->   diagnostics), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0), and `cmp s2 s3` is
->   byte-identical, **6,292,176 bytes**. `./moxie` in the tree IS the fixpoint
->   binary; keep both facts holding at every nano commit.
+> - Code HEAD `a3d357eb` (nano steps 1-3, plus the directory-order fix), one
+>   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
+>   Illegal manual mode (§1): do not commit it, and do not lose it - without it
+>   the first self-build dies in `runtime` with `undefined: n` / `not enough
+>   arguments in call`. §3.2 owns that work.
+> - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
+>   (the installed binary predates `a3d357eb` and cannot build on that host -
+>   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
+>   `cmp s2 s3` byte-identical, **6,104,760 bytes**. After the fix, the new
+>   fixpoint binary is the one to install as `./moxie`; keep both facts
+>   holding at every nano commit.
 > - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
 >   is left in the interface step is `SSAValue` and the syntax AST (6
->   declarations, the largest).
+>   declarations, the largest). The `SSAValue` WIP is stashed as
+>   `ssa-value-wip` - it converts the interface to the tag and rewrites the
+>   call sites; it was interrupted by the build-host move, not by a defect of
+>   its own.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -162,6 +166,24 @@ Recorded here so a later pass can close them; none is a §3.1 item.
 6. **`moxie: sov orphan group: ...`** is printed on every failed compile
    (open, non-fatal). The compiler's own sovereign bookkeeping reports an
    orphan group at the end of a package that recorded an error.
+8. **The build depended on DIRECTORY ORDER** (root-caused and fixed,
+   `a3d357eb`). `mxutil.ListFiles` returns raw `readdir` order, and the
+   compiler feeds that list to `concatSources`, so a package's file order -
+   the filesystem's directory-hash order, which differs between hosts holding
+   the same tree - decided both the order in which package bindings are
+   registered/typed and the source map used for diagnostics. On
+   root@workhorse the runtime's `flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS`
+   binding landed after arch_amd64.mx's `linux_MAP_ANONYMOUS`, was emitted as
+   a zero global, and every `mmap` in the freshly built compiler failed EBADF
+   (`mmap 1048576 bytes failed, live 0`, flags `MAP_PRIVATE` without
+   `MAP_ANONYMOUS` - strace evidence); the same order split the diagnostic map
+   and produced `"moxielang.dev/pkg/mxutil" imported as  and not used` for
+   `src/errors/join.mx`, so NO build on that host succeeded. `ListFiles` now
+   sorts (Go's `os.ReadDir` contract). **Still open, deeper:** package binding
+   registration is single-pass in file order, so a binding that references a
+   name declared in a LATER file is still mis-typed; sorted order only makes
+   this tree deterministic. That fix is a two-pass registration and is not
+   this change set's.
 7. **A legal replacement for the stopgap may be one line, not a threading**
    (lead, unverified, reverted). `SetCurrentArena(RootArena())` around
    `buildUniverse()` - letting the return protocol decode the graph into the
@@ -494,6 +516,12 @@ feature the bootstrap does not use, so the feature has a witness:
   the repo, or float constants die with a missing symbol.
 - legacy runs unboxed; everything it produces runs in `scripts/moxbox.sh`.
 - `tests/unitrun.sh` is not executable; run it with `bash`.
+- Any directory listing that feeds the build must be SORTED: `mxutil.ListFiles`
+  sorts since `a3d357eb`, and a new listing path that does not is a defect
+  waiting for a host with a different directory hash order.
+- Builds run on root@workhorse (see the rule in the Resume block). The tree
+  there is `/root/nano-work`; the gate script is `/root/nano-gate.sh`; the
+  cache is `/root/moxie/cache`.
 - adding a keyword means retuning both perfect-hash tables and the token name
   tables, and adding it to the scanner's nlsemi set if it can end a statement.
 - legacy never sees `enum`: `RewriteDeclForms` rewrites it to `const (` and
@@ -733,6 +761,22 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-seventh stop (goal round 2 of the goal), code head
+  `a3d357eb`. Two things: the owner moved ALL builds to `root@workhorse`
+  (recorded as a rule in the Resume block; the local tree is now the editing
+  surface), and the first build there failed in a way that turned out to be a
+  real portability defect. `mxutil.ListFiles` returned raw `readdir` order,
+  so the concatenated source order - and therefore binding registration and
+  the diagnostic source map - depended on the host's directory hash order. On
+  workhorse that made `flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS` a zero global
+  (every mmap in the built compiler EBADF, strace: `MAP_PRIVATE` without
+  `MAP_ANONYMOUS`) and made the unused-import scan report another file's
+  import against `src/errors/join.mx`, so no build succeeded there at all.
+  Fixed by sorting in `ListFiles` (`a3d357eb`); gate: legacy -> s1 -> s2 -> s3,
+  cmp identical at 6,104,760 bytes. The deeper single-pass binding
+  registration is recorded as open (§2.2 item 8). The `SSAValue` conversion is
+  stashed (`ssa-value-wip`) and resumes next; the same order defect is what
+  made its first re-built compiler abort at start-up.
 - 2026-11-24, twenty-sixth stop (goal round 19, continued), code head
   `81471312`. NANO STEP 3: `ConstVal` is a tag over unsafe.Pointer, and
   pkg/token's second copy of the interface is gone (dead: nothing implemented
