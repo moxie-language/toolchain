@@ -17,7 +17,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
 > packages needed.
 >
-> **THE FIXPOINT IS REACHED AND THE SELF-BUILD IS CLEAN.** `legacy/moxie` ->
+> **THE FIXPOINT IS REACHED, THE SELF-BUILD IS CLEAN, AND THE TREE COMPILES
+> FROM SOURCE (re-measured 2026-11-24, round 18: cold 159 s, s2 == s3, 6.4 MB).** `legacy/moxie` ->
 > s1 -> s2 in **132 s**, s2 -> s3 in **123 s**, and `cmp s2 s3` is **identical**
 > (6,406,608 bytes each) - the M0 gate, measured on the current working tree
 > (`3d72d82f`). The last defect was the sovereign batch: a VALUE return from a
@@ -465,10 +466,11 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   because an export file answered for the package. With the array lengths fixed
   and the cache cleared (`./moxie clean`), the whole tree - compiler + stdlib -
   type-checks from source: **cold self-build 159 s, zero diagnostics**.
-  The fixpoint needs re-measuring on the current tree: the second generation
-  (built by the stage4 compiler, cold cache) was killed at 400 s still emitting
-  `main` (member 286). The claim from `3d72d82f` no longer covers the five
-  commits since; it is not re-established here.
+  **The fixpoint is re-established on this tree** (round 18): s2 -> s3
+  rc=0 and `cmp s2 s3` is byte-identical, 6,409,096 bytes each, with the
+  stage4-built compiler producing the third generation in under 260 s. The
+  `3d72d82f` claim no longer had to be carried forward - it was measured again
+  after the five commits of compiler and stdlib change, and it holds.
 - **`syscall.Getenv` SEGFAULT, FIXED (`c442d257`).** Root cause: stage4's
   `scanExternGlobals` required `var name` on the declaration line, and the
   declaration form has no `var`, so every `//:extern` binding was missed and
@@ -626,6 +628,12 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, twenty-third stop (goal round 18), head `bd94d137`. Re-measured
+  the fixpoint rather than carrying the old claim: with the stdlib array
+  lengths fixed and the cache cold, the installed compiler builds s2 in 159 s,
+  s2 builds s3 in under 260 s, and `cmp s2 s3` is byte-identical (6,409,096
+  bytes). Installed that binary; hello builds and runs on it. The tree now
+  compiles cold, self-hosts, and reaches a fixpoint, with the 0a census green.
 - 2026-11-24, twenty-second stop (goal round 17), head `bd94d137`. Closed the
   census: the last unit was the jpeg Huffman `nCodes [maxCodeLength]int32`. Not
   content with one unit, checked whether the tree really compiles from source -
