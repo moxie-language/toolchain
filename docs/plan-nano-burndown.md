@@ -476,6 +476,17 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   outside init()" is a language rule, and this is exactly the write it forbids -
   but the checker did not reject it because the write is to a FIELD of the
   package variable, not to the variable itself.
+  REFINED by measurement (`045c08bd`): moving those two allocations into
+  methods on the self-mutating `envStore` (so they land in the borrowed
+  sovereign arena) did NOT stop the crash. Symbolising the panic addresses with
+  `addr2line` puts the fault INSIDE `syscall_runtime_envs`
+  (`src/runtime/runtime_unix.mx:282`), which walks libc's `environ` with
+  `array.At`/`strlen` and builds `[]string{:0:numEnvs}`. Nothing in the tree
+  exercises it because the compiler reads its environment through
+  `mxutil.Getenv` (libc), so this path was never run - `syscall.Getenv`,
+  `os.Getenv`, `os.CreateTemp` (and therefore the abi census unit) all reach it
+  and all segfault. The env-table change is kept as the removal of a second,
+  latent W10-class failure on the same path, not as the fix.
   Two fixes, and they are separable: (1) the source - run `initCopyenv` from an
   `init()` so its allocations land in the root, which is what
   "the initialiser ran with the root as its allocation target" is for; (2) the
@@ -588,6 +599,14 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, twentieth stop (goal round 15), head `045c08bd`. Tried to fix the
+  Getenv crash at the env-table level (allocations moved into methods on the
+  self-mutating envStore so they land in the sovereign arena). It did not stop
+  the crash: `addr2line` against the test binary's panic addresses resolves the
+  fault to `syscall_runtime_envs` in `src/runtime/runtime_unix.mx:282`, the
+  libc-`environ` walk. That path is dead code in practice - the compiler reads
+  env through `mxutil.Getenv` - which is why it rotted. Recorded; the next move
+  is that function, not the table.
 - 2026-11-24, nineteenth stop (goal round 14), head `fd7e621a`.
   `0a/generic_aggregate_subst` PASSES after removing the deleted
   `mxutil.Ensure` from the fixture (`fd7e621a`) - three of the six census units
