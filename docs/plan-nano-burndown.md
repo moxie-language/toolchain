@@ -28,8 +28,9 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `27724c3a` (nano steps 1-4: `Type`, `Object`, `ConstVal`,
->   `SSAValue`, plus the directory-order fix), one
+> - Code HEAD `1204089d` (nano steps 1-5: `Type`, `Object`, `ConstVal`,
+>   `SSAValue`, and the two AST marker interfaces, plus the directory-order
+>   fix), one
 >   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
@@ -37,14 +38,15 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,232,752 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,232,264 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
 > - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
 >   is left in the interface step is `SSAValue` and the syntax AST (6
 >   declarations, the largest). `SSAValue` LANDED (`27724c3a`): the compiler
->   itself has NO interfaces left; the six that remain are all in
->   `pkg/syntax/nodes.mx`, which is the next step.
+>   itself has NO interfaces left. The AST's two marker interfaces are also
+>   gone (`1204089d`): **4 left**, `Node`, `Decl`, `Expr`, `Stmt` - the four
+>   that carry the parser's dispatch, and the next step.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -97,7 +99,7 @@ file is kept as the change-set detail and archived. This file is the state.
 | `const` / `var` at column 0 | 0 / 0 |
 | `enum (` blocks | 137 |
 | `push` in `_mxc_stage4` / `pkg/` | 582 / 114 |
-| interfaces in the closure | 6 (was 19; `Type`, `Object`, `ConstVal` x2, `SSAValue` landed) |
+| interfaces in the closure | 4 (was 19; `Type`, `Object`, `ConstVal` x2, `SSAValue`, 2 AST markers landed) |
 | pointer channel elements | 6 |
 | untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
 | uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
@@ -225,13 +227,13 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 371 | 0 | 582 | 517 | 0 |
 | `pkg/types` | 26 | 0 | 40 | 37 | 0 |
-| `pkg/syntax` | 0 | 6 | 17 | 32 | 0 |
+| `pkg/syntax` | 0 | 4 | 17 | 32 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **6** | **699** | **617** | **0** |
+| **total** | **410** | **4** | **699** | **617** | **0** |
 
 The seven remaining interface declarations, named because each is a step:
 `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
@@ -804,6 +806,15 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-first stop (goal round 7), code head `1204089d`. NANO
+  STEP 5: the AST's two marker interfaces are gone with no call-site churn -
+  `typeInfo`'s two methods are folded into `Expr`'s method list, and
+  `SimpleStmt` disappears because every use (Init/Post/Comm and the parser's
+  returns) is a `Stmt`; its marker method went with it. Gate: s1 -> s2 -> s3,
+  cmp identical at 5,232,264 bytes, 6m10; hello not re-run (the change is a
+  pure interface fold, and the fixpoint binary is the same compiler).
+  Interfaces 6 -> 4: `Node`, `Decl`, `Expr`, `Stmt` - the four that actually
+  dispatch, and they convert as one step because they embed each other.
 - 2026-11-24, thirtieth stop (goal round 6), code head `27724c3a`. NANO STEP
   4: `SSAValue` - the compiler's own last interface - is a tagged struct. One
   word (`{p unsafe.Pointer}`), nil for the absent value, three methods
