@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `aaf2411a` (nano steps 1-5 plus eight maps conversions and the
+> - Code HEAD `356cfcd1` (nano steps 1-5 plus nine maps conversions and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
@@ -40,11 +40,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,238,312 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,243,768 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps steps 1-8 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 359 by the code-only method). What is
+> - Steps 1-5 and maps steps 1-9 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 336 by the code-only method). What is
 >   left in the interface step is the AST's four declarations - `Node`,
 >   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
 >   other, so they convert as one step. Then the rest of the maps, the fixed
@@ -224,11 +224,11 @@ Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and maps steps 1-8:
+and maps steps 1-9:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 327 | 0 | 566 | 494 | 0 |
+| `_mxc_stage4` | 304 | 0 | 567 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -236,7 +236,7 @@ and maps steps 1-8:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **359** | **4** | **686** | **587** | **0** |
+| **total** | **336** | **4** | **687** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -247,8 +247,8 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 359 (mostly this recount; one table
-converted in `08f347d0`, then eight steps of sets/tables against
+interfaces 19 -> 4 and maps 409 -> 336 (mostly this recount; one table
+converted in `08f347d0`, then nine steps of sets/tables against
 `mxutil.StrTab`).
 
 
@@ -817,6 +817,21 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, forty-first stop (goal round 15), code head `356cfcd1`. MAPS
+  STEP 9: the dispatch index is ONE flat StrTab. `dispMethodsByPkg` was
+  `map[string]map[string]bool`, `dispIfaceMethods` a `map[string]bool`, and
+  they travel together through the mxh parsers, `tier1` and `findIfaceImpls`,
+  so they convert as one change. Flat key `pkg|method`, plus a BARE `pkg` key
+  carrying the method count: that presence record is what keeps
+  `findIfaceImpls`'s skip correct, because a package whose mxh was indexed and
+  has no such method must skip while a package that was NEVER indexed (a
+  worker, a path that skipped the pre-pass) must not - the same distinction the
+  old `m != nil && !m[methodName]` test made. `tier1` walks the
+  interface-method universe and asks the flat table (its smaller side); the
+  provider build and both dispensary commands walk slots and split keys. Dead
+  `pkgMentioned` deleted. 188 lines in main.mx; the largest step so far, and the
+  first where a table's KEY is a pair. Gate: s1 -> s2 -> s3, cmp identical at
+  5,243,768 bytes. Maps 359 -> 336.
 - 2026-11-24, fortieth stop (goal round 14), code head `aaf2411a`. MAPS STEP 8:
   `pkgOrder` and `dispLastUse` are StrTabs - both `map[string]int32`, which is
   the table's own value type, so the first conversion with no shape question.
