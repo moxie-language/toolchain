@@ -4216,6 +4216,53 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	} else if !isSlice && (baseType == e.sliceType() || resolvedBase == e.sliceType()) {
 		isSlice = true
 	}
+	// Indexing through a POINTER to a slice - `r.buf[i]` where buf is a struct
+	// field, so the SSA value is the field's address. The header has to be
+	// loaded before the element address can be formed; indexing the pointer
+	// emitted `getelementptr {ptr, i64, i64}, ptr %p, i32 0, i32 %i`, which LLVM
+	// rejects as invalid getelementptr indices (the four 0a units that failed on
+	// fmt.ll, e.g. fmt.(*readRune).ReadRune over `buf [utf8.UTFMax]byte`). The
+	// loaded header is then treated exactly like a slice value, so the branch
+	// below - bounds check included - needs no second copy.
+	if !isSlice && !idx.byteStep {
+		if p, okp := types.SafeUnderlying(idx.X.SSAType()).(*types.Pointer); okp && p.Base != nil {
+			under := types.SafeUnderlying(p.Base)
+			var elemGo types.Type
+			header := false
+			if sl, oksl := under.(*types.Slice); oksl {
+				elemGo = sl.Elem
+				header = true
+			} else if arrU, oka := under.(*types.Array); oka && arrU != nil {
+				// An array whose LLVM type is NOT `[N x E]` is a slice header:
+				// llvmType gives the slice layout for a negative length, i.e.
+				// when the length was not known to the SSA builder
+				// (`[utf8.UTFMax]byte` reached here that way).
+				at2 := e.llvmType(arrU)
+				if len(at2) == 0 || at2[0] != '[' {
+					elemGo = arrU.Elem
+					header = true
+				}
+			}
+			if header {
+				e.nextReg++
+				hdr := "%slh" | irItoa(e.nextReg)
+				e.w("  ") ; e.w(hdr) ; e.w(" = load ") ; e.w(e.sliceType()) ; e.w(", ptr ") ; e.w(base) ; e.w("\n")
+				base = hdr
+				isSlice = true
+				if elemGo != nil {
+					elemType = e.llvmType(elemGo)
+					if b, oks := types.SafeUnderlying(elemGo).(*types.Basic); oks && b.Info&types.IsString != 0 {
+						elemType = e.sliceType()
+					}
+					if elemType == "void" || elemType == "" {
+						elemType = e.sliceType()
+					}
+				} else {
+					elemType = "i8"
+				}
+			}
+		}
+	}
 	if isSlice && (elemType == "void" || elemType == "i8" || elemType == "ptr") {
 		baseU := types.SafeUnderlying(idx.X.SSAType())
 		if sl, ok2 := baseU.(*types.Slice); ok2 && sl.Elem != nil {
