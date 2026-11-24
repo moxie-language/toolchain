@@ -28,9 +28,10 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `1204089d` (nano steps 1-5: `Type`, `Object`, `ConstVal`,
->   `SSAValue`, and the two AST marker interfaces, plus the directory-order
->   fix), one
+> - Code HEAD `08f347d0` (nano steps 1-5 plus the first maps conversion:
+>   `Type`, `Object`, `ConstVal`,
+>   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
+>   memo, plus the directory-order fix), one
 >   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
@@ -38,7 +39,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,232,264 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,233,184 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
 > - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
@@ -229,11 +230,11 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 | `pkg/types` | 26 | 0 | 40 | 37 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 32 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
-| `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
+| `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **4** | **699** | **617** | **0** |
+| **total** | **406** | **4** | **702** | **617** | **0** |
 
 The seven remaining interface declarations, named because each is a step:
 `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
@@ -806,6 +807,14 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-second stop (goal round 8), code head `08f347d0`. MAPS
+  STEP 1: `pkg/mxutil`'s alloc-site memo (`map[string]bool` +
+  `map[string]int32`, one entry per allocating function) became three
+  parallel slices with a linear slot lookup, verdicts stored as int8 so a
+  memoised "no" is still a hit. It is the first map conversion because its
+  key/value types are already nano and the AST cannot reshape it; the
+  AST-keyed maps still wait for the AST. Gate: s1 -> s2 -> s3, cmp identical
+  at 5,233,184 bytes, 6m07. Maps 410 -> 406.
 - 2026-11-24, thirty-first stop (goal round 7), code head `1204089d`. NANO
   STEP 5: the AST's two marker interfaces are gone with no call-site churn -
   `typeInfo`'s two methods are folded into `Expr`'s method list, and
