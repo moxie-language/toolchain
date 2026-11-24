@@ -17,8 +17,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `eb3b7069` (nano step 1: the `Type` interface is a tagged
->   pointer), one dirty file: the `ManualArenaEnter` stopgap in
+> - Code HEAD `d0abad79` (nano steps 1-2: `Type` and `Object` are tagged
+>   pointers), one dirty file: the `ManualArenaEnter` stopgap in
 >   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
 >   do not lose it - without it the first self-build dies in `runtime` with
 >   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
@@ -27,8 +27,9 @@ file is kept as the change-set detail and archived. This file is the state.
 >   diagnostics), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0), and `cmp s2 s3` is
 >   byte-identical, **6,292,176 bytes**. `./moxie` in the tree IS the fixpoint
 >   binary; keep both facts holding at every nano commit.
-> - Step 1 landed and its count is in §3.0 (interfaces 19 -> 10). The next
->   interface is `Object`/`ConstVal`, then `SSAValue`, then the syntax AST.
+> - Steps 1-2 landed and their counts are in §3.0 (interfaces 19 -> 9). The
+>   next interface is the two `ConstVal`s, then `SSAValue`, then the syntax
+>   AST (6 declarations, the largest).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -75,13 +76,13 @@ file is kept as the change-set detail and archived. This file is the state.
 
 | item | value |
 | --- | --- |
-| HEAD | `eb3b7069` (nano step 1, `Type` is a tagged pointer) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,292,176 bytes, whole gate chain 6m23 at 1G |
+| HEAD | `d0abad79` (nano steps 1-2: `Type`, `Object` are tagged pointers) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,289,272 bytes, whole gate chain 6m19 at 1G |
 | change set | `80967429`, 800 files, +11568/-12833, ungated |
 | form support in legacy | `2202df4e` |
 | `const` / `var` at column 0 | 0 / 0 |
 | `enum (` blocks | 137 |
 | `push` in `_mxc_stage4` / `pkg/` | 582 / 114 |
-| interfaces in the closure | 10 (was 19; `eb3b7069` converted `typeapi.Type`) |
+| interfaces in the closure | 9 (was 19; `eb3b7069` `Type`, `d0abad79` `Object`) |
 | pointer channel elements | 6 |
 | untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
 | uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
@@ -190,20 +191,20 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 371 | 1 | 582 | 517 | 3 |
-| `pkg/types` | 26 | 2 | 40 | 37 | 0 |
+| `pkg/types` | 26 | 1 | 40 | 37 | 0 |
 | `pkg/syntax` | 0 | 6 | 17 | 32 | 1 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 1 | 0 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **10** | **696** | **617** | **4** |
+| **total** | **410** | **9** | **696** | **617** | **4** |
 
-The ten remaining interface declarations, named because each is a step:
-`_mxc_stage4/ssa_types.mx:101` (`SSAValue`), `pkg/types/tc_object.mx:6`
-(`Object`) and `:150` (`ConstVal`), `pkg/token/tokens.mx:124` (its own
-`ConstVal`), and `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`,
-`Expr`, `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
+The nine remaining interface declarations, named because each is a step:
+`_mxc_stage4/ssa_types.mx:101` (`SSAValue`), `pkg/types/tc_object.mx:150`
+(`ConstVal`), `pkg/token/tokens.mx:124` (its own `ConstVal`), and
+`pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
+`typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
 moved by one or two because the conversion added accessors and removed the
 `typeapi.Type` interface; `push(` in `pkg/typeapi` fell to zero with the
 interface.
@@ -216,8 +217,9 @@ Order, with the reason each step is where it is:
    `SSAInstruction` and `SSAValue` become tagged structs with an accessor that
    returns the raw pointer, not `*T`. DONE, `eb3b7069`: `pkg/typeapi.Type` is
    a tagged pointer (`{TypeTag, then the concrete struct}` at offset zero) with
-   tag-checked accessors, and the whole compiler and pkg/types use it. NEXT:
-   `Object` and the two `ConstVal`s with the same pattern, then `SSAValue`,
+   tag-checked accessors, and the whole compiler and pkg/types use it.
+   DONE, `d0abad79`: `Object` is the same pattern through the shared `object`
+   header (and TCVar's own tag). NEXT: the two `ConstVal`s, then `SSAValue`,
    then the syntax AST (the largest: 6 declarations the parser is built on).
 2. **Maps** (409). The runtime already exposes the explicit API
    (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
@@ -700,6 +702,16 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-fifth stop (goal round 19, continued), code head
+  `d0abad79`. NANO STEP 2: `Object` became a tagged pointer. The `object`
+  header every entity embeds already sits at offset zero of all seven, so the
+  tag lives there once; TCVar declares its own fields and got the tag plus an
+  `Object()` method. `ObjectType`/`ObjectName`/`ObjectPkg` read the header
+  through the tag instead of a seven-arm switch, the accessors are
+  `AsTypeName`/`AsTCFunc`/..., and three `switch ob := obj.(type)` in
+  ssa_builder became if-chains. Gate: s1 -> s2 -> s3 rc 0, `cmp s2 s3`
+  identical at 6,289,272 bytes, 6m19; hello builds and runs. Interfaces
+  10 -> 9; the stopgap was again swapped out and restored around the commit.
 - 2026-11-24, twenty-fourth stop (goal round 19), code head `eb3b7069`. NANO
   STEP 1: converted `pkg/typeapi.Type` from an interface to a tagged pointer.
   Type is a DEFINED pointer to a shared header (tag first, concrete struct at
