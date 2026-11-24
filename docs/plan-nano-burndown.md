@@ -36,19 +36,25 @@ file is kept as the change-set detail and archived. This file is the state.
 > ~900x difference in the SAME runtime code path. Same source, same runtime
 > file; the only difference is which compiler built the binary.
 >
-> So s2 is slow because its drains are slow, and a drain costs what the queued
-> sovereign groups cost to mark. The SOVDOMAIN line answers which side of that
-> it is: the legacy-built s1 reports `glive=187296 / 151552` (live sovereign
-> records) while s2 reports **`glive=2427200`**, 13-16x more, for the same
-> build at the same point. So under stage4-emitted code the emitter's
-> allocations land in the sovereign arena far more often than under
-> legacy-emitted code, and marking cost is superlinear in them. The next
-> question is therefore ARENA ROUTING, not the drain: why does a method's
-> scratch go to the borrowed sovereign arena in s2 but to a frame in s1? The
-> prologue/epilogue that decides it is emitted by both compilers - compare the
-> emitted code for one self-mutating emitter method between the two, and the
-> `borrows=`/`roothits=` counts on the SOVDOMAIN line. That is a wood-law
-> mirroring question, and it is the last thing between here and a fixpoint.
+> **The difference is in the drain's WORK, not the compiler's algorithm.** The
+> same hello-world build under both binaries makes exactly the same number of
+> drains - **1567 both** - but s1 spends <1 ms on them and s2 spends **41.5 s**
+> (26 ms per drain). For the same package (`io`) at the same point the state
+> differs accordingly: s1 `glive=45568 comp=16 pend=1 toplive=2336
+> skipf=12001`; s2 `glive=654560 comp=0 pend=0 toplive=237888 skipf=0`. So the
+> stage4-built compiler holds 14x the live sovereign records and 100x the top
+> arena, with NO completed or pending groups, and the mark walks that instead
+> of nothing.
+>
+> That is an arena-routing difference between the two compilers' emitted code
+> for the same source: the sovereign bookkeeping sees a different amount of
+> live data. The prologue/epilogue is emitted by both (legacy calls
+> `codecSovereignArena`/`SovereignSetArena`/`SovereignRestoreArena` in
+> `legacy/compiler/compiler.go:1768-4912`), so the next move is to diff the
+> emitted prologue and the arena slots it uses for ONE self-mutating emitter
+> method, s1's `.ll` against s2's `.ll`, and read `roothits=`/`toplive=` there.
+> This is a wood-law mirroring question, and it is the last thing between here
+> and a fixpoint.
 >
 > The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
@@ -414,10 +420,12 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   is the sovereign drain under stage4-emitted code.
 - A self-host build WITHOUT `-no-main-arena` timeouts at 400 s (rc=124),
   reconfirming the flag is required.
-- M7, s2's drain, refined: SOVDOMAIN `glive=` (live sovereign records) is
-  `2427200` under s2 and `187296`/`151552` under s1 - 13-16x - so the
-  difference is how much of a method's scratch lands in the borrowed sovereign
-  arena. `comp=`/`pend=` are comparable (15/4 vs 75-79/0-5).
+- M7, s2's drain, refined. Same hello build, both binaries: 1567 drains each;
+  s1 `drainMs=0`, s2 `drainMs=41461`. Same package `io`: s1 `glive=45568
+  comp=16 pend=1 toplive=2336 skipf=12001`; s2 `glive=654560 comp=0 pend=0
+  toplive=237888 skipf=0`. Identical call counts, 14x the live records, 100x
+  the top arena, no groups at all - the drain marks state that s1 does not
+  have.
 - 15/15 gap, measured (not from this round's changes - the same failures occur
   with the previous binary): `0a/abi_arrays_pipe_times`,
   `0a/addr_of_composite_lit`, `0a/arena_deep_nest`, `0a/jpeg_progressive_cmyk`
@@ -443,6 +451,14 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, ninth stop (goal round 5), head `c526a6c4`. Controlled the
+  drain comparison: identical drain counts (1567) on the same hello build, s1
+  0 ms total against s2 41.5 s, and for the same package (`io`) s2 holds 14x
+  the live sovereign records and 100x the top arena with no completed/pending
+  groups. Legacy does emit the sovereign trio, so the difference is in what
+  the bookkeeping sees, not whether the calls exist. Next: diff the emitted
+  prologue/arena slots of one self-mutating emitter method between the two
+  compilers.
 - 2026-11-24, eighth stop (goal round 4), head `3dcda82a`. Chased the s2
   slowdown. Warm hello builds are equal (25 s vs 21 s), so it is not general
   codegen; the per-member timers then put 136.7 s into 1088 sovereign drains
