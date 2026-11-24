@@ -915,20 +915,25 @@ func (pb *ssaPkgBuilder) declScope(d syntax.Decl) (sc *types.Scope) {
 	// cover embedded-base methods of another package's types, so switch on
 	// the concrete decl types.
 	line := int32(0)
-	switch dd := d.(type) {
-	case *syntax.ImportDecl:
+	switch d.KindOf() {
+	case syntax.DeclImport:
+		dd, _ := syntax.AsImportDecl(d)
 		dp := dd.Pos()
 		line = int32(dp.Line())
-	case *syntax.ConstDecl:
+	case syntax.DeclConst:
+		dd, _ := syntax.AsConstDecl(d)
 		dp := dd.Pos()
 		line = int32(dp.Line())
-	case *syntax.TypeDecl:
+	case syntax.DeclType:
+		dd, _ := syntax.AsTypeDecl(d)
 		dp := dd.Pos()
 		line = int32(dp.Line())
-	case *syntax.VarDecl:
+	case syntax.DeclVar:
+		dd, _ := syntax.AsVarDecl(d)
 		dp := dd.Pos()
 		line = int32(dp.Line())
-	case *syntax.FuncDecl:
+	case syntax.DeclFunc:
+		dd, _ := syntax.AsFuncDecl(d)
 		dp := dd.Pos()
 		line = int32(dp.Line())
 	}
@@ -950,10 +955,12 @@ func (pb *ssaPkgBuilder) registerImportsAndTypes(f *syntax.File) {
 			continue
 		}
 		pb.curFileScope = pb.declScope(d)
-		switch dd := d.(type) {
-		case *syntax.ImportDecl:
+		switch d.KindOf() {
+		case syntax.DeclImport:
+			dd, _ := syntax.AsImportDecl(d)
 			pb.registerImport(dd)
-		case *syntax.TypeDecl:
+		case syntax.DeclType:
+			dd, _ := syntax.AsTypeDecl(d)
 			pb.registerType(dd)
 		default:
 		}
@@ -963,16 +970,19 @@ func (pb *ssaPkgBuilder) registerImportsAndTypes(f *syntax.File) {
 func (pb *ssaPkgBuilder) registerFile(f *syntax.File) {
 	for _, d := range f.DeclList {
 		pb.curFileScope = pb.declScope(d)
-		switch dd := d.(type) {
-		case *syntax.FuncDecl:
+		switch d.KindOf() {
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
 			// Both functions and methods are FuncDecls, so one call covers the
 			// rule for each; registerFunc's early returns for methods would
 			// otherwise skip it.
 			checkNamedReturns(dd, pb.pkg.Pkg.Path)
 			pb.registerFunc(dd)
-		case *syntax.VarDecl:
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
 			pb.registerVar(dd)
-		case *syntax.ConstDecl:
+		case syntax.DeclConst:
+			dd, _ := syntax.AsConstDecl(d)
 			pb.registerConst(dd)
 		}
 	}
@@ -1582,7 +1592,7 @@ func (pb *ssaPkgBuilder) prepareBodies(files []*syntax.File) {
 			continue
 		}
 		for _, d := range f.DeclList {
-			fd, ok := d.(*syntax.FuncDecl)
+			fd, ok := syntax.AsFuncDecl(d)
 			if !ok {
 				continue
 			}
@@ -1668,7 +1678,7 @@ func (pb *ssaPkgBuilder) buildBody(name string) {
 		return
 	}
 	if d := pb.funcDecls[name]; d != nil {
-		pb.curFileScope = pb.declScope(d)
+		pb.curFileScope = pb.declScope(syntax.NewDecl(unsafe.Pointer(d), syntax.DeclFunc))
 		pb.buildFunc(d)
 		pb.curFileScope = nil
 		if name == "main" && pb.hasBody["__varinit"] {
@@ -3837,8 +3847,9 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 }
 
 func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
-	switch dd := d.(type) {
-	case *syntax.VarDecl:
+	switch d.KindOf() {
+	case syntax.DeclVar:
+		dd, _ := syntax.AsVarDecl(d)
 		var typ types.Type
 		if fb.info != nil && len(dd.NameList) > 0 {
 			if obj := fb.info.Defs[dd.NameList[0]]; obj != nil {
@@ -3934,7 +3945,8 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				fb.emitStore(alloc.ssa(), (&SSAConst{kind: ValKindConst, typ: types.ObjectType(obj), val: nil}).ssa())
 			}
 		}
-	case *syntax.ConstDecl:
+	case syntax.DeclConst:
+		dd, _ := syntax.AsConstDecl(d)
 		if fb.localConsts == nil {
 			fb.localConsts = map[string]*SSAConst{}
 		}
@@ -3966,7 +3978,8 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				}
 			}
 		}
-	case *syntax.TypeDecl:
+	case syntax.DeclType:
+		dd, _ := syntax.AsTypeDecl(d)
 		if dd.Name != nil {
 			// Register the NAME before resolving the body, so a self-referential
 			// field (`type node struct { next *node }`) resolves to this type

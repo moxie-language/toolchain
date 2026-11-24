@@ -31,61 +31,150 @@ type File struct {
 }
 
 type (
-	Decl interface {
-		Node
-		aDecl()
-	}
-
+	// The `decl` base is the FIRST field of every declaration. It carries the
+	// kind tag, and Decl reaches it by reinterpreting the node pointer, so the
+	// base has to sit at offset zero. (A Go ast declaration puts its base last;
+	// nothing here reads a field offset, so the order is ours to choose.)
 	ImportDecl struct {
+		decl
 		Group        *Group
 		Pragma       Pragma
 		LocalPkgName *Name
 		Path         *BasicLit
-		decl
 	}
 
 	ConstDecl struct {
+		decl
 		Group    *Group
 		Pragma   Pragma
 		NameList []*Name
 		Type     Expr
 		Values   Expr
-		decl
 	}
 
 	TypeDecl struct {
+		decl
 		Group      *Group
 		Pragma     Pragma
 		Name       *Name
 		TParamList []*Field
 		Alias      bool
 		Type       Expr
-		decl
 	}
 
 	VarDecl struct {
+		decl
 		Group    *Group
 		Pragma   Pragma
 		NameList []*Name
 		Type     Expr
 		Values   Expr
-		decl
 	}
 
 	FuncDecl struct {
+		decl
 		Pragma     Pragma
 		Recv       *Field
 		Name       *Name
 		TParamList []*Field
 		Type       *FuncType
 		Body       *BlockStmt
-		decl
 	}
 )
 
-type decl struct{ node }
+// DeclKind tags a declaration with the concrete struct it points at.
+type DeclKind uint8
 
-func (*decl) aDecl() {}
+enum (
+	DeclNone DeclKind = iota
+	DeclImport
+	DeclConst
+	DeclType
+	DeclVar
+	DeclFunc
+)
+
+type decl struct {
+	kind DeclKind
+	node
+}
+
+// Decl is a tagged declaration. The interface it replaces was satisfied by the
+// bare node pointer; a wrapper is needed because a type whose underlying type is
+// a pointer cannot carry methods, and every call site reads Pos(). The kind
+// lives in the node (`decl` is the first field), so the wrapper is one word and
+// As* checks the tag rather than trusting the caller.
+type Decl struct {
+	p unsafe.Pointer
+}
+
+// NewDecl wraps a concrete declaration node for a caller outside this package.
+// The kind must match the node's type; As* checks it on the way back out.
+func NewDecl(ptr unsafe.Pointer, k DeclKind) (d Decl) { return declOf(ptr, k) }
+
+func declOf(ptr unsafe.Pointer, k DeclKind) (d Decl) {
+	d.p = ptr
+	(*decl)(d.p).kind = k
+	return d
+}
+
+func (d *Decl) Pos() (p token.Pos) {
+	if d.p == nil {
+		return token.Pos{}
+	}
+	return (*decl)(d.p).pos
+}
+
+func (d *Decl) SetPos(pos token.Pos) {
+	if d.p == nil {
+		return
+	}
+	(*decl)(d.p).pos = pos
+}
+
+func (d *Decl) IsNil() (ok bool) { return d.p == nil }
+
+func (d *Decl) KindOf() (k DeclKind) {
+	if d.p == nil {
+		return DeclNone
+	}
+	return (*decl)(d.p).kind
+}
+
+func AsImportDecl(d Decl) (x *ImportDecl, ok bool) {
+	if d.p == nil || (*decl)(d.p).kind != DeclImport {
+		return nil, false
+	}
+	return (*ImportDecl)(d.p), true
+}
+
+func AsConstDecl(d Decl) (x *ConstDecl, ok bool) {
+	if d.p == nil || (*decl)(d.p).kind != DeclConst {
+		return nil, false
+	}
+	return (*ConstDecl)(d.p), true
+}
+
+func AsTypeDecl(d Decl) (x *TypeDecl, ok bool) {
+	if d.p == nil || (*decl)(d.p).kind != DeclType {
+		return nil, false
+	}
+	return (*TypeDecl)(d.p), true
+}
+
+func AsVarDecl(d Decl) (x *VarDecl, ok bool) {
+	if d.p == nil || (*decl)(d.p).kind != DeclVar {
+		return nil, false
+	}
+	return (*VarDecl)(d.p), true
+}
+
+func AsFuncDecl(d Decl) (x *FuncDecl, ok bool) {
+	if d.p == nil || (*decl)(d.p).kind != DeclFunc {
+		return nil, false
+	}
+	return (*FuncDecl)(d.p), true
+}
 
 type Group struct {
 	_ int32

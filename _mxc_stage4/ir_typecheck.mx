@@ -779,8 +779,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	file = injectBuiltinString(file, pkg.Name, name, arena, pkgDir)
 	memLine("     tyP1")
 	for _, d := range file.DeclList {
-		switch dd := d.(type) {
-		case *syntax.ImportDecl:
+		switch d.KindOf() {
+		case syntax.DeclImport:
+			dd, _ := syntax.AsImportDecl(d)
 			if dd.Path == nil {
 				continue
 			}
@@ -821,19 +822,23 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			scope.Insert(types.NewPkgName(pkg, localName, imported).Object())
-		case *syntax.VarDecl:
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
 			for _, n := range dd.NameList {
 				scope.Insert(types.NewTCVar(pkg, n.Value, nil).Object())
 			}
-		case *syntax.FuncDecl:
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
 			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
 				scope.Insert(types.NewTCFunc(pkg, dd.Name.Value, nil).Object())
 			}
-		case *syntax.TypeDecl:
+		case syntax.DeclType:
+			dd, _ := syntax.AsTypeDecl(d)
 			tn := types.NewTypeName(pkg, dd.Name.Value, nil)
 			scope.Insert(tn.Object())
 			types.NewNamed(tn, nil)
-		case *syntax.ConstDecl:
+		case syntax.DeclConst:
+			dd, _ := syntax.AsConstDecl(d)
 			for _, n := range dd.NameList {
 				scope.Insert(types.NewTCConst(pkg, n.Value, nil, nil).Object())
 			}
@@ -851,7 +856,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	// child scope built below; only the parameter objects move earlier.
 	memLine("     tyP2")
 	for _, d := range file.DeclList {
-		td, ok := d.(*syntax.TypeDecl)
+		td, ok := syntax.AsTypeDecl(d)
 		if !ok || td.Name == nil || len(td.TParamList) == 0 {
 			continue
 		}
@@ -887,7 +892,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		progress := false
 		memLine("     tyP3")
 		for _, d := range file.DeclList {
-			td, ok := d.(*syntax.TypeDecl)
+			td, ok := syntax.AsTypeDecl(d)
 			if !ok || td.Name == nil || !td.Alias || td.Type == nil || boundAlias[td.Name.Value] {
 				continue
 			}
@@ -913,7 +918,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	}
 	memLine("     tyP4")
 	for _, d := range file.DeclList {
-		if td, ok := d.(*syntax.TypeDecl); ok {
+		if td, ok := syntax.AsTypeDecl(d); ok {
 			if td.Alias && boundAlias[td.Name.Value] {
 				continue
 			}
@@ -942,7 +947,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		iotaVal = int64(-1)
 		memLine("     tyP5")
 		for _, d := range file.DeclList {
-			if cd, ok := d.(*syntax.ConstDecl); ok {
+			if cd, ok := syntax.AsConstDecl(d); ok {
 				if cd.Group == nil || cd.Group != curConstGroup {
 					curConstGroup = cd.Group
 					iotaVal = int64(0)
@@ -1026,7 +1031,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	}
 	memLine("     tyP6")
 	for _, d := range file.DeclList {
-		if td, ok := d.(*syntax.TypeDecl); ok {
+		if td, ok := syntax.AsTypeDecl(d); ok {
 			if td.Alias && boundAlias[td.Name.Value] {
 				continue
 			}
@@ -1073,7 +1078,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	}
 	memLine("     tyP7")
 	for _, d := range file.DeclList {
-		if td, ok := d.(*syntax.TypeDecl); ok {
+		if td, ok := syntax.AsTypeDecl(d); ok {
 			if td.Alias && boundAlias[td.Name.Value] {
 				continue
 			}
@@ -1093,8 +1098,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	}
 	memLine("     tyP8")
 	for _, d := range file.DeclList {
-		switch dd := d.(type) {
-		case *syntax.VarDecl:
+		switch d.KindOf() {
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
 			declared := tcResolveNameInline(dd.Type, scope)
 			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && dd.Values != nil) {
 				if cl, ok2 := dd.Values.(*syntax.CompositeLit); ok2 {
@@ -1126,7 +1132,8 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					}
 				}
 			}
-		case *syntax.FuncDecl:
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
 			if dd.Recv != nil && !recvIndexArgsAreTypeParams(dd.Recv.Type) {
 				reportCompileError("method receiver must name the type's type parameters: write *table[K, V], not an instantiation (*table[string, *node]); a generic type's field offsets are only known per instantiation")
 			}
@@ -1156,7 +1163,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	// arena, and a method signature is part of that cross-package state.
 	memLine("     tyP9")
 	for _, d := range file.DeclList {
-		if fd, ok := d.(*syntax.FuncDecl); ok && fd.Recv != nil {
+		if fd, ok := syntax.AsFuncDecl(d); ok && fd.Recv != nil {
 			if recvTypeHasIndex(fd.Recv.Type) {
 				rn := genericRecvTypeName(fd.Recv.Type)
 				if rn != "" {
@@ -1206,7 +1213,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	}
 	memLine("     tyP10")
 	for _, d := range file.DeclList {
-		if vd, ok := d.(*syntax.VarDecl); ok {
+		if vd, ok := syntax.AsVarDecl(d); ok {
 			for i, n := range vd.NameList {
 				obj := scope.Lookup(n.Value)
 				if obj == nil {
@@ -1264,7 +1271,7 @@ func scanParse(src []byte, name string, arena *runtime.Arena) (file *syntax.File
 func fileHasGeneric(file *syntax.File) (ok bool) {
 	memLine("     tyP11")
 	for _, d := range file.DeclList {
-		fd, isFn := d.(*syntax.FuncDecl)
+		fd, isFn := syntax.AsFuncDecl(d)
 		if !isFn {
 			continue
 		}
@@ -1404,7 +1411,7 @@ func ScanGenericDecls(src []byte, name string) {
 	scope := thePkg.Scope
 	memLine("     tyP12")
 	for _, d := range file.DeclList {
-		if id, ok := d.(*syntax.ImportDecl); ok {
+		if id, ok := syntax.AsImportDecl(d); ok {
 			if id.Path == nil {
 				continue
 			}
@@ -1457,8 +1464,9 @@ func ScanGenericDecls(src []byte, name string) {
 	iotaVal := int64(-1)
 	memLine("     tyP13")
 	for _, d := range file.DeclList {
-		switch dd := d.(type) {
-		case *syntax.FuncDecl:
+		switch d.KindOf() {
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
 			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
 				if len(dd.TParamList) > 0 {
 					if cctx.genericFuncDecls == nil {
@@ -1490,7 +1498,8 @@ func ScanGenericDecls(src []byte, name string) {
 					}
 				}
 			}
-		case *syntax.TypeDecl:
+		case syntax.DeclType:
+			dd, _ := syntax.AsTypeDecl(d)
 			existing := scope.Lookup(dd.Name.Value)
 			if existing == nil {
 				if ro := regScopeLookup(regPkg,dd.Name.Value); ro != nil {
@@ -1516,7 +1525,8 @@ func ScanGenericDecls(src []byte, name string) {
 					}
 				}
 			}
-		case *syntax.ConstDecl:
+		case syntax.DeclConst:
+			dd, _ := syntax.AsConstDecl(d)
 			// The declared VALUE must be resolved from source here, exactly as
 			// the typecheck pass resolves it for the package being compiled. An
 			// unexported constant is absent from the mxh export, so a nil-valued
@@ -1579,7 +1589,8 @@ func ScanGenericDecls(src []byte, name string) {
 					}
 				}
 			}
-		case *syntax.VarDecl:
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
 			// Resolve the declared type from source when the registry
 			// package is unavailable (its own compile in progress) or the
 			// var is unexported and absent from the mxh export. Without
@@ -3378,7 +3389,7 @@ func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runt
 	}
 	declared := map[string]bool{}
 	for _, d := range file.DeclList {
-		fd, ok := d.(*syntax.FuncDecl)
+		fd, ok := syntax.AsFuncDecl(d)
 		if !ok || fd.Recv == nil || fd.Name == nil || fd.Name.Value != "String" {
 			continue
 		}
@@ -3390,7 +3401,7 @@ func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runt
 	needRuntime := false
 	needUnsafe := false
 	for _, d := range file.DeclList {
-		td, ok := d.(*syntax.TypeDecl)
+		td, ok := syntax.AsTypeDecl(d)
 		if !ok || td.Name == nil || td.Alias || len(td.TParamList) > 0 {
 			continue
 		}

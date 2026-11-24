@@ -77,7 +77,7 @@ func (p *Parser) fileOrNil() (f *File) {
 		case token.Func:
 			p.Next()
 			if d := p.funcDeclOrNil(); d != nil {
-				f.DeclList = push(f.DeclList, d)
+				f.DeclList = push(f.DeclList, declOf(unsafe.Pointer(d), DeclFunc))
 			}
 
 		case token.Semi:
@@ -117,7 +117,7 @@ func (p *Parser) fileOrNil() (f *File) {
 }
 
 func isEmptyFuncDecl(dcl Decl) (ok bool) {
-	f, ok := dcl.(*FuncDecl)
+	f, ok := AsFuncDecl(dcl)
 	return ok && f.Body == nil
 }
 
@@ -202,7 +202,7 @@ func (p *Parser) declOfKind(kind int32, g *Group) (d Decl) {
 	case declVar:
 		return p.varDecl(g)
 	}
-	return nil
+	return Decl{}
 }
 
 // appendGroup(kind) = kind + "(" { kind ";" } ")" . // ";" is optional before ")"
@@ -212,7 +212,7 @@ func (p *Parser) declOfKind(kind int32, g *Group) (d Decl) {
 // nothing.
 func (p *Parser) appendGroup(list []Decl, kind int32) (ds []Decl) {
 	if p.Tok != token.Lparen {
-		if x := p.declOfKind(kind, nil); x != nil {
+		if x := p.declOfKind(kind, nil); !x.IsNil() {
 			list = pushDecl(list, x)
 		}
 		return list
@@ -255,7 +255,7 @@ func (p *Parser) appendGroup(list []Decl, kind int32) (ds []Decl) {
 // names, which is the thing a keyword was hiding.
 func (p *Parser) bindingDecl(list []Decl) (ds []Decl) {
 	d := p.varDecl(nil)
-	if v, ok := d.(*VarDecl); ok {
+	if v, ok := AsVarDecl(d); ok {
 		if len(v.NameList) > 1 {
 			p.errorAt(v.NameList[1].Pos(), "a binding declares one name")
 		}
@@ -333,7 +333,7 @@ func (p *Parser) importDecl(group *Group) (ret Decl) {
 	if d.Path == nil {
 		p.syntaxError("missing import path")
 		p.advance(token.Semi, token.Rparen)
-		return d
+		return declOf(unsafe.Pointer(d), DeclImport)
 	}
 	if !d.Path.Bad && d.Path.Kind != token.StringLit {
 		p.syntaxErrorAt(d.Path.Pos(), "import path must be a string")
@@ -341,7 +341,7 @@ func (p *Parser) importDecl(group *Group) (ret Decl) {
 	}
 	// d.Path.Bad || d.Path.Kind == StringLit
 
-	return d
+	return declOf(unsafe.Pointer(d), DeclImport)
 }
 
 // ConstSpec = IdentifierList [ [ Type ] "=" ExpressionList ] .
@@ -365,7 +365,7 @@ func (p *Parser) constDecl(group *Group) (ret Decl) {
 	} else {
 	}
 
-	return d
+	return declOf(unsafe.Pointer(d), DeclConst)
 }
 
 // TypeSpec = identifier [ TypeParams ] [ "=" ] Type .
@@ -449,7 +449,7 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 		p.advance(token.Semi, token.Rparen)
 	}
 
-	return d
+	return declOf(unsafe.Pointer(d), DeclType)
 }
 
 // extractName splits the expression x into (name, expr) if syntactically
@@ -539,7 +539,7 @@ func (p *Parser) varDecl(group *Group) (ret Decl) {
 		}
 	}
 
-	return d
+	return declOf(unsafe.Pointer(d), DeclVar)
 }
 
 // FunctionDecl = "func" FunctionName [ TypeParams ] ( Function | Signature ) .
