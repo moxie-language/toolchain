@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `HEAD11` on branch `nano-moxie` (nano steps 1-5 plus eleven
+> - Code HEAD `e134b319` on branch `nano-moxie` (nano steps 1-5 plus twelve
 >   maps conversions and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
@@ -41,11 +41,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,249,376 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,250,416 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps steps 1-11 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 325 by the code-only method). What is
+> - Steps 1-5 and maps steps 1-12 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 316 by the code-only method). What is
 >   left in the interface step is the AST's four declarations - `Node`,
 >   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
 >   other, so they convert as one step. Then the rest of the maps, the fixed
@@ -225,11 +225,11 @@ Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and maps steps 1-11:
+and maps steps 1-12:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 293 | 0 | 571 | 494 | 0 |
+| `_mxc_stage4` | 284 | 0 | 571 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -237,7 +237,7 @@ and maps steps 1-11:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **325** | **4** | **691** | **587** | **0** |
+| **total** | **316** | **4** | **691** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -248,8 +248,8 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 325 (mostly this recount; one table
-converted in `08f347d0`, then eleven steps of sets/tables against
+interfaces 19 -> 4 and maps 409 -> 316 (mostly this recount; one table
+converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs).
 
 
@@ -817,6 +817,25 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-24, forty-fourth stop (goal round 16), code head `e134b319`. MAPS STEP
+  12: `concatSources`' import set is a StrTab, and it exposed a lifetime rule the
+  maps hid - a map allocates buckets in its OWNER arena, so a callee could fill
+  the caller's map safely, while a StrTab allocates in the frame that grows it.
+  The first attempt kept the `imports` parameter on `scanFileRegions` and filled
+  the caller's table from the callee; the table's backing died at return, the
+  synthesized import header lost its bindings, and the next generation died with
+  `mxutil.mx:9: "moxielang.dev/pkg/mxregexp" imported as  and not used`. The fix
+  is structural, not a `Set` swap: `scanFileRegions` returns the specs (its
+  `fimps` return already carried them, so the parameter was redundant) and the
+  caller dedupes in its own frame. Four local walk sets follow (`added`, the
+  runtime-merge `seen`, `baked`), and `scanSelectorCalls`' `seen` is deleted as
+  dead. TRAP FOR THE NEXT SESSION: a stale `/tmp/nb-s*.log` from an aborted gate
+  reads exactly like a live failure - `systemd-run --unit=mxbuild` destroys the
+  previous unit, and the log of the run that was killed stays on disk. Delete
+  `/tmp/nb-*.log` before starting the gate and check the log's mtime before
+  believing it. Gate: s1 -> s2 -> s3, cmp identical at 5,250,416 bytes. Maps
+  325 -> 316.
 
 - 2026-11-24, forty-third stop (goal round 16), code head `HEAD11`. MAPS STEP
   11: the three pragma name->name tables (`compileExportMap` for //:wasmexport,
