@@ -56,10 +56,43 @@ func (s *Scope) Names() (ss []string) {
 	for n := range s.elems {
 		push(names, n)
 	}
-	for i := 1; i < len(names); i++ {
-		for j := i; j > 0 && names[j] < names[j-1]; j-- {
-			names[j], names[j-1] = names[j-1], names[j]
-		}
-	}
+	SortStrings(names)
 	return names
+}
+
+// SortStrings sorts a slice of strings in place, in O(n log n).
+//
+// This is a heap sort, and it is here because Names() is not called once per
+// scope: findIfaceImpls calls it once per requested method name per provider
+// package, and the fingerprint pass requests every selector name of every
+// package in the link. With insertion sort that was O(n^2) per call, on a
+// scope that a large package fills with hundreds of types.
+//
+// Heapsort and not quicksort: worst case is what this code sees (a map's keys
+// arrive in hash order, which is arbitrary), and no recursion means no frame
+// per level. The order is the only thing callers depend on, and it is total.
+func SortStrings(a []string) {
+	n := len(a)
+	for i := n/2 - 1; i >= 0; i-- {
+		siftDownStrings(a, i, n-1)
+	}
+	for end := n - 1; end > 0; end-- {
+		a[0], a[end] = a[end], a[0]
+		siftDownStrings(a, 0, end-1)
+	}
+}
+
+// siftDownStrings restores the heap property on a[0:end+1] from root.
+func siftDownStrings(a []string, root, end int32) {
+	for root*2+1 <= end {
+		child := root*2 + 1
+		if child+1 <= end && a[child] < a[child+1] {
+			child++
+		}
+		if !(a[root] < a[child]) {
+			return
+		}
+		a[root], a[child] = a[child], a[root]
+		root = child
+	}
 }

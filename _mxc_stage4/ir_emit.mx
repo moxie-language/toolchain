@@ -146,15 +146,33 @@ type phiTrunc struct {
 	to     string
 }
 
-func newIREmitter(pkg *SSAPackage, triple string, srcLen int32) (p *irEmitter) {
-	// A nil package is allowed: the dispatch fingerprint measurement builds an
-	// emitter with no package, because it measures the arm set for method names
-	// scanned out of the source rather than for a package's own call sites.
-	// The package's field-access scan (findIfaceImpls) reads e.pkg.Pkg.Scope
-	// unconditionally, so the stand-in carries a real empty TCPackage with an
-	// empty scope - a bare SSAPackage left Pkg nil and the measurement
-	// segfaulted inside findIfaceImpls on the first package that called a
-	// method (measured: main).
+// init fills a CALLER-ALLOCATED emitter.
+//
+// This is an initialiser and not a constructor on purpose. Returning the
+// emitter from a function made the return protocol relocate it: the struct is
+// pointer-bearing, and one field is `compileArena *runtime.Arena`. An Arena is
+// not an isolated object - livePrev/liveNext link every live arena into one
+// list, owner and sovGroupList reach the sovereign groups, regions reach the
+// mappings - so relocating one emitter walks the whole live-arena graph.
+//
+// Measured on a hello-world build before this change: the dispatch-fingerprint
+// pass constructs one emitter per package, and every construction spent ~15 s
+// in the return relocation alone, growing with the build (the log's last line
+// for seconds at a time was the mark printed before the return). The compiler's
+// own build never finished: its `main` package is the largest link, and it was
+// inside this step for minutes. The destination is known at every call site, so
+// allocate the struct there and fill it in place - nothing crosses the return
+// protocol, and no graph is walked.
+//
+// A nil package is allowed: the dispatch fingerprint measurement builds an
+// emitter with no package, because it measures the arm set for method names
+// scanned out of the source rather than for a package's own call sites.
+// The package's field-access scan (findIfaceImpls) reads e.pkg.Pkg.Scope
+// unconditionally, so the stand-in carries a real empty TCPackage with an
+// empty scope - a bare SSAPackage left Pkg nil and the measurement segfaulted
+// inside findIfaceImpls on the first package that called a method (measured:
+// main).
+func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	if pkg == nil {
 		pkg = &SSAPackage{Pkg: types.NewTCPackage("", ""), Members: map[string]SSAMember{}}
 	}
@@ -162,31 +180,29 @@ func newIREmitter(pkg *SSAPackage, triple string, srcLen int32) (p *irEmitter) {
 	if len(triple) >= 4 && triple[:4] == "wasm" {
 		ptrBits = 32
 	}
-	return &irEmitter{
-		segs:     []string{:0:1024},
-		triple:   triple,
-		ptrBits:  ptrBits,
-		pkg:      pkg,
-		wasmSpawnTargets: pkg.wasmSpawnTargets,
-		wasmSpawnIndex:   pkg.wasmSpawnIndex,
-		valName:  map[SSAValue]string{},
-		extDecls:     map[string]string{},
-		extGlobals:   map[string]string{},
-		strMap:       map[string]int32{},
-		strLitIndex: map[*SSAConst]int32{},
-		typeIDs:      map[string]int32{},
-		localTypeIDs: map[string]bool{},
-		globalDeclTypes:   map[string]string{},
-		allocTypes: map[SSAValue]string{},
-		regTypes:   map[string]string{},
-		blockExitLabel: map[int32]string{},
-		nameUsed:   map[string]bool{},
-		compileArena: runtime.CurrentArena(),
-		sovereignTypes: map[string]bool{},
-		typeCache:      map[types.Type]string{},
-		spawnWrappers: map[string]bool{},
-		wasmAttrID: 99,
-	}
+	e.segs = []string{:0:1024}
+	e.triple = triple
+	e.ptrBits = ptrBits
+	e.pkg = pkg
+	e.wasmSpawnTargets = pkg.wasmSpawnTargets
+	e.wasmSpawnIndex = pkg.wasmSpawnIndex
+	e.valName = map[SSAValue]string{}
+	e.extDecls = map[string]string{}
+	e.extGlobals = map[string]string{}
+	e.strMap = map[string]int32{}
+	e.strLitIndex = map[*SSAConst]int32{}
+	e.typeIDs = map[string]int32{}
+	e.localTypeIDs = map[string]bool{}
+	e.globalDeclTypes = map[string]string{}
+	e.allocTypes = map[SSAValue]string{}
+	e.regTypes = map[string]string{}
+	e.blockExitLabel = map[int32]string{}
+	e.nameUsed = map[string]bool{}
+	e.compileArena = runtime.CurrentArena()
+	e.sovereignTypes = map[string]bool{}
+	e.typeCache = map[types.Type]string{}
+	e.spawnWrappers = map[string]bool{}
+	e.wasmAttrID = 99
 }
 
 func (e *irEmitter) w(s string) {
@@ -1898,11 +1914,10 @@ func sortedMemberKeys(e *irEmitter) (keys []string) {
 		keys[n] = k
 		n++
 	}
-	for i := int32(1); i < n; i++ {
-		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
-			keys[j], keys[j-1] = keys[j-1], keys[j]
-		}
-	}
+	// keys is presized to exactly len(e.pkg.Members), so n == len(keys).
+	// Passed whole, not as keys[:n]: a subslice is a copy in this language,
+	// and a sorted copy would leave the caller's slice unsorted.
+	types.SortStrings(keys)
 	return keys
 }
 

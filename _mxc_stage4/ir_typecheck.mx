@@ -1929,7 +1929,11 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		cctx.localTypeTag = nil
 		return string(resCopy)
 	}
-	emitter := newIREmitter(ssaPkg, triple, int32(len(cctx.tcPkgSrc)))
+	// Constructed HERE, not returned from a constructor: see initIREmitter's
+	// comment - an emitter returned by value makes the return protocol walk the
+	// live-arena graph through compileArena.
+	emitter := &irEmitter{}
+	emitter.init(ssaPkg, triple, int32(len(cctx.tcPkgSrc)))
 	mxutil.WriteStr(2, "    IR emit\n")
 	if cctx.irOutputFile != "" {
 		// Create file on outer arena (os.File must outlive inner arena).
@@ -2031,17 +2035,22 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		return nil
 	case *syntax.CallExpr:
 		// unsafe.Sizeof/Alignof/Offsetof are builtins, not functions, so
-		// neither resolver below sees them. Their result is the canonical
-		// uintptr - NOT types.Typ[Uintptr]: the universe declares uintptr as a
-		// NAMED type over the target's word Basic, and the SSA builder types
-		// these builtins with wordType(), which is that Named. Returning the
-		// Basic made the two sides "uintptr as uintptr" - equal by string,
-		// distinct to types.Identical. os's
-		// `blockSize = 8192 - 2*unsafe.Sizeof(int32(0))` was the site.
+		// neither resolver below sees them. Their result is uintptr, and a
+		// binding initialised from one takes uintptr: os's
+		// `blockSize = 8192 - 2*unsafe.Sizeof(int32(0))` was inferred int32
+		// and the stage4 compiler then refused to store a uintptr value into
+		// its own os package.
 		if sel, ok := ex.Fun.(*syntax.SelectorExpr); ok {
 			if pg, ok2 := sel.X.(*syntax.Name); ok2 && pg.Value == "unsafe" {
 				switch sel.Sel.Value {
 				case "Sizeof", "Alignof", "Offsetof":
+					// The CANONICAL uintptr, not types.Typ[Uintptr]: the
+					// universe declares uintptr as a NAMED type over the
+					// target's word Basic (its width depends on the target),
+					// and the SSA builder types these builtins with
+					// wordType(), which is that Named. Returning the Basic
+					// made the two sides "uintptr as uintptr" - identical by
+					// string, distinct to types.Identical.
 					if cctx.universe != nil && cctx.universe.Uintptr != nil && cctx.universe.Uintptr.Typ != nil {
 						return cctx.universe.Uintptr.Typ
 					}
