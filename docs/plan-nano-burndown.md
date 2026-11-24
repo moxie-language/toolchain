@@ -27,13 +27,23 @@ file is kept as the change-set detail and archived. This file is the state.
 > rescanned the member per call (`f8555896`, hello's IR byte-identical), and
 > the two leftover emission diagnostics (`63f3ce14`, `e06818f6`).
 >
-> **The fixpoint is NOT reached.** s2 (stage4-built) compiling s3 exceeds
-> **583 s**; the pre-change record for a whole generation is 188 s. So s2 is
-> ~3x slower at compiling than the legacy-built s1 - the one-extra-generation
-> difference the bootstrap notes allow, but 3x is too much to call noise.
-> Next measurement: run s2's own build with `MOXIE_BLK_DIAG=1` (the per-member
-> and per-kind timers that found the last three sites) and read which member or
-> kind owns the 3x. That, not another guess, decides the next fix.
+> **The fixpoint is NOT reached, and now we know why.** s2 (stage4-built)
+> compiling s3 exceeds 560 s three times over. Run with `MOXIE_BLK_DIAG=1`,
+> the answer is not a member or an instruction: it is the sovereign compaction
+> groom. In the first 18 packages of s2's own build, `drainMs=136744` over
+> `drains=1088` - **126 ms per drain** - while the same build under the
+> legacy-built s1 reports `drains=6717 drainMs=916`, **0.14 ms per drain**, a
+> ~900x difference in the SAME runtime code path. Same source, same runtime
+> file; the only difference is which compiler built the binary.
+>
+> So s2 is slow because its drains are slow, and a drain costs what the queued
+> sovereign groups cost to mark. Next measurement: compare, in the two
+> binaries, how many groups are queued and how many records they hold at the
+> first drain (`SovDrainCompactions` accounting / `SOVDOMAIN` lines); that
+> number decides whether the emitter creates ~900x more groups under
+> stage4-emitted code (a codegen or arena-bookkeeping difference) or marks the
+> same groups far more slowly (a runtime code difference). Do not guess past
+> that point.
 >
 > The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
@@ -309,9 +319,12 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   hello-world's 17 package `.ll` files byte-identical before and after.
   FIXED, `ea50cb62`: `findIfaceImpls` per invoke (6.3 s each, 29 of them in one
   member) is memoised per member; the self-build completes in 133 s.
-  REMAINING: the stage4-built s2 compiles the same tree ~3x slower than the
-  legacy-built s1 (s2 -> s3 > 583 s vs 188 s pre-change). Measure s2's build
-  with `MOXIE_BLK_DIAG=1` and read the owning member/kind - do not guess.
+  REMAINING: the stage4-built s2 compiles the same tree far slower than the
+  legacy-built s1, and the owner is measured: the sovereign compaction groom.
+  In s2's build, 1088 drains cost 136.7 s (126 ms each); the same build under
+  s1 has 6717 drains for 0.92 s (0.14 ms each) - ~900x per drain, same runtime
+  code. Count the queued groups and their records at the first drain in each
+  binary before changing anything.
 
 ## 4. Decisions pending
 
@@ -385,8 +398,15 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   byte-identical against the previous compiler.
 - M7, invoke memo (`ea50cb62`): `findIfaceImpls` 6.3 s per invoke (29 invokes =
   183 s inside one member) -> memoised per member; legacy -> s1 -> s2 rc=0 in
-  **133 s** (first completed self-build). s2 -> s3 exceeds 583 s (pre-change
+  **133 s** (first completed self-build). s2 -> s3 exceeds 560 s (pre-change
   record 188 s); not a fixpoint verdict yet.
+- M7, s2's slowdown, measured (`MOXIE_BLK_DIAG=1`):
+  s2 build: `drains=1088 drainMs=136744` (126 ms/drain, first 18 packages);
+  s1 build: `drains=6717 drainMs=916` (0.14 ms/drain). Warm hello builds are
+  comparable (s1 25 s, s2 21 s), so this is not general codegen slowness - it
+  is the sovereign drain under stage4-emitted code.
+- A self-host build WITHOUT `-no-main-arena` timeouts at 400 s (rc=124),
+  reconfirming the flag is required.
 - 15/15 gap, measured (not from this round's changes - the same failures occur
   with the previous binary): `0a/abi_arrays_pipe_times`,
   `0a/addr_of_composite_lit`, `0a/arena_deep_nest`, `0a/jpeg_progressive_cmyk`
@@ -412,6 +432,14 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, eighth stop (goal round 4), head `3dcda82a`. Chased the s2
+  slowdown. Warm hello builds are equal (25 s vs 21 s), so it is not general
+  codegen; the per-member timers then put 136.7 s into 1088 sovereign drains
+  in s2's build (126 ms each) against 0.92 s for 6717 drains under s1
+  (0.14 ms each) - ~900x per drain on identical runtime source. Also
+  reconfirmed that a self-host build without `-no-main-arena` times out at
+  400 s. Next: count queued groups and records at the first drain in each
+  binary. No code change this round beyond the timers already committed.
 - 2026-11-24, seventh stop (goal round 3, continued), head `ea50cb62`.
   Followed the per-kind timers into the invoke path: `instrInvoke` cost 6.3 s
   each (29 = 183 s) because `findIfaceImpls` rescans the package and every
