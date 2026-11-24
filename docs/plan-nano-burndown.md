@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `63244ae1` (nano steps 1-5 plus two maps conversions:
+> - Code HEAD `179a0fcb` (nano steps 1-5 plus three maps conversions:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
 >   memo, plus the directory-order fix), one
@@ -39,7 +39,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,233,800 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,234,104 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
 > - Steps 1-5 and maps step 1 have landed; their counts are in §3.0
@@ -227,7 +227,7 @@ and the first maps conversion:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 357 | 0 | 565 | 494 | 0 |
+| `_mxc_stage4` | 356 | 0 | 566 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -235,7 +235,7 @@ and the first maps conversion:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **389** | **4** | **685** | **587** | **0** |
+| **total** | **388** | **4** | **686** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -815,6 +815,16 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-fifth stop (goal round 11), code head `179a0fcb`. MAPS
+  STEP 3: `ir_alloc`'s `loadNames` set is a string slice, and the membership
+  scan moved into `ir_util.hasString` once, replacing edgeaffine's private
+  copy. Insert checks membership first, per the maps-step-2 lesson. Gate:
+  s1 -> s2 -> s3, cmp identical at 5,234,104 bytes, 6m00. Maps 389 -> 388.
+  The remaining maps are dominated by three shapes (102 `map[string]bool`, 33
+  `map[string]string`, 29 `map[string]int32`) and their tables are large
+  enough that the linear scan is wrong; they need one string-keyed table
+  (open addressing over slices, FNV-1a) with per-value-type variants, which is
+  the next step.
 - 2026-11-24, thirty-fourth stop (goal round 10), code head `63244ae1`. MAPS
   STEP 2: `edgeaffine`'s two pair-name sets are string slices with a hasName
   scan (one function's variables - tens - so the scan is the table). The gate
