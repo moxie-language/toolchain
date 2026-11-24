@@ -52,9 +52,17 @@ file is kept as the change-set detail and archived. This file is the state.
 > `codecSovereignArena`/`SovereignSetArena`/`SovereignRestoreArena` in
 > `legacy/compiler/compiler.go:1768-4912`), so the next move is to diff the
 > emitted prologue and the arena slots it uses for ONE self-mutating emitter
-> method, s1's `.ll` against s2's `.ll`, and read `roothits=`/`toplive=` there.
-> This is a wood-law mirroring question, and it is the last thing between here
-> and a fixpoint.
+> method under the two compilers and read `roothits=`/`toplive=` there.
+>
+> **A 2400 s attempt ruled out "it just needs more time".** s2 building s3 was
+> given 40 minutes: killed (rc=124) still inside `main`, at member 174
+> `(*irEmitter).emitBinOp`, 213k segments, 678 MB. That member again. Its
+> drains there are ~92 x 126 ms = ~12 s, which does not account for the time,
+> so s2 has a SECOND cost inside that member that s1 does not - it must be
+> measured, not guessed: rerun s2's build with `MOXIE_BLK_DIAG=1` (start it
+> early; the member is ~35 minutes in) and read `drainMs`, `nilX` and the
+> per-kind table for it. This is a wood-law mirroring question, and it is the
+> last thing between here and a fixpoint.
 >
 > The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
@@ -265,11 +273,11 @@ is the arena threading, then the gate.
   declaration-form candidate was the one that mattered; the subslice copy and
   the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
   measurable behaviour.
-- [-] 1G fixpoint, `s2 == s3` - the first generation now completes (s1 -> s2,
-  rc=0, 133 s) but s2 -> s3 exceeds 583 s against a 188 s pre-change record, so
-  there is no verdict to compare. Blocked on s2's speed, and separately on the
-  stopgap (the script refuses a dirty tree; the manual two-generation chain is
-  the same measurement).
+- [-] 1G fixpoint, `s2 == s3` - the first generation completes (s1 -> s2,
+  rc=0, 133 s) but s2 -> s3 was given 2400 s and killed (rc=124) still inside
+  `main`, at member 174 `(*irEmitter).emitBinOp`, 213k segments, 678 MB. No
+  verdict to compare. Blocked on s2's speed, and separately on the stopgap
+  (the script refuses a dirty tree).
 - [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
@@ -420,6 +428,12 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   is the sovereign drain under stage4-emitted code.
 - A self-host build WITHOUT `-no-main-arena` timeouts at 400 s (rc=124),
   reconfirming the flag is required.
+- M7, s2 -> s3, 40-minute attempt: killed at 2400 s in `main` member 174
+  `(*irEmitter).emitBinOp`, 213k segments, 678 MB. The member's drains account
+  for ~12 s of it, so s2 has another cost there (measure with `MOXIE_BLK_DIAG`,
+  per kind). Same-member wall as the s1 run had before `ea50cb62`, but s1 no
+  longer has it - so the memo helped s1 and the s2 binary keeps a different
+  cost in the same place.
 - M7, s2's drain, refined. Same hello build, both binaries: 1567 drains each;
   s1 `drainMs=0`, s2 `drainMs=41461`. Same package `io`: s1 `glive=45568
   comp=16 pend=1 toplive=2336 skipf=12001`; s2 `glive=654560 comp=0 pend=0
@@ -451,6 +465,13 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, tenth stop (goal round 5, continued), head `c82d4bca`. Gave s2
+  compiling s3 a 2400 s budget to settle whether the fixpoint only needed
+  patience: killed (rc=124) still in `main`, member 174
+  `(*irEmitter).emitBinOp`, 213k segments, 678 MB. Patience is not the answer;
+  the drain accounts for ~12 s of that member, so a second s2-only cost lives
+  in it. Next: s2's build with MOXIE_BLK_DIAG started early enough to reach
+  that member (~35 min), then read the per-kind table.
 - 2026-11-24, ninth stop (goal round 5), head `c526a6c4`. Controlled the
   drain comparison: identical drain counts (1567) on the same hello build, s1
   0 ms total against s2 41.5 s, and for the same package (`io`) s2 holds 14x
