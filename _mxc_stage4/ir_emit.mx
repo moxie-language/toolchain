@@ -21,7 +21,7 @@ type irEmitter struct {
 	buf        []byte   // assembled output (only during flush/return)
 	outFile    *os.File // streaming output; nil = accumulate in buf
 	operandBuf []SSAValue // scratch buffer for instrOperands
-	spawnWrappers map[string]bool // dedup of emitted spawn $gowrapper functions
+	spawnWrappers mxutil.StrTab // dedup of emitted spawn $gowrapper functions
 	spawnWrapperTexts []string    // compiled spawn wrapper IR, emitted at package tail
 	pendSpawnWrappers []string    // per-function accumulator for wrapper IR
 	// wasmSpawnTargets/wasmSpawnIndex mirror the package's spawn dispatch
@@ -62,8 +62,6 @@ type irEmitter struct {
 	curFunc    *SSAFunction
 	typeIDs      map[string]int32
 	typeIDNext   int32
-	extTypeIDs   map[string]bool
-	localTypeIDs map[string]bool
 	allocTypes  map[SSAValue]string
 	regTypes    map[string]string
 	hoisted     map[SSAValue]bool
@@ -128,7 +126,6 @@ type irEmitter struct {
 	pendExtGlobals    []emitKV
 	pendStrConsts     []string
 	pendTypeIDs       []emitKVI
-	pendLocalTypeIDs  []string
 	pendGlobalDeclTypes []emitKV
 	pendWasmAttrs     [][]string
 	definedSyms   []string // symbols that got `define` in this package
@@ -206,7 +203,6 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.strMap = map[string]int32{}
 	e.strLitIndex = map[*SSAConst]int32{}
 	e.typeIDs = map[string]int32{}
-	e.localTypeIDs = map[string]bool{}
 	e.globalDeclTypes = map[string]string{}
 	e.allocTypes = map[SSAValue]string{}
 	e.regTypes = map[string]string{}
@@ -215,7 +211,7 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.compileArena = runtime.CurrentArena()
 	e.sovereignTypes = map[string]bool{}
 	e.typeCache = map[types.Type]string{}
-	e.spawnWrappers = map[string]bool{}
+	e.spawnWrappers = mxutil.StrTab{}
 	e.wasmAttrID = 99
 }
 
@@ -1880,10 +1876,6 @@ func (e *irEmitter) mergeAccumulators() {
 		}
 	}
 	e.pendTypeIDs = nil
-	for _, k := range e.pendLocalTypeIDs {
-		e.localTypeIDs[copyStr(k)] = true
-	}
-	e.pendLocalTypeIDs = nil
 	for _, p := range e.pendGlobalDeclTypes {
 		e.globalDeclTypes[copyStr(p.k)] = copyStr(p.v)
 	}
