@@ -235,8 +235,17 @@ func scanExternGlobals(src []byte) (m map[string]string) {
 				pending = string(src[rs:re])
 			}
 		} else if te > ts {
-			if pending != "" && srcHasPrefix(src, ts, te, []byte("var ")) {
-				vs := srcTrimStart(src, ts+4, te)
+			if pending != "" {
+				// The declaration form is `name Type = expr` with no `var`
+				// (R2), and this scanner reads the source BEFORE any rewrite,
+				// so requiring `var ` here missed every binding: `environ
+				// *unsafe.Pointer` stayed a zeroed DEFINITION, which shadowed
+				// libc's `environ` and made syscall.Getenv dereference null.
+				// Accept both spellings.
+				vs := ts
+				if srcHasPrefix(src, ts, te, []byte("var ")) {
+					vs = srcTrimStart(src, ts+4, te)
+				}
 				ve := vs
 				for ve < te {
 					c := src[ve]
@@ -246,7 +255,7 @@ func scanExternGlobals(src []byte) (m map[string]string) {
 					}
 					break
 				}
-				if ve > vs {
+				if ve > vs && pending != "" {
 					m[string(src[vs:ve])] = pending
 				}
 			}
