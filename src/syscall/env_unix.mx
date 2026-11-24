@@ -21,12 +21,28 @@ envsHolder *envStore
 
 func runtime_envs() (rss []string) // in package runtime
 
+// writeEnvs and writeEnvMap allocate the table's storage INSIDE a method on the
+// self-mutating envStore, which is the only place it survives: a mutating
+// method borrows the receiver's sovereign arena, so `runtime_envs()`'s result
+// (relocated into this method's arena at return) and the map's buckets land in
+// the arena that lives as long as the process. Written in a free function they
+// land in that function's frame, which is released on return, and Getenv then
+// read a table whose memory had been given back - a dangling read that
+// segfaulted in a ten-line program (`syscall.Getenv` was unusable).
+func (e *envStore) writeEnvs() {
+	e.envs = runtime_envs()
+}
+
+func (e *envStore) writeEnvMap() {
+	e.env = map[string]int32{}
+}
+
 envsLoaded bool
 
 func initEnvs() {
 	if !envsLoaded {
 		envsLoaded = true
-		envsHolder.envs = runtime_envs()
+		envsHolder.writeEnvs()
 	}
 }
 
@@ -38,7 +54,7 @@ func initCopyenv() {
 	}
 	copyenvDone = true
 	initEnvs()
-	envsHolder.env = map[string]int32{}
+	envsHolder.writeEnvMap()
 	for i, s := range envsHolder.envs {
 		for j := 0; j < len(s); j++ {
 			if s[j] == '=' {
