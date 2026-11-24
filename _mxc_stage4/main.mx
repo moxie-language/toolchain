@@ -6297,6 +6297,15 @@ func dispSplitKey(k string) (pkg string, method string, ok bool) {
 	return k[:bar], k[bar+1:], true
 }
 
+// dispProvider is one method's provider list: the packages in the closure whose
+// mxh declares it, sorted so a walk is deterministic. The list is built once per
+// build and read by every dispatch, so it is a slice with an index table rather
+// than a string-keyed map.
+type dispProvider struct {
+	method string
+	pkgs   []string
+}
+
 // copyGenericsToRoot repoints a package's recorded generic-declaration names at
 // root-lifetime memory. loadMxhDataIn copies the mxh text into the arena it is
 // given, and mxhGenerics keys are substrings of that text; once a package's
@@ -7656,7 +7665,11 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		}
 	}
 	typeDBCheck(cctx.typeDB)
-	cctx.dispProviders = map[string][]string{}
+	// Root-lifetime like the index it is built from: the provider lists are read
+	// by every dispatch emit, long after this frame dies.
+	cctx.dispProviders = nil
+	cctx.dispProvIndex.Clear()
+	runtime.ManualArenaEnter(runtime.RootArena())
 	for si := int32(0); si < cctx.dispMethodsByPkg.Slots(); si++ {
 		k, ok := cctx.dispMethodsByPkg.KeyAt(si)
 		if !ok {
@@ -7666,18 +7679,26 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		if !split {
 			continue
 		}
-		ps := cctx.dispProviders[name]
-		ps = push(ps, key)
-		cctx.dispProviders[name] = ps
+		idx, hit := cctx.dispProvIndex.Get(name)
+		if !hit {
+			idx = int32(len(cctx.dispProviders))
+			cctx.dispProvIndex.Set(name, idx)
+			cctx.dispProviders = push(cctx.dispProviders, dispProvider{method: name, pkgs: nil})
+		}
+		ps := cctx.dispProviders[idx]
+		ps.pkgs = push(ps.pkgs, key)
+		cctx.dispProviders[idx] = ps
 	}
-	for name := range cctx.dispProviders {
-		ps := cctx.dispProviders[name]
-		for i := 1; i < len(ps); i++ {
-			for j := i; j > 0 && ps[j] < ps[j-1]; j-- {
-				ps[j], ps[j-1] = ps[j-1], ps[j]
+	for pi := int32(0); pi < int32(len(cctx.dispProviders)); pi++ {
+		ps := cctx.dispProviders[pi]
+		for i := 1; i < len(ps.pkgs); i++ {
+			for j := i; j > 0 && ps.pkgs[j] < ps.pkgs[j-1]; j-- {
+				ps.pkgs[j], ps.pkgs[j-1] = ps.pkgs[j-1], ps.pkgs[j]
 			}
 		}
+		cctx.dispProviders[pi] = ps
 	}
+	runtime.ManualArenaExit(runtime.RootArena())
 }
 
 // pkgClosure adds key and its transitive imports to out.
