@@ -808,22 +808,22 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				}
 				continue
 			}
-			scope.Insert(types.NewPkgName(pkg, localName, imported))
+			scope.Insert(types.NewPkgName(pkg, localName, imported).Object())
 		case *syntax.VarDecl:
 			for _, n := range dd.NameList {
-				scope.Insert(types.NewTCVar(pkg, n.Value, nil))
+				scope.Insert(types.NewTCVar(pkg, n.Value, nil).Object())
 			}
 		case *syntax.FuncDecl:
 			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
-				scope.Insert(types.NewTCFunc(pkg, dd.Name.Value, nil))
+				scope.Insert(types.NewTCFunc(pkg, dd.Name.Value, nil).Object())
 			}
 		case *syntax.TypeDecl:
 			tn := types.NewTypeName(pkg, dd.Name.Value, nil)
-			scope.Insert(tn)
+			scope.Insert(tn.Object())
 			types.NewNamed(tn, nil)
 		case *syntax.ConstDecl:
 			for _, n := range dd.NameList {
-				scope.Insert(types.NewTCConst(pkg, n.Value, nil, nil))
+				scope.Insert(types.NewTCConst(pkg, n.Value, nil, nil).Object())
 			}
 		}
 	}
@@ -844,7 +844,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			continue
 		}
 		obj := scope.Lookup(td.Name.Value)
-		tn, ok2 := obj.(*types.TypeName)
+		tn := types.AsTypeName(obj); ok2 := tn != nil
 		if !ok2 || tn == nil {
 			continue
 		}
@@ -880,7 +880,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
-			tn, ok2 := obj.(*types.TypeName)
+			tn := types.AsTypeName(obj); ok2 := tn != nil
 			if !ok2 || tn == nil {
 				continue
 			}
@@ -906,7 +906,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
-			if tn, ok2 := obj.(*types.TypeName); ok2 && tn != nil {
+			if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn != nil) {
 				if n := types.AsNamed(tn.Typ); n != nil && (n != nil && n.Under == nil) {
 					if td.Type != nil {
 						under := resolveTypeExprWithSubst(td.Type, nil, scope)
@@ -992,7 +992,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					}
 					obj := scope.Lookup(n.Value)
 					if obj != nil {
-						if c, ok3 := obj.(*types.TCConst); ok3 {
+						if c := types.AsTCConst(obj); c != nil {
 							if constPass == 0 || c.Val == nil {
 								// Apply the declared type NOW, not when the SSA member is built.
 								// Keeping the untyped value made every later constant expression
@@ -1024,7 +1024,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			tScope := scope
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
-				if tn, ok2 := obj.(*types.TypeName); ok2 {
+				if tn := types.AsTypeName(obj); tn != nil {
 					named := types.AsNamed(tn.Typ); ok3 := named != nil
 					if ok3 {
 						if len(td.TParamList) > 0 {
@@ -1036,7 +1036,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 										tpv = types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil)
 										push(named.TParams, tpv)
 									}
-									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv.Type()))
+									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv.Type()).Object())
 								}
 							}
 						}
@@ -1067,7 +1067,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
-				if tn, ok2 := obj.(*types.TypeName); ok2 {
+				if tn := types.AsTypeName(obj); tn != nil {
 					if named := types.AsNamed(tn.Typ); named != nil {
 						if iface := types.AsTCInterface(named.Underlying()); iface != nil && (len(iface.Embeds) > 0) {
 							iface.Completed = false
@@ -1109,7 +1109,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				}
 				obj := scope.Lookup(n.Value)
 				if obj != nil {
-					if v, ok := obj.(*types.TCVar); ok && v.Typ == nil {
+					if v := types.AsTCVar(obj); v != nil && (v != nil && v.Typ == nil) {
 						v.Typ = typ
 					}
 				}
@@ -1132,7 +1132,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				reportUndefinedSignatureTypes(dd.Type, scope)
 				obj := scope.Lookup(dd.Name.Value)
 				if obj != nil {
-					if fn, ok := obj.(*types.TCFunc); ok && sig != nil {
+					if fn := types.AsTCFunc(obj); fn != nil && (fn != nil && sig != nil) {
 						fn.Typ = sig.Type()
 					}
 				}
@@ -1200,7 +1200,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if obj == nil {
 					continue
 				}
-				v, ok2 := obj.(*types.TCVar)
+				v := types.AsTCVar(obj); ok2 := v != nil
 				if !ok2 || v.Typ != nil {
 					continue
 				}
@@ -1431,7 +1431,7 @@ func ScanGenericDecls(src []byte, name string) {
 				continue
 			}
 			if scope.Lookup(localName) == nil {
-				scope.Insert(types.NewPkgName(thePkg, localName, imported))
+				scope.Insert(types.NewPkgName(thePkg, localName, imported).Object())
 			}
 		}
 	}
@@ -1478,7 +1478,7 @@ func ScanGenericDecls(src []byte, name string) {
 					if ro := regScopeLookup(regPkg,dd.Name.Value); ro != nil {
 						scope.Insert(ro)
 					} else {
-						scope.Insert(types.NewTCFunc(thePkg, dd.Name.Value, nil))
+						scope.Insert(types.NewTCFunc(thePkg, dd.Name.Value, nil).Object())
 					}
 				}
 			}
@@ -1497,8 +1497,8 @@ func ScanGenericDecls(src []byte, name string) {
 						named.Under = under
 					}
 				}
-				scope.Insert(tn)
-			} else if tn, ok := existing.(*types.TypeName); ok {
+				scope.Insert(tn.Object())
+			} else if tn := types.AsTypeName(existing); tn != nil {
 				if n := types.AsNamed(tn.Typ); n != nil && (n.Under == nil) {
 					if dd.Type != nil {
 						under := resolveTypeExprWithSubst(dd.Type, nil, scope)
@@ -1567,7 +1567,7 @@ func ScanGenericDecls(src []byte, name string) {
 					if ro := regScopeLookup(regPkg,cn.Value); ro != nil {
 						scope.Insert(ro)
 					} else {
-						scope.Insert(types.NewTCConst(thePkg, cn.Value, typ, val))
+						scope.Insert(types.NewTCConst(thePkg, cn.Value, typ, val).Object())
 					}
 				}
 			}
@@ -1589,7 +1589,7 @@ func ScanGenericDecls(src []byte, name string) {
 					if ro := regScopeLookup(regPkg, vn.Value); ro != nil {
 						scope.Insert(ro)
 					} else if declType != nil {
-						scope.Insert(types.NewTCVar(thePkg, vn.Value, declType))
+						scope.Insert(types.NewTCVar(thePkg, vn.Value, declType).Object())
 					} else {
 						// A binding (`Name = Expr`) has no type word: the
 						// initializer's type IS the declaration's type, as it
@@ -1601,7 +1601,7 @@ func ScanGenericDecls(src []byte, name string) {
 						// `maxCap := segFnChainMax` resolved the RHS to an
 						// SSAConst with a nil type and every later use
 						// compared int32 against uintptr.
-						scope.Insert(types.NewTCVar(thePkg, vn.Value, varInitType(dd, int32(i), scope)))
+						scope.Insert(types.NewTCVar(thePkg, vn.Value, varInitType(dd, int32(i), scope)).Object())
 					}
 				}
 			}
@@ -2062,7 +2062,7 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		// global whose width is decided by whoever reads it next.
 		if scope != nil {
 			if _, obj := scope.LookupParent(ex.Value); obj != nil {
-				if tv, isVar := obj.(*types.TCVar); isVar {
+				if tv := types.AsTCVar(obj); tv != nil {
 					return tv.Typ
 				}
 			}
@@ -2105,7 +2105,7 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		// from it was registered nil-typed.
 		if pkgName, ok := ex.X.(*syntax.Name); ok && scope != nil {
 			_, pkgObj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
 				if obj := pn.Imported.Scope.Lookup(ex.Sel.Value); obj != nil {
 					return types.ObjectType(obj)
 				}
@@ -2177,7 +2177,7 @@ func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) 
 	// typed and rejected against int32, and before it even depth 1 was lost.
 	if n, ok2 := e.(*syntax.Name); ok2 && scope != nil {
 		if _, obj := scope.LookupParent(n.Value); obj != nil {
-			if c, isC := obj.(*types.TCConst); isC && c.Typ != nil {
+			if c := types.AsTCConst(obj); c != nil && (c != nil && c.Typ != nil) {
 				return c.Typ
 			}
 		}
@@ -2292,7 +2292,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 		if scope != nil {
 			_, pkgObj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
 				obj = pn.Imported.Scope.Lookup(ex.Sel.Value)
 			}
 		}
@@ -2305,7 +2305,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	if obj == nil {
 		return nil
 	}
-	if c, okc := obj.(*types.TCConst); okc {
+	if c := types.AsTCConst(obj); c != nil {
 		if c.Typ != nil {
 			return c.Typ
 		}
@@ -2314,7 +2314,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 		return nil
 	}
-	fn, ok := obj.(*types.TCFunc)
+	fn := types.AsTCFunc(obj); ok := fn != nil
 	if !ok {
 		return nil
 	}
@@ -2509,7 +2509,7 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 	case *syntax.Name:
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
-			if k, ok := obj.(*types.TCConst); ok && k.Typ != nil {
+			if k := types.AsTCConst(obj); k != nil && (k != nil && k.Typ != nil) {
 				if bb := types.AsBasic(types.SafeUnderlying(k.Typ)); bb != nil {
 					return bb
 				}
@@ -2547,7 +2547,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		}
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
-			if k, ok := obj.(*types.TCConst); ok && k.Val != nil {
+			if k := types.AsTCConst(obj); k != nil && (k != nil && k.Val != nil) {
 				return k.Val
 			}
 		}
@@ -2646,7 +2646,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		var imported *types.TCPackage
 		if scope != nil {
 			_, obj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := obj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				imported = pn.Imported
 			}
 		}
@@ -2660,7 +2660,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		if member == nil {
 			return nil
 		}
-		if k, ok2 := member.(*types.TCConst); ok2 && k.Val != nil {
+		if k := types.AsTCConst(member); k != nil && (k != nil && k.Val != nil) {
 			return k.Val
 		}
 		return nil
@@ -2682,14 +2682,14 @@ func tcSelectorConst(e syntax.Expr, scope *types.Scope) (c *types.TCConst) {
 	}
 	if scope != nil {
 		_, obj := scope.LookupParent(id.Value)
-		if pn, ok3 := obj.(*types.PkgName); ok3 && pn.Imported != nil && pn.Imported.Scope != nil {
-			if k, ok4 := pn.Imported.Scope.Lookup(sel.Sel.Value).(*types.TCConst); ok4 {
+		if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil && pn.Imported.Scope != nil) {
+			if k := types.AsTCConst(pn.Imported.Scope.Lookup(sel.Sel.Value)); k != nil {
 				return k
 			}
 		}
 	}
 	if imp := cctx.universe.LookupByName(id.Value); imp != nil && imp.Scope != nil {
-		if k, ok5 := imp.Scope.Lookup(sel.Sel.Value).(*types.TCConst); ok5 {
+		if k := types.AsTCConst(imp.Scope.Lookup(sel.Sel.Value)); k != nil {
 			return k
 		}
 	}
@@ -2905,7 +2905,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			_, obj = types.Universe.LookupParent(ex.Value)
 		}
 		if obj != nil {
-			if tn, ok := obj.(*types.TypeName); ok {
+			if tn := types.AsTypeName(obj); tn != nil {
 				return tn.Typ
 			}
 		}
@@ -2921,10 +2921,10 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		pkgName, ok := ex.X.(*syntax.Name)
 		if ok && scope != nil {
 			_, pkgObj := scope.LookupParent(pkgName.Value)
-			if pn, ok2 := pkgObj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
 				typeObj := pn.Imported.Scope.Lookup(ex.Sel.Value)
 				if typeObj != nil {
-					if tn, ok3 := typeObj.(*types.TypeName); ok3 && tn != nil {
+					if tn := types.AsTypeName(typeObj); tn != nil && (tn != nil && tn != nil) {
 						return tn.Typ
 					}
 				}

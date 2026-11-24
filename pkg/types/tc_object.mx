@@ -1,82 +1,116 @@
 package types
 
+import "unsafe"
 
 // Object is a named entity declared in the source: Var, Func, TypeName,
-// Const, PkgName, Builtin, or Label.
-type Object interface {
-	objectTag()
+// Const, PkgName, Builtin, or Label. It is a tagged pointer like Type: the
+// `object` header below is the first field of all seven, so an Object is the
+// address of the concrete object and the tag is its first word. Accessors
+// check the tag; nothing else casts.
+type ObjKind int32
+
+enum (
+	ObjInvalid ObjKind = iota
+	ObjTypeName
+	ObjFunc
+	ObjConst
+	ObjVar
+	ObjPkgName
+	ObjBuiltin
+	ObjLabel
+)
+
+// ONode is the header every object starts with, at offset zero.
+type ONode struct {
+	Kind ObjKind
+}
+
+// Object is the address of an ONode, which is the address of the concrete
+// object. A defined pointer, not an alias, for the same export-data reason as
+// typeapi.Type.
+type Object *ONode
+
+func (o *object) Object() (x Object) { return Object(unsafe.Pointer(o)) }
+
+func AsTypeName(o Object) (v *TypeName) {
+	if o == nil || o.Kind != ObjTypeName {
+		return nil
+	}
+	return (*TypeName)(unsafe.Pointer(o))
+}
+func AsTCFunc(o Object) (v *TCFunc) {
+	if o == nil || o.Kind != ObjFunc {
+		return nil
+	}
+	return (*TCFunc)(unsafe.Pointer(o))
+}
+func AsTCConst(o Object) (v *TCConst) {
+	if o == nil || o.Kind != ObjConst {
+		return nil
+	}
+	return (*TCConst)(unsafe.Pointer(o))
+}
+func AsTCVar(o Object) (v *TCVar) {
+	if o == nil || o.Kind != ObjVar {
+		return nil
+	}
+	return (*TCVar)(unsafe.Pointer(o))
+}
+func AsPkgName(o Object) (v *PkgName) {
+	if o == nil || o.Kind != ObjPkgName {
+		return nil
+	}
+	return (*PkgName)(unsafe.Pointer(o))
+}
+func AsBuiltin(o Object) (v *Builtin) {
+	if o == nil || o.Kind != ObjBuiltin {
+		return nil
+	}
+	return (*Builtin)(unsafe.Pointer(o))
+}
+func AsLabel(o Object) (v *Label) {
+	if o == nil || o.Kind != ObjLabel {
+		return nil
+	}
+	return (*Label)(unsafe.Pointer(o))
 }
 
 type object struct {
+	Kind ObjKind
 	Pkg  *TCPackage
 	Name string
 	Typ  Type
 }
 
 func (o *object) Exported() (ok bool) { return len(o.Name) > 0 && o.Name[0] >= 'A' && o.Name[0] <= 'Z' }
-func (o *object) objectTag()      {}
 
-// ObjectType extracts Typ from an Object via concrete switch.
+// ObjectType extracts Typ from an Object. All seven carry it in the header,
+// so the tag is only a nil test.
 func ObjectType(o Object) (t Type) {
-	switch v := o.(type) {
-	case *TypeName:
-		return v.Typ
-	case *TCFunc:
-		return v.Typ
-	case *TCConst:
-		return v.Typ
-	case *TCVar:
-		return v.Typ
-	case *PkgName:
-		return v.Typ
-	case *Builtin:
-		return v.Typ
-	case *Label:
-		return v.Typ
+	if o == nil {
+		return nil
+	}
+	switch o.Kind {
+	case ObjTypeName, ObjFunc, ObjConst, ObjVar, ObjPkgName, ObjBuiltin, ObjLabel:
+		return (*object)(unsafe.Pointer(o)).Typ
 	}
 	return nil
 }
 
-// ObjectName extracts Name from an Object via concrete switch.
+// ObjectName extracts Name from an Object's header.
 func ObjectName(o Object) (s string) {
-	switch v := o.(type) {
-	case *TypeName:
-		return v.Name
-	case *TCFunc:
-		return v.Name
-	case *TCConst:
-		return v.Name
-	case *TCVar:
-		return v.Name
-	case *PkgName:
-		return v.Name
-	case *Builtin:
-		return v.Name
-	case *Label:
-		return v.Name
+	if o == nil {
+		return ""
 	}
-	return ""
+	return (*object)(unsafe.Pointer(o)).Name
 }
 
-// ObjectPkg extracts Pkg from an Object via concrete switch.
+// ObjectPkg extracts Pkg from an Object's header.
 func ObjectPkg(o Object) (pkg *TCPackage) {
-	switch v := o.(type) {
-	case *TypeName:
-		return v.Pkg
-	case *TCFunc:
-		return v.Pkg
-	case *TCConst:
-		return v.Pkg
-	case *TCVar:
-		return v.Pkg
-	case *PkgName:
-		return v.Pkg
-	case *Builtin:
-		return v.Pkg
-	case *Label:
-		return v.Pkg
+	if o == nil {
+		return nil
 	}
-	return nil
+	return (*object)(unsafe.Pointer(o)).Pkg
 }
 
 // ObjectExported checks if an Object's name is exported.
@@ -94,6 +128,7 @@ type TypeName struct {
 
 func NewTypeName(pkg *TCPackage, name string, typ Type) (t *TypeName) {
 	t = (&TypeName{})
+	t.Kind = ObjTypeName
 	t.Pkg = pkg; t.Name = name; t.Typ = typ
 	return t
 }
@@ -115,6 +150,7 @@ type TCFunc struct {
 // Type for the same reason.
 func NewTCFunc(pkg *TCPackage, name string, sig Type) (t *TCFunc) {
 	t = (&TCFunc{})
+	t.Kind = ObjFunc
 	t.Pkg = pkg; t.Name = name; t.Typ = sig
 	return t
 }
@@ -136,6 +172,7 @@ type TCConst struct {
 
 func NewTCConst(pkg *TCPackage, name string, typ Type, val ConstVal) (t *TCConst) {
 	t = (&TCConst{})
+	t.Kind = ObjConst
 	t.Pkg = pkg; t.Name = name; t.Typ = typ; t.Val = val
 	return t
 }
@@ -159,6 +196,7 @@ type PkgName struct {
 
 func NewPkgName(pkg *TCPackage, name string, imported *TCPackage) (p *PkgName) {
 	p = (&PkgName{})
+	p.Kind = ObjPkgName
 	p.Pkg = pkg; p.Name = name; p.Imported = imported
 	return p
 }
@@ -202,6 +240,7 @@ type Builtin struct {
 
 func newBuiltin(name string, id BuiltinID) (b *Builtin) {
 	b = (&Builtin{})
+	b.Kind = ObjBuiltin
 	b.Name = name; b.Id = id
 	return b
 }
@@ -217,6 +256,7 @@ type Label struct {
 
 func NewLabel(pkg *TCPackage, name string) (l *Label) {
 	l = (&Label{})
+	l.Kind = ObjLabel
 	l.Pkg = pkg; l.Name = name
 	return l
 }

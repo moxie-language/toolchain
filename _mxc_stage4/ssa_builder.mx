@@ -878,7 +878,7 @@ func (pb *ssaPkgBuilder) buildImportSegScopes() {
 					localName = path
 				}
 			}
-			sc.Insert(types.NewPkgName(nil, localName, target))
+			sc.Insert(types.NewPkgName(nil, localName, target).Object())
 			push(pb.segImports, segImport{seg: si, path: path, local: localName})
 		}
 		push(pb.segScopes, segScope{outStart: seg.OutStart, scope: sc})
@@ -1027,13 +1027,13 @@ func (pb *ssaPkgBuilder) registerImport(d *syntax.ImportDecl) {
 	pn := types.NewPkgName(nil, localName, target)
 	// File scope binding wins over a same-named import in another file.
 	if pb.curFileScope != nil {
-		pb.curFileScope.Insert(pn)
+		pb.curFileScope.Insert(pn.Object())
 	}
 	// Legacy fallback for lookup paths without file context: first-wins.
 	if existing := pb.pkg.Pkg.Scope.Lookup(localName); existing != nil {
 		return
 	}
-	pb.pkg.Pkg.Scope.Insert(pn)
+	pb.pkg.Pkg.Scope.Insert(pn.Object())
 }
 
 func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
@@ -1043,13 +1043,13 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 	switch ev := e.(type) {
 	case *syntax.Name:
 		if _, obj := types.Universe.LookupParent(ev.Value); obj != nil {
-			if tn, ok := obj.(*types.TypeName); ok {
+			if tn := types.AsTypeName(obj); tn != nil {
 				return tn.Typ
 			}
 		}
 		if pkg != nil {
 			obj := pkg.Pkg.Scope.Lookup(ev.Value)
-			if tn, ok := obj.(*types.TypeName); ok {
+			if tn := types.AsTypeName(obj); tn != nil {
 				return tn.Typ
 			}
 		}
@@ -1087,10 +1087,10 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 		return pkgResolveSigAST(pkg, ev).Type()
 	case *syntax.SelectorExpr:
 		if x, ok := ev.X.(*syntax.Name); ok {
-			pn, _ := pkg.Pkg.Scope.Lookup(x.Value).(*types.PkgName)
+			pn := types.AsPkgName(pkg.Pkg.Scope.Lookup(x.Value))
 			if pn != nil && pn.Imported != nil {
 				sel := pn.Imported.Scope.Lookup(ev.Sel.Value)
-				if tn, ok2 := sel.(*types.TypeName); ok2 {
+				if tn := types.AsTypeName(sel); tn != nil {
 					return tn.Typ
 				}
 			}
@@ -1216,7 +1216,7 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 	}
 	var obj *types.TCFunc
 	if o := pb.pkg.Pkg.Scope.Lookup(d.Name.Value); o != nil {
-		obj, _ = o.(*types.TCFunc)
+		obj = types.AsTCFunc(o)
 	}
 	var sig *types.Signature
 	if obj != nil {
@@ -1430,7 +1430,7 @@ func (pb *ssaPkgBuilder) recvValueAggregate(recv *syntax.Field) (ok bool) {
 	if obj == nil && types.Universe != nil {
 		obj = types.Universe.Lookup(name)
 	}
-	tn, isTN := obj.(*types.TypeName)
+	tn := types.AsTypeName(obj); isTN := tn != nil
 	if !isTN || tn.Typ == nil {
 		return false
 	}
@@ -1461,7 +1461,7 @@ func (pb *ssaPkgBuilder) findMethod(typeName string, methodName string) (t *type
 	if obj == nil {
 		return nil
 	}
-	tn, ok := obj.(*types.TypeName)
+	tn := types.AsTypeName(obj); ok := tn != nil
 	if !ok {
 		return nil
 	}
@@ -1488,7 +1488,7 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 	for _, name := range d.NameList {
 		var obj *types.TCVar
 		if o := pb.pkg.Pkg.Scope.Lookup(name.Value); o != nil {
-			obj, _ = o.(*types.TCVar)
+			obj = types.AsTCVar(o)
 		}
 		// The node lives in the package's own arena, not in whatever arena
 		// was current: this method is a package builder, so its sovereign
@@ -1540,7 +1540,7 @@ func newSSAGlobal(p *SSAPackage, name string, obj *types.TCVar, typ types.Type) 
 func (pb *ssaPkgBuilder) registerType(d *syntax.TypeDecl) {
 	var obj *types.TypeName
 	if o := pb.pkg.Pkg.Scope.Lookup(d.Name.Value); o != nil {
-		obj, _ = o.(*types.TypeName)
+		obj = types.AsTypeName(o)
 	}
 	if obj == nil {
 		underlying := pkgResolveTypeAST(pb.pkg, d.Type)
@@ -1549,7 +1549,7 @@ func (pb *ssaPkgBuilder) registerType(d *syntax.TypeDecl) {
 		}
 		named := types.NewNamed(types.NewTypeName(pb.pkg.Pkg, d.Name.Value, nil), underlying)
 		named.Obj.Typ = named.Type()
-		pb.pkg.Pkg.Scope.Insert(named.Obj)
+		pb.pkg.Pkg.Scope.Insert(named.Obj.Object())
 		obj = named.Obj
 	}
 	t := &SSAType_{object: obj, pkg: pb.pkg}
@@ -1560,7 +1560,7 @@ func (pb *ssaPkgBuilder) registerConst(d *syntax.ConstDecl) {
 	for _, name := range d.NameList {
 		var obj *types.TCConst
 		if o := pb.pkg.Pkg.Scope.Lookup(name.Value); o != nil {
-			obj, _ = o.(*types.TCConst)
+			obj = types.AsTCConst(o)
 		}
 		if obj == nil {
 			continue
@@ -2053,10 +2053,10 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 					// lands in the caller and the len/cap written are the
 					// caller's. The value's identity lives in the header, not
 					// in the descriptor, so nothing needs copying.
-					fb.vars[recvObj] = p
+					fb.vars[recvObj.Object()] = p
 				} else {
 					alloc := fb.emitAlloc(recv.Typ, 0)
-					fb.vars[recvObj] = alloc
+					fb.vars[recvObj.Object()] = alloc
 					push(fb.paramAllocas, alloc)
 					if isValRecv {
 						// p is *T; load the value T from the pointer, then store.
@@ -2079,8 +2079,8 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 			if pvar.Name != "" && pvar.Name != "_" {
 				obj := types.NewTCVar(fb.fn.Pkg.Pkg, pvar.Name, pvar.Typ)
 				alloc := fb.emitAlloc(pvar.Typ, p.pos)
-				fb.vars[obj] = alloc
-				fb.varScope[obj] = fb.scopeID
+				fb.vars[obj.Object()] = alloc
+				fb.varScope[obj.Object()] = fb.scopeID
 				push(fb.paramAllocas, alloc)
 				fb.emitStore(alloc, p)
 			}
@@ -2094,8 +2094,8 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 				alloc := fb.emitAlloc(r.Typ, fb.fn.pos)
 				push(fb.namedResults, alloc)
 				push(fb.fn.Locals, alloc)
-				fb.vars[r] = alloc
-				fb.varScope[r] = fb.scopeID
+				fb.vars[r.Object()] = alloc
+				fb.varScope[r.Object()] = fb.scopeID
 			}
 		}
 	}
@@ -3458,7 +3458,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 				val = fb.coerceToInterface(val, p.Base)
 			}
 			fb.emitStore(g2, val)
-		} else if v, ok6 := obj.(*types.TCVar); ok6 && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
+		} else if v := types.AsTCVar(obj); v != nil && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
 			// dot-imported global from another package
 			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
 			g3 := memberGlobal(impPkg.Members[lv.Value])
@@ -3601,9 +3601,9 @@ func (fb *ssaFuncBuilder) varObject(name *syntax.Name, typ types.Type) (obj type
 		obj = fb.info.Defs[name]
 	}
 	if obj == nil {
-		return types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ)
+		return types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ).Object()
 	}
-	if tv, isVar := obj.(*types.TCVar); isVar && tv.Typ != typ {
+	if tv := types.AsTCVar(obj); tv != nil && (tv != nil && tv.Typ != typ) {
 		tv.Typ = typ
 	}
 	return obj
@@ -3909,9 +3909,9 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				obj = fb.info.Defs[name]
 			}
 			if obj == nil {
-				obj = types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ)
+				obj = types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ).Object()
 			}
-			if tv, isVar := obj.(*types.TCVar); isVar && tv.Typ == nil {
+			if tv := types.AsTCVar(obj); tv != nil && (tv != nil && tv.Typ == nil) {
 				tv.Typ = typ
 			}
 			alloc := fb.emitAlloc(types.ObjectType(obj), 0)
@@ -4004,10 +4004,10 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				// parameters are not names in any scope here.
 				ls := types.NewScope(fb.fn.Pkg.Pkg.Scope)
 				for ln, lt := range fb.localTypes {
-					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt))
+					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt).Object())
 				}
 				if resolved != nil {
-					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, dd.Name.Value, resolved))
+					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, dd.Name.Value, resolved).Object())
 				}
 				badName := firstUnresolvedTypeName(dd.Type, ls)
 				if len(badName) > 0 {
@@ -4098,9 +4098,9 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		// Qualified constant: pkg.Const. Resolve the package through the
 		// builder's scopes (imports are file-scoped), then read the const.
 		if pkgName, ok := ev.X.(*syntax.Name); ok {
-			if pn, ok2 := fb.lookupObject(pkgName.Value).(*types.PkgName); ok2 && pn.Imported != nil && pn.Imported.Scope != nil {
+			if pn := types.AsPkgName(fb.lookupObject(pkgName.Value)); pn != nil && (pn != nil && pn.Imported != nil && pn.Imported.Scope != nil) {
 				if obj := pn.Imported.Scope.Lookup(ev.Sel.Value); obj != nil {
-					if k, ok3 := obj.(*types.TCConst); ok3 && k.Val != nil {
+					if k := types.AsTCConst(obj); k != nil && (k != nil && k.Val != nil) {
 						return k.Val
 					}
 				}
@@ -4803,7 +4803,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 // key and a type update on the object itself - buildIdent reads the load's type
 // from the object, and the alloc it loads from is the clause's.
 func (fb *ssaFuncBuilder) setGuard(obj types.Object, typ types.Type, val SSAValue) {
-	if tv, isVar := obj.(*types.TCVar); isVar {
+	if tv := types.AsTCVar(obj); tv != nil {
 		tv.Typ = typ
 	}
 	alloc := fb.emitAlloc(typ, 0)
@@ -4833,7 +4833,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 			guardObj = fb.info.Defs[tsg.Lhs]
 		}
 		if guardObj == nil {
-			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil).Type())
+			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil).Type()).Object()
 		}
 		savedAlloc, hadSaved = fb.vars[guardObj]
 	}
@@ -5278,7 +5278,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 						fb.removeVar(name.Value)
 						obj := types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, zzq25.typ)
 						alloc := fb.emitAlloc(zzq25.typ, 0)
-						fb.vars[obj] = alloc
+						fb.vars[obj.Object()] = alloc
 						fb.emitStore(alloc, zzq25)
 					} else {
 						fb.buildStore(name, zzq25)
@@ -5320,7 +5320,7 @@ func (fb *ssaFuncBuilder) isSelfTailCall(e syntax.Expr) (ce *syntax.CallExpr, fo
 	if obj == nil {
 		return nil, false
 	}
-	tc, ok := obj.(*types.TCFunc)
+	tc := types.AsTCFunc(obj); ok := tc != nil
 	if !ok || tc == nil {
 		return nil, false
 	}
@@ -5588,7 +5588,7 @@ func (fb *ssaFuncBuilder) buildDeferStmt(call *syntax.CallExpr) {
 // is evaluated exactly once.
 func (fb *ssaFuncBuilder) buildDeferMethodTarget(sel *syntax.SelectorExpr, argExprs []syntax.Expr, hasDots bool) (target SSAValue, allArgs []SSAValue) {
 	if name, ok := sel.X.(*syntax.Name); ok {
-		if _, isPkg := fb.lookupObject(name.Value).(*types.PkgName); isPkg {
+		if types.AsPkgName(fb.lookupObject(name.Value)) != nil {
 			return nil, nil
 		}
 	}
@@ -5916,9 +5916,8 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		addCompileError("undefined: " | e.Value)
 		return nil
 	}
-	switch ob := obj.(type) {
-	case *types.TCVar:
-		if alloc, ok := fb.vars[ob]; ok {
+	if ob := types.AsTCVar(obj); ob != nil {
+		if alloc, ok := fb.vars[ob.Object()]; ok {
 			return fb.emitLoad(alloc, ob.Typ)
 		}
 		if fv, ok := fb.freeVarPtrs[e.Value]; ok {
@@ -5926,7 +5925,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		}
 		for p := fb.parent; p != nil; p = p.parent {
 			found := false
-			if _, ok := p.vars[ob]; ok {
+			if _, ok := p.vars[ob.Object()]; ok {
 				found = true
 			}
 			if !found {
@@ -5969,9 +5968,11 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 			return fb.emitLoad(g, ob.Typ)
 		}
 		return &SSAConst{typ: ob.Typ, val: nil}
-	case *types.TCConst:
+	}
+	if ob := types.AsTCConst(obj); ob != nil {
 		return &SSAConst{typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)}
-	case *types.TCFunc:
+	}
+	if ob := types.AsTCFunc(obj); ob != nil {
 		fn := memberFunc(fb.fn.Pkg.Members[e.Value])
 		if fn != nil {
 			return fn
@@ -5997,9 +5998,11 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 			return fn
 		}
 		return &SSAConst{typ: ob.Typ, val: nil}
-	case *types.TypeName:
+	}
+	if ob := types.AsTypeName(obj); ob != nil {
 		return nil
-	case *types.Builtin:
+	}
+	if ob := types.AsBuiltin(obj); ob != nil {
 		return &SSABuiltin{id: ob.Id, name: ob.Name}
 	}
 	return nil
@@ -6635,7 +6638,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	}
 	if name, ok := e.Fun.(*syntax.Name); ok {
 		obj := fb.lookupObject(name.Value)
-		if tn, ok2 := obj.(*types.TypeName); ok2 {
+		if tn := types.AsTypeName(obj); tn != nil {
 			if types.AsTypeParam(tn.Typ) == nil {
 				args2 := fb.buildArgs(e.ArgList)
 				if len(args2) == 1 && args2[0] != nil {
@@ -6701,7 +6704,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 			if obj == nil && fb.info != nil {
 				obj = fb.info.Uses[name]
 			}
-			if pn, ok3 := obj.(*types.PkgName); ok3 {
+			if pn := types.AsPkgName(obj); pn != nil {
 				return fb.buildPkgCall(pn, sel.Sel.Value, e.ArgList, e.HasDots)
 			}
 		}
@@ -7590,7 +7593,7 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 		if obj == nil && fb.info != nil {
 			obj = fb.info.Uses[name]
 		}
-		if pn, ok2 := obj.(*types.PkgName); ok2 {
+		if pn := types.AsPkgName(obj); pn != nil {
 			return fb.buildPkgMember(pn, e.Sel.Value)
 		}
 		// Fallback: resolve imported const directly from the type
@@ -7598,7 +7601,7 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 		if obj == nil && fb.info != nil && fb.info.Selections != nil {
 			if sel, ok3 := fb.info.Selections[e]; ok3 {
 				if sel.Obj != nil {
-					if tc, ok4 := sel.Obj.(*types.TCConst); ok4 {
+					if tc := types.AsTCConst(sel.Obj); tc != nil {
 						return &SSAConst{typ: tc.Typ, val: localizeConstVal(tc.Val, tc.Typ)}
 					}
 				}
@@ -7615,7 +7618,7 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 		if op, oko := pe.X.(*syntax.Operation); oko && op.Op == token.Mul && op.Y == nil {
 			if nm, okn := op.X.(*syntax.Name); okn {
 				if obj := fb.lookupObject(nm.Value); obj != nil {
-					if tn, okTn := obj.(*types.TypeName); okTn && tn.Typ != nil {
+					if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn.Typ != nil) {
 						mev := fb.buildMethodExprValue(e, types.NewPointer(tn.Typ).Type())
 						if mev != nil {
 							return mev
@@ -8176,10 +8179,10 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: &types.ConstStr{S:compileTargetArch()}}
 		}
 	}
-	switch ob := obj.(type) {
-	case *types.TCConst:
+	if ob := types.AsTCConst(obj); ob != nil {
 		return &SSAConst{typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)}
-	case *types.TCVar:
+	}
+	if ob := types.AsTCVar(obj); ob != nil {
 		impPkg := fb.ensureImportedSSAPackage(imported)
 		g := memberGlobal(impPkg.Members[memberName])
 	ok := g != nil
@@ -8195,7 +8198,8 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			durableEnd(saveDurable)
 		}
 		return fb.emitLoad(g, ob.Typ)
-	case *types.TCFunc:
+	}
+	if ob := types.AsTCFunc(obj); ob != nil {
 		impPkg := fb.ensureImportedSSAPackage(imported)
 		fn := impPkg.Func(memberName)
 		if fn == nil {
@@ -8399,7 +8403,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			if x == nil || x.SSAType() == nil {
 				if name2, ok22 := e.X.(*syntax.Name); ok22 {
 					obj := fb.lookupObject(name2.Value)
-					if pn2, ok23 := obj.(*types.PkgName); ok23 {
+					if pn2 := types.AsPkgName(obj); pn2 != nil {
 						return fb.buildPkgMemberAddr(pn2, e.Sel.Value)
 					}
 				}
@@ -8673,7 +8677,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 	case *syntax.SelectorExpr:
 		// Skip package selectors: pkg.Name is not a field access.
 		if name, ok := ex.X.(*syntax.Name); ok {
-			if _, isPkg := fb.lookupObject(name.Value).(*types.PkgName); isPkg {
+			if types.AsPkgName(fb.lookupObject(name.Value)) != nil {
 				return nil
 			}
 		}
@@ -8728,7 +8732,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 
 // checkAssertOperand reports a type assertion whose operand is not an
 // interface. On a concrete operand the assertion is impossible, and the
-// emitter's switch had no case for it: `n.Obj.(*TypeName)` - where Named.Obj is
+// emitter's switch had no case for it: `types.AsTypeName(n.Obj)` - where Named.Obj is
 // already *TypeName - compiled and silently answered ok=false, so the fallback
 // branch ran and the real bug stayed hidden a whole debugging session.
 // go/types rejects this in the legacy pipeline; stage4 must not be laxer.
@@ -9090,7 +9094,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			dst = fv
 		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
 			dst = g2
-		} else if v, ok6 := obj.(*types.TCVar); ok6 && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
+		} else if v := types.AsTCVar(obj); v != nil && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
 			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
 			g3 := memberGlobal(impPkg.Members[lv.Value])
 			ok7 := g3 != nil
@@ -9428,7 +9432,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	if len(fb.localTypes) > 0 || len(fb.typeSubst) > 0 {
 		ls := types.NewScope(litScope)
 		for ln, lt := range fb.localTypes {
-			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt))
+			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt).Object())
 		}
 		// The enclosing instantiation's type ARGUMENTS, so a literal inside a
 		// monomorphized body resolves `func(x T) (y T)` to the substituted
@@ -9439,7 +9443,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		// value was stored void). This is the generic-literal trap recorded in
 		// the wasm section.
 		for tn, tt := range fb.typeSubst {
-			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, tt))
+			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, tt).Object())
 		}
 		litScope = ls
 	}
@@ -9603,10 +9607,10 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 	if obj == nil {
 		return nil
 	}
-	switch ob := obj.(type) {
-	case *types.TCConst:
+	if ob := types.AsTCConst(obj); ob != nil {
 		return nil
-	case *types.TCVar:
+	}
+	if ob := types.AsTCVar(obj); ob != nil {
 		impPkg := fb.ensureImportedSSAPackage(imported)
 		g := memberGlobal(impPkg.Members[memberName])
 	ok := g != nil
@@ -9679,7 +9683,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		// byteStepping in the emitter.
 		var ptrType types.Type = types.Typ[types.UnsafePointer].Type()
 		if ptrObj := imported.Scope.Lookup("Pointer"); ptrObj != nil {
-			if tn, ok2 := ptrObj.(*types.TypeName); ok2 && tn.Typ != nil {
+			if tn := types.AsTypeName(ptrObj); tn != nil && (tn != nil && tn.Typ != nil) {
 				ptrType = tn.Typ
 			}
 		}
@@ -9783,7 +9787,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		addCompileError("undefined: "|imported.Path|"."|funcName|" (called from "|fb.fn.name|")")
 		return nil
 	}
-	fn, ok := obj.(*types.TCFunc)
+	fn := types.AsTCFunc(obj); ok := fn != nil
 	if !ok {
 		return nil
 	}
@@ -10314,7 +10318,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		if impPkg3 != nil && impPkg3.Scope != nil {
 			obj3 := impPkg3.Scope.Lookup(resolveNamed.Obj.Name)
 			if obj3 != nil {
-				if tn3, ok43 := obj3.(*types.TypeName); ok43 {
+				if tn3 := types.AsTypeName(obj3); tn3 != nil {
 					if named3 := types.AsNamed(tn3.Typ); named3 != nil {
 						for i := int32(0); i < named3.NumMethods(); i++ {
 							m := named3.Method(i)
@@ -10348,7 +10352,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				// The global itself is emitted as its address (@pkg.global).
 				if g := memberGlobal(fb.fn.Pkg.Members[nameExpr.Value]); g != nil {
 					recv = g
-				} else if tv, okT := obj.(*types.TCVar); okT && tv.Pkg != nil && tv.Pkg != fb.fn.Pkg.Pkg {
+				} else if tv := types.AsTCVar(obj); tv != nil && tv.Pkg != nil && tv.Pkg != fb.fn.Pkg.Pkg {
 					impPkg := fb.ensureImportedSSAPackage(tv.Pkg)
 					if ig := memberGlobal(impPkg.Members[nameExpr.Value]); ig != nil {
 						recv = ig
@@ -10787,7 +10791,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			return t3
 		}
 		obj := fb.lookupObject(ev.Value)
-		if tn, ok := obj.(*types.TypeName); ok {
+		if tn := types.AsTypeName(obj); tn != nil {
 			if tp := types.AsTypeParam(tn.Typ); tp != nil && (fb.typeSubst != nil) {
 				if t4, ok46 := fb.typeSubst[tp.String()]; ok46 {
 					return t4
@@ -10861,9 +10865,9 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 	case *syntax.SelectorExpr:
 		if x, ok := ev.X.(*syntax.Name); ok {
 			obj := fb.lookupObject(x.Value)
-			if pn, ok2 := obj.(*types.PkgName); ok2 && pn.Imported != nil {
+			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				sel := pn.Imported.Scope.Lookup(ev.Sel.Value)
-				if tn, ok3 := sel.(*types.TypeName); ok3 {
+				if tn := types.AsTypeName(sel); tn != nil {
 					return tn.Typ
 				}
 			}
@@ -10875,7 +10879,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			// (`s.Field`) reaches this branch too and is not a type.
 			if !fb.quietTypeErr {
 				if imp := cctx.universe.LookupByName(x.Value); imp != nil && imp.Scope != nil {
-					if _, isTn := imp.Scope.Lookup(ev.Sel.Value).(*types.TypeName); isTn {
+					if types.AsTypeName(imp.Scope.Lookup(ev.Sel.Value)) != nil {
 						addCompileError("undefined: " | x.Value)
 					}
 				}
@@ -11423,14 +11427,14 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 		}
 		_, obj := types.Universe.LookupParent(ev.Value)
 		if obj != nil {
-			if tn, ok := obj.(*types.TypeName); ok {
+			if tn := types.AsTypeName(obj); tn != nil {
 				return tn.Typ
 			}
 		}
 		if pkgScope != nil {
 			tobj := pkgScope.Lookup(ev.Value)
 			if tobj != nil {
-				if tn, ok := tobj.(*types.TypeName); ok {
+				if tn := types.AsTypeName(tobj); tn != nil {
 					return tn.Typ
 				}
 			}
@@ -11442,7 +11446,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 				}
 				tobj := pkg.Scope.Lookup(ev.Value)
 				if tobj != nil {
-					if tn, ok := tobj.(*types.TypeName); ok {
+					if tn := types.AsTypeName(tobj); tn != nil {
 						return tn.Typ
 					}
 				}
@@ -11537,7 +11541,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 		if pkgName, ok := ev.X.(*syntax.Name); ok {
 			for _, im := range cctx.sigDeclPkgImports {
 				if im != nil && im.Name == pkgName.Value && im.Scope != nil {
-					if tn, ok3 := im.Scope.Lookup(ev.Sel.Value).(*types.TypeName); ok3 {
+					if tn := types.AsTypeName(im.Scope.Lookup(ev.Sel.Value)); tn != nil {
 						return tn.Typ
 					}
 				}
@@ -11551,8 +11555,8 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			// body build, so `unsafe.Pointer` in a scanned type declaration
 			// resolved to nil and the global short-name map was masking it.
 			if pkgScope != nil {
-				if pn, ok4 := pkgScope.Lookup(pkgName.Value).(*types.PkgName); ok4 && pn != nil && pn.Imported != nil && pn.Imported.Scope != nil {
-					if tn, ok5 := pn.Imported.Scope.Lookup(ev.Sel.Value).(*types.TypeName); ok5 && tn != nil {
+				if pn := types.AsPkgName(pkgScope.Lookup(pkgName.Value)); pn != nil && (pn != nil && pn != nil && pn.Imported != nil && pn.Imported.Scope != nil) {
+					if tn := types.AsTypeName(pn.Imported.Scope.Lookup(ev.Sel.Value)); tn != nil && (tn != nil && tn != nil) {
 						return tn.Typ
 					}
 				}
@@ -11564,7 +11568,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			// real rule is enforced where a nil type would do damage - see
 			// tcResolveFuncInline, which reports an unresolved parameter type.
 			if imp := cctx.universe.LookupByName(pkgName.Value); imp != nil && imp.Scope != nil {
-				if tn, ok6 := imp.Scope.Lookup(ev.Sel.Value).(*types.TypeName); ok6 && tn != nil {
+				if tn := types.AsTypeName(imp.Scope.Lookup(ev.Sel.Value)); tn != nil && (tn != nil && tn != nil) {
 					addCompileError("undefined: " | pkgName.Value)
 				}
 			}
@@ -11850,7 +11854,7 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 		switch fun := a.Fun.(type) {
 		case *syntax.SelectorExpr:
 			if pkgName, ok53 := fun.X.(*syntax.Name); ok53 {
-				if pn, ok2 := fb.lookupObject(pkgName.Value).(*types.PkgName); ok2 && pn.Imported != nil {
+				if pn := types.AsPkgName(fb.lookupObject(pkgName.Value)); pn != nil && (pn != nil && pn.Imported != nil) {
 					path = pn.Imported.Path
 					fname = fun.Sel.Value
 				}
@@ -12188,7 +12192,7 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 	case *syntax.SelectorExpr:
 		if pkgName, ok2 := x.X.(*syntax.Name); ok2 {
 			obj := fb.lookupObject(pkgName.Value)
-			if pn, ok3 := obj.(*types.PkgName); ok3 && pn.Imported != nil {
+			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				key := pn.Imported.Path | "." | x.Sel.Value
 				fd, ok4 := cctx.genericFuncDecls[key]
 				if !ok4 {
