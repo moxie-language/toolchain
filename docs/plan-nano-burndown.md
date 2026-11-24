@@ -451,6 +451,15 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- 15/15 census moved (`d5e81696`): indexing through a pointer to a slice
+  (`r.buf[i]` on a struct field, or an array whose LLVM type is the slice
+  layout) emitted `getelementptr {ptr,i64,i64}, ptr %fieldaddr, i32 0, i32 %i`,
+  which LLVM refuses. Fixed in `emitIndexAddr` by loading the header first.
+  `0a/arena_deep_nest` FAIL -> PASS. The other three units that shared the error
+  now fail for their own reasons: `0a/jpeg_progressive_cmyk` at a type error
+  (`(*decoder).processSOS:360`, `int32 as uint8`),
+  `0a/abi_arrays_pipe_times` and `0a/addr_of_composite_lit` get past the IR and
+  stop in the objects phase. `0a/generic_aggregate_subst` still SIGSEGVs.
 - M7, s2 -> s3, 40-minute attempt (before the batch fix): killed at 2400 s in `main` member 174
   `(*irEmitter).emitBinOp`, 213k segments, 678 MB. The member's drains account
   for ~12 s of it, so s2 has another cost there (measure with `MOXIE_BLK_DIAG`,
@@ -488,6 +497,12 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, fourteenth stop (goal round 9), head `d5e81696`. Took the second
+  half of the census instead of starting the threading with 200k tokens left:
+  the four 0a failures that shared `fmt.ll: invalid getelementptr indices` were
+  one emitter bug (pointer-to-slice indexing), now fixed; `arena_deep_nest`
+  passes, and the other three moved to their own defects (a type error and the
+  objects phase). hello and a 139 s self-build verify the wider codegen change.
 - 2026-11-24, thirteenth stop (goal round 8), head `21329cc0`. Read the §3.2
   entry in full and the precedent it names (`src/encoding/asn1/typeinfo.mx`),
   then counted the threading surface exactly: the four core constructors carry
