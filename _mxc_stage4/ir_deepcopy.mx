@@ -835,6 +835,18 @@ func (e *irEmitter) emitSovereignEpilogue(llvmType string, val string) {
 		return
 	}
 
+	// Mark this call's batch dead FIRST, exactly where legacy's
+	// emitArenaEpilogue does it: the batch is this call's allocation record, and
+	// a return that leaves it open keeps the group's arena marked borrowed for
+	// the life of the process - it can never be compacted, and every drain
+	// marks every record the call ever made. The void path above closes it via
+	// emitSovereignCleanup, which is why the omission only showed on methods
+	// that return a value: measured in a compiler binary, 103
+	// codecSovereignEnter sites against 67 EndCall sites, and 14x the live
+	// sovereign records at the same point as the legacy-built binary.
+	e.w("  call void @runtime.codecSovereignEndCall(ptr ") ; e.w(e.sovereignGroupReg) ; e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecSovereignEndCall", "void", "ptr")
+
 	needsCodec := false
 	sig := e.curFunc.Signature
 	if sig != nil && sig.Results != nil {
