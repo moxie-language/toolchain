@@ -451,6 +451,24 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- **THE CENSUS IS GREEN AND THE TREE COMPILES COLD (`bd94d137`).** All five
+  units that were failing now pass: `arena_deep_nest`, `addr_of_composite_lit`,
+  `generic_aggregate_subst`, `abi_arrays_pipe_times`, `jpeg_progressive_cmyk`.
+  The last one was `nCodes [maxCodeLength]int32` in `image/jpeg/huffman.mx`: a
+  non-constant length lowered the array to the slice header, `nCodes[i] = ...`
+  wrote into the header's own fields, the DHT parser read every count as zero,
+  and the decoder answered "Huffman table has zero length". With the literal
+  length the progressive JPEG decodes to 37x29.
+  Bigger than the unit: the .mxh export cache had been hiding these from BOTH
+  compilers - legacy reports the same six `unicode` sites ("array length
+  MaxLatin1 + 1 (value of type rune) must be constant") and nobody saw it
+  because an export file answered for the package. With the array lengths fixed
+  and the cache cleared (`./moxie clean`), the whole tree - compiler + stdlib -
+  type-checks from source: **cold self-build 159 s, zero diagnostics**.
+  The fixpoint needs re-measuring on the current tree: the second generation
+  (built by the stage4 compiler, cold cache) was killed at 400 s still emitting
+  `main` (member 286). The claim from `3d72d82f` no longer covers the five
+  commits since; it is not re-established here.
 - **`syscall.Getenv` SEGFAULT, FIXED (`c442d257`).** Root cause: stage4's
   `scanExternGlobals` required `var name` on the declaration line, and the
   declaration form has no `var`, so every `//:extern` binding was missed and
@@ -608,6 +626,15 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, twenty-second stop (goal round 17), head `bd94d137`. Closed the
+  census: the last unit was the jpeg Huffman `nCodes [maxCodeLength]int32`. Not
+  content with one unit, checked whether the tree really compiles from source -
+  it did NOT: `./moxie clean` plus a build surfaced the same class in `unicode`
+  (six sites) that the .mxh cache had been hiding, and legacy reports the same
+  errors. Fixed those, made the diagnostic name its site
+  (`genSiteString`), and a cold self-build now succeeds in 159 s with zero
+  diagnostics. The fixpoint claim needs re-measuring on the newer tree: the
+  second generation was killed at 400 s inside `main`'s emission.
 - 2026-11-24, twenty-first stop (goal round 16), head `c442d257`. Fixed the
   Getenv crash. The emitter's IR gave it away in one line: `environ` was a
   zeroed local definition, not an external reference, because
