@@ -461,6 +461,20 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   still dies inside the compiler (SIGSEGV), so the remaining census work is
   runtime correctness in three programs plus that compiler crash - which is
   where §3.3 (boundary) and §3.4 (subslice) begin to bite.
+  One more source defect of the same family, measured and NOT the cause of the
+  runtime failures: `UTFMax int32 = 4` is a typed package VARIABLE, so
+  `[utf8.UTFMax]byte` has no compile-time length; the length stayed -1 and
+  llvmType rendered the array as a slice header. Four sites (asn1, fmt x2,
+  bytes) now say `[4]byte` (`e65f0cfd`). The three runtime failures did not
+  move, so they are separate miscompiles.
+  The general defect behind both source families: under the declaration form a
+  literal binding is a VARIABLE, so it cannot be used where a constant is
+  required (array length, byte-typed context). `const` gave untyped-constant
+  promotion. Fixing that properly is a compiler change in both compilers -
+  record the value on the TCVar object (not in the name-keyed `constValMap`,
+  which would collide across packages) so array lengths and constant contexts
+  can read it without making the name assignable - and it is the cleanest way
+  to keep surviving Go-heritage source like `[utf8.UTFMax]byte` compiling.
   The jpeg build failure was a SOURCE defect, not IR: its marker bindings
   (`rst0Marker = 0xd0`, ...) were inferred int32 variables, so every byte
   context was a type error; they are typed uint8 now (`9e200d37`).
@@ -510,6 +524,15 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, sixteenth stop (goal round 11), head `e65f0cfd`. Chased the three
+  runtime census failures to their source instead of the emitter: array
+  declarations sized by a package VARIABLE (`[utf8.UTFMax]byte`) keep no
+  compile-time length, and the -1 fallback renders them as slice headers. Four
+  such sites fixed to `[4]byte`; the runtime failures did NOT move (jpeg's
+  decode error, abi's SIGSEGV), so they are separate miscompiles. Recorded the
+  real underlying defect: a literal binding is a variable under the declaration
+  form, so it cannot serve where a constant is required - the fix is a
+  constant value on the TCVar object in both compilers.
 - 2026-11-24, fifteenth stop (goal round 10), head `9e200d37`. Pushed the
   census on the three units left over from round 9. Two were the compiler's
   pointer-to-slice GEP (fixed in `d5e81696`); the third, jpeg, was source: its
