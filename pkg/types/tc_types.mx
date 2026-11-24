@@ -12,10 +12,117 @@ package types
 
 import (
 	"runtime"
+	"unsafe"
+
 	"moxielang.dev/pkg/token"
+	"moxielang.dev/pkg/typeapi"
 )
 
-// Type is defined in typeapi package (typeapi.Type interface).
+// Type is typeapi.Type: a tagged pointer whose tag is the first word of every
+// concrete type below (see tc_types.mx and typeapi). These accessors are the
+// only reads of the payload - each checks the tag and answers nil for a nil or
+// mismatched Type, which is what a failed interface assertion used to answer -
+// and each concrete type's Type() method is the only way a concrete value
+// becomes a Type.
+
+func (t *Basic) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Array) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Slice) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Pointer) Type() (x Type)     { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *TCMap) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *TCChan) Type() (x Type)      { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *TCStruct) Type() (x Type)    { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Tuple) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Signature) Type() (x Type)   { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *TCInterface) Type() (x Type) { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *TypeParam) Type() (x Type)   { return typeapi.Of(unsafe.Pointer(t)) }
+func (t *Named) Type() (x Type)       { return typeapi.Of(unsafe.Pointer(t)) }
+
+func AsBasic(t Type) (v *Basic) {
+	if t == nil || t.TypeTag != typeapi.TagBasic {
+		return nil
+	}
+	return (*Basic)(unsafe.Pointer(t))
+}
+func AsArray(t Type) (v *Array) {
+	if t == nil || t.TypeTag != typeapi.TagArray {
+		return nil
+	}
+	return (*Array)(unsafe.Pointer(t))
+}
+func AsSlice(t Type) (v *Slice) {
+	if t == nil || t.TypeTag != typeapi.TagSlice {
+		return nil
+	}
+	return (*Slice)(unsafe.Pointer(t))
+}
+func AsPointer(t Type) (v *Pointer) {
+	if t == nil || t.TypeTag != typeapi.TagPointer {
+		return nil
+	}
+	return (*Pointer)(unsafe.Pointer(t))
+}
+func AsTCMap(t Type) (v *TCMap) {
+	if t == nil || t.TypeTag != typeapi.TagMap {
+		return nil
+	}
+	return (*TCMap)(unsafe.Pointer(t))
+}
+func AsTCChan(t Type) (v *TCChan) {
+	if t == nil || t.TypeTag != typeapi.TagChan {
+		return nil
+	}
+	return (*TCChan)(unsafe.Pointer(t))
+}
+func AsTCStruct(t Type) (v *TCStruct) {
+	if t == nil || t.TypeTag != typeapi.TagStruct {
+		return nil
+	}
+	return (*TCStruct)(unsafe.Pointer(t))
+}
+func AsTuple(t Type) (v *Tuple) {
+	if t == nil || t.TypeTag != typeapi.TagTuple {
+		return nil
+	}
+	return (*Tuple)(unsafe.Pointer(t))
+}
+func AsSignature(t Type) (v *Signature) {
+	if t == nil || t.TypeTag != typeapi.TagSignature {
+		return nil
+	}
+	return (*Signature)(unsafe.Pointer(t))
+}
+func AsTCInterface(t Type) (v *TCInterface) {
+	if t == nil || t.TypeTag != typeapi.TagInterface {
+		return nil
+	}
+	return (*TCInterface)(unsafe.Pointer(t))
+}
+func AsTypeParam(t Type) (v *TypeParam) {
+	if t == nil || t.TypeTag != typeapi.TagParam {
+		return nil
+	}
+	return (*TypeParam)(unsafe.Pointer(t))
+}
+func AsNamed(t Type) (v *Named) {
+	if t == nil || t.TypeTag != typeapi.TagNamed {
+		return nil
+	}
+	return (*Named)(unsafe.Pointer(t))
+}
+
+// Underlying is the one dispatch every caller uses: a Named answers its
+// underlying type (following a chain of names), every other type answers
+// itself. nil stays nil.
+func Underlying(t Type) (u Type) {
+	if t == nil {
+		return nil
+	}
+	if t.TypeTag == typeapi.TagNamed {
+		return AsNamed(t).Underlying()
+	}
+	return t
+}
 
 // ----------------------------------------------------------------------------
 // BasicKind
@@ -74,13 +181,21 @@ enum (
 
 // Basic is an elementary type (bool, int32, string, etc.).
 type Basic struct {
+	TypeTag typeapi.TypeTag
 	Kind    BasicKind
 	Info    BasicInfo
 	Name    string
 	Methods []*TCFunc
 }
 
-func (t *Basic) Underlying() (tv Type) { return t }
+func NewBasic(kind BasicKind, info BasicInfo, name string) (t *Basic) {
+	t = (&Basic{})
+	t.TypeTag = typeapi.TagBasic
+	t.Kind = kind
+	t.Info = info
+	t.Name = name
+	return t
+}
 func (t *Basic) String() (s string) { return t.Name }
 func (t *Basic) NumMethods() (n int32) { return len(t.Methods) }
 func (t *Basic) Method(i int32) (tv *TCFunc) { return t.Methods[i] }
@@ -123,9 +238,9 @@ func (t *Named) AddMethod(m *TCFunc) {
 func UntypedToTyped(b *Basic) (t Type) {
 	switch b.Kind {
 	case UntypedBool:
-		return Typ[Bool]
+		return Typ[Bool].Type()
 	case UntypedInt:
-		return Typ[Int64]
+		return Typ[Int64].Type()
 	case UntypedRune:
 		if Universe != nil {
 			obj := Universe.Lookup("rune")
@@ -135,11 +250,11 @@ func UntypedToTyped(b *Basic) (t Type) {
 				}
 			}
 		}
-		return Typ[Int32]
+		return Typ[Int32].Type()
 	case UntypedFloat:
-		return Typ[Float64]
+		return Typ[Float64].Type()
 	case UntypedString:
-		return Typ[TCString]
+		return Typ[TCString].Type()
 	}
 	return nil
 }
@@ -148,48 +263,54 @@ func UntypedToTyped(b *Basic) (t Type) {
 // Array
 
 type Array struct {
-	Len  int64
-	Elem Type
+	TypeTag typeapi.TypeTag
+	Len     int64
+	Elem    Type
 }
 
 func NewArray(elem Type, n int64) (a *Array) {
-	a = (&Array{}); a.Len = n; a.Elem = elem; return a
+	a = (&Array{}); a.TypeTag = typeapi.TagArray; a.Len = n; a.Elem = elem; return a
 }
-func (t *Array) Underlying() (tv Type) { return t }
 func (t *Array) String() (s string) { return "[" | token.Itoa64(t.Len) | "]" | typeString(t.Elem) }
 
 // ----------------------------------------------------------------------------
 // Slice
 
-type Slice struct{ Elem Type }
+type Slice struct {
+	TypeTag typeapi.TypeTag
+	Elem    Type
+}
 
 func NewSlice(elem Type) (s *Slice) {
-	s = (&Slice{}); s.Elem = elem; return s
+	s = (&Slice{}); s.TypeTag = typeapi.TagSlice; s.Elem = elem; return s
 }
-func (t *Slice) Underlying() (tv Type) { return t }
 func (t *Slice) String() (s string) { return "[]" | typeString(t.Elem) }
 
 // ----------------------------------------------------------------------------
 // Pointer
 
-type Pointer struct{ Base Type }
+type Pointer struct {
+	TypeTag typeapi.TypeTag
+	Base    Type
+}
 
 func NewPointer(base Type) (p *Pointer) {
-	p = (&Pointer{}); p.Base = base; return p
+	p = (&Pointer{}); p.TypeTag = typeapi.TagPointer; p.Base = base; return p
 }
 func (t *Pointer) Elem() (tv Type) { return t.Base }
-func (t *Pointer) Underlying() (tv Type) { return t }
 func (t *Pointer) String() (s string) { return "*" | typeString(t.Base) }
 
 // ----------------------------------------------------------------------------
 // Map
 
-type TCMap struct{ Key, Elem Type }
+type TCMap struct {
+	TypeTag  typeapi.TypeTag
+	Key, Elem Type
+}
 
 func NewTCMap(key, elem Type) (t *TCMap) {
-	t = (&TCMap{}); t.Key = key; t.Elem = elem; return t
+	t = (&TCMap{}); t.TypeTag = typeapi.TagMap; t.Key = key; t.Elem = elem; return t
 }
-func (t *TCMap) Underlying() (tv Type) { return t }
 func (t *TCMap) String() (s string) { return "map[" | typeString(t.Key) | "]" | typeString(t.Elem) }
 
 // ----------------------------------------------------------------------------
@@ -204,14 +325,14 @@ enum (
 )
 
 type TCChan struct {
-	Dir  TCChanDir
-	Elem Type
+	TypeTag typeapi.TypeTag
+	Dir     TCChanDir
+	Elem    Type
 }
 
 func NewTCChan(dir TCChanDir, elem Type) (t *TCChan) {
-	t = (&TCChan{}); t.Dir = dir; t.Elem = elem; return t
+	t = (&TCChan{}); t.TypeTag = typeapi.TagChan; t.Dir = dir; t.Elem = elem; return t
 }
-func (t *TCChan) Underlying() (tv Type) { return t }
 func (t *TCChan) String() (s string) {
 	switch t.Dir {
 	case TCSendOnly:
@@ -248,12 +369,13 @@ func (v *TCVar) String() (s string) { return v.Name }
 // Struct
 
 type TCStruct struct {
-	Fields []*TCVar
-	Tags   []string
+	TypeTag typeapi.TypeTag
+	Fields  []*TCVar
+	Tags    []string
 }
 
 func NewTCStruct(fields []*TCVar, tags []string) (t *TCStruct) {
-	t = (&TCStruct{}); t.Fields = fields; t.Tags = tags; return t
+	t = (&TCStruct{}); t.TypeTag = typeapi.TagStruct; t.Fields = fields; t.Tags = tags; return t
 }
 
 // TagText returns a struct field tag literal without its surrounding
@@ -284,7 +406,7 @@ func (t *TCStruct) Tag(i int32) (s string) {
 	}
 	return ""
 }
-func (t *TCStruct) Underlying() (tv Type) { return t }
+func (t *TCStruct) Underlying() (tv Type) { return t.Type() }
 func (t *TCStruct) String() (s string) {
 	var sb strbuf
 	sb.WriteString("struct{")
@@ -310,14 +432,21 @@ func (t *TCStruct) String() (s string) {
 // ----------------------------------------------------------------------------
 // Tuple (multi-return, parameter list)
 
-type Tuple struct{ Vars []*TCVar }
+type Tuple struct {
+	TypeTag typeapi.TypeTag
+	Vars    []*TCVar
+}
 
 func NewTuple(vars ...*TCVar) (t *Tuple) {
-	t = (&Tuple{}); t.Vars = vars; return t
+	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars; return t
+}
+// NewTupleOf is NewTuple for a slice the caller already has.
+func NewTupleOf(vars []*TCVar) (t *Tuple) {
+	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars; return t
 }
 func (t *Tuple) Len() (n int32) { return len(t.Vars) }
 func (t *Tuple) At(i int32) (tv *TCVar) { return t.Vars[i] }
-func (t *Tuple) Underlying() (tv Type) { return t }
+func (t *Tuple) Underlying() (tv Type) { return t.Type() }
 func (t *Tuple) String() (s string) {
 	if t == nil || len(t.Vars) == 0 {
 		return "()"
@@ -341,6 +470,7 @@ type Signature struct {
 	// TargetDeclared records that the declaration's sole result was named
 	// `closed`, and is set when the signature arrives through export data (where
 	// result names are not carried). isSpawnTargetSig consults it.
+	TypeTag        typeapi.TypeTag
 	TargetDeclared bool
 	Recv     *TCVar // nil for plain functions
 	Params   *Tuple
@@ -349,9 +479,9 @@ type Signature struct {
 }
 
 func NewSignature(recv *TCVar, params, results *Tuple, variadic bool) (s *Signature) {
-	s = (&Signature{}); s.Recv = recv; s.Params = params; s.Results = results; s.Variadic = variadic; return s
+	s = (&Signature{}); s.TypeTag = typeapi.TagSignature; s.Recv = recv; s.Params = params; s.Results = results; s.Variadic = variadic; return s
 }
-func (t *Signature) Underlying() (tv Type) { return t }
+func (t *Signature) Underlying() (tv Type) { return t.Type() }
 func (t *Signature) String() (s string) {
 	var sb strbuf
 	sb.WriteString("func")
@@ -374,16 +504,44 @@ func (t *Signature) String() (s string) {
 // typeString renders a Type for a diagnostic. The nil case is expected, not
 // defensive: when a declaration's type fails to resolve, the checker records the
 // error and leaves the slot nil, and the report that follows has to render it.
-// Dispatching String() on the nil interface instead reached the dispatch default
-// arm with a NULL type descriptor and aborted the compiler with "interface
-// dispatch: no impl for String" while compiling net/http for wasm - a crash in
-// the error path, which is the one place that must always work.
+// This is the one dispatch over the tag that every renderer uses; each concrete
+// type keeps its own String(), which the arm calls statically.
 func typeString(t Type) (s string) {
 	if t == nil {
 		return "<unresolved>"
 	}
-	return t.String()
+	switch t.TypeTag {
+	case typeapi.TagBasic:
+		return AsBasic(t).String()
+	case typeapi.TagArray:
+		return AsArray(t).String()
+	case typeapi.TagSlice:
+		return AsSlice(t).String()
+	case typeapi.TagPointer:
+		return AsPointer(t).String()
+	case typeapi.TagMap:
+		return AsTCMap(t).String()
+	case typeapi.TagChan:
+		return AsTCChan(t).String()
+	case typeapi.TagStruct:
+		return AsTCStruct(t).String()
+	case typeapi.TagTuple:
+		return AsTuple(t).String()
+	case typeapi.TagSignature:
+		return AsSignature(t).String()
+	case typeapi.TagInterface:
+		return AsTCInterface(t).String()
+	case typeapi.TagParam:
+		return AsTypeParam(t).String()
+	case typeapi.TagNamed:
+		return AsNamed(t).String()
+	}
+	return "<unknown type>"
 }
+
+// TypeString renders a Type for a diagnostic. It is the exported form of
+// typeString, the one dispatch over the tag that outside packages use.
+func TypeString(t Type) (s string) { return typeString(t) }
 
 func writeParams(sb *strbuf, t *Tuple, variadic bool) {
 	sb.WriteByte('(')
@@ -396,7 +554,7 @@ func writeParams(sb *strbuf, t *Tuple, variadic bool) {
 			sb.WriteByte(' ')
 		}
 		if variadic && i == len(t.Vars)-1 {
-			if sl, ok := v.Typ.(*Slice); ok {
+			if sl := AsSlice(v.Typ); sl != nil {
 				sb.WriteString("...")
 				sb.WriteString(typeString(sl.Elem))
 				continue
@@ -422,6 +580,7 @@ func NewTCIfaceMethod(name string, sig *Signature) (i *IfaceMethod) {
 }
 
 type TCInterface struct {
+	TypeTag    typeapi.TypeTag
 	XMethods   []*IfaceMethod
 	Embeds     []Type
 	Completed  bool
@@ -429,7 +588,7 @@ type TCInterface struct {
 }
 
 func NewTCInterface(methods []*IfaceMethod, embeds []Type) (t *TCInterface) {
-	t = (&TCInterface{}); t.XMethods = methods; t.Embeds = embeds; return t
+	t = (&TCInterface{}); t.TypeTag = typeapi.TagInterface; t.XMethods = methods; t.Embeds = embeds; return t
 }
 func (t *TCInterface) NumMethods() (n int32) { return len(t.AllMethods) }
 func (t *TCInterface) Method(i int32) (i2 *IfaceMethod) { return t.AllMethods[i] }
@@ -438,7 +597,7 @@ func (t *TCInterface) ExplicitMethod(i int32) (i2 *IfaceMethod) { return t.XMeth
 func (t *TCInterface) NumEmbeddeds() (n int32) { return len(t.Embeds) }
 func (t *TCInterface) EmbeddedType(i int32) (tv Type) { return t.Embeds[i] }
 func (t *TCInterface) IsEmpty() (ok bool) { return len(t.AllMethods) == 0 }
-func (t *TCInterface) Underlying() (tv Type) { return t }
+func (t *TCInterface) Underlying() (tv Type) { return t.Type() }
 func (t *TCInterface) String() (s string) {
 	if t.IsEmpty() {
 		return "__any"
@@ -481,7 +640,6 @@ func (t *TCInterface) Complete() {
 	}
 	var u Type
 	var iface *TCInterface
-	var ok bool
 	for _, embed := range t.Embeds {
 		if embed == nil {
 			continue
@@ -490,8 +648,8 @@ func (t *TCInterface) Complete() {
 		if u == nil {
 			continue
 		}
-		iface, ok = u.(*TCInterface)
-		if ok {
+		iface = AsTCInterface(u)
+		if iface != nil {
 			iface.Complete()
 			for _, m := range iface.AllMethods {
 				if !seen[m.Name] {
@@ -508,15 +666,16 @@ func (t *TCInterface) Complete() {
 // TypeParam (generics)
 
 type TypeParam struct {
+	TypeTag    typeapi.TypeTag
 	Id         int32
 	Obj        *TypeName
 	Constraint Type
 }
 
 func NewTypeParam(obj *TypeName, constraint Type) (t *TypeParam) {
-	t = (&TypeParam{}); t.Obj = obj; t.Constraint = constraint; return t
+	t = (&TypeParam{}); t.TypeTag = typeapi.TagParam; t.Obj = obj; t.Constraint = constraint; return t
 }
-func (t *TypeParam) Underlying() (tv Type) { return t }
+func (t *TypeParam) Underlying() (tv Type) { return t.Type() }
 func (t *TypeParam) String() (s string) {
 	if t.Obj != nil {
 		return t.Obj.Name
@@ -528,6 +687,7 @@ func (t *TypeParam) String() (s string) {
 // Named (named types: type Foo struct{...})
 
 type Named struct {
+	TypeTag typeapi.TypeTag
 	Obj     *TypeName  // the type name declaration
 	Under   Type       // the underlying type
 	Methods []*TCFunc  // methods with this type as receiver
@@ -536,11 +696,21 @@ type Named struct {
 }
 
 func NewNamed(obj *TypeName, underlying Type) (n *Named) {
-	n := (&Named{})
+	n = (&Named{})
+	n.TypeTag = typeapi.TagNamed
 	n.Obj = obj; n.Under = underlying
 	if obj != nil {
-		obj.Typ = n
+		obj.Typ = n.Type()
 	}
+	return n
+}
+// NewNamedFull builds an instantiated Named from its parts. The export reader
+// and the instantiation path need to construct one without rewriting the
+// origin, and a struct literal would leave the tag zero.
+func NewNamedFull(obj *TypeName, under Type, methods []*TCFunc, tparams []*TypeParam, targs []Type) (n *Named) {
+	n = (&Named{})
+	n.TypeTag = typeapi.TagNamed
+	n.Obj = obj; n.Under = under; n.Methods = methods; n.TParams = tparams; n.TArgs = targs
 	return n
 }
 func (t *Named) NumMethods() (n int32)     { return len(t.Methods) }
@@ -553,14 +723,14 @@ func (t *Named) Underlying() (tv Type) {
 	if t == nil {
 		return nil
 	}
-	cur := Type(t)
+	cur := t.Type()
 	for depth := 0; depth < 20; depth++ {
-		n, ok := cur.(*Named)
-		if !ok || n == nil {
+		n := AsNamed(cur)
+		if n == nil {
 			return cur
 		}
-		if n.Under == nil || n.Under == n {
-			return n
+		if n.Under == nil || n.Under == n.Type() {
+			return n.Type()
 		}
 		cur = n.Under
 	}
@@ -586,7 +756,7 @@ func (t *Named) String() (s string) {
 				if i > 0 {
 					name = name | ", "
 				}
-				name = name | t.TArgs[i].String()
+				name = name | typeString(t.TArgs[i])
 			}
 			name = name | "]"
 		}
@@ -599,12 +769,10 @@ func SafeUnderlying(t Type) (tv Type) {
 	if t == nil {
 		return nil
 	}
-	if n, ok := t.(*Named); ok {
-		if n == nil {
-			return nil
-		}
+	n := AsNamed(t)
+	if n != nil {
 		u := n.Underlying()
-		if u != nil && u != Type(n) {
+		if u != nil && u != n.Type() {
 			return u
 		}
 		if n.Obj != nil && n.Obj.Pkg != nil && ImportRegistry != nil {
@@ -613,13 +781,13 @@ func SafeUnderlying(t Type) (tv Type) {
 				obj := pkg.Scope.Lookup(n.Obj.Name)
 				if obj != nil {
 					ot := ObjectType(obj)
-					if ot != nil && ot != Type(n) {
+					if ot != nil && ot != n.Type() {
 						return SafeUnderlying(ot)
 					}
 				}
 			}
 		}
-		return n
+		return n.Type()
 	}
-	return t.Underlying()
+	return Underlying(t)
 }

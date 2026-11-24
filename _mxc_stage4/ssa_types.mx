@@ -906,7 +906,7 @@ func (f *SSAFunction) SSAType() (t types.Type) {
 	if f == nil || f.Signature == nil {
 		return nil
 	}
-	return f.Signature
+	return f.Signature.Type()
 }
 func (f *SSAFunction) SSAParent() (s *SSAFunction) { return f.parent }
 func (f *SSAFunction) SSAPos() (n int32) { return f.pos }
@@ -1602,18 +1602,21 @@ func ssaElemType(t types.Type) (tv types.Type) {
 	// where S[T] []T) has its element only after the instance is bound. The
 	// same fix as ssaChanElemType: without it an index load had no layout and
 	// printed an empty value while legacy printed the number.
-	switch u := types.SafeUnderlying(instantiatedUnder(t)).(type) {
-	case *types.Slice:
+	if u := types.AsSlice(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		return u.Elem
-	case *types.Array:
+	}
+	if u := types.AsArray(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		return u.Elem
-	case *types.TCMap:
+	}
+	if u := types.AsTCMap(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		return u.Elem
-	case *types.Pointer:
+	}
+	if u := types.AsPointer(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		return u.Base
-	case *types.Basic:
+	}
+	if u := types.AsBasic(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		if u.Info&types.IsString != 0 {
-			return types.Typ[types.Uint8]
+			return types.Typ[types.Uint8].Type()
 		}
 	}
 	return nil
@@ -1628,11 +1631,11 @@ func ssaIndexElemType(t types.Type) (tv types.Type) {
 	if t == nil {
 		return nil
 	}
-	if p, ok := types.SafeUnderlying(instantiatedUnder(t)).(*types.Pointer); ok {
-		switch u := types.SafeUnderlying(instantiatedUnder(p.Base)).(type) {
-		case *types.Array:
+	if p := types.AsPointer(types.SafeUnderlying(instantiatedUnder(t))); p != nil {
+		if u := types.AsArray(types.SafeUnderlying(instantiatedUnder(p.Base))); u != nil {
 			return u.Elem
-		case *types.Slice:
+		}
+		if u := types.AsSlice(types.SafeUnderlying(instantiatedUnder(p.Base))); u != nil {
 			return u.Elem
 		}
 	}
@@ -1650,7 +1653,7 @@ func ssaChanElemType(t types.Type) (tv types.Type) {
 	if t == nil {
 		return nil
 	}
-	if ch, ok := types.SafeUnderlying(instantiatedUnder(t)).(*types.TCChan); ok {
+	if ch := types.AsTCChan(types.SafeUnderlying(instantiatedUnder(t))); ch != nil {
 		return ch.Elem
 	}
 	return nil
@@ -1660,7 +1663,7 @@ func ssaIsStringType(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, _ := types.SafeUnderlying(t).(*types.Basic); b != nil {
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil {
 		return b.Info&types.IsString != 0
 	}
 	return false
@@ -1670,35 +1673,36 @@ func ssaSliceOf(t types.Type) (tv types.Type) {
 	if t == nil {
 		return nil
 	}
-	if b, ok := types.SafeUnderlying(instantiatedUnder(t)).(*types.Basic); ok && b.Info&types.IsString != 0 {
+	if b := types.AsBasic(types.SafeUnderlying(instantiatedUnder(t))); b != nil && (b.Info&types.IsString != 0) {
 		return t
 	}
-	switch u := types.SafeUnderlying(instantiatedUnder(t)).(type) {
-	case *types.Slice:
+	if u := types.AsSlice(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		// Slicing a slice keeps its type: there are no named slice types to
 		// strip, but a TYPE PARAMETER with a slice core type ([]T inside a
 		// generic function) must come back as itself, and an alias of a slice
 		// (`type S = []T`) is already the same type. Returning the underlying
 		// slice dropped the type-parameter identity.
 		return t
-	case *types.Array:
-		if b, _ := u.Elem.(*types.Basic); b != nil && b.Kind == types.Uint8 {
-			return types.Typ[types.TCString]
+	}
+	if u := types.AsArray(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
+		if b := types.AsBasic(u.Elem); b != nil && b.Kind == types.Uint8 {
+			return types.Typ[types.TCString].Type()
 		}
-		return types.NewSlice(u.Elem)
-	case *types.Pointer:
+		return types.NewSlice(u.Elem).Type()
+	}
+	if u := types.AsPointer(types.SafeUnderlying(instantiatedUnder(t))); u != nil {
 		if u.Base != nil {
 			return ssaSliceOf(u.Base)
 		}
 	}
-	return types.Typ[types.TCString]
+	return types.Typ[types.TCString].Type()
 }
 
 func ssaTupleElemType(t types.Type, i int32) (tv types.Type) {
 	if t == nil {
 		return nil
 	}
-	if tup, ok := t.(*types.Tuple); ok && i < tup.Len() {
+	if tup := types.AsTuple(t); tup != nil && (i < tup.Len()) {
 		return tup.At(i).Typ
 	}
 	return nil

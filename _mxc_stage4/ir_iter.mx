@@ -7,7 +7,7 @@ import (
 func (e *irEmitter) emitRange(r *SSARange) {
 	reg := e.regName(r)
 	ipt := e.intptrType()
-	if _, ok := types.SafeUnderlying(r.X.SSAType()).(*types.TCMap); ok {
+	if types.AsTCMap(types.SafeUnderlying(r.X.SSAType())) != nil {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca [48 x i8]\n")
 		e.w("  call void @llvm.memset.p0." | ipt | "(ptr ") ; e.w(reg) ; e.w(", i8 0, " | ipt | " 48, i1 false)\n")
 		e.declareRuntime("llvm.memset.p0." | ipt, "void", "ptr, i8, " | ipt | ", i1")
@@ -23,21 +23,21 @@ func (e *irEmitter) emitNext(n *SSANext) {
 	rangeInstr := n.Iter.(*SSARange)
 	iterPtr := e.regName(rangeInstr)
 	collVal := e.operand(rangeInstr.X)
-	if mt, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.TCMap); ok {
+	if mt := types.AsTCMap(types.SafeUnderlying(rangeInstr.X.SSAType())); mt != nil {
 		e.emitNextMap(reg, iterPtr, collVal, mt, n)
 		return
 	}
-	if arr, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Array); ok && arr.Len >= 0 {
+	if arr := types.AsArray(types.SafeUnderlying(rangeInstr.X.SSAType())); arr != nil && (arr.Len >= 0) {
 		e.emitNextArray(reg, iterPtr, collVal, arr, n)
 		return
 	}
-	if p, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Pointer); ok {
-		if ar, ok2 := types.SafeUnderlying(p.Base).(*types.Array); ok2 && ar.Len >= 0 {
+	if p := types.AsPointer(types.SafeUnderlying(rangeInstr.X.SSAType())); p != nil {
+		if ar := types.AsArray(types.SafeUnderlying(p.Base)); ar != nil && (ar.Len >= 0) {
 			e.emitNextPtrArray(reg, iterPtr, collVal, ar, n)
 			return
 		}
 	}
-	if bt, ok := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Basic); ok && bt.Info&types.IsInteger != 0 {
+	if bt := types.AsBasic(types.SafeUnderlying(rangeInstr.X.SSAType())); bt != nil && (bt.Info&types.IsInteger != 0) {
 		e.emitNextInt(reg, iterPtr, collVal, rangeInstr.X, bt, n)
 		return
 	}
@@ -60,7 +60,7 @@ func (e *irEmitter) emitNext(n *SSANext) {
 // silently ran the body zero times.
 func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt *types.Basic, n *SSANext) {
 	ipt := e.intptrType()
-	keyLLVM := e.llvmType(bt)
+	keyLLVM := e.llvmType(bt.Type())
 	idx := e.nextReg2("rn")
 	e.w("  ") ; e.w(idx) ; e.w(" = load ") ; e.w(ipt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	lim := collVal
@@ -124,7 +124,7 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	// blob GET/HEAD answered 404) and net/url rejected "http://host:8080".
 	elemType := "i32"
 	loadType := elemType
-	if sl, ok2 := types.SafeUnderlying(rangeInstr.X.SSAType()).(*types.Slice); ok2 {
+	if sl := types.AsSlice(types.SafeUnderlying(rangeInstr.X.SSAType())); sl != nil {
 		elemType = e.llvmType(sl.Elem)
 		loadType = elemType
 	} else if e.isStringLike(rangeInstr.X.SSAType()) {

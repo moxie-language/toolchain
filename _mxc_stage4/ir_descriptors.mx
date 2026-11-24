@@ -88,14 +88,14 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 	if t == nil {
 		return "basic:invalid"
 	}
-	if b, ok := t.(*types.Basic); ok {
+	if b := types.AsBasic(t); b != nil {
 		if b == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Basic\n")
 			return "basic:invalid"
 		}
 		return "basic:" | basicTypeDescName(b.Kind)
 	}
-	if named, ok := t.(*types.Named); ok {
+	if named := types.AsNamed(t); named != nil {
 		if named == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Named\n")
 			return "named:unknown"
@@ -139,24 +139,24 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 		}
 		return nm
 	}
-	if p, ok := t.(*types.Pointer); ok {
+	if p := types.AsPointer(t); p != nil {
 		if p == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Pointer\n")
 			return "pointer:basic:invalid"
 		}
 		return "pointer:" | e.typeDescName(p.Base)
 	}
-	if sl, ok := t.(*types.Slice); ok {
+	if sl := types.AsSlice(t); sl != nil {
 		if sl == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Slice\n")
 			return "slice:basic:invalid"
 		}
-		if b, ok2 := types.SafeUnderlying(sl.Elem).(*types.Basic); ok2 && b != nil && b.Kind == types.Uint8 {
+		if b := types.AsBasic(types.SafeUnderlying(sl.Elem)); b != nil && (b != nil && b.Kind == types.Uint8) {
 			return "basic:bytes"
 		}
 		return "slice:" | e.typeDescName(sl.Elem)
 	}
-	if arr, ok := t.(*types.Array); ok {
+	if arr := types.AsArray(t); arr != nil {
 		if arr == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Array\n")
 			return "array:0:basic:invalid"
@@ -167,14 +167,14 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 		}
 		return "array:" | token.Itoa64(al) | ":" | e.typeDescName(arr.Elem)
 	}
-	if m, ok := t.(*types.TCMap); ok {
+	if m := types.AsTCMap(t); m != nil {
 		if m == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCMap\n")
 			return "map:{basic:invalid,basic:invalid}"
 		}
 		return "map:{" | e.typeDescName(m.Key) | "," | e.typeDescName(m.Elem) | "}"
 	}
-	if ch, ok := t.(*types.TCChan); ok {
+	if ch := types.AsTCChan(t); ch != nil {
 		if ch == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCChan\n")
 			return "chan:sr:basic:invalid"
@@ -187,7 +187,7 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 		}
 		return "chan:" | dir | e.typeDescName(ch.Elem)
 	}
-	if iface, ok := t.(*types.TCInterface); ok {
+	if iface := types.AsTCInterface(t); iface != nil {
 		if iface == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCInterface\n")
 			return "interface:{}"
@@ -205,11 +205,11 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 			if !(len(nm) > 0 && nm[0] >= 'A' && nm[0] <= 'Z') {
 				nm = "?" | "." | nm
 			}
-			out = out | nm | ":" | e.typeDescName(m.Sig)
+			out = out | nm | ":" | e.typeDescName(m.Sig.Type())
 		}
 		return out | "}"
 	}
-	if st, ok := t.(*types.TCStruct); ok {
+	if st := types.AsTCStruct(t); st != nil {
 		if st == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCStruct\n")
 			return "struct:{}"
@@ -234,7 +234,7 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 		}
 		return out | "}"
 	}
-	if sig, ok := t.(*types.Signature); ok {
+	if sig := types.AsSignature(t); sig != nil {
 		if sig == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Signature\n")
 			return "func:{}{}"
@@ -273,8 +273,7 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 // runtimeKindOf returns the runtime Kind value for the type.
 func runtimeKindOf(t types.Type) (k int32) {
 	u := types.SafeUnderlying(t)
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		switch tt.Kind {
 		case types.Bool, types.UntypedBool:
 			return rtKindBool
@@ -305,29 +304,37 @@ func runtimeKindOf(t types.Type) (k int32) {
 		case types.UnsafePointer:
 			return rtKindUnsafePointer
 		}
-	case *types.Pointer:
+	}
+	if tt := types.AsPointer(u); tt != nil {
 		return rtKindPointer
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		// string=[]byte: the descriptor for []byte is basic:bytes, and a NAMED
 		// type over []byte must carry that same kind. Emitting KindSlice made
 		// the codec read an element descriptor from a two-field bytes
 		// descriptor, and a named byte slice boxed in an interface crashed the
 		// return encoder in RawType.Size.
-		if b, ok := types.SafeUnderlying(tt.Elem).(*types.Basic); ok && b.Kind == types.Uint8 {
+		if b := types.AsBasic(types.SafeUnderlying(tt.Elem)); b != nil && (b.Kind == types.Uint8) {
 			return rtKindBytes
 		}
 		return rtKindSlice
-	case *types.Array:
+	}
+	if tt := types.AsArray(u); tt != nil {
 		return rtKindArray
-	case *types.TCMap:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
 		return rtKindMap
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(u); tt != nil {
 		return rtKindChan
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
 		return rtKindInterface
-	case *types.Signature:
+	}
+	if tt := types.AsSignature(u); tt != nil {
 		return rtKindFunc
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		return rtKindStruct
 	}
 	return rtKindInvalid
@@ -340,16 +347,31 @@ func typeDescComparable(t types.Type) (ok bool) {
 		return false
 	}
 	u := types.SafeUnderlying(t)
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		return tt.Kind != types.UnsafePointer
-	case *types.Pointer, *types.TCChan, *types.TCInterface:
+	}
+	if tt := types.AsPointer(u); tt != nil {
 		return true
-	case *types.Slice, *types.TCMap, *types.Signature:
+	}
+	if tt := types.AsTCChan(u); tt != nil {
+		return true
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
+		return true
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		return false
-	case *types.Array:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
+		return false
+	}
+	if tt := types.AsSignature(u); tt != nil {
+		return false
+	}
+	if tt := types.AsArray(u); tt != nil {
 		return typeDescComparable(tt.Elem)
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		for i := int32(0); i < tt.NumFields(); i++ {
 			if !typeDescComparable(tt.Field(i).Typ) {
 				return false
@@ -379,8 +401,7 @@ func descPtrSize() (n int32) {
 // struct layout (natural alignment).
 func typeDescSize(t types.Type) (sz int32) {
 	u := types.SafeUnderlying(t)
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		switch tt.Kind {
 		case types.Bool, types.UntypedBool, types.Int8, types.Uint8:
 			return 1
@@ -395,19 +416,30 @@ func typeDescSize(t types.Type) (sz int32) {
 		case types.UnsafePointer:
 			return descPtrSize()
 		}
-	case *types.Pointer, *types.TCMap, *types.TCChan:
+	}
+	if tt := types.AsPointer(u); tt != nil {
 		return descPtrSize()
-	case *types.Signature:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsTCChan(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsSignature(u); tt != nil {
 		// Func values are two words: the LLVM type is {ptr, ptr} and
 		// legacy's stdSizes.Sizeof returns PtrSize*2. Reporting 8 here
 		// shifted every field after a func field by 8 bytes in the type
 		// descriptor, so the codec read the wrong slot.
 		return descPtrSize() * 2
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		return descPtrSize() * 3
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
 		return descPtrSize() * 2
-	case *types.Array:
+	}
+	if tt := types.AsArray(u); tt != nil {
 		// The size of an array is n * stride, where the stride is the element
 		// size rounded up to the element alignment. `(n-1)*align + size` is only
 		// that when size == align - byte and word arrays, which is why it went
@@ -428,7 +460,8 @@ func typeDescSize(t types.Type) (sz int32) {
 		}
 		stride := (es + ea - 1) &^ (ea - 1)
 		return n * stride
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		off := int32(0)
 		maxal := int32(1)
 		for i := int32(0); i < tt.NumFields(); i++ {
@@ -447,14 +480,13 @@ func typeDescSize(t types.Type) (sz int32) {
 // typeDescAlign returns the natural alignment of the type.
 func typeDescAlign(t types.Type) (al int32) {
 	u := types.SafeUnderlying(t)
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		if tt.Kind == types.TCString || tt.Kind == types.UntypedString {
 			// Strings are {ptr, len, cap}: pointer-aligned, not 8-aligned,
 			// so on wasm32 (12-byte string) the alignment is 4.
 			return descPtrSize()
 		}
-		s := typeDescSize(tt)
+		s := typeDescSize(tt.Type())
 		if s > 4 {
 			return 8
 		}
@@ -462,11 +494,29 @@ func typeDescAlign(t types.Type) (al int32) {
 			return 1
 		}
 		return s
-	case *types.Pointer, *types.TCMap, *types.TCChan, *types.Signature, *types.Slice, *types.TCInterface:
+	}
+	if tt := types.AsPointer(u); tt != nil {
 		return descPtrSize()
-	case *types.Array:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsTCChan(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsSignature(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsSlice(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
+		return descPtrSize()
+	}
+	if tt := types.AsArray(u); tt != nil {
 		return typeDescAlign(tt.Elem)
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		maxal := int32(1)
 		for i := int32(0); i < tt.NumFields(); i++ {
 			fa := typeDescAlign(tt.Field(i).Typ)
@@ -602,7 +652,7 @@ func registerLocalType(named *types.Named) {
 	if cctx.localTypeReg == nil {
 		cctx.localTypeReg = map[string]types.Type{}
 	}
-	cctx.localTypeReg[compileArenaString(key)] = named
+	cctx.localTypeReg[compileArenaString(key)] = named.Type()
 	runtime.SetCurrentArena(saved)
 }
 
@@ -687,7 +737,7 @@ func (e *irEmitter) collectTypeDescFromTail(tail string) {
 	saved := runtime.CurrentArena()
 	runtime.SetCurrentArena(e.compileArena)
 	if _, ok := e.pendTypeDescs[tail]; !ok {
-		e.pendTypeDescs[e.arenaString(tail)] = types.Typ[types.Invalid]
+		e.pendTypeDescs[e.arenaString(tail)] = types.Typ[types.Invalid].Type()
 	}
 	runtime.SetCurrentArena(saved)
 }
@@ -724,7 +774,7 @@ func (e *irEmitter) emitTypeDesc(tail string) {
 	}
 	e.emittedTails = push(e.emittedTails, tail)
 	tt := e.typeFromTail(tail)
-	if tt == nil || tt == types.Typ[types.Invalid] {
+	if tt == nil || tt == types.Typ[types.Invalid].Type() {
 		e.w(irQuoteName("reflect/types.type:" | tail) | " = linkonce_odr constant { i8, ptr } { i8 0, ptr null }, align 8\n")
 		return
 	}
@@ -809,35 +859,35 @@ func takeBraceGroup(s string, from int32) (content string, next int32, ok bool) 
 func basicFromTail(bn string) (t types.Type) {
 	switch bn {
 	case "bool":
-		return types.Typ[types.Bool]
+		return types.Typ[types.Bool].Type()
 	case "int8":
-		return types.Typ[types.Int8]
+		return types.Typ[types.Int8].Type()
 	case "int16":
-		return types.Typ[types.Int16]
+		return types.Typ[types.Int16].Type()
 	case "int32":
-		return types.Typ[types.Int32]
+		return types.Typ[types.Int32].Type()
 	case "int64":
-		return types.Typ[types.Int64]
+		return types.Typ[types.Int64].Type()
 	case "uint8":
-		return types.Typ[types.Uint8]
+		return types.Typ[types.Uint8].Type()
 	case "uint16":
-		return types.Typ[types.Uint16]
+		return types.Typ[types.Uint16].Type()
 	case "uint32":
-		return types.Typ[types.Uint32]
+		return types.Typ[types.Uint32].Type()
 	case "uint64":
-		return types.Typ[types.Uint64]
+		return types.Typ[types.Uint64].Type()
 	case "uintptr":
-		return types.Typ[types.Uintptr]
+		return types.Typ[types.Uintptr].Type()
 	case "float32":
-		return types.Typ[types.Float32]
+		return types.Typ[types.Float32].Type()
 	case "float64":
-		return types.Typ[types.Float64]
+		return types.Typ[types.Float64].Type()
 	case "bytes":
-		return types.Typ[types.TCString]
+		return types.Typ[types.TCString].Type()
 	case "unsafe.Pointer":
-		return types.Typ[types.UnsafePointer]
+		return types.Typ[types.UnsafePointer].Type()
 	}
-	return types.Typ[types.Invalid]
+	return types.Typ[types.Invalid].Type()
 }
 
 // instantiateTail attaches type arguments to a generic declaration's Named, so
@@ -850,11 +900,11 @@ func (e *irEmitter) instantiateTail(t types.Type, targs []types.Type) (out types
 	if len(targs) == 0 || t == nil {
 		return t
 	}
-	gn, ok := t.(*types.Named)
+	gn := types.AsNamed(t); ok := gn != nil
 	if !ok || gn == nil {
 		return t
 	}
-	return &types.Named{Obj: gn.Obj, Under: gn.Under, Methods: gn.Methods, TParams: namedTParams(gn), TArgs: targs}
+	return types.NewNamedFull(gn.Obj, gn.Under, gn.Methods, namedTParams(gn), targs).Type()
 }
 
 // tailStripTArgs splits "pkg.Name[a,b]" into "pkg.Name" and the argument tails
@@ -887,7 +937,7 @@ func tailStripTArgs(rest string) (base string, targs []string) {
 // typeFromTail reconstructs a Type from its descriptor name tail.
 func (e *irEmitter) typeFromTail(tail string) (t types.Type) {
 	if cstate.enterTail() {
-		return types.Typ[types.Invalid]
+		return types.Typ[types.Invalid].Type()
 	}
 	rv := e.typeFromTailInner(tail)
 	cstate.leaveTail()
@@ -899,10 +949,10 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 		return basicFromTail(tail[len("basic:"):])
 	}
 	if mxutil.HasPrefix(tail, "pointer:") {
-		return types.NewPointer(e.typeFromTail(tail[len("pointer:"):]))
+		return types.NewPointer(e.typeFromTail(tail[len("pointer:"):])).Type()
 	}
 	if mxutil.HasPrefix(tail, "slice:") {
-		return types.NewSlice(e.typeFromTail(tail[len("slice:"):]))
+		return types.NewSlice(e.typeFromTail(tail[len("slice:"):])).Type()
 	}
 	if mxutil.HasPrefix(tail, "array:") {
 		rest := tail[len("array:"):]
@@ -914,17 +964,17 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 			}
 		}
 		if ci < 0 {
-			return types.Typ[types.Invalid]
+			return types.Typ[types.Invalid].Type()
 		}
-		return types.NewArray(e.typeFromTail(rest[ci+1:]), tailAtoi64(rest[:ci]))
+		return types.NewArray(e.typeFromTail(rest[ci+1:]), tailAtoi64(rest[:ci])).Type()
 	}
 	if mxutil.HasPrefix(tail, "map:{") {
 		inner := tail[len("map:{"):len(tail)-1]
 		parts := tailSplitTop(inner)
 		if len(parts) != 2 {
-			return types.Typ[types.Invalid]
+			return types.Typ[types.Invalid].Type()
 		}
-		return types.NewTCMap(e.typeFromTail(parts[0]), e.typeFromTail(parts[1]))
+		return types.NewTCMap(e.typeFromTail(parts[0]), e.typeFromTail(parts[1])).Type()
 	}
 	if mxutil.HasPrefix(tail, "chan:") {
 		rest := tail[len("chan:"):]
@@ -938,7 +988,7 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 		} else if mxutil.HasPrefix(rest, "sr:") {
 			rest = rest[3:]
 		}
-		return types.NewTCChan(dir, e.typeFromTail(rest))
+		return types.NewTCChan(dir, e.typeFromTail(rest)).Type()
 	}
 	if mxutil.HasPrefix(tail, "interface:{") {
 		inner := tail[len("interface:{"):len(tail)-1]
@@ -965,25 +1015,25 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 					mname = mname[2:]
 				}
 				msig := e.typeFromTail(m[ci+1:])
-				ss, isSig := msig.(*types.Signature)
+				ss := types.AsSignature(msig); isSig := ss != nil
 				if isSig {
 					push(methods, types.NewTCIfaceMethod(mname, ss))
 				}
 			}
 		}
 		if len(methods) == 0 {
-			return types.NewTCInterface(nil, nil)
+			return types.NewTCInterface(nil, nil).Type()
 		}
 		ifc := types.NewTCInterface(methods, nil)
 		ifc.AllMethods = methods
 		ifc.Completed = true
-		return ifc
+		return ifc.Type()
 	}
 	if mxutil.HasPrefix(tail, "func:{") {
 		rest := tail[len("func:"):]
 		pContent, next, ok := takeBraceGroup(rest, 0)
 		if !ok {
-			return types.Typ[types.Invalid]
+			return types.Typ[types.Invalid].Type()
 		}
 		var params []*types.TCVar
 		if pContent != "" {
@@ -1008,7 +1058,7 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 				}
 			}
 		}
-		return types.NewSignature(nil, types.NewTuple(params...), types.NewTuple(results...), false)
+		return types.NewSignature(nil, types.NewTuple(params...), types.NewTuple(results...), false).Type()
 	}
 	if mxutil.HasPrefix(tail, "struct:{") {
 		inner := tail[len("struct:{"):len(tail)-1]
@@ -1062,7 +1112,7 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 			push(flds, types.NewTCField(nil, fname, ft, anon))
 			push(tags, tag)
 		}
-		return types.NewTCStruct(flds, tags)
+		return types.NewTCStruct(flds, tags).Type()
 	}
 	if mxutil.HasPrefix(tail, "named:") {
 		rest := tail[len("named:"):]
@@ -1127,9 +1177,9 @@ func (e *irEmitter) typeFromTailInner(tail string) (t types.Type) {
 				return e.instantiateTail(lt, targs)
 			}
 		}
-		return types.Typ[types.Invalid]
+		return types.Typ[types.Invalid].Type()
 	}
-	return types.Typ[types.Invalid]
+	return types.Typ[types.Invalid].Type()
 }
 
 // needTypeDesc recursively emits the descriptor for t. The type must
@@ -1145,7 +1195,7 @@ func (e *irEmitter) needTypeDesc(t types.Type) {
 
 // emitTypeDescValue writes the descriptor global and its dependencies.
 func (e *irEmitter) emitTypeDescValue(t types.Type) {
-	if named, isNamed := t.(*types.Named); isNamed {
+	if named := types.AsNamed(t); named != nil {
 		e.emitNamedDesc(t, named)
 		return
 	}
@@ -1156,8 +1206,8 @@ func (e *irEmitter) emitTypeDescValue(t types.Type) {
 	if e.typeDescName(t) == "basic:bytes" {
 		// []byte and string unify to the bytes basic descriptor.
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@\"" | "reflect/types.type:basic:bytes" | "\" = linkonce_odr constant { i8, ptr } { i8 " | irItoa64(int64(rtKindBytes|rtFlagComparable)) | ", ptr @" | descGlobalName(ptTail) | " }, align 8\n")
 		return
 	}
@@ -1167,31 +1217,33 @@ func (e *irEmitter) emitTypeDescValue(t types.Type) {
 		meta |= rtFlagComparable
 	}
 
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@" | gname | " = linkonce_odr constant { i8, ptr } { i8 " | irItoa64(int64(meta)) | ", ptr @" | descGlobalName(ptTail) | " }, align 8\n")
-	case *types.Pointer:
+	}
+	if tt := types.AsPointer(u); tt != nil {
 		elem := tt.Base
 		e.needTypeDesc(elem)
 		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr } { i8 " | irItoa64(int64(meta)) | ", i16 0, ptr @" | descGlobalName(e.typeDescName(elem)) | " }, align 8\n")
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		elem := tt.Elem
 		e.needTypeDesc(elem)
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr, ptr } { i8 " | irItoa64(int64(meta)) | ", i16 0, ptr @" | descGlobalName(ptTail) | ", ptr @" | descGlobalName(e.typeDescName(elem)) | " }, align 8\n")
-	case *types.Array:
+	}
+	if tt := types.AsArray(u); tt != nil {
 		elem := tt.Elem
 		e.needTypeDesc(elem)
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		sliceOf := types.NewSlice(elem)
-		e.needTypeDesc(sliceOf)
+		e.needTypeDesc(sliceOf.Type())
 		// The length is a uintptr, so it must be the target's word width.
 		// Emitting a fixed i64 aligns it to 8 on wasm32 and lands it at
 		// offset 16, while the runtime's rtArrayType.arrayLen is a 4-byte
@@ -1199,19 +1251,21 @@ func (e *irEmitter) emitTypeDescValue(t types.Type) {
 		// which makes every array-typed field decode as a zero-length
 		// array of size 0.
 		ipt := e.intptrType()
-		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr, ptr, " | ipt | ", ptr } { i8 " | irItoa64(int64(meta)) | ", i16 0, ptr @" | descGlobalName(ptTail) | ", ptr @" | descGlobalName(e.typeDescName(elem)) | ", " | ipt | " " | token.Itoa64(tt.Len) | ", ptr @" | descGlobalName(e.typeDescName(sliceOf)) | " }, align 8\n")
-	case *types.TCMap:
+		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr, ptr, " | ipt | ", ptr } { i8 " | irItoa64(int64(meta)) | ", i16 0, ptr @" | descGlobalName(ptTail) | ", ptr @" | descGlobalName(e.typeDescName(elem)) | ", " | ipt | " " | token.Itoa64(tt.Len) | ", ptr @" | descGlobalName(e.typeDescName(sliceOf.Type())) | " }, align 8\n")
+	}
+	if tt := types.AsTCMap(u); tt != nil {
 		e.needTypeDesc(tt.Key)
 		e.needTypeDesc(tt.Elem)
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr, ptr, ptr } { i8 " | irItoa64(int64(meta)) | ", i16 0, ptr @" | descGlobalName(ptTail) | ", ptr @" | descGlobalName(e.typeDescName(tt.Elem)) | ", ptr @" | descGlobalName(e.typeDescName(tt.Key)) | " }, align 8\n")
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(u); tt != nil {
 		e.needTypeDesc(tt.Elem)
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		dir := int64(0)
 		if tt.Dir == types.TCSendOnly {
 			dir = 1
@@ -1219,20 +1273,23 @@ func (e *irEmitter) emitTypeDescValue(t types.Type) {
 			dir = 2
 		}
 		e.w("@" | gname | " = linkonce_odr constant { i8, i16, ptr, ptr } { i8 " | irItoa64(int64(meta)) | ", i16 " | token.Itoa64(dir) | ", ptr @" | descGlobalName(ptTail) | ", ptr @" | descGlobalName(e.typeDescName(tt.Elem)) | " }, align 8\n")
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@" | gname | " = linkonce_odr constant { i8, ptr } { i8 " | irItoa64(int64(meta)) | ", ptr @" | descGlobalName(ptTail) | " }, align 8\n")
-	case *types.Signature:
+	}
+	if tt := types.AsSignature(u); tt != nil {
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.w("@" | gname | " = linkonce_odr constant { i8, ptr } { i8 " | irItoa64(int64(meta)) | ", ptr @" | descGlobalName(ptTail) | " }, align 8\n")
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		pt := types.NewPointer(t)
-		ptTail := e.typeDescName(pt)
-		e.needTypeDesc(pt)
+		ptTail := e.typeDescName(pt.Type())
+		e.needTypeDesc(pt.Type())
 		e.emitStructDesc(t, tt, gname, meta, descGlobalName(ptTail))
 	}
 }
@@ -1257,8 +1314,8 @@ func (e *irEmitter) emitNamedDesc(t types.Type, named *types.Named) {
 	}
 	ppName := e.emitPkgpath(pkgpath)
 
-	ptTail := e.typeDescName(types.NewPointer(t))
-	e.needTypeDesc(types.NewPointer(t))
+	ptTail := e.typeDescName(types.NewPointer(t).Type())
+	e.needTypeDesc(types.NewPointer(t).Type())
 	e.needTypeDesc(named.Under)
 
 	nameStr := pkgname | "." | name

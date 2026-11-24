@@ -228,12 +228,12 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// tells the two apart. OpAdd is not in the test: '+' on text is a type
 	// error before an SSA binop is built.
 	if b.Op == OpOr && b.X != nil && b.Y != nil && b.X.SSAType() != nil {
-		if sl, ok := types.SafeUnderlying(b.X.SSAType()).(*types.Slice); ok {
+		if sl := types.AsSlice(types.SafeUnderlying(b.X.SSAType())); sl != nil {
 			e.emitConcatStmt(reg, sl, b)
 			return
 		}
 		if e.isStringLike(b.X.SSAType()) {
-			e.emitConcatStmt(reg, types.NewSlice(types.Typ[types.Uint8]), b)
+			e.emitConcatStmt(reg, types.NewSlice(types.Typ[types.Uint8].Type()), b)
 			return
 		}
 	}
@@ -251,8 +251,8 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	if (b.Op == OpEql || b.Op == OpNeq) && b.X != nil && b.X.SSAType() != nil && b.Y != nil && b.Y.SSAType() != nil {
 		xIfaceCmp := false
 		yIfaceCmp := false
-		_, xIfaceCmp = types.SafeUnderlying(b.X.SSAType()).(*types.TCInterface)
-		_, yIfaceCmp = types.SafeUnderlying(b.Y.SSAType()).(*types.TCInterface)
+		xIfaceCmp = types.AsTCInterface(types.SafeUnderlying(b.X.SSAType())) != nil
+		yIfaceCmp = types.AsTCInterface(types.SafeUnderlying(b.Y.SSAType())) != nil
 		isNullCmpEarly := rv == "null" || rv == "zeroinitializer" || lv == "null" || lv == "zeroinitializer"
 		if xIfaceCmp != yIfaceCmp && !isNullCmpEarly {
 			var cmpIfaceLLVM string
@@ -348,7 +348,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// compares the boxed string instead.
 	lvIsIface := lt == e.ifaceType()
 	if !lvIsIface && b.X != nil && b.X.SSAType() != nil {
-		if _, ok := types.SafeUnderlying(b.X.SSAType()).(*types.TCInterface); ok {
+		if types.AsTCInterface(types.SafeUnderlying(b.X.SSAType())) != nil {
 			lvIsIface = true
 		}
 	}
@@ -416,17 +416,17 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	}
 	if isNullCmp && b.X.SSAType() != nil {
 		u := types.SafeUnderlying(b.X.SSAType())
-		_, isIface := u.(*types.TCInterface)
-		_, isSlice := u.(*types.Slice)
-		_, isSig := u.(*types.Signature)
-		_, isPtr := u.(*types.Pointer)
+		isIface := types.AsTCInterface(u) != nil
+		isSlice := types.AsSlice(u) != nil
+		isSig := types.AsSignature(u) != nil
+		isPtr := types.AsPointer(u) != nil
 		if !isPtr {
-			if b2, ok2 := u.(*types.Basic); ok2 && b2.Kind == types.UnsafePointer {
+			if b2 := types.AsBasic(u); b2 != nil && (b2.Kind == types.UnsafePointer) {
 				isPtr = true
 			}
 		}
-		_, isMap := u.(*types.TCMap)
-		_, isChan := u.(*types.TCChan)
+		isMap := types.AsTCMap(u) != nil
+		isChan := types.AsTCChan(u) != nil
 		if !isIface && !isSlice && !isSig && !isPtr && u == nil && (lt == "{ptr, ptr}" || lt == e.ifaceType() || lt == "{ptr, " | e.intptrType() | "}") {
 			isIface = true
 		}
@@ -481,34 +481,34 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		}
 	}
 	if (b.Op == OpEql || b.Op == OpNeq) && b.X.SSAType() != nil {
-		if st, ok := types.SafeUnderlying(b.X.SSAType()).(*types.TCStruct); ok && len(lt) > 0 && lt[0] == '{' {
+		if st := types.AsTCStruct(types.SafeUnderlying(b.X.SSAType())); st != nil && (len(lt) > 0 && lt[0] == '{') {
 			slt := e.llvmStructType(st)
 			e.emitStructCompare(reg, b.Op, st, slt, lv, rv)
 			return
 		}
-		if ar, ok := types.SafeUnderlying(b.X.SSAType()).(*types.Array); ok && len(lt) > 0 && lt[0] == '[' {
+		if ar := types.AsArray(types.SafeUnderlying(b.X.SSAType())); ar != nil && (len(lt) > 0 && lt[0] == '[') {
 			e.emitArrayCompare(reg, b.Op, ar, lt, lv, rv)
 			return
 		}
 		// A slice of anything but text is still a slice: element-wise, via the
 		// runtime. Text is the same shape and has already been handled above.
-		if sl, ok := types.SafeUnderlying(b.X.SSAType()).(*types.Slice); ok && !textSlice(b.X.SSAType()) {
+		if sl := types.AsSlice(types.SafeUnderlying(b.X.SSAType())); sl != nil && (!textSlice(b.X.SSAType())) {
 			if lt != e.sliceType() {
 				e.w("  ; unsupported slice compare\n")
 				return
 			}
-			e.emitValueCompare(reg, b.Op, sl, lt, lv, rv, false)
+			e.emitValueCompare(reg, b.Op, sl.Type(), lt, lv, rv, false)
 			return
 		}
 		u2 := types.SafeUnderlying(b.X.SSAType())
-		_, isSig2 := u2.(*types.Signature)
-		_, isIfce2 := u2.(*types.TCInterface)
+		isSig2 := types.AsSignature(u2) != nil
+		isIfce2 := types.AsTCInterface(u2) != nil
 		if !isSig2 && !isIfce2 && u2 == nil && (lt == "{ptr, ptr}" || lt == e.ifaceType()) {
 			isIfce2 = true
 		}
 		if !isSig2 && !isIfce2 && b.Y != nil && b.Y.SSAType() != nil {
 			u2y := types.SafeUnderlying(b.Y.SSAType())
-			_, isIfce2y := u2y.(*types.TCInterface)
+			isIfce2y := types.AsTCInterface(u2y) != nil
 			if isIfce2y {
 				isIfce2 = true
 			}
@@ -528,7 +528,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			// (errors.Const sentinels, syscall.Errno.Is cases) or of a struct
 			// compare unequal although Go says equal.
 			if !isSig2 && b.Y != nil && b.Y.SSAType() != nil {
-				_, yIfce := types.SafeUnderlying(b.Y.SSAType()).(*types.TCInterface)
+				yIfce := types.AsTCInterface(types.SafeUnderlying(b.Y.SSAType())) != nil
 				if yIfce && lt == e.ifaceType() {
 					ity := e.ifaceType()
 					aPair := e.ifacePtrPair(lv)
@@ -1237,7 +1237,7 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 		}
 		return
 	}
-	if st, ok := u.(*types.TCStruct); ok {
+	if st := types.AsTCStruct(u); st != nil {
 		n := st.NumFields()
 		if n == 0 {
 			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
@@ -1269,7 +1269,7 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(acc) ; e.w(", true\n")
 		return
 	}
-	if ar, ok2 := u.(*types.Array); ok2 {
+	if ar := types.AsArray(u); ar != nil {
 		n := int32(ar.Len)
 		if n == 0 {
 			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
@@ -1309,7 +1309,7 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(acc) ; e.w(", true\n")
 		return
 	}
-	if sl, ok3 := u.(*types.Slice); ok3 {
+	if sl := types.AsSlice(u); sl != nil {
 		if nullOK && (isNullL || isNullR) {
 			agg := lv
 			if isNullL {
@@ -1350,7 +1350,7 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 		return
 	}
 	if t != nil {
-		if b, ok4 := u.(*types.Basic); ok4 {
+		if b := types.AsBasic(u); b != nil {
 			if b.Kind == types.UnsafePointer || vt == "ptr" {
 				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
 				return
@@ -1514,12 +1514,12 @@ func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt, lv, rv stri
 // type information - compare the scalar directly".
 func (e *irEmitter) moxieTypeForLLVM(vt string) (t types.Type) {
 	if vt == e.sliceType() {
-		return types.Typ[types.Uint8]
+		return types.Typ[types.Uint8].Type()
 	}
 	if len(vt) > 0 && vt[0] == '[' {
 		if _, et := parseArrayType(vt); et != "" {
 			if elem := e.moxieTypeForLLVM(et); elem != nil {
-				return types.NewArray(elem, 0)
+				return types.NewArray(elem, 0).Type()
 			}
 		}
 	}
@@ -1590,7 +1590,7 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	isFloat := false
 	isSigned := true
 	if typ != nil {
-		if b, ok := types.SafeUnderlying(typ).(*types.Basic); ok {
+		if b := types.AsBasic(types.SafeUnderlying(typ)); b != nil {
 			if b.Info&types.IsFloat != 0 {
 				isFloat = true
 			}
@@ -1693,14 +1693,14 @@ func textSlice(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if _, isBasic := types.SafeUnderlying(t).(*types.Basic); isBasic {
+	if types.AsBasic(types.SafeUnderlying(t)) != nil {
 		return true
 	}
-	sl, isSl := types.SafeUnderlying(t).(*types.Slice)
+	sl := types.AsSlice(types.SafeUnderlying(t)); isSl := sl != nil
 	if !isSl || sl.Elem == nil {
 		return false
 	}
-	eb, isEB := types.SafeUnderlying(sl.Elem).(*types.Basic)
+	eb := types.AsBasic(types.SafeUnderlying(sl.Elem)); isEB := eb != nil
 	if !isEB {
 		return false
 	}

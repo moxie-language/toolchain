@@ -22,16 +22,16 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 		if loadType == "ptr" {
 			if ia, ok := u.X.(*SSAIndexAddr); ok {
 				baseU := types.SafeUnderlying(ia.X.SSAType())
-				if sl, ok3 := baseU.(*types.Slice); ok3 && sl.Elem != nil {
+				if sl := types.AsSlice(baseU); sl != nil && (sl.Elem != nil) {
 					et := e.llvmType(sl.Elem)
 					if et != "void" && et != "ptr" {
 						loadType = et
 					}
-				} else if b, ok4 := baseU.(*types.Basic); ok4 && b.Info&types.IsString != 0 {
+				} else if b := types.AsBasic(baseU); b != nil && (b.Info&types.IsString != 0) {
 					loadType = "i8"
 				} else {
 					et := e.llvmType(ia.SSAType())
-					if p2, ok5 := types.SafeUnderlying(ia.SSAType()).(*types.Pointer); ok5 && p2.Base != nil {
+					if p2 := types.AsPointer(types.SafeUnderlying(ia.SSAType())); p2 != nil && (p2.Base != nil) {
 						et = e.llvmType(p2.Base)
 					}
 					if et == "void" {
@@ -100,7 +100,7 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 	val := e.operand(u.X)
 	if u.Op == OpSub {
 		isFloat := false
-		if b, ok := types.SafeUnderlying(u.X.SSAType()).(*types.Basic); ok {
+		if b := types.AsBasic(types.SafeUnderlying(u.X.SSAType())); b != nil {
 			isFloat = b.Info&types.IsFloat != 0
 		}
 		if !isFloat && (valType == "double" || valType == "float") {
@@ -260,7 +260,7 @@ func (e *irEmitter) coerceIntArg(arg SSAValue, at, pt, av string) (out string) {
 		return av
 	}
 	op := "sext"
-	if b, ok := types.SafeUnderlying(arg.SSAType()).(*types.Basic); ok && b.Info&types.IsUnsigned != 0 {
+	if b := types.AsBasic(types.SafeUnderlying(arg.SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
 		op = "zext"
 	}
 	if sb > db {
@@ -303,7 +303,7 @@ func (e *irEmitter) callSig(c *SSACall) (s *types.Signature) {
 	if fn, ok := c.Call.Value.(*SSAFunction); ok && fn.Signature != nil {
 		return fn.Signature
 	}
-	if sig, ok := types.SafeUnderlying(c.Call.Value.SSAType()).(*types.Signature); ok {
+	if sig := types.AsSignature(types.SafeUnderlying(c.Call.Value.SSAType())); sig != nil {
 		return sig
 	}
 	return nil
@@ -399,7 +399,7 @@ func (e *irEmitter) emitCall(c *SSACall) {
 	needsExtract := isClosure
 	if !needsExtract {
 		if st := c.Call.Value.SSAType(); st != nil {
-			if _, isSig := types.SafeUnderlying(st).(*types.Signature); isSig {
+			if types.AsSignature(types.SafeUnderlying(st)) != nil {
 				needsExtract = true
 			}
 		}
@@ -455,22 +455,22 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			arg := e.operand(c.Call.Args[0])
 			u := types.SafeUnderlying(c.Call.Args[0].SSAType())
 			if u == nil { u = c.Call.Args[0].SSAType() }
-			if arr, ok := u.(*types.Array); ok {
+			if arr := types.AsArray(u); arr != nil {
 				rt1 := e.llvmType(c.SSAType())
 				e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(rt1) ; e.w(" ") ; e.w(irItoa(int32(arr.Len))) ; e.w(", 0\n")
 				_ = arg
 				return
 			}
-			if p, ok := u.(*types.Pointer); ok && p.Base != nil {
-				if arr, ok2 := types.SafeUnderlying(p.Base).(*types.Array); ok2 {
+			if p := types.AsPointer(u); p != nil && (p.Base != nil) {
+				if arr := types.AsArray(types.SafeUnderlying(p.Base)); arr != nil {
 					rt2 := e.llvmType(c.SSAType())
 					e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(rt2) ; e.w(" ") ; e.w(irItoa(int32(arr.Len))) ; e.w(", 0\n")
 					_ = arg
 					return
 				}
 			}
-			_, isSlice := u.(*types.Slice)
-			_, isMap := u.(*types.TCMap)
+			isSlice := types.AsSlice(u) != nil
+			isMap := types.AsTCMap(u) != nil
 			isStr := e.isStringLike(c.Call.Args[0].SSAType())
 			if !isSlice && !isMap && !isStr {
 				argLT := e.llvmType(c.Call.Args[0].SSAType())
@@ -505,7 +505,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			}
 			// A channel reports the ring's occupancy, matching legacy's
 			// runtime.chanLen. Returning zero made every len(chan) wrong.
-			if _, isChan := u.(*types.TCChan); isChan {
+			if types.AsTCChan(u) != nil {
 				rtC := e.llvmType(c.SSAType())
 				e.nextReg++
 				tmpC := "%cl" | irItoa(e.nextReg)
@@ -538,21 +538,21 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			// sign flipped, so a slice of an array stays length-changeable. This
 			// is the array-ABI convention W7 builds on, and legacy's go/types
 			// patch has to produce the same number (build/patch-gotypes.go).
-			if arr, ok := uc.(*types.Array); ok {
+			if arr := types.AsArray(uc); arr != nil {
 				rt5 := e.llvmType(c.SSAType())
 				e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(rt5) ; e.w(" ") ; e.w(irItoa(-int32(arr.Len))) ; e.w(", 0\n")
 				_ = arg
 				return
 			}
-			if p, ok := uc.(*types.Pointer); ok && p.Base != nil {
-				if arr, ok2 := types.SafeUnderlying(p.Base).(*types.Array); ok2 {
+			if p := types.AsPointer(uc); p != nil && (p.Base != nil) {
+				if arr := types.AsArray(types.SafeUnderlying(p.Base)); arr != nil {
 					rt6 := e.llvmType(c.SSAType())
 					e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(rt6) ; e.w(" ") ; e.w(irItoa(-int32(arr.Len))) ; e.w(", 0\n")
 					_ = arg
 					return
 				}
 			}
-			_, isSlice := uc.(*types.Slice)
+			isSlice := types.AsSlice(uc) != nil
 			isStr := e.isStringLike(c.Call.Args[0].SSAType())
 			if isSlice || isStr {
 				rt7 := e.llvmType(c.SSAType())
@@ -582,7 +582,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			}
 			// Capacity comes from the channel ring, matching legacy's
 			// runtime.chanCap; returning zero made every cap(chan) wrong.
-			if _, isChan := uc.(*types.TCChan); isChan {
+			if types.AsTCChan(uc) != nil {
 				rtC := e.llvmType(c.SSAType())
 				e.nextReg++
 				tmpC := "%cc" | irItoa(e.nextReg)
@@ -609,8 +609,8 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			return
 		}
 		at := types.SafeUnderlying(c.Call.Args[0].SSAType())
-		_, isSlArg := at.(*types.Slice)
-		_, isBasicArg := at.(*types.Basic)
+		isSlArg := types.AsSlice(at) != nil
+		isBasicArg := types.AsBasic(at) != nil
 		if !isSlArg && !isBasicArg {
 			addCompileError("push on non-slice type")
 			e.emitZeroReg(e.regName(c), c.SSAType())
@@ -634,10 +634,10 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 		if len(c.Call.Args) > 2 {
 			src := e.operand(c.Call.Args[0])
 			elemType := ""
-			if sl, ok := types.SafeUnderlying(c.Call.Args[0].SSAType()).(*types.Slice); ok {
+			if sl := types.AsSlice(types.SafeUnderlying(c.Call.Args[0].SSAType())); sl != nil {
 				elemType = e.llvmType(sl.Elem)
 			}
-			if sl, ok := c.Call.Args[0].SSAType().(*types.Slice); ok && (elemType == "" || elemType == "void") {
+			if sl := types.AsSlice(c.Call.Args[0].SSAType()); sl != nil && ((elemType == "" || elemType == "void")) {
 				elemType = e.llvmType(sl.Elem)
 			}
 			if elemType == "" || elemType == "void" {
@@ -714,10 +714,10 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			elems := e.operand(c.Call.Args[1])
 			elemType := ""
 			arg0t := c.Call.Args[0].SSAType()
-			if sl, ok := types.SafeUnderlying(arg0t).(*types.Slice); ok {
+			if sl := types.AsSlice(types.SafeUnderlying(arg0t)); sl != nil {
 				elemType = e.llvmType(sl.Elem)
 			}
-			if sl, ok := arg0t.(*types.Slice); ok && (elemType == "" || elemType == "void") {
+			if sl := types.AsSlice(arg0t); sl != nil && ((elemType == "" || elemType == "void")) {
 				elemType = e.llvmType(sl.Elem)
 			}
 			if elemType == "" || elemType == "void" {
@@ -735,7 +735,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				// client key share" (the work log round 268, W9).
 				fallback := ""
 				if c.Call.HasDots {
-					if sl1, ok1 := types.SafeUnderlying(c.Call.Args[1].SSAType()).(*types.Slice); ok1 {
+					if sl1 := types.AsSlice(types.SafeUnderlying(c.Call.Args[1].SSAType())); sl1 != nil {
 						fallback = e.llvmType(sl1.Elem)
 					}
 				} else {
@@ -767,7 +767,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 					arg0t2 := c.Call.Args[0].SSAType()
 					if arg0t2 != nil && arg1t != nil {
 						if types.Identical(arg0t2, arg1t) {
-							if _, ok := types.SafeUnderlying(arg0t2).(*types.Slice); ok {
+							if types.AsSlice(types.SafeUnderlying(arg0t2)) != nil {
 								arg1IsSlice = true
 							}
 						}
@@ -825,7 +825,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			dst := e.operand(c.Call.Args[0])
 			src := e.operand(c.Call.Args[1])
 			elemType := "i8"
-			if sl, ok := types.SafeUnderlying(c.Call.Args[0].SSAType()).(*types.Slice); ok {
+			if sl := types.AsSlice(types.SafeUnderlying(c.Call.Args[0].SSAType())); sl != nil {
 				elemType = e.llvmType(sl.Elem)
 			}
 			dstBuf := e.nextReg2("cp")
@@ -865,12 +865,12 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			if u == nil {
 				u = at
 			}
-			if _, isMap := u.(*types.TCMap); isMap {
+			if types.AsTCMap(u) != nil {
 				e.w("  call void @runtime.hashmapClear(ptr ") ; e.w(arg) ; e.w(", ptr null)\n")
 				e.declareRuntime("runtime.hashmapClear", "void", "ptr")
 				return
 			}
-			sl, isSlice := u.(*types.Slice)
+			sl := types.AsSlice(u); isSlice := sl != nil
 			if isSlice && sl.Elem != nil {
 				buf := e.nextReg2("cl")
 				e.w("  ") ; e.w(buf) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(arg) ; e.w(", 0\n")
@@ -890,7 +890,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			// place, so say so instead.
 			tn := "unknown"
 			if at != nil {
-				tn = at.String()
+				tn = types.TypeString(at)
 			}
 			reportCompileError("unsupported type in clear builtin: " | tn)
 			addCompileError("unsupported type in clear builtin: " | tn)
@@ -921,7 +921,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 		if len(c.Call.Args) == 2 {
 			mapVal := e.operand(c.Call.Args[0])
 			keyVal := e.operand(c.Call.Args[1])
-			mt, _ := types.SafeUnderlying(c.Call.Args[0].SSAType()).(*types.TCMap)
+			mt := types.AsTCMap(types.SafeUnderlying(c.Call.Args[0].SSAType()))
 			keyType := "i32"
 			if mt != nil {
 				keyType = e.llvmType(mt.Key)
@@ -965,7 +965,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				cmpOp = "sgt"
 			}
 			u := types.SafeUnderlying(c.SSAType())
-			if bb, ok := u.(*types.Basic); ok && bb.Info&types.IsUnsigned != 0 {
+			if bb := types.AsBasic(u); bb != nil && (bb.Info&types.IsUnsigned != 0) {
 				cmpOp = "ult"
 				if b.id == types.BuiltinMax {
 					cmpOp = "ugt"
@@ -1000,7 +1000,7 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			li := e.nextReg2("po")
 			e.w("  ") ; e.w(li) ; e.w(" = sub ") ; e.w(ipt) ; e.w(" ") ; e.w(l) ; e.w(", 1\n")
 			var elemType string
-			if sl, ok := types.SafeUnderlying(c.Call.Args[0].SSAType()).(*types.Slice); ok {
+			if sl := types.AsSlice(types.SafeUnderlying(c.Call.Args[0].SSAType())); sl != nil {
 				elemType = e.llvmType(sl.Elem)
 			} else {
 				elemType = "i8"
@@ -1076,8 +1076,7 @@ func (e *irEmitter) emitPrintArg(val string, t types.Type) {
 		return
 	}
 	sty := e.sliceType()
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Basic:
+	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
 		switch {
 		case u.Info&types.IsString != 0:
 			e.w("  call void @runtime.printstring(") ; e.w(sty) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
@@ -1102,22 +1101,25 @@ func (e *irEmitter) emitPrintArg(val string, t types.Type) {
 			e.w("  call void @") ; e.w(fname) ; e.w("(") ; e.w(lt) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
 			e.declareRuntime(fname, "void", lt)
 		}
-	case *types.Pointer:
+	}
+	if u := types.AsPointer(types.SafeUnderlying(t)); u != nil {
 		ipt := e.intptrType()
 		e.nextReg++
 		tmp := "%pr" | irItoa(e.nextReg)
 		e.w("  ") ; e.w(tmp) ; e.w(" = ptrtoint ptr ") ; e.w(val) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
 		e.w("  call void @runtime.printptr(") ; e.w(ipt) ; e.w(" ") ; e.w(tmp) ; e.w(", ptr null)\n")
 		e.declareRuntime("runtime.printptr", "void", ipt)
-	case *types.Slice:
-		if b, ok := u.Elem.(*types.Basic); ok && (b.Kind == types.Uint8 || b.Kind == types.Int8) {
+	}
+	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
+		if b := types.AsBasic(u.Elem); b != nil && ((b.Kind == types.Uint8 || b.Kind == types.Int8)) {
 			e.w("  call void @runtime.printbytes(") ; e.w(sty) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
 			e.declareRuntime("runtime.printbytes", "void", sty)
 		} else {
 			e.w("  call void @runtime.printstring(") ; e.w(sty) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
 			e.declareRuntime("runtime.printstring", "void", sty)
 		}
-	case *types.TCMap:
+	}
+	if u := types.AsTCMap(types.SafeUnderlying(t)); u != nil {
 		e.w("  call void @runtime.printmap(ptr ") ; e.w(val) ; e.w(", ptr null)\n")
 		e.declareRuntime("runtime.printmap", "void", "ptr")
 	}
@@ -1149,13 +1151,13 @@ func isSpawnTargetSig(sig *types.Signature) (ok bool) {
 	if r.Name != "closed" && !sig.TargetDeclared {
 		return false
 	}
-	ch, ok := types.SafeUnderlying(r.Typ).(*types.TCChan)
+	ch := types.AsTCChan(types.SafeUnderlying(r.Typ)); ok := ch != nil
 	if !ok || ch.Dir != types.TCSendRecv {
 		return false
 	}
 	// The breaker is a signal, so its element is the empty struct: nothing is
 	// ever sent on it, and a close is the whole message.
-	st, okSt := types.SafeUnderlying(ch.Elem).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(ch.Elem)); okSt := st != nil
 	return okSt && st != nil && st.NumFields() == 0
 }
 
@@ -1307,7 +1309,7 @@ func checkWasmSpawnValueParams(target *SSAFunction) {
 		if pt == nil {
 			continue
 		}
-		if _, isChan := types.SafeUnderlying(pt).(*types.TCChan); isChan {
+		if types.AsTCChan(types.SafeUnderlying(pt)) != nil {
 			continue
 		}
 		if typeNeedsCodec(pt) {
@@ -1329,7 +1331,7 @@ func spawnTargetChannelGlobal(fn *SSAFunction) (name string, found bool) {
 			if !isGlobal {
 				continue
 			}
-			if _, isChan := types.SafeUnderlying(g.typ).(*types.TCChan); isChan {
+			if types.AsTCChan(types.SafeUnderlying(g.typ)) != nil {
 				return g.name, true
 			}
 		}
@@ -1361,7 +1363,7 @@ func (e *irEmitter) checkSpawnTarget(fn *SSAFunction) (ok bool) {
 			if !isGlobal {
 				continue
 			}
-			if _, isChan := types.SafeUnderlying(g.typ).(*types.TCChan); isChan {
+			if types.AsTCChan(types.SafeUnderlying(g.typ)) != nil {
 				reportCompileError("spawn: " | fn.name | " reads channel global " | g.name | "; a spawned domain's channels must be its parameters, so pass it through the spawn call")
 				return false
 			}
@@ -1451,7 +1453,7 @@ func (e *irEmitter) emitSpawnCall(c *SSACall) {
 			// it, and the child's breaker is bound through the handle's pair.
 			push(argVals, e.operand(arg))
 			push(edgeEnds, e.operand(arg))
-		} else if _, isChan := types.SafeUnderlying(arg.SSAType()).(*types.TCChan); isChan {
+		} else if types.AsTCChan(types.SafeUnderlying(arg.SSAType())) != nil {
 			// Channels are shared: the child gets the same ring.
 			push(argVals, e.operand(arg))
 			push(chanIdxs, int32(i-1))
@@ -1544,7 +1546,7 @@ func (e *irEmitter) emitSpawnCall(c *SSACall) {
 
 // isEdgeType reports whether t is the builtin Edge instantiation.
 func isEdgeType(t types.Type) (ok bool) {
-	n, isN := t.(*types.Named)
+	n := types.AsNamed(t); isN := n != nil
 	if !isN || n == nil || n.Obj == nil {
 		return false
 	}
@@ -1554,7 +1556,7 @@ func isEdgeType(t types.Type) (ok bool) {
 // isOwnershipEndType reports whether t is a bare declared end (Sender or
 // Receiver) rather than an Edge pair.
 func isOwnershipEndType(t types.Type) (ok bool) {
-	n, isN := t.(*types.Named)
+	n := types.AsNamed(t); isN := n != nil
 	if !isN || n == nil || n.Obj == nil || n.Obj.Pkg != nil {
 		return false
 	}
@@ -1564,7 +1566,7 @@ func isOwnershipEndType(t types.Type) (ok bool) {
 // isOwnershipType reports whether t is one of the declared ownership types
 // (Edge, Sender, Receiver) from the universe rather than a user shape.
 func isOwnershipType(t types.Type) (ok bool) {
-	n, isN := t.(*types.Named)
+	n := types.AsNamed(t); isN := n != nil
 	if !isN || n == nil || n.Obj == nil || n.Obj.Pkg != nil {
 		return false
 	}

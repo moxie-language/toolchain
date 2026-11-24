@@ -1,6 +1,51 @@
+// Package typeapi is the representation of a resolved type.
+//
+// nano has no interfaces, so Type is not one. It is a tagged pointer: every
+// concrete type in pkg/types begins with the same TNode header, so a Type is
+// the address of its concrete struct and the tag is the first word of both.
+// The accessors in pkg/types check the tag before casting; nothing else may
+// cast. A nil Type is the zero value and means "no type", as nil meant when
+// this was an interface.
+//
+// The payload is a raw pointer rather than one typed field per variant for the
+// measured reason in plan-nano-moxie.md section 3: a struct whose only
+// reference-shaped field is unsafe.Pointer is a BASIC codec kind, so it is
+// copied as two words and the return protocol never walks the type graph.
 package typeapi
 
-type Type interface {
-	Underlying() Type
-	String() string
+import "unsafe"
+
+type TypeTag int32
+
+enum (
+	TagInvalid TypeTag = iota
+	TagBasic
+	TagArray
+	TagSlice
+	TagPointer
+	TagMap
+	TagChan
+	TagStruct
+	TagTuple
+	TagSignature
+	TagInterface
+	TagParam
+	TagNamed
+)
+
+// TNode is the header every concrete type starts with, at offset zero.
+type TNode struct {
+	TypeTag TypeTag
 }
+
+// Type is the address of a TNode, which is the address of the concrete type.
+// It is a DEFINED pointer type, not an alias: an alias of a pointer is not
+// written into the export data a dependency reads (mxhWriteTypeName), so a
+// package on the other side of an export boundary could not name it.
+type Type *TNode
+
+// Of reinterprets a concrete type's address as a Type. Constructors are the
+// only writers of a tag, and the per-type accessors in pkg/types are the only
+// readers of the payload.
+func Of(p unsafe.Pointer) (t Type) { return Type(p) }
+

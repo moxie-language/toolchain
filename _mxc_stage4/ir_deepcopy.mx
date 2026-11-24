@@ -37,22 +37,28 @@ func typeAccessDepth(t types.Type, depth int32) (raw, handle, known bool) {
 	if u == nil {
 		return false, false, false
 	}
-	switch tt := u.(type) {
-	case *types.Pointer:
+	if tt := types.AsPointer(u); tt != nil {
 		return true, false, true
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		return true, false, true
-	case *types.Basic:
+	}
+	if tt := types.AsBasic(u); tt != nil {
 		return tt.Kind == types.TCString || tt.Kind == types.UntypedString, false, true
-	case *types.TCMap:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
 		return true, false, true
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(u); tt != nil {
 		return false, true, true
-	case *types.Signature:
+	}
+	if tt := types.AsSignature(u); tt != nil {
 		return false, true, true
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
 		return true, false, true
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		r, h := false, false
 		for i := int32(0); i < tt.NumFields(); i++ {
 			fr, fh, fk := typeAccessDepth(tt.Field(i).Typ, depth+1)
@@ -63,7 +69,8 @@ func typeAccessDepth(t types.Type, depth int32) (raw, handle, known bool) {
 			h = h || fh
 		}
 		return r, h, true
-	case *types.Array:
+	}
+	if tt := types.AsArray(u); tt != nil {
 		return typeAccessDepth(tt.Elem, depth+1)
 	}
 	return false, false, false
@@ -119,10 +126,10 @@ func (e *irEmitter) recvNamedType() (named *types.Named) {
 		return nil
 	}
 	t := e.curFunc.Signature.Recv.Typ
-	if p, isP := types.SafeUnderlying(t).(*types.Pointer); isP {
+	if p := types.AsPointer(types.SafeUnderlying(t)); p != nil {
 		t = p.Base
 	}
-	n, isN := t.(*types.Named)
+	n := types.AsNamed(t); isN := n != nil
 	if !isN {
 		return nil
 	}
@@ -185,8 +192,8 @@ func recvNamedOf(fn *SSAFunction) (named *types.Named) {
 	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil {
 		return nil
 	}
-	if ptr, okp := types.SafeUnderlying(fn.Signature.Recv.Typ).(*types.Pointer); okp {
-		if n, okn := ptr.Base.(*types.Named); okn {
+	if ptr := types.AsPointer(types.SafeUnderlying(fn.Signature.Recv.Typ)); ptr != nil {
+		if n := types.AsNamed(ptr.Base); n != nil {
 			return n
 		}
 	}
@@ -360,7 +367,7 @@ func ssaIsSovereignNamedType(p *SSAPackage, named *types.Named) (ok bool) {
 			return false
 		}
 	}
-	if !typeNeedsCodec(named) {
+	if !typeNeedsCodec(named.Type()) {
 		return false
 	}
 	// The scan below skips a method whose body is not live, so the type's
@@ -549,11 +556,11 @@ func sameRecvType(recvType types.Type, calleeParams []*SSAParameter) (ok bool) {
 		return false
 	}
 	a := recvType
-	if pa, isP := types.SafeUnderlying(a).(*types.Pointer); isP {
+	if pa := types.AsPointer(types.SafeUnderlying(a)); pa != nil {
 		a = pa.Base
 	}
 	b := calleeParams[0].SSAType()
-	if pb, isP := types.SafeUnderlying(b).(*types.Pointer); isP {
+	if pb := types.AsPointer(types.SafeUnderlying(b)); pb != nil {
 		b = pb.Base
 	}
 	// Pointer identity is the wrong test here: a receiver type that was copied
@@ -699,11 +706,11 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 				// is unreachable, so compaction empties the arena and the
 				// receiver's fields keep pointing into the unmapped old
 				// region.
-				e.collectTypeDesc(named)
+				e.collectTypeDesc(named.Type())
 				e.nextReg++
 				group := "%sov_group"
 				group = group | irItoa(e.nextReg)
-				e.w("  ") ; e.w(group) ; e.w(" = call ptr @runtime.codecSovereignArena(ptr ") ; e.w(recvName) ; e.w(", ptr ") ; e.w(irQuoteName(e.reflectTypeName(named))) ; e.w(", ptr null)\n")
+				e.w("  ") ; e.w(group) ; e.w(" = call ptr @runtime.codecSovereignArena(ptr ") ; e.w(recvName) ; e.w(", ptr ") ; e.w(irQuoteName(e.reflectTypeName(named.Type()))) ; e.w(", ptr null)\n")
 				e.declareRuntime("runtime.codecSovereignArena", "ptr", "ptr, ptr")
 				e.nextReg++
 				parentArena := "%sov_parent"
@@ -1244,21 +1251,25 @@ func (e *irEmitter) collectAllTypeDescs(t types.Type, seen map[string]bool) {
 	seen[tail] = true
 	if e.pendTypeDescs == nil { e.pendTypeDescs = map[string]types.Type{} }
 	e.pendTypeDescs[tail] = t
-	switch tt := u.(type) {
-	case *types.Pointer:
+	if tt := types.AsPointer(u); tt != nil {
 		e.collectAllTypeDescs(tt.Base, seen)
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(u); tt != nil {
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *types.TCMap:
+	}
+	if tt := types.AsTCMap(u); tt != nil {
 		e.collectAllTypeDescs(tt.Key, seen)
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(u); tt != nil {
 		e.collectAllTypeDescs(tt.Elem, seen)
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		for i := int32(0); i < tt.NumFields(); i++ {
 			e.collectAllTypeDescs(tt.Field(i).Typ, seen)
 		}
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
 	}
 }
 
@@ -1299,7 +1310,7 @@ func isStringLike(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, isB := t.(*types.Basic); isB {
+	if b := types.AsBasic(t); b != nil {
 		return b.Kind == types.TCString || b.Kind == types.UntypedString
 	}
 	return false

@@ -22,7 +22,7 @@ func namedTParams(n *types.Named) (tparams []*types.TypeParam) {
 		return n.TParams
 	}
 	if n.Obj != nil {
-		if base, ok := n.Obj.Typ.(*types.Named); ok && base != nil && base != n && len(base.TParams) > 0 {
+		if base := types.AsNamed(n.Obj.Typ); base != nil && (base != nil && base != n && len(base.TParams) > 0) {
 			return base.TParams
 		}
 	}
@@ -96,7 +96,7 @@ func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 	// layout string comes out of it. Without this, mapping[string,int64]'s map
 	// slot was `alloca i8` and the entry layout {i8, i8}: llvmType has no case
 	// for a TypeParam and its fallback is "i8".
-	if n, ok := t.(*types.Named); ok && len(namedTParams(n)) > 0 && len(n.TArgs) > 0 {
+	if n := types.AsNamed(t); n != nil && (len(namedTParams(n)) > 0 && len(n.TArgs) > 0) {
 		tparams := namedTParams(n)
 		bind := map[string]types.Type{}
 		m := len(tparams)
@@ -106,48 +106,57 @@ func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 		for i := int32(0); i < int32(m); i++ {
 			bind[tparams[i].String()] = n.TArgs[i]
 		}
-		if body, okBody := substTypeIn(namedUnder(n), bind).(*types.TCStruct); okBody {
+		if body := types.AsTCStruct(substTypeIn(namedUnder(n), bind)); body != nil {
 			return e.llvmStructType(body)
 		}
 	}
 	u := types.SafeUnderlying(t)
 	if u == nil {
-		if _, ok := t.(*types.Slice); ok {
+		if types.AsSlice(t) != nil {
 			return e.sliceType()
 		}
-		if n, ok := t.(*types.Named); ok {
+		if n := types.AsNamed(t); n != nil {
 			return e.llvmNamedFallback(n)
 		}
 		return "ptr"
 	}
 	t = u
-	switch tt := t.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(t); tt != nil {
 		return e.llvmBasicType(tt)
-	case *types.Pointer:
+	}
+	if tt := types.AsPointer(t); tt != nil {
 		return "ptr"
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(t); tt != nil {
 		return e.sliceType()
-	case *types.Array:
+	}
+	if tt := types.AsArray(t); tt != nil {
 		n := tt.Len
 		if n < 0 {
 			return e.sliceType()
 		}
 		elem := e.llvmType(tt.Elem)
 		return "[" | irItoa(int32(n)) | " x " | elem | "]"
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(t); tt != nil {
 		return e.llvmStructType(tt)
-	case *types.Signature:
+	}
+	if tt := types.AsSignature(t); tt != nil {
 		return "{ptr, ptr}"
-	case *types.TCMap:
+	}
+	if tt := types.AsTCMap(t); tt != nil {
 		return "ptr"
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(t); tt != nil {
 		return "ptr"
-	case *types.TCInterface:
+	}
+	if tt := types.AsTCInterface(t); tt != nil {
 		return e.ifaceType()
-	case *types.Named:
+	}
+	if tt := types.AsNamed(t); tt != nil {
 		return e.llvmNamedType(tt)
-	case *types.Tuple:
+	}
+	if tt := types.AsTuple(t); tt != nil {
 		if tt == nil || tt.Len() == 0 {
 			return "void"
 		}
@@ -184,7 +193,7 @@ func (e *irEmitter) llvmNamedFallback(n *types.Named) (s string) {
 		if pkg != nil && pkg.Scope != nil {
 			obj := pkg.Scope.Lookup(nm)
 			if obj != nil {
-				if nt, ok2 := types.ObjectType(obj).(*types.Named); ok2 && nt.Under != nil {
+				if nt := types.AsNamed(types.ObjectType(obj)); nt != nil && (nt.Under != nil) {
 					return e.llvmType(nt.Under)
 				}
 			}
@@ -198,7 +207,7 @@ func (e *irEmitter) llvmNamedType(tt *types.Named) (s string) {
 		return e.ifaceType()
 	}
 	if tt.Under != nil {
-		if _, isIface := tt.Under.(*types.TCInterface); isIface {
+		if types.AsTCInterface(tt.Under) != nil {
 			return e.ifaceType()
 		}
 		return e.llvmType(tt.Under)
@@ -214,7 +223,7 @@ func (e *irEmitter) llvmNamedType(tt *types.Named) (s string) {
 			obj := pkg.Scope.Lookup(nm)
 			if obj != nil {
 				ot := types.ObjectType(obj)
-				if ot != nil && ot != types.Type(tt) {
+				if ot != nil && ot != tt.Type() {
 					return e.llvmType(ot)
 				}
 			}
@@ -324,7 +333,7 @@ func (e *irEmitter) resolveGlobalDeclType(g *SSAGlobal) (s string) {
 	typ := e.llvmType(g.typ)
 	gtu := types.SafeUnderlying(g.typ)
 	elemNil := false
-	if p, ok := gtu.(*types.Pointer); ok {
+	if p := types.AsPointer(gtu); p != nil {
 		pElem := p.Base
 		if pElem == nil {
 			elemNil = true
@@ -365,14 +374,16 @@ func (e *irEmitter) resolveResultType(t types.Type) (s string) {
 	if t == nil { return "ptr" }
 	u := types.SafeUnderlying(t)
 	if u == nil { return "ptr" }
-	switch u.(type) {
-	case *types.TCInterface:
+	if types.AsTCInterface(u) != nil {
 		return e.ifaceType()
-	case *types.Signature:
+	}
+	if types.AsSignature(u) != nil {
 		return "{ptr, ptr}"
-	case *types.TCStruct:
-		return e.llvmStructType(u.(*types.TCStruct))
-	case *types.Slice:
+	}
+	if types.AsTCStruct(u) != nil {
+		return e.llvmStructType(types.AsTCStruct(u))
+	}
+	if types.AsSlice(u) != nil {
 		return e.sliceType()
 	}
 	return "ptr"
@@ -423,7 +434,7 @@ func (e *irEmitter) isUnsignedType(t types.Type) (r0 bool) {
 	if t == nil {
 		return false
 	}
-	if b, ok := types.SafeUnderlying(t).(*types.Basic); ok {
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil {
 		return b.Info&types.IsUnsigned != 0
 	}
 	return false
@@ -505,7 +516,7 @@ func (e *irEmitter) arrayElemType(arrType string) (s string) {
 }
 
 func (e *irEmitter) namedResultType(nr *SSAAlloc) (s string) {
-	if p, ok := types.SafeUnderlying(nr.SSAType()).(*types.Pointer); ok && p.Base != nil {
+	if p := types.AsPointer(types.SafeUnderlying(nr.SSAType())); p != nil && (p.Base != nil) {
 		return e.llvmType(p.Base)
 	}
 	return e.llvmType(nr.SSAType())
@@ -518,13 +529,13 @@ func (e *irEmitter) conversionOp(from, to types.Type) (s string) {
 	fromFloat := false
 	toFloat := false
 	fromSigned := true
-	if b, ok := types.SafeUnderlying(from).(*types.Basic); ok {
+	if b := types.AsBasic(types.SafeUnderlying(from)); b != nil {
 		fromFloat = b.Info&types.IsFloat != 0
 		if b.Info&types.IsUnsigned != 0 {
 			fromSigned = false
 		}
 	}
-	if b, ok := types.SafeUnderlying(to).(*types.Basic); ok {
+	if b := types.AsBasic(types.SafeUnderlying(to)); b != nil {
 		toFloat = b.Info&types.IsFloat != 0
 	}
 
@@ -547,8 +558,8 @@ func (e *irEmitter) conversionOp(from, to types.Type) (s string) {
 		return "uitofp"
 	}
 
-	_, fromPtr := types.SafeUnderlying(from).(*types.Pointer)
-	_, toPtr := types.SafeUnderlying(to).(*types.Pointer)
+	fromPtr := types.AsPointer(types.SafeUnderlying(from)) != nil
+	toPtr := types.AsPointer(types.SafeUnderlying(to)) != nil
 	if !fromPtr && e.llvmType(from) == "ptr" {
 		fromPtr = true
 	}
@@ -580,8 +591,7 @@ func (e *irEmitter) typeBits(t types.Type) (n int32) {
 	if t == nil {
 		return 0
 	}
-	switch tt := types.SafeUnderlying(t).(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(types.SafeUnderlying(t)); tt != nil {
 		switch tt.Kind {
 		case types.Bool:
 			return 1
@@ -604,7 +614,8 @@ func (e *irEmitter) typeBits(t types.Type) (n int32) {
 		case types.UnsafePointer:
 			return e.ptrBits
 		}
-	case *types.Pointer:
+	}
+	if tt := types.AsPointer(types.SafeUnderlying(t)); tt != nil {
 		return e.ptrBits
 	}
 	return 0
@@ -663,7 +674,7 @@ func namedUnder(n *types.Named) (u types.Type) {
 		return n.Under
 	}
 	if n.Obj != nil {
-		if base, ok := n.Obj.Typ.(*types.Named); ok && base != nil && base != n {
+		if base := types.AsNamed(n.Obj.Typ); base != nil && (base != nil && base != n) {
 			return base.Under
 		}
 	}

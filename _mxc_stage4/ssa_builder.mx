@@ -80,35 +80,41 @@ func durableType(t types.Type, memo map[types.Type]types.Type) (out types.Type) 
 		return t
 	}
 	var r types.Type
-	switch u := t.(type) {
-	case *types.Pointer:
-		r = types.NewPointer(durableType(u.Base, memo))
-	case *types.Slice:
-		r = types.NewSlice(durableType(u.Elem, memo))
-	case *types.Array:
-		r = types.NewArray(durableType(u.Elem, memo), u.Len)
-	case *types.TCMap:
-		r = types.NewTCMap(durableType(u.Key, memo), durableType(u.Elem, memo))
-	case *types.TCChan:
-		r = types.NewTCChan(u.Dir, durableType(u.Elem, memo))
-	case *types.Signature:
+	if u := types.AsPointer(t); u != nil {
+		r = types.NewPointer(durableType(u.Base, memo)).Type()
+	}
+	if u := types.AsSlice(t); u != nil {
+		r = types.NewSlice(durableType(u.Elem, memo)).Type()
+	}
+	if u := types.AsArray(t); u != nil {
+		r = types.NewArray(durableType(u.Elem, memo), u.Len).Type()
+	}
+	if u := types.AsTCMap(t); u != nil {
+		r = types.NewTCMap(durableType(u.Key, memo), durableType(u.Elem, memo)).Type()
+	}
+	if u := types.AsTCChan(t); u != nil {
+		r = types.NewTCChan(u.Dir, durableType(u.Elem, memo)).Type()
+	}
+	if u := types.AsSignature(t); u != nil {
 		// A signature is anonymous structure, but it was left out of the copy
 		// below; a method signature stored as package state (an interface
 		// impl's extSig) can carry Named parameter types whose home arena has
 		// been released, and that is the 0.3aa/0.3ac crash. Copy the signature
 		// and its tuples; Named members stay by identity (see the note above),
 		// which the sameRecvType/Identical change no longer depends on.
-		r = types.NewSignature(durableVar(u.Recv, memo), durableTuple(u.Params, memo), durableTuple(u.Results, memo), u.Variadic)
-		if sig, ok := r.(*types.Signature); ok {
+		r = types.NewSignature(durableVar(u.Recv, memo), durableTuple(u.Params, memo), durableTuple(u.Results, memo), u.Variadic).Type()
+		if sig := types.AsSignature(r); sig != nil {
 			sig.TargetDeclared = u.TargetDeclared
 		}
-	case *types.Tuple:
-		r = durableTuple(u, memo)
-	default:
-		// Named/Basic/TypeParam are identities. A Struct or Interface built in a
-		// per-member arena is not a generic type argument this compiler infers,
-		// so it is left alone: copying it would invent a second structural
-		// authority, and the call sites compare structurally.
+	}
+	if u := types.AsTuple(t); u != nil {
+		r = durableTuple(u, memo).Type()
+	}
+	// Named/Basic/TypeParam are identities. A Struct or Interface built in a
+	// per-member arena is not a generic type argument this compiler infers,
+	// so it is left alone: copying it would invent a second structural
+	// authority, and the call sites compare structurally.
+	if r == nil {
 		return t
 	}
 	memo[t] = r
@@ -1051,7 +1057,7 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := pkgResolveTypeAST(pkg, ev.X)
 			if base != nil {
-				return types.NewPointer(base)
+				return types.NewPointer(base).Type()
 			}
 		}
 	case *syntax.ArrayType:
@@ -1061,24 +1067,24 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 			if lit, ok := ev.Len.(*syntax.BasicLit); ok {
 				n = ssaParseInt64(lit.Value)
 			}
-			return types.NewArray(elem, n)
+			return types.NewArray(elem, n).Type()
 		}
 	case *syntax.SliceType:
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 	case *syntax.MapType:
 		key := pkgResolveTypeAST(pkg, ev.Key)
 		val := pkgResolveTypeAST(pkg, ev.Value)
 		if key != nil && val != nil {
-			return types.NewTCMap(key, val)
+			return types.NewTCMap(key, val).Type()
 		}
 	case *syntax.FuncType:
-		return pkgResolveSigAST(pkg, ev)
+		return pkgResolveSigAST(pkg, ev).Type()
 	case *syntax.SelectorExpr:
 		if x, ok := ev.X.(*syntax.Name); ok {
 			pn, _ := pkg.Pkg.Scope.Lookup(x.Value).(*types.PkgName)
@@ -1090,14 +1096,14 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 			}
 		}
 	case *syntax.InterfaceType:
-		return resolveInterfaceFromAST(ev)
+		return resolveInterfaceFromAST(ev).Type()
 	case *syntax.DotsType:
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 		// See tcResolveNameInline's DotsType: a nil element type here leaves the
 		// parameter `void` while the variadic flag stays true, so callers build a
@@ -1214,7 +1220,7 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 	}
 	var sig *types.Signature
 	if obj != nil {
-		sig, _ = obj.Typ.(*types.Signature)
+		sig = types.AsSignature(obj.Typ)
 	}
 	if sig == nil && d.Type != nil {
 		sig = pkgResolveSigAST(pb.pkg, d.Type)
@@ -1344,7 +1350,7 @@ func (pb *ssaPkgBuilder) registerMethod(d *syntax.FuncDecl) {
 	obj = pb.findMethod(recvTypeName, d.Name.Value)
 	var sig *types.Signature
 	if obj != nil {
-		sig, _ = obj.Typ.(*types.Signature)
+		sig = types.AsSignature(obj.Typ)
 	}
 	if sig == nil && d.Type != nil {
 		sig = pkgResolveSigAST(pb.pkg, d.Type)
@@ -1434,12 +1440,14 @@ func (pb *ssaPkgBuilder) recvValueAggregate(recv *syntax.Field) (ok bool) {
 // isNamedAggregate reports whether t is a named type whose underlying type is
 // a slice or a map.
 func isNamedAggregate(t types.Type) (ok bool) {
-	named, isN := t.(*types.Named)
+	named := types.AsNamed(t); isN := named != nil
 	if !isN || named == nil {
 		return false
 	}
-	switch types.SafeUnderlying(named).(type) {
-	case *types.Slice, *types.TCMap:
+	if types.AsSlice(types.SafeUnderlying(named.Type())) != nil {
+		return true
+	}
+	if types.AsTCMap(types.SafeUnderlying(named.Type())) != nil {
 		return true
 	}
 	return false
@@ -1457,15 +1465,15 @@ func (pb *ssaPkgBuilder) findMethod(typeName string, methodName string) (t *type
 	if !ok {
 		return nil
 	}
-	switch tt := tn.Typ.(type) {
-	case *types.Named:
+	if tt := types.AsNamed(tn.Typ); tt != nil {
 		for i := int32(0); i < tt.NumMethods(); i++ {
 			m := tt.Method(i)
 			if m.Name == methodName {
 				return m
 			}
 		}
-	case *types.Basic:
+	}
+	if tt := types.AsBasic(tn.Typ); tt != nil {
 		for i := int32(0); i < tt.NumMethods(); i++ {
 			m := tt.Method(i)
 			if m.Name == methodName {
@@ -1523,7 +1531,7 @@ func newSSAGlobal(p *SSAPackage, name string, obj *types.TCVar, typ types.Type) 
 	return &SSAGlobal{
 		name:   name,
 		object: obj,
-		typ:    types.NewPointer(typ),
+		typ:    types.NewPointer(typ).Type(),
 		pos:    0,
 		pkg:    p,
 	}
@@ -1537,10 +1545,10 @@ func (pb *ssaPkgBuilder) registerType(d *syntax.TypeDecl) {
 	if obj == nil {
 		underlying := pkgResolveTypeAST(pb.pkg, d.Type)
 		if underlying == nil {
-			underlying = &types.TCStruct{}
+			underlying = types.NewTCStruct(nil, nil).Type()
 		}
 		named := types.NewNamed(types.NewTypeName(pb.pkg.Pkg, d.Name.Value, nil), underlying)
-		named.Obj.Typ = named
+		named.Obj.Typ = named.Type()
 		pb.pkg.Pkg.Scope.Insert(named.Obj)
 		obj = named.Obj
 	}
@@ -1623,7 +1631,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 		return
 	}
 	if pb.funcDecls["main"] != nil {
-		initSig := &types.Signature{Params: types.NewTuple(), Results: types.NewTuple()}
+		initSig := types.NewSignature(nil, types.NewTuple(), types.NewTuple(), false)
 		initFn := &SSAFunction{
 			name:      "__varinit",
 			Signature: initSig,
@@ -1635,7 +1643,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 		return
 	}
 	if memberIsNone(pb.pkg.Members["main"]) {
-		sig := &types.Signature{Params: types.NewTuple(), Results: types.NewTuple()}
+		sig := types.NewSignature(nil, types.NewTuple(), types.NewTuple(), false)
 		mainFn := &SSAFunction{
 			name:      "main",
 			Signature: sig,
@@ -2024,8 +2032,8 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 			// value receiver, wrap in pointer so the SSA type is *T.
 			recvType := recv.Typ
 			isValRecv := false
-			if _, isP := types.SafeUnderlying(recvType).(*types.Pointer); !isP {
-				recvType = types.NewPointer(recvType)
+			if types.AsPointer(types.SafeUnderlying(recvType)) == nil {
+				recvType = types.NewPointer(recvType).Type()
 				isValRecv = true
 			}
 			p := &SSAParameter{
@@ -2144,7 +2152,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 					nr := fb.namedResults[nj]
 					nj++
 					elemType := nr.SSAType()
-					if p, ok := elemType.(*types.Pointer); ok {
+					if p := types.AsPointer(elemType); p != nil {
 						elemType = p.Base
 					}
 					push(vals, fb.emitLoad(nr, elemType))
@@ -2152,7 +2160,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 			} else {
 				for _, nr := range fb.namedResults {
 					elemType := nr.SSAType()
-					if p, ok := elemType.(*types.Pointer); ok {
+					if p := types.AsPointer(elemType); p != nil {
 						elemType = p.Base
 					}
 					push(vals, fb.emitLoad(nr, elemType))
@@ -2180,7 +2188,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 
 func (fb *ssaFuncBuilder) emitAlloc(typ types.Type, pos int32) (s *SSAAlloc) {
 	a := &SSAAlloc{Heap: false}
-	a.typ = types.NewPointer(typ)
+	a.typ = types.NewPointer(typ).Type()
 	a.pos = pos
 	a.name = fb.nextName()
 	fb.emit(a.toInstr())
@@ -2207,7 +2215,7 @@ func (fb *ssaFuncBuilder) coerceStored(addr SSAValue, val SSAValue) (s SSAValue)
 	if addr == nil || val == nil || val.SSAType() == nil || addr.SSAType() == nil {
 		return val
 	}
-	p, isPtr := types.SafeUnderlying(addr.SSAType()).(*types.Pointer)
+	p := types.AsPointer(types.SafeUnderlying(addr.SSAType())); isPtr := p != nil
 	if !isPtr || p.Base == nil {
 		return val
 	}
@@ -2215,8 +2223,8 @@ func (fb *ssaFuncBuilder) coerceStored(addr SSAValue, val SSAValue) (s SSAValue)
 	if val.SSAType() == nil {
 		return val
 	}
-	sb, sIsBasic := types.SafeUnderlying(val.SSAType()).(*types.Basic)
-	db, dIsBasic := types.SafeUnderlying(p.Base).(*types.Basic)
+	sb := types.AsBasic(types.SafeUnderlying(val.SSAType())); sIsBasic := sb != nil
+	db := types.AsBasic(types.SafeUnderlying(p.Base)); dIsBasic := db != nil
 	if !sIsBasic || !dIsBasic || sb == db {
 		return val
 	}
@@ -2394,7 +2402,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 			// which is what blocked (*http2responseWriter).Push, whose
 			//   case sc.serveMsgCh <- msg:
 			// sends a *http2startPushRequest into a chan http2serveMsg.
-			if ce, isChan := types.SafeUnderlying(fb.bindInstantiation(ch.SSAType())).(*types.TCChan); isChan && ce != nil && ce.Elem != nil {
+			if ce := types.AsTCChan(types.SafeUnderlying(fb.bindInstantiation(ch.SSAType()))); ce != nil && (ce != nil && ce.Elem != nil) {
 				val = fb.coerceSendValue(val, ce.Elem)
 			}
 			fb.emit((&SSASend{Chan: ch, X: val}).toInstr())
@@ -2431,7 +2439,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		// 0.8414709848078965. Everything downstream of trig went with it -
 		// math.J0(2.5) was -0.404278302239057 instead of -0.04838377646819797.
 		var one SSAValue
-		if b, isBasic := types.SafeUnderlying(lv.SSAType()).(*types.Basic); isBasic && b.Info&types.IsFloat != 0 {
+		if b := types.AsBasic(types.SafeUnderlying(lv.SSAType())); b != nil && (b.Info&types.IsFloat != 0) {
 			one = &SSAConst{typ: lv.SSAType(), val: &types.ConstFloat{V:1.0}}
 		} else {
 			one = &SSAConst{typ: lv.SSAType(), val: &types.ConstInt{V:1}}
@@ -2499,8 +2507,8 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
 				ta.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
-					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-				)
+					types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+				).Type()
 				ta.name = fb.nextName()
 				fb.emit(ta.toInstr())
 				{
@@ -2523,13 +2531,13 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 			x := fb.buildExpr(ie.X)
 			idx := fb.buildExpr(ie.Index)
 			if x != nil && idx != nil {
-				if mt, ok2 := types.SafeUnderlying(x.SSAType()).(*types.TCMap); ok2 {
+				if mt := types.AsTCMap(types.SafeUnderlying(x.SSAType())); mt != nil {
 					idx = fb.coerceToInterface(idx, mt.Key)
 					l := &SSALookup{X: x, Index: idx, CommaOk: true}
 					l.typ = types.NewTuple(
 						types.NewTCVar(nil, "v", mt.Elem),
-						types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-					)
+						types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+					).Type()
 					l.name = fb.nextName()
 					fb.emit(l.toInstr())
 					{
@@ -2556,8 +2564,8 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				u := &SSAUnOp{Op: OpArrow, X: x, CommaOk: true}
 				u.typ = types.NewTuple(
 					types.NewTCVar(nil, "v", elemType),
-					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-				)
+					types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+				).Type()
 				u.name = fb.nextName()
 				fb.emit(u.toInstr())
 				{
@@ -2618,7 +2626,7 @@ func (fb *ssaFuncBuilder) foldConstConvert(val SSAValue, target types.Type) (s S
 	// value with the new type - asn1_oid_der, crc32_hw_kernels,
 	// generic_pkg_type, multi_value_var and asn1_tag_crosspkg compiled and then
 	// aborted at run time. Only a basic target is a real constant conversion.
-	if _, isBasic := types.SafeUnderlying(target).(*types.Basic); !isBasic {
+	if types.AsBasic(types.SafeUnderlying(target)) == nil {
 		return nil, false
 	}
 	folded := types.ConvertConstLocal(sc.val, target)
@@ -2635,8 +2643,8 @@ func (fb *ssaFuncBuilder) coerceToInterface(val SSAValue, targetType types.Type)
 	if targetType == nil || val == nil || val.SSAType() == nil {
 		return val
 	}
-	if _, isIface := types.SafeUnderlying(targetType).(*types.TCInterface); isIface {
-		if _, alreadyIface := types.SafeUnderlying(val.SSAType()).(*types.TCInterface); !alreadyIface {
+	if types.AsTCInterface(types.SafeUnderlying(targetType)) != nil {
+		if types.AsTCInterface(types.SafeUnderlying(val.SSAType())) == nil {
 					fb.ensureIfaceInstMethods(val.SSAType(), targetType)
 			mi := &SSAMakeInterface{X: val, IType: targetType}
 			mi.typ = targetType
@@ -2690,7 +2698,7 @@ func (fb *ssaFuncBuilder) checkCallArgs(args []SSAValue, sig *types.Signature, h
 		if sig.Variadic && np > 0 && i >= np-1 {
 			if hasDots {
 				pt = sig.Params.At(np - 1).Typ
-			} else if sl, isSl := types.SafeUnderlying(sig.Params.At(np-1).Typ).(*types.Slice); isSl {
+			} else if sl := types.AsSlice(types.SafeUnderlying(sig.Params.At(np-1).Typ)); sl != nil {
 				pt = sl.Elem
 			}
 		} else if i < np {
@@ -2723,11 +2731,11 @@ func (fb *ssaFuncBuilder) coerceArg(val SSAValue, pt types.Type) (s SSAValue) {
 	// An interface parameter boxes the concrete operand at the type it takes
 	// when no type is given, so an untyped constant that does not fit its
 	// default type must be rejected rather than truncated to its low bits.
-	if _, isIface := types.SafeUnderlying(pt).(*types.TCInterface); isIface {
+	if types.AsTCInterface(types.SafeUnderlying(pt)) != nil {
 		fb.checkDefaultRepr(val, "argument to function")
 	}
-	sb, sIsBasic := types.SafeUnderlying(val.SSAType()).(*types.Basic)
-	db, dIsBasic := types.SafeUnderlying(pt).(*types.Basic)
+	sb := types.AsBasic(types.SafeUnderlying(val.SSAType())); sIsBasic := sb != nil
+	db := types.AsBasic(types.SafeUnderlying(pt)); dIsBasic := db != nil
 	if !sIsBasic || !dIsBasic || sb == db {
 		return val
 	}
@@ -2762,7 +2770,7 @@ func (fb *ssaFuncBuilder) requireBool(v SSAValue, what string) {
 	if v == nil {
 		return
 	}
-	if b, ok := types.SafeUnderlying(v.SSAType()).(*types.Basic); ok && (b.Kind == types.Bool || b.Kind == types.UntypedBool) {
+	if b := types.AsBasic(types.SafeUnderlying(v.SSAType())); b != nil && ((b.Kind == types.Bool || b.Kind == types.UntypedBool)) {
 		return
 	}
 	fb.errArgs("non-boolean condition in " | what | " statement")
@@ -2778,7 +2786,7 @@ func (fb *ssaFuncBuilder) checkSendChan(v SSAValue) {
 	if v == nil {
 		return
 	}
-	if ce, isChan := types.SafeUnderlying(v.SSAType()).(*types.TCChan); isChan && ce != nil && ce.Dir == types.TCRecvOnly {
+	if ce := types.AsTCChan(types.SafeUnderlying(v.SSAType())); ce != nil && (ce != nil && ce.Dir == types.TCRecvOnly) {
 		fb.errArgs("cannot send to receive-only channel")
 	}
 }
@@ -2787,7 +2795,7 @@ func (fb *ssaFuncBuilder) checkRecvChan(v SSAValue) {
 	if v == nil {
 		return
 	}
-	if ce, isChan := types.SafeUnderlying(v.SSAType()).(*types.TCChan); isChan && ce != nil && ce.Dir == types.TCSendOnly {
+	if ce := types.AsTCChan(types.SafeUnderlying(v.SSAType())); ce != nil && (ce != nil && ce.Dir == types.TCSendOnly) {
 		fb.errArgs("cannot receive from send-only channel")
 	}
 }
@@ -2813,6 +2821,12 @@ func (fb *ssaFuncBuilder) errPos() (s string) {
 		where = fb.fn.name | ": "
 	}
 	if fb.curLine > 0 {
+		if cctx != nil && len(cctx.concatSourceMap) > 0 {
+			f, l := concatLineToFile(fb.curLine)
+			if f != "" {
+				return f | ":" | simpleItoa(l) | " in " | where
+			}
+		}
 		return "line:" | simpleItoa(fb.curLine) | " in " | where
 	}
 	return where
@@ -2826,7 +2840,7 @@ func (fb *ssaFuncBuilder) errPos() (s string) {
 // layout; everything that compares types has to bind them the same way, or the
 // two disagree about the same type.
 func instantiatedUnder(t types.Type) (tv types.Type) {
-	n, ok := t.(*types.Named)
+	n := types.AsNamed(t); ok := n != nil
 	tparams := namedTParams(n)
 	if !ok || len(tparams) == 0 || len(n.TArgs) == 0 {
 		return t
@@ -2869,7 +2883,7 @@ type ifaceAssign struct {
 // checkIfaceAssignments judges the recorded assignments and clears the list.
 func checkIfaceAssignments() {
 	for _, pa := range cstate.pendingIface {
-		tIface, isIface := types.SafeUnderlying(pa.T).(*types.TCInterface)
+		tIface := types.AsTCInterface(types.SafeUnderlying(pa.T)); isIface := tIface != nil
 		if !isIface || !types.IfaceCheckConclusive(pa.V, tIface) {
 			continue
 		}
@@ -2880,7 +2894,7 @@ func checkIfaceAssignments() {
 		if missing == "" {
 			continue
 		}
-		addCompileError(pa.pos | "cannot use value of type " | pa.V.String() | " (" | "(name=" | pa.vname | ")" | ") as " | pa.T.String() | " in " | pa.what | " (does not implement " | pa.T.String() | " (missing method " | missing | "))")
+		addCompileError(pa.pos | "cannot use value of type " | types.TypeString(pa.V) | " (" | "(name=" | pa.vname | ")" | ") as " | types.TypeString(pa.T) | " in " | pa.what | " (does not implement " | types.TypeString(pa.T) | " (missing method " | missing | "))")
 	}
 	cstate.pendingIface = nil
 }
@@ -2900,7 +2914,7 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 	// considered: an untyped int is Assignable to int8, but 1000 is not.
 	if cv, explicitNeg := constValueOf(val); cv != nil {
 		if msg := constReprError(cv, T); msg != "" && !constReprSkipUnsigned(T, cv, explicitNeg) {
-			addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | T.String() | " in " | what | " (" | msg | ")")
+			addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | types.TypeString(T) | " in " | what | " (" | msg | ")")
 			return
 		}
 	}
@@ -2915,14 +2929,14 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 	// packages, or a wrapper interface that embeds it), and a source that lacks
 	// the method is the missing-method rule's business.
 	if declPkg := typeDeclPkg(T); declPkg != nil && fb.fn != nil && fb.fn.Pkg != nil && declPkg != fb.fn.Pkg.Pkg {
-		if tIface, isIface := types.SafeUnderlying(T).(*types.TCInterface); isIface {
-			if _, vIface := types.SafeUnderlying(V).(*types.TCInterface); !vIface {
+		if tIface := types.AsTCInterface(types.SafeUnderlying(T)); tIface != nil {
+			if types.AsTCInterface(types.SafeUnderlying(V)) == nil {
 				// A concrete type declared in the interface's OWN package can
 				// implement its unexported methods (types.TypeName implements
 				// types.Object that way), so only a type from a third package -
 				// or one with no package at all, like a slice - is impossible.
 				if u := ifaceUnexportedMethod(tIface); u != "" && typeDeclPkg(V) != declPkg {
-					addCompileError(fb.errPos() | "cannot use value of type " | V.String() | " as " | T.String() | " in " | what | " (does not implement " | T.String() | " (unexported method " | u | "))")
+					addCompileError(fb.errPos() | "cannot use value of type " | types.TypeString(V) | " as " | types.TypeString(T) | " in " | what | " (does not implement " | types.TypeString(T) | " (unexported method " | u | "))")
 					return
 				}
 			}
@@ -2953,10 +2967,10 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 	// instead: only a mismatch between two known classes is reported.
 	_, isConst := val.(*SSAConst)
 	untypedInvolved := false
-	if bv, isB := types.SafeUnderlying(V).(*types.Basic); isB && bv.Info&types.IsUntyped != 0 {
+	if bv := types.AsBasic(types.SafeUnderlying(V)); bv != nil && (bv.Info&types.IsUntyped != 0) {
 		untypedInvolved = true
 	}
-	if bt, isB := types.SafeUnderlying(T).(*types.Basic); isB && bt.Info&types.IsUntyped != 0 {
+	if bt := types.AsBasic(types.SafeUnderlying(T)); bt != nil && (bt.Info&types.IsUntyped != 0) {
 		untypedInvolved = true
 	}
 	// A TYPED constant must be judged like a value of its type, not by the
@@ -2991,10 +3005,10 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 		// takeBox(i) with i of interface type compiled and handed the
 		// interface payload to a Box parameter - silent garbage (1132487840)
 		// where legacy/go/types reports "cannot use i ... as Box value".
-		if _, vIface := types.SafeUnderlying(V).(*types.TCInterface); vIface {
-			if _, vTP := V.(*types.TypeParam); !vTP {
-				if _, tIface := types.SafeUnderlying(T).(*types.TCInterface); !tIface {
-					addCompileError(fb.errPos() | "cannot use value of type " | V.String() | " as " | T.String() | " in " | what | " (an interface value needs a type assertion)")
+		if types.AsTCInterface(types.SafeUnderlying(V)) != nil {
+			if types.AsTypeParam(V) == nil {
+				if types.AsTCInterface(types.SafeUnderlying(T)) == nil {
+					addCompileError(fb.errPos() | "cannot use value of type " | types.TypeString(V) | " as " | types.TypeString(T) | " in " | what | " (an interface value needs a type assertion)")
 					return
 				}
 			}
@@ -3005,9 +3019,9 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 		// that "absent" is not established), so those cases stay skipped and the
 		// rest is recorded for the package post-pass. Without this the value
 		// reached the emitter and printed '?'.
-		if tIface, isIface := types.SafeUnderlying(T).(*types.TCInterface); isIface {
-			if _, vIface := types.SafeUnderlying(V).(*types.TCInterface); !vIface {
-				if _, vTP := V.(*types.TypeParam); !vTP {
+		if tIface := types.AsTCInterface(types.SafeUnderlying(T)); tIface != nil {
+			if types.AsTCInterface(types.SafeUnderlying(V)) == nil {
+				if types.AsTypeParam(V) == nil {
 					if types.IfaceCheckConclusive(V, tIface) {
 						if types.IfaceMethodSetLocal(V, fb.fn.Pkg.Pkg) {
 							// Judged at the end of THIS member (see emitAllFunctions):
@@ -3030,15 +3044,15 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 	// prints two identical names, so name the objects themselves.
 	{
 		va, vb := V, T
-		if pa, isP := types.SafeUnderlying(va).(*types.Pointer); isP {
+		if pa := types.AsPointer(types.SafeUnderlying(va)); pa != nil {
 			va = pa.Base
 		}
-		if pb, isP := types.SafeUnderlying(vb).(*types.Pointer); isP {
+		if pb := types.AsPointer(types.SafeUnderlying(vb)); pb != nil {
 			vb = pb.Base
 		}
-		na, okA := va.(*types.Named)
-		nb, okB := vb.(*types.Named)
-		msg := "XASX v=" | V.String() | " t=" | T.String() | " what=" | what
+		na := types.AsNamed(va); okA := na != nil
+		nb := types.AsNamed(vb); okB := nb != nil
+		msg := "XASX v=" | types.TypeString(V) | " t=" | types.TypeString(T) | " what=" | what
 		if okA {
 			msg = msg | " namedA=" | mxutil.SimpleItoa64(int64(uintptr(unsafe.Pointer(na))))
 			if na.Obj != nil {
@@ -3062,7 +3076,7 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 		}
 		mxutil.WriteStr(2, "  " | msg | "\n")
 	}
-	addCompileError(fb.errPos() | "cannot use value of type " | V.String() | " as " | T.String() | " in " | what)
+	addCompileError(fb.errPos() | "cannot use value of type " | types.TypeString(V) | " as " | types.TypeString(T) | " in " | what)
 }
 
 // checkConstConvert reports a constant conversion whose value cannot be
@@ -3078,7 +3092,7 @@ func (fb *ssaFuncBuilder) checkConstConvert(val SSAValue, T types.Type) {
 		return
 	}
 	if msg := constReprError(cv, T); msg != "" && !constReprSkipUnsigned(T, cv, explicitNeg) {
-		addCompileError(fb.errPos() | "cannot convert " | cv.String() | " to " | T.String() | " (" | msg | ")")
+		addCompileError(fb.errPos() | "cannot convert " | cv.String() | " to " | types.TypeString(T) | " (" | msg | ")")
 	}
 }
 
@@ -3097,7 +3111,7 @@ func constClass(T types.Type) (c int32) {
 	if types.TextType(T) {
 		return constClassText
 	}
-	b, ok := types.SafeUnderlying(T).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(T)); ok := b != nil
 	if !ok {
 		return constClassOther
 	}
@@ -3146,7 +3160,7 @@ func intFitsKind(v int64, k types.BasicKind) (ok bool) {
 // `var x uint8 = -1` and `int32(1.5)` used to compile and print the wrapped
 // or truncated value.
 func constReprError(cv types.ConstVal, T types.Type) (msg string) {
-	bt, isB := types.SafeUnderlying(T).(*types.Basic)
+	bt := types.AsBasic(types.SafeUnderlying(T)); isB := bt != nil
 	if !isB {
 		return ""
 	}
@@ -3160,24 +3174,24 @@ func constReprError(cv types.ConstVal, T types.Type) (msg string) {
 			// non-negative one fits when its bit length fits the target.
 			if c.Exact != nil && bt.Info&types.IsUnsigned != 0 {
 				if c.Exact.Sign() < 0 || c.Exact.BitLen() > intTypeBits(T) {
-					return "overflows " | T.String()
+					return "overflows " | types.TypeString(T)
 				}
 				return ""
 			}
 			if !intFitsKind(c.V, bt.Kind) {
-				return "overflows " | T.String()
+				return "overflows " | types.TypeString(T)
 			}
 		}
 	case *types.ConstFloat:
 		if bt.Info&types.IsInteger != 0 {
 			if c.V < -9.2e18 || c.V > 9.2e18 {
-				return "overflows " | T.String()
+				return "overflows " | types.TypeString(T)
 			}
 			if c.V != float64(int64(c.V)) {
 				return "truncated to integer"
 			}
 			if !intFitsKind(int64(c.V), bt.Kind) {
-				return "overflows " | T.String()
+				return "overflows " | types.TypeString(T)
 			}
 		}
 	}
@@ -3215,7 +3229,7 @@ func constReprSkipUnsigned(T types.Type, cv types.ConstVal, explicitNeg bool) (s
 	if explicitNeg {
 		return false
 	}
-	bt, isB := types.SafeUnderlying(T).(*types.Basic)
+	bt := types.AsBasic(types.SafeUnderlying(T)); isB := bt != nil
 	if !isB || bt.Info&types.IsUnsigned == 0 {
 		return false
 	}
@@ -3242,20 +3256,20 @@ func shiftConstWiden(x SSAValue, T types.Type) (rt types.Type) {
 	if !ok {
 		return nil
 	}
-	if b, isB := types.SafeUnderlying(T).(*types.Basic); isB && b.Info&types.IsInteger != 0 && intFitsKind(ci.V, b.Kind) {
+	if b := types.AsBasic(types.SafeUnderlying(T)); b != nil && (b.Info&types.IsInteger != 0 && intFitsKind(ci.V, b.Kind)) {
 		return nil
 	}
 	if ci.V >= 0 {
-		return types.Typ[types.Uint64]
+		return types.Typ[types.Uint64].Type()
 	}
-	return types.Typ[types.Int64]
+	return types.Typ[types.Int64].Type()
 }
 
 // intTypeBits returns the width of an integer type, or 0 when T is not a
 // concrete integer. A shift is re-typed by its context only where the width is
 // unchanged, so the codegen already decided for it still holds.
 func intTypeBits(T types.Type) (n int32) {
-	b, ok := types.SafeUnderlying(T).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(T)); ok := b != nil
 	if !ok || b.Info&types.IsInteger == 0 {
 		return 0
 	}
@@ -3275,7 +3289,7 @@ func intTypeBits(T types.Type) (n int32) {
 // isUntypedBasicType reports whether T is an untyped basic type, so an
 // arithmetic result over it is still waiting for its context type.
 func isUntypedBasicType(T types.Type) (ok bool) {
-	b, isB := types.SafeUnderlying(T).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(T)); isB := b != nil
 	return isB && b.Info&types.IsUntyped != 0
 }
 
@@ -3288,13 +3302,13 @@ func defaultReprType(b *types.Basic) (t types.Type) {
 	}
 	switch b.Kind {
 	case types.UntypedInt, types.UntypedRune:
-		return types.Typ[types.Int32]
+		return types.Typ[types.Int32].Type()
 	case types.UntypedFloat:
-		return types.Typ[types.Float64]
+		return types.Typ[types.Float64].Type()
 	case types.UntypedBool:
-		return types.Typ[types.Bool]
+		return types.Typ[types.Bool].Type()
 	case types.UntypedString:
-		return types.Typ[types.TCString]
+		return types.Typ[types.TCString].Type()
 	}
 	return nil
 }
@@ -3309,7 +3323,7 @@ func defaultReprType(b *types.Basic) (t types.Type) {
 // wrong payloads (the shift ran on acc's low byte sign-extended). Legacy was
 // right, so the variable's type is what had to change.
 func defaultTypedVar(t types.Type) (r types.Type) {
-	if b, ok := types.SafeUnderlying(t).(*types.Basic); ok && b.Info&types.IsUntyped != 0 {
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil && (b.Info&types.IsUntyped != 0) {
 		if dt := defaultReprType(b); dt != nil {
 			return dt
 		}
@@ -3330,7 +3344,7 @@ func (fb *ssaFuncBuilder) checkDefaultRepr(val SSAValue, what string) {
 	if fb.fn == nil || fb.fn.Pkg == nil || fb.fn.Pkg.Pkg == nil {
 		return
 	}
-	b, isB := types.SafeUnderlying(val.SSAType()).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(val.SSAType())); isB := b != nil
 	if !isB || b.Info&types.IsUntyped == 0 {
 		return
 	}
@@ -3343,7 +3357,7 @@ func (fb *ssaFuncBuilder) checkDefaultRepr(val SSAValue, what string) {
 		return
 	}
 	if msg := constReprError(cv, dt); msg != "" && !constReprSkipUnsigned(dt, cv, explicitNeg) {
-		addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | dt.String() | " value in " | what | " (" | msg | ")")
+		addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | types.TypeString(dt) | " value in " | what | " (" | msg | ")")
 	}
 }
 
@@ -3440,7 +3454,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(fv, val)
 		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
-			if p, ok5 := g2.SSAType().(*types.Pointer); ok5 && p.Base != nil {
+			if p := types.AsPointer(g2.SSAType()); p != nil && (p.Base != nil) {
 				val = fb.coerceToInterface(val, p.Base)
 			}
 			fb.emitStore(g2, val)
@@ -3454,13 +3468,13 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 				saveDurable := durableBegin()
 				g3 = &SSAGlobal{
 					name: lv.Value,
-					typ:  types.NewPointer(v.Typ),
+					typ:  types.NewPointer(v.Typ).Type(),
 					pkg:  impPkg,
 				}
 				impPkg.SetMember(lv.Value, newMemberGlobal(g3))
 				durableEnd(saveDurable)
 			}
-			if p, ok8 := g3.SSAType().(*types.Pointer); ok8 && p.Base != nil {
+			if p := types.AsPointer(g3.SSAType()); p != nil && (p.Base != nil) {
 				val = fb.coerceToInterface(val, p.Base)
 			}
 			fb.emitStore(g3, val)
@@ -3469,7 +3483,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		if lv.Y == nil && lv.Op == token.Mul {
 			ptr := fb.buildExpr(lv.X)
 			if ptr != nil {
-				if p, ok2 := ptr.SSAType().(*types.Pointer); ok2 && p.Base != nil {
+				if p := types.AsPointer(ptr.SSAType()); p != nil && (p.Base != nil) {
 					fb.checkElemStore(val, p.Base)
 					val = fb.coerceToInterface(val, p.Base)
 				}
@@ -3482,7 +3496,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			fb.reportUndefinedField(lv, fb.operandType(lv.X))
 			return
 		}
-		if p, ok2 := addr.SSAType().(*types.Pointer); ok2 && p.Base != nil {
+		if p := types.AsPointer(addr.SSAType()); p != nil && (p.Base != nil) {
 			// A field store is an assignment and gets the same check a name
 			// store gets. Without it the value was reinterpreted: `ts.List = xs`
 			// with List []Tag and xs []*Tag compiled and stored a pointer array
@@ -3499,7 +3513,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		if base == nil || idx == nil {
 			return
 		}
-		if m, isMap := types.SafeUnderlying(base.SSAType()).(*types.TCMap); isMap {
+		if m := types.AsTCMap(types.SafeUnderlying(base.SSAType())); m != nil {
 			idx = fb.coerceToInterface(idx, m.Key)
 			fb.checkElemStore(val, m.Elem)
 			val = fb.coerceToInterface(val, m.Elem)
@@ -3522,9 +3536,9 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			baseAddr = fb.buildSelectorAddr(sel)
 		}
 		if baseAddr != nil {
-			if _, isArr := types.SafeUnderlying(base.SSAType()).(*types.Array); isArr {
+			if types.AsArray(types.SafeUnderlying(base.SSAType())) != nil {
 				ia2 := &SSAIndexAddr{X: baseAddr, Index: idx}
-				ia2.typ = types.NewPointer(ssaElemType(base.SSAType()))
+				ia2.typ = types.NewPointer(ssaElemType(base.SSAType())).Type()
 				ia2.name = fb.nextName()
 				fb.emit(ia2.toInstr())
 				// The element type comes from ssaIndexElemType: ia2's type is
@@ -3534,7 +3548,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 				// `f.codebits[codeOrder[i]] = int32(...)` with "cannot use
 				// value of type int32 as [19]int32".
 				fb.checkElemStore(val, ssaIndexElemType(base.SSAType()))
-				if p, ok9 := ia2.SSAType().(*types.Pointer); ok9 && p.Base != nil {
+				if p := types.AsPointer(ia2.SSAType()); p != nil && (p.Base != nil) {
 					val = fb.coerceToInterface(val, p.Base)
 				}
 				fb.emitStore(ia2, val)
@@ -3546,11 +3560,11 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			return
 		}
 		ia := &SSAIndexAddr{X: base, Index: idx}
-		ia.typ = types.NewPointer(ssaElemType(base.SSAType()))
+		ia.typ = types.NewPointer(ssaElemType(base.SSAType())).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		fb.checkElemStore(val, ssaIndexElemType(base.SSAType()))
-		if p, ok2 := ia.SSAType().(*types.Pointer); ok2 && p.Base != nil {
+		if p := types.AsPointer(ia.SSAType()); p != nil && (p.Base != nil) {
 			val = fb.coerceToInterface(val, p.Base)
 		}
 		fb.emitStore(ia, val)
@@ -3653,13 +3667,13 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 			}
 			if assertedType != nil {
 				if x == nil {
-					x = &SSAConst{typ: types.NewTCInterface(nil, nil)}
+					x = &SSAConst{typ: types.NewTCInterface(nil, nil).Type()}
 				}
 				ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
 				ta.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
-					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-				)
+					types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+				).Type()
 				ta.name = fb.nextName()
 				fb.emit(ta.toInstr())
 				{
@@ -3682,13 +3696,13 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 			x := fb.buildExpr(ie.X)
 			idx := fb.buildExpr(ie.Index)
 			if x != nil && idx != nil {
-				if mt, ok2 := types.SafeUnderlying(x.SSAType()).(*types.TCMap); ok2 {
+				if mt := types.AsTCMap(types.SafeUnderlying(x.SSAType())); mt != nil {
 					idx = fb.coerceToInterface(idx, mt.Key)
 					l := &SSALookup{X: x, Index: idx, CommaOk: true}
 					l.typ = types.NewTuple(
 						types.NewTCVar(nil, "v", mt.Elem),
-						types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-					)
+						types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+					).Type()
 					l.name = fb.nextName()
 					fb.emit(l.toInstr())
 					{
@@ -3715,8 +3729,8 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 				u := &SSAUnOp{Op: OpArrow, X: x, CommaOk: true}
 				u.typ = types.NewTuple(
 					types.NewTCVar(nil, "v", elemType),
-					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-				)
+					types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+				).Type()
 				u.name = fb.nextName()
 				fb.emit(u.toInstr())
 				{
@@ -3761,7 +3775,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 	isTuple := false
 	var tup *types.Tuple
 	if rhs != nil {
-		tup, isTuple = rhs.SSAType().(*types.Tuple)
+		tup = types.AsTuple(rhs.SSAType()); isTuple = tup != nil
 	}
 	{
 		var zzq8 *SSAExtract
@@ -3801,7 +3815,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 						" - the right-hand side is not a value")
 				}
 			}
-			typ = types.Typ[types.Int32]
+			typ = types.Typ[types.Int32].Type()
 		}
 		var initVal SSAValue
 		if rhs != nil {
@@ -3937,7 +3951,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			fb.iotaVal = 0
 		}
 		if dd.Values == nil && len(dd.NameList) == 1 {
-			fb.localConsts[dd.NameList[0].Value] = &SSAConst{typ: types.Typ[types.UntypedInt], val: &types.ConstInt{V: fb.iotaVal}}
+			fb.localConsts[dd.NameList[0].Value] = &SSAConst{typ: types.Typ[types.UntypedInt].Type(), val: &types.ConstInt{V: fb.iotaVal}}
 		} else if dd.Values != nil {
 			if list, ok := dd.Values.(*syntax.ListExpr); ok {
 				for i, name := range dd.NameList {
@@ -3971,7 +3985,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			savedArena := runtime.CurrentArena()
 			runtime.SetCurrentArena(cctx.compileArena)
 			placeholder := types.NewNamed(types.NewTypeName(fb.fn.Pkg.Pkg, dd.Name.Value, nil), nil)
-			fb.localTypes[dd.Name.Value] = placeholder
+			fb.localTypes[dd.Name.Value] = placeholder.Type()
 			resolved := fb.resolveTypeAST(dd.Type)
 			if resolved != nil {
 				placeholder.Under = resolved
@@ -4032,7 +4046,7 @@ func (fb *ssaFuncBuilder) wordType() (t types.Type) {
 	if cctx != nil && cctx.universe != nil && cctx.universe.Uintptr != nil && cctx.universe.Uintptr.Typ != nil {
 		return cctx.universe.Uintptr.Typ
 	}
-	return types.Typ[types.Uint64]
+	return types.Typ[types.Uint64].Type()
 }
 
 func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c types.ConstVal) {
@@ -4100,7 +4114,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 				return &types.ConstInt{V: int64(len(cs.S))}
 			}
 			// len of an array-typed expression is a compile-time constant.
-			if arr, ok2 := types.SafeUnderlying(fb.exprStaticType(ev.ArgList[0])).(*types.Array); ok2 {
+			if arr := types.AsArray(types.SafeUnderlying(fb.exprStaticType(ev.ArgList[0]))); arr != nil {
 				return &types.ConstInt{V: arr.Len}
 			}
 		}
@@ -4187,17 +4201,17 @@ func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
 	case *syntax.Operation:
 		if ex.Y == nil && ex.Op == token.And {
 			if bt := fb.exprStaticType(ex.X); bt != nil {
-				return &types.Pointer{Base: bt}
+				return types.NewPointer(bt).Type()
 			}
 			return nil
 		}
 		if ex.Y == nil && ex.Op == token.Mul {
-			if p, ok := types.SafeUnderlying(fb.exprStaticType(ex.X)).(*types.Pointer); ok {
+			if p := types.AsPointer(types.SafeUnderlying(fb.exprStaticType(ex.X))); p != nil {
 				return p.Base
 			}
 		}
 	case *syntax.CallExpr:
-		if sig, ok := types.SafeUnderlying(fb.exprStaticType(ex.Fun)).(*types.Signature); ok && sig != nil && sig.Results != nil && sig.Results.Len() > 0 {
+		if sig := types.AsSignature(types.SafeUnderlying(fb.exprStaticType(ex.Fun))); sig != nil && (sig != nil && sig.Results != nil && sig.Results.Len() > 0) {
 			return sig.Results.At(0).Typ
 		}
 	case *syntax.CompositeLit:
@@ -4209,27 +4223,27 @@ func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
 		if bt == nil {
 			return nil
 		}
-		st, ok := types.SafeUnderlying(bt).(*types.TCStruct)
+		st := types.AsTCStruct(types.SafeUnderlying(bt)); ok := st != nil
 		if !ok {
 			return nil
 		}
-		if i := fb.fieldIndex(st, ex.Sel.Value); i >= 0 {
+		if i := fb.fieldIndex(st.Type(), ex.Sel.Value); i >= 0 {
 			return st.Field(i).Typ
 		}
-		path := fb.findEmbeddedFieldPath(st, ex.Sel.Value)
+		path := fb.findEmbeddedFieldPath(st.Type(), ex.Sel.Value)
 		if len(path) == 0 {
 			return nil
 		}
-		var cur types.Type = st
+		var cur types.Type = st.Type()
 		for _, idx := range path {
 			cur = fb.fieldType(cur, idx)
 		}
 		return cur
 	case *syntax.IndexExpr:
-		switch u := types.SafeUnderlying(fb.exprStaticType(ex.X)).(type) {
-		case *types.Slice:
+		if u := types.AsSlice(types.SafeUnderlying(fb.exprStaticType(ex.X))); u != nil {
 			return u.Elem
-		case *types.Array:
+		}
+		if u := types.AsArray(types.SafeUnderlying(fb.exprStaticType(ex.X))); u != nil {
 			return u.Elem
 		}
 	}
@@ -4245,28 +4259,28 @@ func (fb *ssaFuncBuilder) evalOffsetofArg(e syntax.Expr) (off int64, ok bool) {
 	if !isSel || sel == nil || sel.Sel == nil {
 		return 0, false
 	}
-	st, isStruct := types.SafeUnderlying(fb.operandType(sel.X)).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(fb.operandType(sel.X))); isStruct := st != nil
 	if !isStruct {
 		return 0, false
 	}
-	if i := fb.fieldIndex(st, sel.Sel.Value); i >= 0 {
+	if i := fb.fieldIndex(st.Type(), sel.Sel.Value); i >= 0 {
 		return int64(structFieldOffset(st, i)), true
 	}
-	path := fb.findEmbeddedFieldPath(st, sel.Sel.Value)
+	path := fb.findEmbeddedFieldPath(st.Type(), sel.Sel.Value)
 	if len(path) < 2 {
 		return 0, false
 	}
 	var total int64
-	var cur types.Type = st
+	var cur types.Type = st.Type()
 	for pi, idx := range path {
-		cst, isS := types.SafeUnderlying(cur).(*types.TCStruct)
+		cst := types.AsTCStruct(types.SafeUnderlying(cur)); isS := cst != nil
 		if !isS {
 			return 0, false
 		}
 		total += int64(structFieldOffset(cst, idx))
 		cur = fb.fieldType(cur, idx)
 		if pi < len(path)-1 {
-			if _, isPtr := types.SafeUnderlying(cur).(*types.Pointer); isPtr {
+			if types.AsPointer(types.SafeUnderlying(cur)) != nil {
 				// The remaining offsets are relative to the pointed-to
 				// struct, not to the operand, so there is no constant offset.
 				return 0, false
@@ -4413,7 +4427,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 	}
 
 	r := &SSARange{X: iterExpr}
-	r.typ = types.Typ[types.Invalid]
+	r.typ = types.Typ[types.Invalid].Type()
 	r.name = fb.nextName()
 	fb.emit(r.toInstr())
 
@@ -4436,14 +4450,14 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 			if x != nil {
 				tv := x.GetTypeInfo()
 				if tv.Type != nil {
-					if t, ok := tv.Type.(types.Type); ok { iterSSAType = t }
+					if tv.Type != nil { iterSSAType = tv.Type }
 				}
 			}
 		case *syntax.Name:
 			if x != nil {
 				tv := x.GetTypeInfo()
 				if tv.Type != nil {
-					if t, ok := tv.Type.(types.Type); ok { iterSSAType = t }
+					if tv.Type != nil { iterSSAType = tv.Type }
 				}
 			}
 		}
@@ -4453,46 +4467,46 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 		}
 	}
 	nxt := &SSANext{Iter: r, IsString: ssaIsStringType(iterSSAType)}
-	keyTyp := asType(types.Typ[types.Int32])
-	valTyp := asType(types.Typ[types.Invalid])
+	keyTyp := asType(types.Typ[types.Int32].Type())
+	valTyp := asType(types.Typ[types.Invalid].Type())
 	iterT := iterSSAType
 	iterU := types.SafeUnderlying(iterT)
-	if bt, okb := iterU.(*types.Basic); okb && bt.Info&types.IsInteger != 0 {
+	if bt := types.AsBasic(iterU); bt != nil && (bt.Info&types.IsInteger != 0) {
 		// range-over-int: the index carries the operand's own integer type.
 		keyTyp = iterT
-	} else if sl, ok := iterU.(*types.Slice); ok {
+	} else if sl := types.AsSlice(iterU); sl != nil {
 		valTyp = sl.Elem
-	} else if sl2, ok12 := iterT.(*types.Slice); ok12 {
+	} else if sl2 := types.AsSlice(iterT); sl2 != nil {
 		valTyp = sl2.Elem
-	} else if mt2, ok13 := iterU.(*types.TCMap); ok13 {
+	} else if mt2 := types.AsTCMap(iterU); mt2 != nil {
 		keyTyp = mt2.Key
 		valTyp = mt2.Elem
-	} else if mt3, ok14 := iterT.(*types.TCMap); ok14 {
+	} else if mt3 := types.AsTCMap(iterT); mt3 != nil {
 		keyTyp = mt3.Key
 		valTyp = mt3.Elem
-	} else if ar2, ok15 := iterU.(*types.Array); ok15 {
+	} else if ar2 := types.AsArray(iterU); ar2 != nil {
 		valTyp = ar2.Elem
-	} else if ar3, ok16 := iterT.(*types.Array); ok16 {
+	} else if ar3 := types.AsArray(iterT); ar3 != nil {
 		valTyp = ar3.Elem
-	} else if p, ok17 := iterU.(*types.Pointer); ok17 && p.Base != nil {
-		if ar4, ok18 := types.SafeUnderlying(p.Base).(*types.Array); ok18 {
+	} else if p := types.AsPointer(iterU); p != nil && (p.Base != nil) {
+		if ar4 := types.AsArray(types.SafeUnderlying(p.Base)); ar4 != nil {
 			valTyp = ar4.Elem
 		}
 	}
-	if valTyp == asType(types.Typ[types.Invalid]) && ssaIsStringType(iterSSAType) {
-		valTyp = asType(types.Typ[types.Uint8])
+	if valTyp == asType(types.Typ[types.Invalid].Type()) && ssaIsStringType(iterSSAType) {
+		valTyp = asType(types.Typ[types.Uint8].Type())
 	}
 
 	nxt.typ = types.NewTuple(
-		types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
+		types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
 		types.NewTCVar(nil, "k", keyTyp),
 		types.NewTCVar(nil, "v", valTyp),
-	)
+	).Type()
 	nxt.name = fb.nextName()
 	fb.emit(nxt.toInstr())
 
 	okExt := &SSAExtract{Tuple: nxt, Index: 0}
-	okExt.typ = types.Typ[types.Bool]
+	okExt.typ = types.Typ[types.Bool].Type()
 	okExt.name = fb.nextName()
 	fb.emit(okExt.toInstr())
 
@@ -4630,7 +4644,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 				if tc, ok1 := tag.(*SSAConst); ok1 {
 					if cc, ok2 := caseVal.(*SSAConst); ok2 {
 						eq := ssaConstEqual(tc, cc)
-						zzq50 = &SSAConst{typ: types.Typ[types.Bool], val: &types.ConstBool{V: eq}}
+						zzq50 = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V: eq}}
 						if cond == nil {
 							cond = zzq50
 						} else {
@@ -4647,7 +4661,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 								}
 							} else {
 								zzq51 = &SSABinOp{Op: OpLor, X: cond, Y: zzq50}
-								zzq51.typ = types.Typ[types.Bool]
+								zzq51.typ = types.Typ[types.Bool].Type()
 								zzq51.name = fb.nextName()
 								fb.emit(zzq51.toInstr())
 								cond = zzq51
@@ -4657,14 +4671,14 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 					}
 				}
 				zzq52 = &SSABinOp{Op: OpEql, X: tag, Y: caseVal}
-				zzq52.typ = types.Typ[types.Bool]
+				zzq52.typ = types.Typ[types.Bool].Type()
 				zzq52.name = fb.nextName()
 				fb.emit(zzq52.toInstr())
 				if cond == nil {
 					cond = zzq52
 				} else {
 					zzq51 = &SSABinOp{Op: OpLor, X: cond, Y: zzq52}
-					zzq51.typ = types.Typ[types.Bool]
+					zzq51.typ = types.Typ[types.Bool].Type()
 					zzq51.name = fb.nextName()
 					fb.emit(zzq51.toInstr())
 					cond = zzq51
@@ -4715,7 +4729,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 					cond = cv
 				} else {
 					zzq53 = &SSABinOp{Op: OpLor, X: cond, Y: cv}
-					zzq53.typ = types.Typ[types.Bool]
+					zzq53.typ = types.Typ[types.Bool].Type()
 					zzq53.name = fb.nextName()
 					fb.emit(zzq53.toInstr())
 					cond = zzq53
@@ -4819,7 +4833,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 			guardObj = fb.info.Defs[tsg.Lhs]
 		}
 		if guardObj == nil {
-			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil))
+			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil).Type())
 		}
 		savedAlloc, hadSaved = fb.vars[guardObj]
 	}
@@ -4853,17 +4867,17 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 				if n, isName := ce.(*syntax.Name); isName && n.Value == "nil" {
 					nilType := x.SSAType()
 					if nilType == nil {
-						nilType = types.NewTCInterface(nil, nil)
+						nilType = types.NewTCInterface(nil, nil).Type()
 					}
 					zzq54 = &SSABinOp{Op: OpEql, X: x, Y: &SSAConst{typ: nilType, val: nil}}
-					zzq54.typ = types.Typ[types.Bool]
+					zzq54.typ = types.Typ[types.Bool].Type()
 					zzq54.name = fb.nextName()
 					fb.emit(zzq54.toInstr())
 					if cond == nil {
 						cond = zzq54
 					} else {
 						zzq55 = &SSABinOp{Op: OpLor, X: cond, Y: zzq54}
-						zzq55.typ = types.Typ[types.Bool]
+						zzq55.typ = types.Typ[types.Bool].Type()
 						zzq55.name = fb.nextName()
 						fb.emit(zzq55.toInstr())
 						cond = zzq55
@@ -4879,17 +4893,17 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					assertedType = fb.resolveType(ce)
 				}
 				if assertedType == nil {
-					assertedType = types.Typ[types.Invalid]
+					assertedType = types.Typ[types.Invalid].Type()
 				}
 				zzq56 = &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
 				zzq56.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
-					types.NewTCVar(nil, "ok", types.Typ[types.Bool]),
-				)
+					types.NewTCVar(nil, "ok", types.Typ[types.Bool].Type()),
+				).Type()
 				zzq56.name = fb.nextName()
 				fb.emit(zzq56.toInstr())
 				zzq57 = &SSAExtract{Tuple: zzq56, Index: 1}
-				zzq57.typ = types.Typ[types.Bool]
+				zzq57.typ = types.Typ[types.Bool].Type()
 				zzq57.name = fb.nextName()
 				fb.emit(zzq57.toInstr())
 				if firstTA == nil {
@@ -4900,7 +4914,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					cond = zzq57
 				} else {
 					zzq55 = &SSABinOp{Op: OpLor, X: cond, Y: zzq57}
-					zzq55.typ = types.Typ[types.Bool]
+					zzq55.typ = types.Typ[types.Bool].Type()
 					zzq55.name = fb.nextName()
 					fb.emit(zzq55.toInstr())
 					cond = zzq55
@@ -4928,7 +4942,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 				} else {
 					guardType = x.SSAType()
 					if guardType == nil {
-						guardType = types.NewTCInterface(nil, nil)
+						guardType = types.NewTCInterface(nil, nil).Type()
 					}
 					guardVal = &SSAConst{typ: guardType, val: nil}
 				}
@@ -4942,7 +4956,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 			if tsg.Lhs != nil {
 				guardType := x.SSAType()
 				if guardType == nil {
-					guardType = types.NewTCInterface(nil, nil)
+					guardType = types.NewTCInterface(nil, nil).Type()
 				}
 				fb.setGuard(guardObj, guardType, x)
 			}
@@ -4990,12 +5004,13 @@ func rootElemCompactable(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Basic:
+	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
 		return u.Kind != types.UnsafePointer && u.Info&types.IsString == 0
-	case *types.Array:
+	}
+	if u := types.AsArray(types.SafeUnderlying(t)); u != nil {
 		return rootElemCompactable(u.Elem)
-	case *types.TCStruct:
+	}
+	if u := types.AsTCStruct(types.SafeUnderlying(t)); u != nil {
 		for i := int32(0); i < u.NumFields(); i++ {
 			f := u.Field(i)
 			if f == nil || !rootElemCompactable(f.Typ) {
@@ -5014,17 +5029,28 @@ func rootMapKind(t types.Type) (kind, words int32) {
 	if types.TextType(t) {
 		return 1, 3
 	}
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Slice:
+	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
 		if !rootElemCompactable(u.Elem) {
 			return 9, 0
 		}
 		return 1, 3
-	case *types.Pointer:
+	}
+	if u := types.AsPointer(types.SafeUnderlying(t)); u != nil {
 		return 2, 1
-	case *types.TCMap, *types.TCChan, *types.TCInterface, *types.Signature:
+	}
+	if u := types.AsTCMap(types.SafeUnderlying(t)); u != nil {
 		return 9, 0
-	case *types.Basic:
+	}
+	if u := types.AsTCChan(types.SafeUnderlying(t)); u != nil {
+		return 9, 0
+	}
+	if u := types.AsTCInterface(types.SafeUnderlying(t)); u != nil {
+		return 9, 0
+	}
+	if u := types.AsSignature(types.SafeUnderlying(t)); u != nil {
+		return 9, 0
+	}
+	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
 		if u.Kind == types.UnsafePointer {
 			return 2, 1
 		}
@@ -5064,7 +5090,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 				// interface's 2-word slot.
 				if state.Chan != nil && state.Send != nil {
 					fb.checkSendChan(state.Chan)
-					if ce, isChan := types.SafeUnderlying(fb.bindInstantiation(state.Chan.SSAType())).(*types.TCChan); isChan && ce != nil && ce.Elem != nil {
+					if ce := types.AsTCChan(types.SafeUnderlying(fb.bindInstantiation(state.Chan.SSAType()))); ce != nil && (ce != nil && ce.Elem != nil) {
 						state.Send = fb.coerceSendValue(state.Send, ce.Elem)
 					}
 				}
@@ -5090,8 +5116,8 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 
 	// Build tuple type with recv element types.
 	tupleVars := []*types.TCVar{
-		types.NewTCVar(nil, "index", types.Typ[types.Int32]),
-		types.NewTCVar(nil, "recvOk", types.Typ[types.Bool]),
+		types.NewTCVar(nil, "index", types.Typ[types.Int32].Type()),
+		types.NewTCVar(nil, "recvOk", types.Typ[types.Bool].Type()),
 	}
 	recvFieldIdx := int32(2) // first recv value in tuple
 	for _, st := range states {
@@ -5116,7 +5142,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		if v == nil {
 			continue
 		}
-		pt, isPtr := v.SSAType().(*types.Pointer)
+		pt := types.AsPointer(v.SSAType()); isPtr := pt != nil
 		if !isPtr || pt.Base == nil {
 			continue
 		}
@@ -5139,7 +5165,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		off += r.Words
 	}
 	sel := &SSASelect{States: states, Blocking: !hasDefault, Roots: roots}
-	sel.typ = &types.Tuple{Vars: tupleVars}
+	sel.typ = types.NewTupleOf(tupleVars).Type()
 	sel.name = fb.nextName()
 	fb.emit(sel.toInstr())
 	// The runtime may have rewritten a root during the park; read it back into
@@ -5174,7 +5200,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 
 	// Extract index from select result.
 	idxExt := &SSAExtract{Tuple: sel, Index: 0}
-	idxExt.typ = types.Typ[types.Int32]
+	idxExt.typ = types.Typ[types.Int32].Type()
 	idxExt.name = fb.nextName()
 	fb.emit(idxExt.toInstr())
 
@@ -5192,9 +5218,9 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 			break
 		}
 		nextCheck := fb.newBlock("select.check")
-		zzq23 = &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V:int64(i)}}
+		zzq23 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(i)}}
 		zzq24 = &SSABinOp{Op: OpEql, X: idxExt, Y: zzq23}
-		zzq24.typ = types.Typ[types.Bool]
+		zzq24.typ = types.Typ[types.Bool].Type()
 		zzq24.name = fb.nextName()
 		fb.emit(zzq24.toInstr())
 		fb.emit((&SSAIf{Cond: zzq24}).toInstr())
@@ -5244,7 +5270,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 					zzq25.typ = ssaChanElemType(states[i].Chan.SSAType())
 					if pair && ni == 1 {
 						zzq25.Index = 1 // recvOk
-						zzq25.typ = types.Typ[types.Bool]
+						zzq25.typ = types.Typ[types.Bool].Type()
 					}
 					zzq25.name = fb.nextName()
 					fb.emit(zzq25.toInstr())
@@ -5341,7 +5367,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 			if v != nil {
 				if v.SSAType() == nil {
 					push(vals, v)
-				} else if tup, ok2 := v.SSAType().(*types.Tuple); ok2 && tup.Len() > 1 {
+				} else if tup := types.AsTuple(v.SSAType()); tup != nil && (tup.Len() > 1) {
 					{
 						var zzq26 *SSAExtract
 					for i := 0; i < tup.Len(); i++ {
@@ -5387,7 +5413,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 				nr := fb.namedResults[nj]
 				nj++
 				elemType := nr.SSAType()
-				if p, ok := elemType.(*types.Pointer); ok {
+				if p := types.AsPointer(elemType); p != nil {
 					elemType = p.Base
 				}
 				push(vals, fb.emitLoad(nr, elemType))
@@ -5395,7 +5421,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 		} else {
 			for _, nr := range fb.namedResults {
 				elemType := nr.SSAType()
-				if p, ok := elemType.(*types.Pointer); ok {
+				if p := types.AsPointer(elemType); p != nil {
 					elemType = p.Base
 				}
 				push(vals, fb.emitLoad(nr, elemType))
@@ -5422,11 +5448,11 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 				// coerceStored does the same for assignments; legacy gets the
 				// convert from go/types, so this is stage4 catching up.
 				v = fb.coerceArg(v, retType)
-				if n, ok := retType.(*types.Named); ok && n != nil {
+				if n := types.AsNamed(retType); n != nil {
 					u := n.Underlying()
-					if u != nil && u != types.Type(n) {
-						if _, isIface := u.(*types.TCInterface); isIface {
-							if _, alreadyIface := types.SafeUnderlying(v.SSAType()).(*types.TCInterface); !alreadyIface {
+					if u != nil && u != n.Type() {
+						if types.AsTCInterface(u) != nil {
+							if types.AsTCInterface(types.SafeUnderlying(v.SSAType())) == nil {
 								fb.ensureIfaceInstMethods(v.SSAType(), retType)
 								zzq27 = &SSAMakeInterface{X: v, IType: retType}
 								zzq27.typ = retType
@@ -5637,10 +5663,10 @@ func prependValue(first SSAValue, rest []SSAValue) (all []SSAValue) {
 // unwrapping a pointer to the interface. Returns nil for a concrete receiver.
 func ifaceMethodOf(recv SSAValue, methodName string) (iface *types.TCInterface, sig *types.Signature) {
 	typ := recv.SSAType()
-	if p7, ok := types.SafeUnderlying(typ).(*types.Pointer); ok {
+	if p7 := types.AsPointer(types.SafeUnderlying(typ)); p7 != nil {
 		typ = p7.Base
 	}
-	ifc, ok2 := types.SafeUnderlying(typ).(*types.TCInterface)
+	ifc := types.AsTCInterface(types.SafeUnderlying(typ)); ok2 := ifc != nil
 	if !ok2 {
 		return nil, nil
 	}
@@ -5697,7 +5723,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 	if results != nil && results.Len() == 1 {
 		retType = results.At(0).Typ
 	} else if results != nil && results.Len() > 1 {
-		retType = results
+		retType = results.Type()
 	}
 	var body SSAValue
 	if mfn != nil {
@@ -5934,7 +5960,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 				saveDurable := durableBegin()
 				g = &SSAGlobal{
 					name: e.Value,
-					typ:  types.NewPointer(ob.Typ),
+					typ:  types.NewPointer(ob.Typ).Type(),
 					pkg:  impPkg,
 				}
 				impPkg.SetMember(e.Value, newMemberGlobal(g))
@@ -5955,7 +5981,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 			impPkg := fb.ensureImportedSSAPackage(ob.Pkg)
 			fn = impPkg.Func(e.Value)
 			if fn == nil {
-				sig, _ := ob.Typ.(*types.Signature)
+				sig := types.AsSignature(ob.Typ)
 				// A package member outlives this member's arena: allocate it in the package arena.
 				saveDurable := durableBegin()
 				fn = &SSAFunction{
@@ -5994,13 +6020,13 @@ func (fb *ssaFuncBuilder) buildLit(e *syntax.BasicLit) (s SSAValue) {
 	}
 	switch e.Kind {
 	case token.IntLit:
-		return &SSAConst{typ: types.Typ[types.UntypedInt], val: cv}
+		return &SSAConst{typ: types.Typ[types.UntypedInt].Type(), val: cv}
 	case token.FloatLit:
-		return &SSAConst{typ: types.Typ[types.UntypedFloat], val: cv}
+		return &SSAConst{typ: types.Typ[types.UntypedFloat].Type(), val: cv}
 	case token.StringLit:
-		return &SSAConst{typ: types.Typ[types.UntypedString], val: cv}
+		return &SSAConst{typ: types.Typ[types.UntypedString].Type(), val: cv}
 	case token.RuneLit:
-		return &SSAConst{typ: types.Typ[types.UntypedRune], val: cv}
+		return &SSAConst{typ: types.Typ[types.UntypedRune].Type(), val: cv}
 	}
 	return nil
 }
@@ -6047,13 +6073,13 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		// &s.field[i] where field is a slice: base is a pointer to the slice
 		// header; load the header so IndexAddr indexes the slice's data
 		// pointer, not the header itself.
-		if pt, okp := types.SafeUnderlying(base.SSAType()).(*types.Pointer); okp && pt.Base != nil {
+		if pt := types.AsPointer(types.SafeUnderlying(base.SSAType())); pt != nil && (pt.Base != nil) {
 			pte := pt.Base
 			pteu := types.SafeUnderlying(pte)
 			isSl := false
-			if _, ok := pteu.(*types.Slice); ok {
+			if types.AsSlice(pteu) != nil {
 				isSl = true
-			} else if bb, okb := pteu.(*types.Basic); okb && bb.Info&types.IsString != 0 {
+			} else if bb := types.AsBasic(pteu); bb != nil && (bb.Info&types.IsString != 0) {
 				isSl = true
 			}
 			if isSl {
@@ -6065,7 +6091,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		// &bucket.tophash[i] where tophash is an [8]uint8 field) has to yield
 		// *uint8. ssaElemType stops at the pointee and gave *[8]uint8, which
 		// the assignability check then rejected.
-		ia.typ = types.NewPointer(ssaIndexElemType(base.SSAType()))
+		ia.typ = types.NewPointer(ssaIndexElemType(base.SSAType())).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		fb.markAddrEscaping(ia)
@@ -6100,8 +6126,16 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 			litType = fb.resolveType(x.Type)
 		}
 		if litType != nil {
-			switch types.SafeUnderlying(litType).(type) {
-			case *types.Array, *types.TCStruct:
+			if types.AsArray(types.SafeUnderlying(litType)) != nil {
+				alloc := fb.emitAlloc(litType, 0)
+				if litFullyCovers(x, litType) {
+					alloc.NoZero = true
+				}
+				fb.markAddrEscaping(alloc)
+				fb.buildCompositeLitInto(alloc, x, litType)
+				return alloc
+			}
+			if types.AsTCStruct(types.SafeUnderlying(litType)) != nil {
 				alloc := fb.emitAlloc(litType, 0)
 				if litFullyCovers(x, litType) {
 					alloc.NoZero = true
@@ -6117,7 +6151,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		return nil
 	}
 	a := &SSAAlloc{Heap: true}
-	a.typ = types.NewPointer(xv.SSAType())
+	a.typ = types.NewPointer(xv.SSAType()).Type()
 	a.name = fb.nextName()
 	fb.emit(a.toInstr())
 	fb.emitStore(a, xv)
@@ -6153,7 +6187,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 				// int32(^uint8(0)) printed -1 instead of 255 and the same for
 				// uint16. Untyped operands pass through MaskConstToBasic
 				// unchanged, which is what an untyped constant needs.
-				if ob, okB := types.SafeUnderlying(kc.typ).(*types.Basic); okB {
+				if ob := types.AsBasic(types.SafeUnderlying(kc.typ)); ob != nil {
 					folded = types.MaskConstToBasic(folded, ob)
 				}
 				return &SSAConst{typ: kc.typ, val: folded}
@@ -6169,7 +6203,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		}
 		u := &SSAUnOp{Op: op2, X: xv3}
 		if op2 == OpMul {
-			if p, ok := xv3.SSAType().(*types.Pointer); ok {
+			if p := types.AsPointer(xv3.SSAType()); p != nil {
 				u.typ = p.Base
 			} else {
 				u.typ = xv3.SSAType()
@@ -6203,7 +6237,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		fb.currentBlock = rhsBlock
 		yv := fb.buildExpr(e.Y)
 		if yv == nil {
-			yv = &SSAConst{typ: types.Typ[types.Bool], val: &types.ConstBool{V:false}}
+			yv = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:false}}
 		}
 		fb.emit((&SSAJump{Comment: "sc.merge"}).toInstr())
 		fb.pushSucc(fb.currentBlock, mergeBlock)
@@ -6211,12 +6245,12 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		fb.currentBlock = mergeBlock
 		var shortVal SSAValue
 		if op == OpLand {
-			shortVal = &SSAConst{typ: types.Typ[types.Bool], val: &types.ConstBool{V:false}}
+			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:false}}
 		} else {
-			shortVal = &SSAConst{typ: types.Typ[types.Bool], val: &types.ConstBool{V:true}}
+			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:true}}
 		}
 		phi := &SSAPhi{Edges: []SSAValue{shortVal, yv}, Comment: "sc"}
-		phi.typ = types.Typ[types.Bool]
+		phi.typ = types.Typ[types.Bool].Type()
 		phi.name = fb.nextName()
 		fb.emit(phi.toInstr())
 		return phi
@@ -6251,10 +6285,10 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	// in a generic body its type is not resolved yet, and `"x" | v` with v
 	// constrained to ~string is legal by instantiation.
 	if op == OpOr {
-		if _, xTP := x.SSAType().(*types.TypeParam); !xTP {
-			if _, yTP := y.SSAType().(*types.TypeParam); !yTP {
+		if types.AsTypeParam(x.SSAType()) == nil {
+			if types.AsTypeParam(y.SSAType()) == nil {
 				if types.TextType(x.SSAType()) != types.TextType(y.SSAType()) {
-					addCompileError(fb.errPos() | "cannot concatenate value of type " | x.SSAType().String() | " with value of type " | y.SSAType().String() | " ('|' concatenates text; use .String() on the value)")
+					addCompileError(fb.errPos() | "cannot concatenate value of type " | types.TypeString(x.SSAType()) | " with value of type " | types.TypeString(y.SSAType()) | " ('|' concatenates text; use .String() on the value)")
 				}
 			}
 		}
@@ -6286,12 +6320,12 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 							// use. EvalBinaryLocal already mixes the kinds, so
 							// the folded value decides here too.
 							if _, isFloat := folded.(*types.ConstFloat); isFloat {
-								ct = types.Typ[types.UntypedFloat]
+								ct = types.Typ[types.UntypedFloat].Type()
 							}
 						}
 					}
 					if _, isBool := folded.(*types.ConstBool); isBool {
-						ct = types.Typ[types.Bool]
+						ct = types.Typ[types.Bool].Type()
 					}
 					// A typed constant fold must stay inside its type's range.
 					// EvalBinaryChecked never learnt to report (its overflow
@@ -6314,14 +6348,14 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 						// so it is still rejected below.
 						shiftPattern := false
 						if op == OpShl || op == OpShr {
-							if cb, isCB := types.SafeUnderlying(ct).(*types.Basic); isCB && cb.Info&types.IsUnsigned != 0 {
+							if cb := types.AsBasic(types.SafeUnderlying(ct)); cb != nil && (cb.Info&types.IsUnsigned != 0) {
 								if ci, isI := folded.(*types.ConstInt); isI && ci.V < 0 && ci.Exact == nil {
 									shiftPattern = true
 								}
 							}
 						}
 						if under {
-							reportCompileError(fb.errPos() | "constant subtraction underflows its unsigned type (overflows " | ct.String() | ")")
+							reportCompileError(fb.errPos() | "constant subtraction underflows its unsigned type (overflows " | types.TypeString(ct) | ")")
 						} else if !shiftPattern {
 							if msg := constReprError(folded, ct); msg != "" {
 								reportCompileError(fb.errPos() | "constant " | folded.String() | " " | msg)
@@ -6343,12 +6377,12 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	b.name = fb.nextName()
 	switch op {
 	case OpEql, OpNeq, OpLss, OpLeq, OpGtr, OpGeq:
-		b.typ = types.Typ[types.Bool]
+		b.typ = types.Typ[types.Bool].Type()
 	default:
 		xT := x.SSAType()
 		yT := y.SSAType()
 		xUntyped := false
-		if xB, ok := types.SafeUnderlying(xT).(*types.Basic); ok && xB.Info&types.IsUntyped != 0 {
+		if xB := types.AsBasic(types.SafeUnderlying(xT)); xB != nil && (xB.Info&types.IsUntyped != 0) {
 			xUntyped = true
 		}
 		if xT != nil && !xUntyped {
@@ -6377,7 +6411,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 					// for every count >= 8 and `bytes.TrimRight(s, "\r\n")`
 					// never trimmed. A constant too wide for the default keeps
 					// its widened type, as before.
-					if xb, okB := types.SafeUnderlying(xT).(*types.Basic); okB {
+					if xb := types.AsBasic(types.SafeUnderlying(xT)); xb != nil {
 						if d := defaultReprType(xb); d != nil {
 							b.typ = d
 						}
@@ -6413,7 +6447,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	// and is never absorbed.
 	if op == OpOr && b.X != nil && b.Y != nil && b.typ != nil {
 		if xb, isBin := x.(*SSABinOp); isBin && xb.Op == OpOr && xb.typ != nil && types.Identical(xb.typ, b.typ) {
-			if _, isSl := types.SafeUnderlying(b.typ).(*types.Slice); isSl || types.TextType(b.typ) {
+			if types.AsSlice(types.SafeUnderlying(b.typ)) != nil && types.TextType(b.typ) {
 				if xb.Y != nil {
 					xb.absorbed = true
 				}
@@ -6434,14 +6468,14 @@ func (fb *ssaFuncBuilder) checkSliceToArrayConv(x SSAValue, dst types.Type) {
 	if !isUserPackagePath(restrictPath(fb.fn.Pkg.Pkg.Path)) {
 		return
 	}
-	if _, isSl := x.SSAType().(*types.Slice); !isSl {
+	if types.AsSlice(x.SSAType()) == nil {
 		return
 	}
-	p, isPtr := dst.(*types.Pointer)
+	p := types.AsPointer(dst); isPtr := p != nil
 	if !isPtr {
 		return
 	}
-	if _, isArr := p.Base.(*types.Array); !isArr {
+	if types.AsArray(p.Base) == nil {
 		return
 	}
 	addCompileError("slice-to-array-pointer conversion is not allowed: work in slices")
@@ -6473,10 +6507,10 @@ func (fb *ssaFuncBuilder) checkTextArrayConv(x SSAValue, dst types.Type) {
 	if srcText {
 		other = dst
 	}
-	if _, isArr := types.SafeUnderlying(other).(*types.Array); !isArr {
+	if types.AsArray(types.SafeUnderlying(other)) == nil {
 		return
 	}
-	addCompileError(fb.errPos() | "cannot convert " | src.String() | " to " | dst.String() | " (a fixed extent is not text: work in slices)")
+	addCompileError(fb.errPos() | "cannot convert " | types.TypeString(src) | " to " | types.TypeString(dst) | " (a fixed extent is not text: work in slices)")
 }
 
 // isUnsafePtrType reports whether t is the unsafe.Pointer type. Compared by
@@ -6487,7 +6521,7 @@ func isUnsafePtrType(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	b, isB := types.SafeUnderlying(t).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(t)); isB := b != nil
 	return isB && b.Kind == types.UnsafePointer
 }
 
@@ -6500,10 +6534,10 @@ func isUintptrType(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, isB := types.SafeUnderlying(t).(*types.Basic); isB && b.Kind == types.Uintptr {
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil && (b.Kind == types.Uintptr) {
 		return true
 	}
-	if n, isN := t.(*types.Named); isN && n.Obj != nil && n.Obj.Name == "uintptr" {
+	if n := types.AsNamed(t); n != nil && (n.Obj != nil && n.Obj.Name == "uintptr") {
 		return true
 	}
 	return false
@@ -6541,10 +6575,10 @@ func (fb *ssaFuncBuilder) checkPtrToIntConv(x SSAValue, dst types.Type) {
 	if src == nil {
 		return
 	}
-	if _, isTP := src.(*types.TypeParam); isTP {
+	if types.AsTypeParam(src) != nil {
 		return
 	}
-	if _, isPtr := types.SafeUnderlying(src).(*types.Pointer); !isPtr {
+	if types.AsPointer(types.SafeUnderlying(src)) == nil {
 		return
 	}
 	if isUnsafePtrType(src) {
@@ -6554,7 +6588,7 @@ func (fb *ssaFuncBuilder) checkPtrToIntConv(x SSAValue, dst types.Type) {
 	if d == nil {
 		return
 	}
-	db, isBasic := d.(*types.Basic)
+	db := types.AsBasic(d); isBasic := db != nil
 	if !isBasic {
 		return
 	}
@@ -6564,7 +6598,7 @@ func (fb *ssaFuncBuilder) checkPtrToIntConv(x SSAValue, dst types.Type) {
 	if db.Info&types.IsInteger == 0 {
 		return
 	}
-	addCompileError(fb.errPos() | "cannot convert " | src.String() | " to " | dst.String() | " directly: a pointer converts to an integer only through unsafe.Pointer")
+	addCompileError(fb.errPos() | "cannot convert " | types.TypeString(src) | " to " | types.TypeString(dst) | " directly: a pointer converts to an integer only through unsafe.Pointer")
 }
 
 func (fb *ssaFuncBuilder) checkUnsafePtrConv(val SSAValue, T types.Type) {
@@ -6575,19 +6609,19 @@ func (fb *ssaFuncBuilder) checkUnsafePtrConv(val SSAValue, T types.Type) {
 	if V == nil {
 		return
 	}
-	if _, isTP := V.(*types.TypeParam); isTP {
+	if types.AsTypeParam(V) != nil {
 		return
 	}
-	if _, isPtr := types.SafeUnderlying(V).(*types.Pointer); isPtr {
+	if types.AsPointer(types.SafeUnderlying(V)) != nil {
 		return
 	}
 	if isUnsafePtrType(V) || isUintptrType(V) {
 		return
 	}
-	if b, isB := types.SafeUnderlying(V).(*types.Basic); isB && b.Kind == types.UntypedNil {
+	if b := types.AsBasic(types.SafeUnderlying(V)); b != nil && (b.Kind == types.UntypedNil) {
 		return
 	}
-	addCompileError(fb.errPos() | "cannot convert value of type " | V.String() | " to unsafe.Pointer (only a pointer, a uintptr or nil)")
+	addCompileError(fb.errPos() | "cannot convert value of type " | types.TypeString(V) | " to unsafe.Pointer (only a pointer, a uintptr or nil)")
 }
 
 func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
@@ -6602,7 +6636,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	if name, ok := e.Fun.(*syntax.Name); ok {
 		obj := fb.lookupObject(name.Value)
 		if tn, ok2 := obj.(*types.TypeName); ok2 {
-			if _, isTP := tn.Typ.(*types.TypeParam); !isTP {
+			if types.AsTypeParam(tn.Typ) == nil {
 				args2 := fb.buildArgs(e.ArgList)
 				if len(args2) == 1 && args2[0] != nil {
 					// An explicit conversion is a context for an untyped shift
@@ -6731,7 +6765,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 					if fn2.Signature.Results != nil && fn2.Signature.Results.Len() == 1 {
 						retType2 = fn2.Signature.Results.At(0).Typ
 					} else if fn2.Signature.Results != nil && fn2.Signature.Results.Len() > 1 {
-						retType2 = fn2.Signature.Results
+						retType2 = fn2.Signature.Results.Type()
 					}
 				}
 				call2 := &SSACall{Call: SSACallCommon{Value: fn2, Args: allArgs}}
@@ -6784,7 +6818,7 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	// unbound extraction below wrapped variadics against the wrong type.
 	calleeSig := (*types.Signature)(nil)
 	if fn.SSAType() != nil {
-		if sig, ok := types.SafeUnderlying(fb.bindInstantiation(fn.SSAType())).(*types.Signature); ok {
+		if sig := types.AsSignature(types.SafeUnderlying(fb.bindInstantiation(fn.SSAType()))); sig != nil {
 			calleeSig = sig
 		}
 	}
@@ -6795,14 +6829,14 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 		if calleeSig.Results != nil && calleeSig.Results.Len() == 1 {
 			retType = calleeSig.Results.At(0).Typ
 		} else if calleeSig.Results != nil && calleeSig.Results.Len() > 1 {
-			retType = calleeSig.Results
+			retType = calleeSig.Results.Type()
 		}
 	} else if ssaFn, ok := fn.(*SSAFunction); ok && ssaFn.Signature != nil {
 		sig := ssaFn.Signature
 		if sig.Results != nil && sig.Results.Len() == 1 {
 			retType = sig.Results.At(0).Typ
 		} else if sig.Results != nil && sig.Results.Len() > 1 {
-			retType = sig.Results
+			retType = sig.Results.Type()
 		}
 	}
 
@@ -6835,11 +6869,11 @@ func (fb *ssaFuncBuilder) coerceArgsToInterface(args []SSAValue, sig *types.Sign
 		if paramType == nil || args[i] == nil || args[i].SSAType() == nil {
 			continue
 		}
-		_, isIface := types.SafeUnderlying(paramType).(*types.TCInterface)
+		isIface := types.AsTCInterface(types.SafeUnderlying(paramType)) != nil
 		if !isIface {
 			continue
 		}
-		_, argIsIface := types.SafeUnderlying(args[i].SSAType()).(*types.TCInterface)
+		argIsIface := types.AsTCInterface(types.SafeUnderlying(args[i].SSAType())) != nil
 		if argIsIface {
 			continue
 		}
@@ -6888,7 +6922,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 		return args
 	}
 	var elemType types.Type
-	if sl, ok := types.SafeUnderlying(sliceType).(*types.Slice); ok {
+	if sl := types.AsSlice(types.SafeUnderlying(sliceType)); sl != nil {
 		elemType = sl.Elem
 	}
 	// HasDots lost because closures can't write to captured named returns.
@@ -6901,7 +6935,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 			return args
 		}
 	}
-	lenVal := NewSSAConst(&types.ConstInt{V:int64(nVariadic)}, types.Typ[types.Int32])
+	lenVal := NewSSAConst(&types.ConstInt{V:int64(nVariadic)}, types.Typ[types.Int32].Type())
 	ms := &SSAMakeSlice{Len: lenVal, Cap: lenVal}
 	ms.typ = sliceType
 	ms.name = fb.nextName()
@@ -6909,9 +6943,9 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 	{
 		var zzq30 *SSAIndexAddr
 	for i := 0; i < nVariadic; i++ {
-		idx := NewSSAConst(&types.ConstInt{V:int64(i)}, types.Typ[types.Int32])
+		idx := NewSSAConst(&types.ConstInt{V:int64(i)}, types.Typ[types.Int32].Type())
 		zzq30 = &SSAIndexAddr{X: ms, Index: idx}
-		zzq30.typ = types.NewPointer(elemType)
+		zzq30.typ = types.NewPointer(elemType).Type()
 		zzq30.name = fb.nextName()
 		fb.emit(zzq30.toInstr())
 		v := args[nFixed+i]
@@ -6936,7 +6970,7 @@ func (fb *ssaFuncBuilder) buildArgs(argList []syntax.Expr) (ss []SSAValue) {
 		}
 	}
 	if len(args) == 1 && args[0] != nil {
-		if t, ok := args[0].SSAType().(*types.Tuple); ok && t.Len() > 1 {
+		if t := types.AsTuple(args[0].SSAType()); t != nil && (t.Len() > 1) {
 			expanded := []SSAValue{:0:t.Len()}
 			{
 				var zzq31 *SSAExtract
@@ -6973,14 +7007,14 @@ func (fb *ssaFuncBuilder) coerceSliceArgs(args []SSAValue, hasDots bool, slT, wh
 	if len(args) < 2 || args[0] == nil {
 		return args
 	}
-	sl, ok := types.SafeUnderlying(slT).(*types.Slice)
+	sl := types.AsSlice(types.SafeUnderlying(slT)); ok := sl != nil
 	if !ok {
 		return args
 	}
 	if hasDots && args[1] != nil && args[1].SSAType() != nil {
 		srcT := args[1].SSAType()
 		spreadOK := false
-		if srcSl, srcIsSl := types.SafeUnderlying(srcT).(*types.Slice); srcIsSl {
+		if srcSl := types.AsSlice(types.SafeUnderlying(srcT)); srcSl != nil {
 			spreadOK = types.Assignable(srcSl.Elem, sl.Elem)
 		} else if ssaIsText(srcT) && ssaByteElem(sl.Elem) {
 			// string and []byte are one type, so `push(buf, s...)` with buf
@@ -6988,7 +7022,7 @@ func (fb *ssaFuncBuilder) coerceSliceArgs(args []SSAValue, hasDots bool, slT, wh
 			spreadOK = true
 		}
 		if !spreadOK {
-			addCompileError(fb.errPos() | "cannot use " | srcT.String() | " as " | wholeT.String() | " in push (spread element type mismatch)")
+			addCompileError(fb.errPos() | "cannot use " | types.TypeString(srcT) | " as " | types.TypeString(wholeT) | " in push (spread element type mismatch)")
 		}
 	}
 	for i := 1; i < len(args); i++ {
@@ -7026,7 +7060,7 @@ func ssaIsText(T types.Type) (ok bool) {
 	if T == nil {
 		return false
 	}
-	if b, isB := types.SafeUnderlying(T).(*types.Basic); isB {
+	if b := types.AsBasic(types.SafeUnderlying(T)); b != nil {
 		return b.Info&types.IsString != 0 || b.Kind == types.UntypedString
 	}
 	return types.TextType(T)
@@ -7035,7 +7069,7 @@ func ssaIsText(T types.Type) (ok bool) {
 // ssaByteElem reports whether E is a single byte, so a string can be spread
 // into a slice of it.
 func ssaByteElem(E types.Type) (ok bool) {
-	b, isB := types.SafeUnderlying(E).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(E)); isB := b != nil
 	return isB && b.Kind == types.Uint8
 }
 
@@ -7045,12 +7079,12 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		if b.id == types.BuiltinLen && len(args) == 1 {
 			if c, ok := args[0].(*SSAConst); ok {
 				if cs, ok2 := c.val.(*types.ConstStr); ok2 {
-					return &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V:int64(len(cs.S))}}
+					return &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(len(cs.S))}}
 				}
 			}
 		}
 		call2 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
-		call2.typ = types.Typ[types.Int32]
+		call2.typ = types.Typ[types.Int32].Type()
 		call2.name = fb.nextName()
 		fb.emit(call2.toInstr())
 		return call2
@@ -7100,12 +7134,12 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			if u == nil {
 				u = at
 			}
-			_, isMap := u.(*types.TCMap)
-			_, isSlice := u.(*types.Slice)
+			isMap := types.AsTCMap(u) != nil
+			isSlice := types.AsSlice(u) != nil
 			if !isMap && !isSlice {
 				tn := "unknown"
 				if at != nil {
-					tn = at.String()
+					tn = types.TypeString(at)
 				}
 				reportCompileError("unsupported type in clear builtin: " | tn)
 				return nil
@@ -7117,7 +7151,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		return nil
 	case types.BuiltinCopy:
 		call5 := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
-		call5.typ = types.Typ[types.Int32]
+		call5.typ = types.Typ[types.Int32].Type()
 		call5.name = fb.nextName()
 		fb.emit(call5.toInstr())
 		return call5
@@ -7135,9 +7169,9 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		// spawn returns the target's breaker channel, typed exactly as the
 		// target declared it: the reason the domain stopped travels on that
 		// same channel, so the caller's receive must see the element type.
-		call7.typ = types.NewTCChan(types.TCSendRecv, &types.TCStruct{})
+		call7.typ = types.NewTCChan(types.TCSendRecv, types.NewTCStruct(nil, nil).Type()).Type()
 		if len(args) > 0 {
-			if sig, ok := types.SafeUnderlying(args[0].SSAType()).(*types.Signature); ok && sig.Results != nil && sig.Results.Len() == 1 {
+			if sig := types.AsSignature(types.SafeUnderlying(args[0].SSAType())); sig != nil && (sig.Results != nil && sig.Results.Len() == 1) {
 				r := sig.Results.At(0)
 				if r != nil && r.Typ != nil {
 					call7.typ = r.Typ
@@ -7157,7 +7191,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			return nil
 		}
 		callS := &SSACall{Call: SSACallCommon{Value: b}}
-		callS.typ = types.NewTCChan(types.TCSendRecv, &types.TCStruct{})
+		callS.typ = types.NewTCChan(types.TCSendRecv, types.NewTCStruct(nil, nil).Type()).Type()
 		callS.name = fb.nextName()
 		fb.emit(callS.toInstr())
 		return callS
@@ -7166,7 +7200,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		if len(args) > 0 && args[0] != nil {
 			call8.typ = args[0].SSAType()
 		} else {
-			call8.typ = types.Typ[types.Int32]
+			call8.typ = types.Typ[types.Int32].Type()
 		}
 		call8.name = fb.nextName()
 		fb.emit(call8.toInstr())
@@ -7181,7 +7215,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		// with type '[8 x i8]' but expected '{ ptr, i64, i64 }'". The refusal
 		// names the fix.
 		if len(args) > 0 && args[0] != nil {
-			if _, isArr := types.SafeUnderlying(args[0].SSAType()).(*types.Array); isArr {
+			if types.AsArray(types.SafeUnderlying(args[0].SSAType())) != nil {
 				addCompileError(fb.errPos() | "fixed-extent array: capacity cannot change; slice it with arr[:] to get a growable extent")
 				return nil
 			}
@@ -7196,7 +7230,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			at := args[0].SSAType()
 			untypedNil := at == nil
 			if !untypedNil {
-				if b0, ok0 := types.SafeUnderlying(at).(*types.Basic); ok0 && b0.Kind == types.UntypedNil {
+				if b0 := types.AsBasic(types.SafeUnderlying(at)); b0 != nil && (b0.Kind == types.UntypedNil) {
 					untypedNil = true
 				}
 			}
@@ -7240,7 +7274,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		// negative capacity says so. Like push/resize it used to reach the
 		// emitter and fail in clang instead of here.
 		if len(args) > 0 && args[0] != nil {
-			if _, isArr := types.SafeUnderlying(args[0].SSAType()).(*types.Array); isArr {
+			if types.AsArray(types.SafeUnderlying(args[0].SSAType())) != nil {
 				addCompileError(fb.errPos() | "fixed-extent array: capacity cannot change; slice it with arr[:] to get a growable extent")
 				return nil
 			}
@@ -7273,10 +7307,10 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		}
 		callPop := &SSACall{Call: SSACallCommon{Value: b, Args: args}}
 		if len(args) == 1 {
-			if sl, ok := types.SafeUnderlying(args[0].SSAType()).(*types.Slice); ok {
+			if sl := types.AsSlice(types.SafeUnderlying(args[0].SSAType())); sl != nil {
 				callPop.typ = sl.Elem
 			} else {
-				callPop.typ = types.Typ[types.Uint8]
+				callPop.typ = types.Typ[types.Uint8].Type()
 			}
 		}
 		callPop.name = fb.nextName()
@@ -7297,21 +7331,21 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 // pop(s, xs...) removes exactly as many elements as xs holds.
 func (fb *ssaFuncBuilder) emitPopShrink(target syntax.Expr, sval SSAValue, n SSAValue) (out SSAValue) {
 	lc := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinLen, name: "len"}, Args: []SSAValue{sval}}}
-	lc.typ = types.Typ[types.Int32]
+	lc.typ = types.Typ[types.Int32].Type()
 	lc.name = fb.nextName()
 	fb.emit(lc.toInstr())
 	var cnt SSAValue
 	if n == nil {
-		cnt = &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V: 1}}
+		cnt = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: 1}}
 	} else {
 		lc2 := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinLen, name: "len"}, Args: []SSAValue{n}}}
-		lc2.typ = types.Typ[types.Int32]
+		lc2.typ = types.Typ[types.Int32].Type()
 		lc2.name = fb.nextName()
 		fb.emit(lc2.toInstr())
 		cnt = lc2
 	}
 	sub := &SSABinOp{Op: OpSub, X: lc, Y: cnt}
-	sub.typ = types.Typ[types.Int32]
+	sub.typ = types.Typ[types.Int32].Type()
 	sub.name = fb.nextName()
 	fb.emit(sub.toInstr())
 	rc := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinResize, name: "resize"}, Args: []SSAValue{sval, sub}}}
@@ -7328,8 +7362,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 	if typ == nil {
 		return nil
 	}
-	switch u := types.SafeUnderlying(typ).(type) {
-	case *types.Basic:
+	if u := types.AsBasic(types.SafeUnderlying(typ)); u != nil {
 		if u.Kind == types.TCString {
 			ms := &SSAMakeSlice{}
 			ms.typ = typ
@@ -7343,7 +7376,8 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 			fb.emit(ms.toInstr())
 			return ms
 		}
-	case *types.Slice:
+	}
+	if u := types.AsSlice(types.SafeUnderlying(typ)); u != nil {
 		ms := &SSAMakeSlice{}
 		ms.typ = typ
 		ms.name = fb.nextName()
@@ -7355,7 +7389,8 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		}
 		fb.emit(ms.toInstr())
 		return ms
-	case *types.TCMap:
+	}
+	if u := types.AsTCMap(types.SafeUnderlying(typ)); u != nil {
 		mm := &SSAMakeMap{}
 		mm.typ = typ
 		mm.name = fb.nextName()
@@ -7364,7 +7399,8 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		}
 		fb.emit(mm.toInstr())
 		return mm
-	case *types.TCChan:
+	}
+	if u := types.AsTCChan(types.SafeUnderlying(typ)); u != nil {
 		// A channel is a mailbox with at least one slot. A Moxie domain has one
 		// thread, so an unbuffered channel would have no possible listener: the
 		// first send could never complete. `chan T{}` is lowered to capacity 1,
@@ -7400,7 +7436,7 @@ func (fb *ssaFuncBuilder) checkSpawnSignature(args []SSAValue) {
 	if len(args) == 0 || args[0] == nil {
 		return
 	}
-	sig, ok := types.SafeUnderlying(args[0].SSAType()).(*types.Signature)
+	sig := types.AsSignature(types.SafeUnderlying(args[0].SSAType())); ok := sig != nil
 	if !ok || sig == nil {
 		return
 	}
@@ -7440,8 +7476,8 @@ func (fb *ssaFuncBuilder) checkSpawnSignature(args []SSAValue) {
 			// By NAME: a struct with the same fields is not an Edge, and a
 			// transposed pair is a mismatch (the instance's arguments are part
 			// of its identity, which the rendering now shows).
-			if at.String() != pt.String() {
-				reportCompileError("spawn: argument " | irItoa(ai) | " has type " | at.String() | " but the target's parameter " | irItoa(ai) | " is " | pt.String() | "; the spawn argument and the target parameter must agree")
+			if types.TypeString(at) != types.TypeString(pt) {
+				reportCompileError("spawn: argument " | irItoa(ai) | " has type " | types.TypeString(at) | " but the target's parameter " | irItoa(ai) | " is " | types.TypeString(pt) | "; the spawn argument and the target parameter must agree")
 				return
 			}
 			continue
@@ -7451,8 +7487,8 @@ func (fb *ssaFuncBuilder) checkSpawnSignature(args []SSAValue) {
 		if au == nil || pu == nil {
 			continue
 		}
-		if au.String() != pu.String() {
-			reportCompileError("spawn: argument " | irItoa(ai) | " has type " | at.String() | ", " | targetName | " expects " | pt.String())
+		if types.TypeString(au) != types.TypeString(pu) {
+			reportCompileError("spawn: argument " | irItoa(ai) | " has type " | types.TypeString(at) | ", " | targetName | " expects " | types.TypeString(pt))
 			return
 		}
 	}
@@ -7496,11 +7532,11 @@ func (fb *ssaFuncBuilder) reportUndefinedField(sel *syntax.SelectorExpr, t types
 	// element is not addressable: the value path copies the element out. Only
 	// the operand kinds that must resolve to an address are reported.
 	if ie, ok := sel.X.(*syntax.IndexExpr); ok {
-		if _, isMap := types.SafeUnderlying(fb.operandType(ie.X)).(*types.TCMap); isMap {
+		if types.AsTCMap(types.SafeUnderlying(fb.operandType(ie.X))) != nil {
 			return
 		}
 	}
-	if p, ok := types.SafeUnderlying(t).(*types.Pointer); ok {
+	if p := types.AsPointer(types.SafeUnderlying(t)); p != nil {
 		t = p.Base
 	}
 	if t == nil {
@@ -7521,19 +7557,27 @@ func (fb *ssaFuncBuilder) reportUndefinedField(sel *syntax.SelectorExpr, t types
 	// nil) is used as a placeholder in the guard paths), and reporting on a
 	// placeholder would be the false error the skip was protecting against.
 	u := types.SafeUnderlying(t)
-	if ifc, isIface := u.(*types.TCInterface); isIface {
+	if ifc := types.AsTCInterface(u); ifc != nil {
 		if ifc.IsEmpty() {
 			return
 		}
 	} else {
-		switch u.(type) {
-		case *types.TypeParam, *types.Signature, *types.Tuple, *types.Pointer:
+		if types.AsTypeParam(u) != nil {
+			return
+		}
+		if types.AsSignature(u) != nil {
+			return
+		}
+		if types.AsTuple(u) != nil {
+			return
+		}
+		if types.AsPointer(u) != nil {
 			return
 		}
 	}
 	name := ""
 	if t != nil {
-		name = t.String()
+		name = types.TypeString(t)
 	}
 	if name == "int64" && sel.Sel.Value == "String" {
 	}
@@ -7572,7 +7616,7 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 			if nm, okn := op.X.(*syntax.Name); okn {
 				if obj := fb.lookupObject(nm.Value); obj != nil {
 					if tn, okTn := obj.(*types.TypeName); okTn && tn.Typ != nil {
-						mev := fb.buildMethodExprValue(e, types.NewPointer(tn.Typ))
+						mev := fb.buildMethodExprValue(e, types.NewPointer(tn.Typ).Type())
 						if mev != nil {
 							return mev
 						}
@@ -7586,7 +7630,7 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 	fa := fb.buildSelectorAddr(e)
 	if fa != nil {
 		elemType := fa.SSAType()
-		if p, ok := types.SafeUnderlying(elemType).(*types.Pointer); ok {
+		if p := types.AsPointer(types.SafeUnderlying(elemType)); p != nil {
 			elemType = p.Base
 		}
 		return fb.emitLoad(fa, elemType)
@@ -7649,7 +7693,7 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	if methodSig.Results != nil && methodSig.Results.Len() == 1 {
 		retType = methodSig.Results.At(0).Typ
 	} else if methodSig.Results != nil && methodSig.Results.Len() > 1 {
-		retType = methodSig.Results
+		retType = methodSig.Results.Type()
 	}
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: args}}
 	call.typ = retType
@@ -7663,7 +7707,7 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	setInstrBlock(ret.toInstr(), entry)
 	push(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: wrapper, Bindings: []SSAValue{fixedRecv}}
-	mc.typ = wrapperSig
+	mc.typ = wrapperSig.Type()
 	mc.name = fb.nextName()
 	fb.emit(mc.toInstr())
 	return mc
@@ -7712,7 +7756,7 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 	if methodSig.Results != nil && methodSig.Results.Len() == 1 {
 		retType = methodSig.Results.At(0).Typ
 	} else if methodSig.Results != nil && methodSig.Results.Len() > 1 {
-		retType = methodSig.Results
+		retType = methodSig.Results.Type()
 	}
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: params}}
 	call.typ = retType
@@ -7726,7 +7770,7 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 	setInstrBlock(ret.toInstr(), entry)
 	push(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: w}
-	mc.typ = wrapperSig
+	mc.typ = wrapperSig.Type()
 	mc.name = fb.nextName()
 	fb.emit(mc.toInstr())
 	return mc
@@ -7773,7 +7817,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		// has nowhere to put it. Indexing the map as if it were a slice
 		// emitted a GEP whose index was the key (invalid IR), and the map
 		// update then also fired, so the element was written twice.
-		if _, isMap := types.SafeUnderlying(base.SSAType()).(*types.TCMap); isMap {
+		if types.AsTCMap(types.SafeUnderlying(base.SSAType())) != nil {
 			return nil
 		}
 		// IndexAddr takes the slice VALUE, exactly as buildOperandAddr does for
@@ -7785,7 +7829,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		// gained an entry and its lengths scrambled on every call - and a
 		// slice-of-slices accumulator could not be built at all.
 		ia := &SSAIndexAddr{X: base, Index: idx}
-		ia.typ = types.NewPointer(ssaElemType(base.SSAType()))
+		ia.typ = types.NewPointer(ssaElemType(base.SSAType())).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		return ia
@@ -7816,7 +7860,7 @@ func (fb *ssaFuncBuilder) buildFuncFieldCall(sel *syntax.SelectorExpr, argList [
 			ft = fb.fieldTypeAtPath(recv.SSAType(), path)
 		}
 	}
-	sig, ok := types.SafeUnderlying(ft).(*types.Signature)
+	sig := types.AsSignature(types.SafeUnderlying(ft)); ok := sig != nil
 	if !ok {
 		return nil, false
 	}
@@ -7834,7 +7878,7 @@ func (fb *ssaFuncBuilder) buildFuncFieldCall(sel *syntax.SelectorExpr, argList [
 	if sig.Results != nil && sig.Results.Len() == 1 {
 		retType = sig.Results.At(0).Typ
 	} else if sig.Results != nil && sig.Results.Len() > 1 {
-		retType = sig.Results
+		retType = sig.Results.Type()
 	}
 	call := &SSACall{Call: SSACallCommon{Value: fv, Args: args}}
 	call.typ = retType
@@ -7858,11 +7902,11 @@ func (fb *ssaFuncBuilder) tryGenericMethodCall(sel *syntax.SelectorExpr, recv SS
 		return nil, false
 	}
 	isPtr := false
-	if p, isP := types.SafeUnderlying(typ).(*types.Pointer); isP {
+	if p := types.AsPointer(types.SafeUnderlying(typ)); p != nil {
 		typ = p.Base
 		isPtr = true
 	}
-	named, ok := typ.(*types.Named)
+	named := types.AsNamed(typ); ok := named != nil
 	if !ok || named.Obj == nil || len(named.TArgs) == 0 {
 		return nil, false
 	}
@@ -7883,7 +7927,7 @@ func (fb *ssaFuncBuilder) tryGenericMethodCall(sel *syntax.SelectorExpr, recv SS
 			fixed = addr
 		} else {
 			alloc := &SSAAlloc{Comment: "gmethod.tmp"}
-			alloc.typ = types.NewPointer(recv.SSAType())
+			alloc.typ = types.NewPointer(recv.SSAType()).Type()
 			alloc.name = fb.nextName()
 			fb.emit(alloc.toInstr())
 			storeOp := &SSAStore{Addr: alloc, Val: recv}
@@ -8032,14 +8076,14 @@ func (fb *ssaFuncBuilder) ensureIfaceInstMethods(concrete types.Type, ifaceType 
 	// The Named itself, not its underlying type: an instantiation is spelled
 	// *hmacDRBG[sha256.Digest] and the type ARGUMENTS live on the Named.
 	t := concrete
-	if p, isP := t.(*types.Pointer); isP {
+	if p := types.AsPointer(t); p != nil {
 		t = p.Base
 	}
-	named, ok := t.(*types.Named)
+	named := types.AsNamed(t); ok := named != nil
 	if !ok || named == nil || named.Obj == nil || len(named.TArgs) == 0 {
 		return
 	}
-	iface, ok2 := types.SafeUnderlying(ifaceType).(*types.TCInterface)
+	iface := types.AsTCInterface(types.SafeUnderlying(ifaceType)); ok2 := iface != nil
 	if !ok2 || iface == nil || len(iface.AllMethods) == 0 {
 		return
 	}
@@ -8126,10 +8170,10 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 	// consts. Return as SSAConst so switch folding and string compare work.
 	if imported.Path == "runtime" || imported.Path == "internal/goarch" {
 		if memberName == "GOOS" {
-			return &SSAConst{typ: types.Typ[types.TCString], val: &types.ConstStr{S:compileTargetOS()}}
+			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: &types.ConstStr{S:compileTargetOS()}}
 		}
 		if memberName == "GOARCH" {
-			return &SSAConst{typ: types.Typ[types.TCString], val: &types.ConstStr{S:compileTargetArch()}}
+			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: &types.ConstStr{S:compileTargetArch()}}
 		}
 	}
 	switch ob := obj.(type) {
@@ -8144,7 +8188,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			saveDurable := durableBegin()
 			g = &SSAGlobal{
 				name: memberName,
-				typ:  types.NewPointer(ob.Typ),
+				typ:  types.NewPointer(ob.Typ).Type(),
 				pkg:  impPkg,
 			}
 			impPkg.SetMember(memberName, newMemberGlobal(g))
@@ -8158,7 +8202,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			// Materialize the imported function for use as a value; the
 			// direct-call path does the same lazily, but a func referenced
 			// as an argument never goes through it.
-			sig, _ := ob.Typ.(*types.Signature)
+			sig := types.AsSignature(ob.Typ)
 			// A package member outlives this member's arena: allocate it in the package arena.
 			saveDurable := durableBegin()
 			fn = &SSAFunction{
@@ -8229,10 +8273,10 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			return nil
 		}
 		structType = addr.SSAType()
-		if p2, ok19 := types.SafeUnderlying(structType).(*types.Pointer); ok19 {
+		if p2 := types.AsPointer(types.SafeUnderlying(structType)); p2 != nil {
 			structType = p2.Base
 		}
-		if p3, ok20 := types.SafeUnderlying(structType).(*types.Pointer); ok20 {
+		if p3 := types.AsPointer(types.SafeUnderlying(structType)); p3 != nil {
 			ld := &SSAUnOp{Op: OpMul, X: addr}
 			ld.typ = structType
 			ld.name = fb.nextName()
@@ -8246,7 +8290,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		if x == nil || idx == nil {
 			return nil
 		}
-		if mt, isMap := types.SafeUnderlying(x.SSAType()).(*types.TCMap); isMap {
+		if mt := types.AsTCMap(types.SafeUnderlying(x.SSAType())); mt != nil {
 			// A map index is a lookup, not an address. GEP'ing into the
 			// hashmap pointer produced a load from the map struct at element
 			// offset k, so `m[k].Field` read garbage and crashed.
@@ -8257,7 +8301,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			elemT := mt.Elem
 			addr = lk
 			structType = elemT
-			if _, isPtr := types.SafeUnderlying(elemT).(*types.Pointer); isPtr {
+			if types.AsPointer(types.SafeUnderlying(elemT)) != nil {
 				// A pointer-valued map element selects through the pointer.
 				ld := fb.emitLoad(lk, elemT)
 				addr = ld
@@ -8270,7 +8314,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 				// checking - `m[k].Field` read a value the compiler never
 				// built.
 				alloc := &SSAAlloc{Comment: "mapval.fieldaddr.tmp"}
-				alloc.typ = types.NewPointer(elemT)
+				alloc.typ = types.NewPointer(elemT).Type()
 				alloc.name = fb.nextName()
 				fb.emit(alloc.toInstr())
 				fb.emitStore(alloc, lk)
@@ -8280,12 +8324,12 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		} else {
 		ia := &SSAIndexAddr{X: x, Index: idx}
 		elemT := ssaIndexElemType(x.SSAType())
-		ia.typ = types.NewPointer(elemT)
+		ia.typ = types.NewPointer(elemT).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		addr = ia
 		structType = elemT
-		if _, isPtr := types.SafeUnderlying(elemT).(*types.Pointer); isPtr {
+		if types.AsPointer(types.SafeUnderlying(elemT)) != nil {
 			ld := fb.emitLoad(ia, elemT)
 			addr = ld
 			structType = elemT
@@ -8334,12 +8378,12 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			// 2270074 instead of 41.
 			bt := baseAddr.SSAType()
 			var vt types.Type
-			if bp, isPtr := types.SafeUnderlying(bt).(*types.Pointer); isPtr {
+			if bp := types.AsPointer(types.SafeUnderlying(bt)); bp != nil {
 				vt = bp.Base
 			}
 			valIsPtr := false
 			if vt != nil {
-				if _, isP := types.SafeUnderlying(vt).(*types.Pointer); isP {
+				if types.AsPointer(types.SafeUnderlying(vt)) != nil {
 					valIsPtr = true
 				}
 			}
@@ -8363,18 +8407,18 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			}
 			baseType := x.SSAType()
 			addr = x
-			if _, ok24 := types.SafeUnderlying(baseType).(*types.Pointer); !ok24 {
+			if types.AsPointer(types.SafeUnderlying(baseType)) == nil {
 				alloc := &SSAAlloc{Comment: "fieldaddr.tmp"}
-				alloc.typ = types.NewPointer(baseType)
+				alloc.typ = types.NewPointer(baseType).Type()
 				alloc.name = fb.nextName()
 				fb.emit(alloc.toInstr())
 				fb.emitStore(alloc, x)
 				addr = alloc
-				baseType = types.NewPointer(baseType)
+				baseType = types.NewPointer(baseType).Type()
 			}
 			structType = baseType
 		}
-		if p4, ok27 := types.SafeUnderlying(structType).(*types.Pointer); ok27 {
+		if p4 := types.AsPointer(types.SafeUnderlying(structType)); p4 != nil {
 			structType = p4.Base
 		}
 	}
@@ -8388,7 +8432,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 	// package never exported. This covers reads, writes and &x.field, because
 	// all three address the field here.
 	if fieldIdx >= 0 && fb.isForeignNamed(structType) && !exportedFieldName(e.Sel.Value) {
-		reportCompileError("cannot refer to unexported field " | e.Sel.Value | " of type " | structType.String())
+		reportCompileError("cannot refer to unexported field " | e.Sel.Value | " of type " | types.TypeString(structType))
 		return nil
 	}
 	if fieldIdx >= 0 {
@@ -8396,14 +8440,14 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			fb.failNilOperand("selectorAddr." | e.Sel.Value)
 		}
 		fa := &SSAFieldAddr{X: addr, Field: fieldIdx}
-		fa.typ = types.NewPointer(fb.fieldType(structType, fieldIdx))
+		fa.typ = types.NewPointer(fb.fieldType(structType, fieldIdx)).Type()
 		fa.name = fb.nextName()
 		fb.emit(fa.toInstr())
 		return fa
 	}
 	path := fb.findEmbeddedFieldPath(structType, e.Sel.Value)
 	if len(path) >= 2 && fb.isForeignNamed(structType) && !exportedFieldName(e.Sel.Value) {
-		reportCompileError("cannot refer to unexported field " | e.Sel.Value | " of type " | structType.String())
+		reportCompileError("cannot refer to unexported field " | e.Sel.Value | " of type " | types.TypeString(structType))
 		return nil
 	}
 	if len(path) >= 2 {
@@ -8414,12 +8458,12 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			var zzq35 *SSAUnOp
 		for pi, idx := range path {
 			zzq34 = &SSAFieldAddr{X: cur, Field: idx}
-			zzq34.typ = types.NewPointer(fb.fieldType(curType, idx))
+			zzq34.typ = types.NewPointer(fb.fieldType(curType, idx)).Type()
 			zzq34.name = fb.nextName()
 			fb.emit(zzq34.toInstr())
 			curType = fb.fieldType(curType, idx)
 			if pi < len(path)-1 {
-				if p, ok := types.SafeUnderlying(curType).(*types.Pointer); ok {
+				if p := types.AsPointer(types.SafeUnderlying(curType)); p != nil {
 					zzq35 = &SSAUnOp{Op: OpMul, X: zzq34}
 					zzq35.typ = curType
 					zzq35.name = fb.nextName()
@@ -8446,23 +8490,42 @@ func (fb *ssaFuncBuilder) buildIndex(e *syntax.IndexExpr) (s SSAValue) {
 	if x.SSAType() == nil {
 		return nil
 	}
-	switch t := types.SafeUnderlying(x.SSAType()).(type) {
-	case *types.TCMap:
+	if t := types.AsTCMap(types.SafeUnderlying(x.SSAType())); t != nil {
 		idx = fb.coerceToInterface(idx, t.Key)
 		l := &SSALookup{X: x, Index: idx}
 		l.typ = t.Elem
 		l.name = fb.nextName()
 		fb.emit(l.toInstr())
 		return l
-	case *types.Slice, *types.Array, *types.Basic:
+	}
+	if t := types.AsSlice(types.SafeUnderlying(x.SSAType())); t != nil {
 		// A string is a Basic with IsString; ssaElemType answers its byte.
 		et := ssaElemType(x.SSAType())
 		ia := &SSAIndexAddr{X: x, Index: idx}
-		ia.typ = types.NewPointer(et)
+		ia.typ = types.NewPointer(et).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		return fb.emitLoad(ia, et)
-	case *types.Pointer:
+	}
+	if t := types.AsArray(types.SafeUnderlying(x.SSAType())); t != nil {
+		// A string is a Basic with IsString; ssaElemType answers its byte.
+		et := ssaElemType(x.SSAType())
+		ia := &SSAIndexAddr{X: x, Index: idx}
+		ia.typ = types.NewPointer(et).Type()
+		ia.name = fb.nextName()
+		fb.emit(ia.toInstr())
+		return fb.emitLoad(ia, et)
+	}
+	if t := types.AsBasic(types.SafeUnderlying(x.SSAType())); t != nil {
+		// A string is a Basic with IsString; ssaElemType answers its byte.
+		et := ssaElemType(x.SSAType())
+		ia := &SSAIndexAddr{X: x, Index: idx}
+		ia.typ = types.NewPointer(et).Type()
+		ia.name = fb.nextName()
+		fb.emit(ia.toInstr())
+		return fb.emitLoad(ia, et)
+	}
+	if t := types.AsPointer(types.SafeUnderlying(x.SSAType())); t != nil {
 		// `p[i]` selects an element of the ARRAY p points at, and nothing else
 		// is indexable through a pointer. The fallback that accepted any
 		// indexable pointee - `*[]T` included - indexed the slice HEADER:
@@ -8470,19 +8533,18 @@ func (fb *ssaFuncBuilder) buildIndex(e *syntax.IndexExpr) (s SSAValue) {
 		// `mul i32 %value, %slice` after quant became a slice, and clang
 		// rejected the module. go/types refuses the expression outright, so
 		// accepting it was a stage4-only gap.
-		if arr, ok2 := types.SafeUnderlying(t.Base).(*types.Array); ok2 {
+		if arr := types.AsArray(types.SafeUnderlying(t.Base)); arr != nil {
 			ia2 := &SSAIndexAddr{X: x, Index: idx}
-			ia2.typ = types.NewPointer(t.Base)
+			ia2.typ = types.NewPointer(t.Base).Type()
 			ia2.name = fb.nextName()
 			fb.emit(ia2.toInstr())
 			return fb.emitLoad(ia2, arr.Elem)
 		}
 		fb.reportNotIndexable(x.SSAType())
 		return nil
-	default:
-		fb.reportNotIndexable(x.SSAType())
-		return nil
 	}
+	fb.reportNotIndexable(x.SSAType())
+	return nil
 }
 
 // isIndexable reports whether a type can be indexed: slice, array, string, map,
@@ -8491,14 +8553,22 @@ func isIndexable(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Slice, *types.Array, *types.TCMap:
+	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
 		return true
-	case *types.Basic:
+	}
+	if u := types.AsArray(types.SafeUnderlying(t)); u != nil {
+		return true
+	}
+	if u := types.AsTCMap(types.SafeUnderlying(t)); u != nil {
+		return true
+	}
+	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
 		return u.Info&types.IsString != 0
-	case *types.TypeParam:
+	}
+	if u := types.AsTypeParam(types.SafeUnderlying(t)); u != nil {
 		return true
-	case *types.Pointer:
+	}
+	if u := types.AsPointer(types.SafeUnderlying(t)); u != nil {
 		// Only a pointer-to-ARRAY is indexable: `p[i]` selects an element of the
 		// array p points at, which is what syscall's `*[2]byte` writes do.
 		//
@@ -8508,7 +8578,7 @@ func isIndexable(t types.Type) (ok bool) {
 		// and the emitter produced `mul i32 %value, %slice`. Go rejects the
 		// expression outright ("cannot index p"), so the recursion was a shared
 		// gap between the two compilers, not a moxie convenience.
-		if _, isArr := types.SafeUnderlying(u.Base).(*types.Array); isArr {
+		if types.AsArray(types.SafeUnderlying(u.Base)) != nil {
 			return true
 		}
 		return false
@@ -8528,7 +8598,7 @@ func isIndexable(t types.Type) (ok bool) {
 func (fb *ssaFuncBuilder) reportNotIndexable(t types.Type) {
 	name := "?"
 	if t != nil {
-		name = t.String()
+		name = types.TypeString(t)
 	}
 	addCompileError("invalid operation: cannot index " | name)
 }
@@ -8574,8 +8644,8 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 			// (*p)[low:high] - p already points at the array
 			p := fb.buildExpr(ex.X)
 			if p != nil {
-				if pt, ok := types.SafeUnderlying(p.SSAType()).(*types.Pointer); ok && pt.Base != nil {
-					if _, isArr := types.SafeUnderlying(pt.Base).(*types.Array); isArr {
+				if pt := types.AsPointer(types.SafeUnderlying(p.SSAType())); pt != nil && (pt.Base != nil) {
+					if types.AsArray(types.SafeUnderlying(pt.Base)) != nil {
 						return p
 					}
 				}
@@ -8586,7 +8656,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		if obj == nil || types.ObjectType(obj) == nil {
 			return nil
 		}
-		if _, isArr := types.SafeUnderlying(types.ObjectType(obj)).(*types.Array); !isArr {
+		if types.AsArray(types.SafeUnderlying(types.ObjectType(obj))) == nil {
 			return nil
 		}
 		if alloc, ok := fb.vars[obj]; ok {
@@ -8611,8 +8681,8 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		if addr == nil {
 			return nil
 		}
-		if pt, ok := types.SafeUnderlying(addr.SSAType()).(*types.Pointer); ok && pt.Base != nil {
-			if _, isArr := types.SafeUnderlying(pt.Base).(*types.Array); isArr {
+		if pt := types.AsPointer(types.SafeUnderlying(addr.SSAType())); pt != nil && (pt.Base != nil) {
+			if types.AsArray(types.SafeUnderlying(pt.Base)) != nil {
 				return addr
 			}
 		}
@@ -8633,14 +8703,14 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 			return nil
 		}
 		bt := base.SSAType()
-		if pt, ok := types.SafeUnderlying(bt).(*types.Pointer); ok && pt.Base != nil {
+		if pt := types.AsPointer(types.SafeUnderlying(bt)); pt != nil && (pt.Base != nil) {
 			bt = pt.Base
 		}
 		elem := ssaElemType(bt)
 		if elem == nil {
 			return nil
 		}
-		if _, isArr := types.SafeUnderlying(elem).(*types.Array); !isArr {
+		if types.AsArray(types.SafeUnderlying(elem)) == nil {
 			return nil
 		}
 		idx := fb.buildExpr(ex.Index)
@@ -8648,7 +8718,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 			return nil
 		}
 		ia := &SSAIndexAddr{X: base, Index: idx}
-		ia.typ = types.NewPointer(elem)
+		ia.typ = types.NewPointer(elem).Type()
 		ia.name = fb.nextName()
 		fb.emit(ia.toInstr())
 		return ia
@@ -8670,13 +8740,13 @@ func (fb *ssaFuncBuilder) checkAssertOperand(x SSAValue) (ok bool) {
 	if xt == nil {
 		return true
 	}
-	if _, isIface := types.SafeUnderlying(xt).(*types.TCInterface); isIface {
+	if types.AsTCInterface(types.SafeUnderlying(xt)) != nil {
 		return true
 	}
-	if _, isTP := xt.(*types.TypeParam); isTP {
+	if types.AsTypeParam(xt) != nil {
 		return true
 	}
-	addCompileError("invalid type assertion: " | xt.String() | " is not an interface")
+	addCompileError("invalid type assertion: " | types.TypeString(xt) | " is not an interface")
 	return false
 }
 
@@ -8705,21 +8775,21 @@ func (fb *ssaFuncBuilder) buildCompositeLit(e *syntax.CompositeLit) (s SSAValue)
 		return nil
 	}
 
-	if sl, ok := types.SafeUnderlying(typ).(*types.Slice); ok {
+	if sl := types.AsSlice(types.SafeUnderlying(typ)); sl != nil {
 		return fb.buildSliceLit(e, typ, sl)
 	}
 
 	// Moxie string == []byte: []uint8{...} literals resolve to the string
 	// type. Build them as byte slices (e.g. token.String's idx table).
-	if b, ok := types.SafeUnderlying(typ).(*types.Basic); ok && b.Kind == types.TCString {
-		return fb.buildSliceLit(e, typ, types.NewSlice(types.Typ[types.Uint8]))
+	if b := types.AsBasic(types.SafeUnderlying(typ)); b != nil && (b.Kind == types.TCString) {
+		return fb.buildSliceLit(e, typ, types.NewSlice(types.Typ[types.Uint8].Type()))
 	}
 
-	if mt, isMap := types.SafeUnderlying(typ).(*types.TCMap); isMap {
+	if mt := types.AsTCMap(types.SafeUnderlying(typ)); mt != nil {
 		return fb.buildMapLit(e, typ, mt)
 	}
 
-	if ar, isArr := types.SafeUnderlying(typ).(*types.Array); isArr {
+	if ar := types.AsArray(types.SafeUnderlying(typ)); ar != nil {
 		return fb.buildArrayLit(e, typ, ar)
 	}
 
@@ -8778,7 +8848,7 @@ func (fb *ssaFuncBuilder) mapLitElem(e syntax.Expr, typ types.Type) (v SSAValue)
 func (fb *ssaFuncBuilder) buildArrayLit(e *syntax.CompositeLit, typ types.Type, ar *types.Array) (s SSAValue) {
 	if ar.Len < 0 {
 		ar = types.NewArray(ar.Elem, int64(len(e.ElemList)))
-		typ = ar
+		typ = ar.Type()
 	}
 	alloc := fb.emitAlloc(typ, 0)
 	if litFullyCovers(e, typ) {
@@ -8828,7 +8898,7 @@ func (fb *ssaFuncBuilder) constArrayLitText(e *syntax.CompositeLit, ar *types.Ar
 	if n < constArrayLitMinElems {
 		return "", 0, false
 	}
-	b, isBasic := types.SafeUnderlying(ar.Elem).(*types.Basic)
+	b := types.AsBasic(types.SafeUnderlying(ar.Elem)); isBasic := b != nil
 	if !isBasic {
 		return "", 0, false
 	}
@@ -8996,7 +9066,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 	if typ == nil {
 		return false
 	}
-	ar, isArr := types.SafeUnderlying(typ).(*types.Array)
+	ar := types.AsArray(types.SafeUnderlying(typ)); isArr := ar != nil
 	if !isArr {
 		return false
 	}
@@ -9025,7 +9095,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			g3 := memberGlobal(impPkg.Members[lv.Value])
 			ok7 := g3 != nil
 			if !ok7 {
-				g3 = &SSAGlobal{name: lv.Value, typ: types.NewPointer(v.Typ), pkg: impPkg}
+				g3 = &SSAGlobal{name: lv.Value, typ: types.NewPointer(v.Typ).Type(), pkg: impPkg}
 				impPkg.SetMember(lv.Value, newMemberGlobal(g3))
 			}
 			dst = g3
@@ -9045,13 +9115,13 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 }
 
 func (fb *ssaFuncBuilder) buildCompositeLitWithType(e *syntax.CompositeLit, typ types.Type) (s SSAValue) {
-	if sl, ok := types.SafeUnderlying(typ).(*types.Slice); ok {
+	if sl := types.AsSlice(types.SafeUnderlying(typ)); sl != nil {
 		return fb.buildSliceLit(e, typ, sl)
 	}
-	if ar, isArr := types.SafeUnderlying(typ).(*types.Array); isArr {
+	if ar := types.AsArray(types.SafeUnderlying(typ)); ar != nil {
 		return fb.buildArrayLit(e, typ, ar)
 	}
-	if mt, isMap := types.SafeUnderlying(typ).(*types.TCMap); isMap {
+	if mt := types.AsTCMap(types.SafeUnderlying(typ)); mt != nil {
 		return fb.buildMapLit(e, typ, mt)
 	}
 	alloc := fb.emitAlloc(typ, 0)
@@ -9066,7 +9136,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitWithType(e *syntax.CompositeLit, typ 
 // typ) with direct field/index stores instead of building a temporary
 // aggregate value per element. Nested array and struct literals recurse.
 func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.CompositeLit, typ types.Type) {
-	if ar, isArr := types.SafeUnderlying(typ).(*types.Array); isArr {
+	if ar := types.AsArray(types.SafeUnderlying(typ)); ar != nil {
 		posIdx := int32(0)
 		{
 			var zzq36 *SSAIndexAddr
@@ -9082,8 +9152,8 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			// An unkeyed element follows the last KEY, not the previous
 			// element's slot: `[6]int{0: 'a', 'b'}` puts 'b' at index 1.
 			posIdx = idx + 1
-			zzq36 = &SSAIndexAddr{X: dst, Index: &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V: int64(idx)}}}
-			zzq36.typ = types.NewPointer(ar.Elem)
+			zzq36 = &SSAIndexAddr{X: dst, Index: &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: int64(idx)}}}
+			zzq36.typ = types.NewPointer(ar.Elem).Type()
 			zzq36.name = fb.nextName()
 			fb.emit(zzq36.toInstr())
 			fb.storeLitElem(zzq36, expr, ar.Elem, "array or slice literal")
@@ -9091,7 +9161,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 		}
 		return
 	}
-	if _, isStruct := types.SafeUnderlying(typ).(*types.TCStruct); isStruct {
+	if types.AsTCStruct(types.SafeUnderlying(typ)) != nil {
 		posIdx := int32(0)
 		foreign := fb.isForeignNamed(typ)
 		{
@@ -9106,7 +9176,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 					// that declares the type. `lib.Holder{tag: 7}` from main
 					// used to compile and write the field.
 					if foreign && !exportedFieldName(nm.Value) {
-						reportCompileError("cannot refer to unexported field " | nm.Value | " in struct literal of type " | typ.String())
+						reportCompileError("cannot refer to unexported field " | nm.Value | " in struct literal of type " | types.TypeString(typ))
 						continue
 					}
 					idx = fb.fieldIndex(typ, nm.Value)
@@ -9114,8 +9184,8 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			} else if foreign {
 				// The unkeyed form has the same rule: positional assignment to
 				// a foreign struct may not target an unexported field.
-				if st, okS := types.SafeUnderlying(typ).(*types.TCStruct); okS && idx >= 0 && idx < st.NumFields() && !exportedFieldName(st.Field(idx).Name) {
-					reportCompileError("cannot refer to unexported field " | st.Field(idx).Name | " in struct literal of type " | typ.String())
+				if st := types.AsTCStruct(types.SafeUnderlying(typ)); st != nil && (idx >= 0 && idx < st.NumFields() && !exportedFieldName(st.Field(idx).Name)) {
+					reportCompileError("cannot refer to unexported field " | st.Field(idx).Name | " in struct literal of type " | types.TypeString(typ))
 					continue
 				}
 			}
@@ -9125,7 +9195,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			}
 			ft := fb.fieldType(typ, idx)
 			zzq37 = &SSAFieldAddr{X: dst, Field: idx}
-			zzq37.typ = types.NewPointer(ft)
+			zzq37.typ = types.NewPointer(ft).Type()
 			zzq37.name = fb.nextName()
 			fb.emit(zzq37.toInstr())
 			fb.storeLitElem(zzq37, expr, ft, "struct literal")
@@ -9139,8 +9209,8 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 	//   return []*cipherSuite{{ ID: TLS_RSA_..., ... }}
 	// The element `{...}` has no type of its own: it means &formInfo{...}. The
 	// pointee has to be allocated, filled, and its ADDRESS stored in dst.
-	if p, isPtr := types.SafeUnderlying(typ).(*types.Pointer); isPtr {
-		if _, isStruct := types.SafeUnderlying(p.Base).(*types.TCStruct); isStruct {
+	if p := types.AsPointer(types.SafeUnderlying(typ)); p != nil {
+		if types.AsTCStruct(types.SafeUnderlying(p.Base)) != nil {
 			alloc := fb.emitAlloc(p.Base, 0)
 			if litFullyCovers(e, p.Base) {
 				alloc.NoZero = true
@@ -9173,7 +9243,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 	if len(e.ElemList) == 0 {
 		return
 	}
-	addCompileError(fb.errPos() | "composite literal of non-aggregate type " | typ.String())
+	addCompileError(fb.errPos() | "composite literal of non-aggregate type " | types.TypeString(typ))
 }
 
 // storeLitElem stores one composite-literal element at dst. An untyped nested
@@ -9199,7 +9269,7 @@ func (fb *ssaFuncBuilder) storeLitElem(dst SSAValue, expr syntax.Expr, elemTyp t
 // litFullyCovers reports whether a positional composite literal specifies
 // every element/field of typ, so an alloca holding it needs no zero-init.
 func litFullyCovers(e *syntax.CompositeLit, typ types.Type) (ok bool) {
-	if ar, isArr := types.SafeUnderlying(typ).(*types.Array); isArr {
+	if ar := types.AsArray(types.SafeUnderlying(typ)); ar != nil {
 		if int64(len(e.ElemList)) != ar.Len {
 			return false
 		}
@@ -9210,7 +9280,7 @@ func litFullyCovers(e *syntax.CompositeLit, typ types.Type) (ok bool) {
 		}
 		return true
 	}
-	if st, isStruct := types.SafeUnderlying(typ).(*types.TCStruct); isStruct {
+	if st := types.AsTCStruct(types.SafeUnderlying(typ)); st != nil {
 		if int32(len(e.ElemList)) != int32(len(st.Fields)) {
 			return false
 		}
@@ -9231,7 +9301,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	// offsets - []uint16{0x00: 0x80, 0x01: 0x80} was indistinguishable from a
 	// positional one.
 	n := fb.sliceLitLen(e)
-	nVal := &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V:int64(n)}}
+	nVal := &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(n)}}
 	ms := &SSAMakeSlice{}
 	ms.typ = typ
 	ms.name = fb.nextName()
@@ -9245,9 +9315,9 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	// are 2,000-19,000 constant elements, and one store per element is one basic
 	// block that the backend then spends minutes selecting.
 	if text, bytes, cok := fb.constArrayLitText(e, types.NewArray(elemTyp, int64(n))); cok {
-		zero := &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V: 0}}
+		zero := &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: 0}}
 		dst := &SSAIndexAddr{X: ms, Index: zero}
-		dst.typ = types.NewPointer(elemTyp)
+		dst.typ = types.NewPointer(elemTyp).Type()
 		dst.name = fb.nextName()
 		fb.emit(dst.toInstr())
 		fb.emit((&SSAConstMemCpy{Dst: dst, ConstText: text, Bytes: bytes}).toInstr())
@@ -9283,9 +9353,9 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 			retypeUntypedShift(bin, elemTyp)
 		}
 		fb.checkAssignable(v, elemTyp, "array or slice literal")
-		zzq38 = &SSAConst{typ: types.Typ[types.Int32], val: &types.ConstInt{V:int64(idx)}}
+		zzq38 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(idx)}}
 		zzq39 = &SSAIndexAddr{X: ms, Index: zzq38}
-		zzq39.typ = types.NewPointer(elemTyp)
+		zzq39.typ = types.NewPointer(elemTyp).Type()
 		zzq39.name = fb.nextName()
 		fb.emit(zzq39.toInstr())
 		v = fb.coerceToInterface(v, elemTyp)
@@ -9343,7 +9413,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	var sig *types.Signature
 	if fb.info != nil {
 		if tv, ok := fb.info.Types[e]; ok {
-			sig, _ = tv.Type.(*types.Signature)
+			sig = types.AsSignature(tv.Type)
 		}
 	}
 	// A literal's signature may name a type declared LOCALLY in the enclosing
@@ -9428,7 +9498,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 
 	if len(anon.FreeVars) == 0 {
 		mc0 := &SSAMakeClosure{Fn: anon}
-		mc0.typ = sig
+		mc0.typ = sig.Type()
 		mc0.name = fb.nextName()
 		fb.emit(mc0.toInstr())
 		return mc0
@@ -9451,17 +9521,17 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 				// to null" in a frame unrelated to the capture (smesh's
 				// create-vault UI). Fail at compile time and name it.
 				addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
-				push(bindings, &SSAConst{typ: types.NewPointer(fv.typ), val: nil})
+				push(bindings, &SSAConst{typ: types.NewPointer(fv.typ).Type(), val: nil})
 			}
 		} else if pfv, ok := fb.freeVarPtrs[fv.name]; ok {
 			push(bindings, pfv)
 		} else {
 			addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
-			push(bindings, &SSAConst{typ: types.NewPointer(fv.typ), val: nil})
+			push(bindings, &SSAConst{typ: types.NewPointer(fv.typ).Type(), val: nil})
 		}
 	}
 	mc := &SSAMakeClosure{Fn: anon, Bindings: bindings}
-	mc.typ = sig
+	mc.typ = sig.Type()
 	mc.name = fb.nextName()
 	fb.emit(mc.toInstr())
 	return mc
@@ -9545,7 +9615,7 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 			saveDurable := durableBegin()
 			g = &SSAGlobal{
 				name: memberName,
-				typ:  types.NewPointer(ob.Typ),
+				typ:  types.NewPointer(ob.Typ).Type(),
 				pkg:  impPkg,
 			}
 			impPkg.SetMember(memberName, newMemberGlobal(g))
@@ -9580,13 +9650,13 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		// type honest, so passing it to a *byte parameter - every wasm bridge
 		// does - is the assignment Go also allows, instead of an implicit
 		// unsafe.Pointer-to-*byte conversion that neither compiler permits.
-		var elemT types.Type = types.Typ[types.Uint8]
+		var elemT types.Type = types.Typ[types.Uint8].Type()
 		if funcName == "SliceData" {
-			if sl, isSl := types.SafeUnderlying(arg.SSAType()).(*types.Slice); isSl && sl.Elem != nil {
+			if sl := types.AsSlice(types.SafeUnderlying(arg.SSAType())); sl != nil && (sl.Elem != nil) {
 				elemT = sl.Elem
 			}
 		}
-		extract.typ = types.NewPointer(elemT)
+		extract.typ = types.NewPointer(elemT).Type()
 		extract.name = fb.nextName()
 		setInstrBlock(extract.toInstr(), fb.currentBlock)
 		push(fb.currentBlock.Instrs, extract.toInstr())
@@ -9607,7 +9677,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		// assignability check outside user code reported 53 false errors in
 		// runtime. Take the declared type from the unsafe package and keep
 		// byteStepping in the emitter.
-		var ptrType types.Type = types.Typ[types.UnsafePointer]
+		var ptrType types.Type = types.Typ[types.UnsafePointer].Type()
 		if ptrObj := imported.Scope.Lookup("Pointer"); ptrObj != nil {
 			if tn, ok2 := ptrObj.(*types.TypeName); ok2 && tn.Typ != nil {
 				ptrType = tn.Typ
@@ -9653,7 +9723,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 			return nil
 		}
 		td := &SSATypeDesc{t: arg.SSAType()}
-		td.typ = types.Typ[types.UnsafePointer]
+		td.typ = types.Typ[types.UnsafePointer].Type()
 		td.name = fb.nextName()
 		setInstrBlock(td.toInstr(), fb.currentBlock)
 		push(fb.currentBlock.Instrs, td.toInstr())
@@ -9725,7 +9795,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		ssaFn = &SSAFunction{
 			name:      funcName,
 			object:    fn,
-			Signature: fn.Typ.(*types.Signature),
+			Signature: types.AsSignature(fn.Typ),
 			Pkg:       impPkg,
 			Prog:      fb.fn.Prog,
 		}
@@ -9746,7 +9816,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		if ssaFn.Signature.Results != nil && ssaFn.Signature.Results.Len() == 1 {
 			retType = ssaFn.Signature.Results.At(0).Typ
 		} else if ssaFn.Signature.Results != nil && ssaFn.Signature.Results.Len() > 1 {
-			retType = ssaFn.Signature.Results
+			retType = ssaFn.Signature.Results.Type()
 		}
 	}
 	call := &SSACall{Call: SSACallCommon{Value: ssaFn, Args: args}}
@@ -9769,17 +9839,17 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 		return nil
 	}
 	var elemType types.Type
-	if pt, ok := types.SafeUnderlying(ptrVal.SSAType()).(*types.Pointer); ok {
+	if pt := types.AsPointer(types.SafeUnderlying(ptrVal.SSAType())); pt != nil {
 		elemType = pt.Base
 	}
 	if elemType == nil {
-		elemType = types.Typ[types.Uint8]
+		elemType = types.Typ[types.Uint8].Type()
 	}
 	ms := &SSAMakeSlice{Len: lenVal, Cap: lenVal, Data: ptrVal}
-	if b, ok := elemType.(*types.Basic); ok && b.Kind == types.Uint8 {
-		ms.typ = types.Typ[types.TCString]
+	if b := types.AsBasic(elemType); b != nil && (b.Kind == types.Uint8) {
+		ms.typ = types.Typ[types.TCString].Type()
 	} else {
-		ms.typ = types.NewSlice(elemType)
+		ms.typ = types.NewSlice(elemType).Type()
 	}
 	ms.name = fb.nextName()
 	fb.emit(ms.toInstr())
@@ -9940,7 +10010,7 @@ func (fb *ssaFuncBuilder) methodNeedsAddr(fn *SSAFunction, recv SSAValue) (ok bo
 	if fn == nil || recv == nil || fn.Signature == nil || fn.Signature.Recv == nil {
 		return false
 	}
-	if _, recvIsPtr := types.SafeUnderlying(fn.Signature.Recv.Typ).(*types.Pointer); !recvIsPtr {
+	if types.AsPointer(types.SafeUnderlying(fn.Signature.Recv.Typ)) == nil {
 		// A value receiver over a named slice or map is a reference to the
 		// caller's variable, so the callee must receive that variable's
 		// address; a struct value receiver remains a copy.
@@ -9948,7 +10018,7 @@ func (fb *ssaFuncBuilder) methodNeedsAddr(fn *SSAFunction, recv SSAValue) (ok bo
 			return false
 		}
 	}
-	if _, haveIsPtr := types.SafeUnderlying(recv.SSAType()).(*types.Pointer); haveIsPtr {
+	if types.AsPointer(types.SafeUnderlying(recv.SSAType())) != nil {
 		return false
 	}
 	return true
@@ -9961,12 +10031,12 @@ func (fb *ssaFuncBuilder) derefValueRecv(fn *SSAFunction, recv SSAValue) (s SSAV
 	// All receivers are ptr in Moxie. If the Signature says value receiver
 	// and the caller has a pointer, pass it through (already ptr).
 	// If the caller has a value, take its address.
-	if _, recvIsPtr := types.SafeUnderlying(fn.Signature.Recv.Typ).(*types.Pointer); recvIsPtr {
+	if types.AsPointer(types.SafeUnderlying(fn.Signature.Recv.Typ)) != nil {
 		return recv
 	}
 	// Source-level value receiver - function now expects ptr.
 	// If recv is already a pointer, pass through.
-	if _, ok := types.SafeUnderlying(recv.SSAType()).(*types.Pointer); ok {
+	if types.AsPointer(types.SafeUnderlying(recv.SSAType())) != nil {
 		return recv
 	}
 	// recv is a value - take its address by storing to an alloca.
@@ -9980,14 +10050,14 @@ func (fb *ssaFuncBuilder) derefValueRecv(fn *SSAFunction, recv SSAValue) (s SSAV
 // universe aliases byte, rune and uintptr; the bodies live in
 // src/runtime/stringer.mx.
 func builtinMethod(t types.Type, name string) (m *types.TCFunc) {
-	switch tt := t.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(t); tt != nil {
 		for i := int32(0); i < tt.NumMethods(); i++ {
 			if mm := tt.Method(i); mm.Name == name {
 				return mm
 			}
 		}
-	case *types.Named:
+	}
+	if tt := types.AsNamed(t); tt != nil {
 		for i := int32(0); i < tt.NumMethods(); i++ {
 			if mm := tt.Method(i); mm.Name == name {
 				return mm
@@ -9998,10 +10068,10 @@ func builtinMethod(t types.Type, name string) (m *types.TCFunc) {
 }
 
 func typeDeclName(t types.Type) (s string) {
-	switch tt := t.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(t); tt != nil {
 		return tt.Name
-	case *types.Named:
+	}
+	if tt := types.AsNamed(t); tt != nil {
 		if tt.Obj != nil {
 			return tt.Obj.Name
 		}
@@ -10028,7 +10098,7 @@ func (fb *ssaFuncBuilder) resolveBuiltinMethod(t types.Type, typeName string, se
 		return nil, nil, false
 	}
 	target := recv
-	if _, isP := types.SafeUnderlying(recv.SSAType()).(*types.Pointer); !isP {
+	if types.AsPointer(types.SafeUnderlying(recv.SSAType())) == nil {
 		// Allocate the RESOLVED type, not the operand's. The method was chosen
 		// on the default type (UntypedToTyped maps an untyped int to int64) and
 		// the runtime body reads at that width, while an untyped constant
@@ -10075,7 +10145,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		return nil, nil
 	}
 	isPtr := false
-	if p5, ok35 := types.SafeUnderlying(typ).(*types.Pointer); ok35 {
+	if p5 := types.AsPointer(types.SafeUnderlying(typ)); p5 != nil {
 		typ = p5.Base
 		isPtr = true
 	}
@@ -10090,42 +10160,42 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	// declaration's parameter list was not recorded (src/internal/trace's
 	// queue[Event] arrives as tparams=0 targs=1). Testing TParams let the plain
 	// path resolve `o.queue.pop()` to the unmangled trace.(*queue).pop.
-	if gn, okg := typ.(*types.Named); okg && (len(gn.TParams) > 0 || len(gn.TArgs) > 0) {
+	if gn := types.AsNamed(typ); gn != nil && ((len(gn.TParams) > 0 || len(gn.TArgs) > 0)) {
 		return nil, nil
 	}
-	if _, ok36 := types.SafeUnderlying(typ).(*types.TCInterface); ok36 {
-		if named2, ok37 := typ.(*types.Named); !ok37 || named2.NumMethods() == 0 {
+	if types.AsTCInterface(types.SafeUnderlying(typ)) != nil {
+		if named2 := types.AsNamed(typ); named2 != nil && named2.NumMethods() == 0 {
 			return nil, nil
 		}
 	}
 	// A builtin receiver's methods are the universe's synthetic set (String
 	// on every builtin); the runtime provides the bodies. Resolve through
 	// that set, exactly as a Named type resolves its own methods.
-	if basic, ok38 := typ.(*types.Basic); ok38 {
+	if basic := types.AsBasic(typ); basic != nil {
 		resolved := types.UntypedToTyped(basic)
 		if resolved == nil {
-			resolved = basic
+			resolved = basic.Type()
 		}
 		// An unsigned-marked constant does not fit int64, and the default type
 		// for an untyped int is int64, so `(1<<64-1).String()` resolved to
 		// (*int64).String and printed -1. Go rejects the expression outright
 		// (the constant overflows int); uint64 is the type that holds it.
 		if constIntUnsigned(recv) {
-			resolved = types.Typ[types.Uint64]
+			resolved = types.Typ[types.Uint64].Type()
 		}
-		switch rt := resolved.(type) {
-		case *types.Basic:
-			if bfn, brc, okb := fb.resolveBuiltinMethod(rt, rt.Name, sel, recv); okb {
+		if rt := types.AsBasic(resolved); rt != nil {
+			if bfn, brc, okb := fb.resolveBuiltinMethod(rt.Type(), rt.Name, sel, recv); okb {
 				return bfn, brc
 			}
 			return nil, nil
-		case *types.Named:
-			typ = rt
-		default:
+		}
+		if rt := types.AsNamed(resolved); rt != nil {
+			typ = rt.Type()
+		} else {
 			return nil, nil
 		}
 	}
-	named, ok := typ.(*types.Named)
+	named := types.AsNamed(typ); ok := named != nil
 	if !ok {
 		return nil, nil
 	}
@@ -10139,7 +10209,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	// byte, rune and uintptr are universe types with no package: their
 	// String() bodies live in the runtime exactly like the builtins'.
 	if named.Obj != nil && named.Obj.Pkg == nil {
-		if bfn, brc, okb := fb.resolveBuiltinMethod(named, typeName, sel, recv); okb {
+		if bfn, brc, okb := fb.resolveBuiltinMethod(named.Type(), typeName, sel, recv); okb {
 			return bfn, brc
 		}
 	}
@@ -10158,7 +10228,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			if pkg := cctx.universe.Registry[pkgPath]; pkg != nil && pkg.Scope != nil {
 				if obj := pkg.Scope.Lookup(nm); obj != nil {
 					if regType := types.ObjectType(obj); regType != nil {
-						if regNamed, ok39 := regType.(*types.Named); ok39 {
+						if regNamed := types.AsNamed(regType); regNamed != nil {
 							resolveNamed = regNamed
 							typeName = nm
 						}
@@ -10177,7 +10247,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			if cctx.universe.Registry != nil {
 				if pkg := cctx.universe.Registry[pkgPath]; pkg != nil && pkg.Scope != nil {
 					if obj := pkg.Scope.Lookup(nm); obj != nil {
-						if regNamed, ok39 := types.ObjectType(obj).(*types.Named); ok39 && regNamed.NumMethods() > 0 {
+						if regNamed := types.AsNamed(types.ObjectType(obj)); regNamed != nil && (regNamed.NumMethods() > 0) {
 							resolveNamed = regNamed
 							typeName = nm
 						}
@@ -10186,9 +10256,9 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 		}
 		if resolveNamed.NumMethods() == 0 {
-			cur := types.Type(resolveNamed)
+			cur := resolveNamed.Type()
 			for depth := 0; depth < 10; depth++ {
-				n2, ok40 := cur.(*types.Named)
+				n2 := types.AsNamed(cur); ok40 := n2 != nil
 				if !ok40 || n2 == nil { break }
 				if n2.NumMethods() > 0 {
 					resolveNamed = n2
@@ -10245,7 +10315,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			obj3 := impPkg3.Scope.Lookup(resolveNamed.Obj.Name)
 			if obj3 != nil {
 				if tn3, ok43 := obj3.(*types.TypeName); ok43 {
-					if named3, ok44 := tn3.Typ.(*types.Named); ok44 {
+					if named3 := types.AsNamed(tn3.Typ); named3 != nil {
 						for i := int32(0); i < named3.NumMethods(); i++ {
 							m := named3.Method(i)
 							if m.Name == sel.Sel.Value {
@@ -10262,7 +10332,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	if fn != nil {
 		if fn.Signature != nil && fn.Signature.Recv != nil {
 			recvParam := fn.Signature.Recv
-			_, recvIsPtr := types.SafeUnderlying(recvParam.Typ).(*types.Pointer)
+			recvIsPtr := types.AsPointer(types.SafeUnderlying(recvParam.Typ)) != nil
 		if recvIsPtr && !isPtr {
 			if nameExpr, ok41 := sel.X.(*syntax.Name); ok41 {
 				obj := fb.lookupObject(nameExpr.Value)
@@ -10295,7 +10365,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		}
 		return fn, recv
 	}
-	st, ok2 := types.SafeUnderlying(named).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(named.Type())); ok2 := st != nil
 	if !ok2 {
 		return nil, nil
 	}
@@ -10325,7 +10395,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		}
 		if !fixed {
 			alloc := &SSAAlloc{Heap: true}
-			alloc.typ = types.NewPointer(recv.SSAType())
+			alloc.typ = types.NewPointer(recv.SSAType()).Type()
 			alloc.name = fb.nextName()
 			fb.emit(alloc.toInstr())
 			storeOp := &SSAStore{Addr: alloc, Val: recv}
@@ -10342,10 +10412,10 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			continue
 		}
 		embedType := f.Typ
-		embedNamed, ok3 := embedType.(*types.Named)
+		embedNamed := types.AsNamed(embedType); ok3 := embedNamed != nil
 		if !ok3 {
-			if p, ok4 := embedType.(*types.Pointer); ok4 {
-				embedNamed, ok3 = p.Base.(*types.Named)
+			if p := types.AsPointer(embedType); p != nil {
+				embedNamed = types.AsNamed(p.Base); ok3 = embedNamed != nil
 			}
 		}
 		if !ok3 || embedNamed.Obj == nil {
@@ -10380,11 +10450,11 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				X:     recv,
 				Field: i,
 			}
-			zzq41.typ = types.NewPointer(embedType)
+			zzq41.typ = types.NewPointer(embedType).Type()
 			zzq41.name = fb.nextName()
 			fb.emit(zzq41.toInstr())
 			var embedRecv SSAValue = zzq41
-			if _, isEmbedPtr := types.SafeUnderlying(embedType).(*types.Pointer); isEmbedPtr {
+			if types.AsPointer(types.SafeUnderlying(embedType)) != nil {
 				zzq42 = &SSAUnOp{Op: OpMul, X: zzq41}
 				zzq42.typ = embedType
 				zzq42.name = fb.nextName()
@@ -10393,7 +10463,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 			return embedFn, embedRecv
 		}
-		embedSt, ok5 := types.SafeUnderlying(embedNamed).(*types.TCStruct)
+		embedSt := types.AsTCStruct(types.SafeUnderlying(embedNamed.Type())); ok5 := embedSt != nil
 		if !ok5 {
 			continue
 		}
@@ -10413,10 +10483,10 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				continue
 			}
 			embed2Type := f2.Typ
-			embed2Named, ok6 := embed2Type.(*types.Named)
+			embed2Named := types.AsNamed(embed2Type); ok6 := embed2Named != nil
 			if !ok6 {
-				if p2, ok7 := embed2Type.(*types.Pointer); ok7 {
-					embed2Named, ok6 = p2.Base.(*types.Named)
+				if p2 := types.AsPointer(embed2Type); p2 != nil {
+					embed2Named = types.AsNamed(p2.Base); ok6 = embed2Named != nil
 				}
 			}
 			if !ok6 || embed2Named.Obj == nil {
@@ -10450,12 +10520,12 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				continue
 			}
 			zzq58 = &SSAFieldAddr{X: recv, Field: i}
-			zzq58.typ = types.NewPointer(embedType)
+			zzq58.typ = types.NewPointer(embedType).Type()
 			zzq58.name = fb.nextName()
 			fb.emit(zzq58.toInstr())
 			var cur1 SSAValue = zzq58
 			curEmbedType := embedType
-			if p5, ok8 := types.SafeUnderlying(embedType).(*types.Pointer); ok8 {
+			if p5 := types.AsPointer(types.SafeUnderlying(embedType)); p5 != nil {
 				zzq59 = &SSAUnOp{Op: OpMul, X: zzq58}
 				zzq59.typ = embedType
 				zzq59.name = fb.nextName()
@@ -10465,11 +10535,11 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 			_ = curEmbedType
 			zzq60 = &SSAFieldAddr{X: cur1, Field: j}
-			zzq60.typ = types.NewPointer(embed2Type)
+			zzq60.typ = types.NewPointer(embed2Type).Type()
 			zzq60.name = fb.nextName()
 			fb.emit(zzq60.toInstr())
 			var embedRecv2 SSAValue = zzq60
-			if _, isEmbedPtr2 := types.SafeUnderlying(embed2Type).(*types.Pointer); isEmbedPtr2 {
+			if types.AsPointer(types.SafeUnderlying(embed2Type)) != nil {
 				zzq61 = &SSAUnOp{Op: OpMul, X: zzq60}
 				zzq61.typ = embed2Type
 				zzq61.name = fb.nextName()
@@ -10495,11 +10565,11 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 	}
 	t := recv.SSAType()
 	isPtr := false
-	if p, isP := types.SafeUnderlying(t).(*types.Pointer); isP {
+	if p := types.AsPointer(types.SafeUnderlying(t)); p != nil {
 		t = p.Base
 		isPtr = true
 	}
-	st, ok := types.SafeUnderlying(t).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(t)); ok := st != nil
 	if !ok {
 		return nil
 	}
@@ -10512,7 +10582,7 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 		if !f.Anonymous {
 			continue
 		}
-		iface, ok2 := types.SafeUnderlying(f.Typ).(*types.TCInterface)
+		iface := types.AsTCInterface(types.SafeUnderlying(f.Typ)); ok2 := iface != nil
 		if !ok2 {
 			continue
 		}
@@ -10536,11 +10606,11 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 			recvAddr = alloc
 		}
 		zzq47 = &SSAFieldAddr{X: recvAddr, Field: i}
-		zzq47.typ = types.NewPointer(f.Typ)
+		zzq47.typ = types.NewPointer(f.Typ).Type()
 		zzq47.name = fb.nextName()
 		fb.emit(zzq47.toInstr())
 		var ifaceVal SSAValue = zzq47
-		if _, fp := types.SafeUnderlying(f.Typ).(*types.Pointer); !fp {
+		if types.AsPointer(types.SafeUnderlying(f.Typ)) == nil {
 			zzq48 = &SSAUnOp{Op: OpMul, X: zzq47}
 			zzq48.typ = f.Typ
 			zzq48.name = fb.nextName()
@@ -10552,7 +10622,7 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 			if methodSig.Results.Len() == 1 {
 				retType = methodSig.Results.At(0).Typ
 			} else if methodSig.Results.Len() > 1 {
-				retType = methodSig.Results
+				retType = methodSig.Results.Type()
 			}
 		}
 		args := fb.buildArgs(argExprs)
@@ -10593,10 +10663,10 @@ func (fb *ssaFuncBuilder) buildEmbeddedIfaceMethodCall(sel *syntax.SelectorExpr,
 // typeDeclPkg returns the package a Named type (or a pointer to one) is
 // declared in, or nil when the type is not named.
 func typeDeclPkg(t types.Type) (p *types.TCPackage) {
-	if p1, ok := t.(*types.Pointer); ok && p1.Base != nil {
+	if p1 := types.AsPointer(t); p1 != nil && (p1.Base != nil) {
 		t = p1.Base
 	}
-	if n, ok := t.(*types.Named); ok && n.Obj != nil {
+	if n := types.AsNamed(t); n != nil && (n.Obj != nil) {
 		return n.Obj.Pkg
 	}
 	return nil
@@ -10633,10 +10703,10 @@ func ifaceHasMethod(I *types.TCInterface, name string) (ok bool) {
 
 func (fb *ssaFuncBuilder) buildIfaceMethodCall(sel *syntax.SelectorExpr, recv SSAValue, argExprs []syntax.Expr) (s SSAValue, handled bool) {
 	typ := recv.SSAType()
-	if p6, ok43 := types.SafeUnderlying(typ).(*types.Pointer); ok43 {
+	if p6 := types.AsPointer(types.SafeUnderlying(typ)); p6 != nil {
 		typ = p6.Base
 	}
-	iface, ok := types.SafeUnderlying(typ).(*types.TCInterface)
+	iface := types.AsTCInterface(types.SafeUnderlying(typ)); ok := iface != nil
 	if !ok {
 		return nil, false
 	}
@@ -10668,7 +10738,7 @@ func (fb *ssaFuncBuilder) buildIfaceMethodCall(sel *syntax.SelectorExpr, recv SS
 		if methodSig.Results.Len() == 1 {
 			retType = methodSig.Results.At(0).Typ
 		} else if methodSig.Results.Len() > 1 {
-			retType = methodSig.Results
+			retType = methodSig.Results.Type()
 		}
 	}
 	args := fb.buildArgs(argExprs)
@@ -10718,7 +10788,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 		}
 		obj := fb.lookupObject(ev.Value)
 		if tn, ok := obj.(*types.TypeName); ok {
-			if tp, ok2 := tn.Typ.(*types.TypeParam); ok2 && fb.typeSubst != nil {
+			if tp := types.AsTypeParam(tn.Typ); tp != nil && (fb.typeSubst != nil) {
 				if t4, ok46 := fb.typeSubst[tp.String()]; ok46 {
 					return t4
 				}
@@ -10737,16 +10807,16 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := fb.resolveTypeAST(ev.X)
 			if base != nil {
-				return types.NewPointer(base)
+				return types.NewPointer(base).Type()
 			}
 		}
 	case *syntax.SliceType:
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 	case *syntax.ArrayType:
 		elem := fb.resolveTypeAST(ev.Elem)
@@ -10763,16 +10833,16 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 					n = ci2.V
 				}
 			}
-			return types.NewArray(elem, n)
+			return types.NewArray(elem, n).Type()
 		}
 	case *syntax.MapType:
 		key := fb.resolveTypeAST(ev.Key)
 		val := fb.resolveTypeAST(ev.Value)
 		if key != nil && val != nil {
-			return types.NewTCMap(key, val)
+			return types.NewTCMap(key, val).Type()
 		}
 	case *syntax.StructType:
-		return fb.resolveStructTypeAST(ev)
+		return fb.resolveStructTypeAST(ev).Type()
 	case *syntax.ChanType:
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
@@ -10782,12 +10852,12 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			} else if ev.Dir == syntax.RecvOnly {
 				dir = types.TCRecvOnly
 			}
-			return types.NewTCChan(dir, elem)
+			return types.NewTCChan(dir, elem).Type()
 		}
 	case *syntax.InterfaceType:
-		return fb.resolveInterfaceTypeAST(ev)
+		return fb.resolveInterfaceTypeAST(ev).Type()
 	case *syntax.FuncType:
-		return fb.resolveFuncTypeAST(ev)
+		return fb.resolveFuncTypeAST(ev).Type()
 	case *syntax.SelectorExpr:
 		if x, ok := ev.X.(*syntax.Name); ok {
 			obj := fb.lookupObject(x.Value)
@@ -10816,7 +10886,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 		// on a shallow Named copy so method resolution and layout
 		// substitution see them. Mirrors resolveTypeExprWithSubst.
 		base := fb.resolveTypeAST(ev.X)
-		if named, ok := base.(*types.Named); ok && named.TArgs == nil && ev.Index != nil {
+		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && ev.Index != nil) {
 			args := []types.Type{}
 			if le, ok2 := ev.Index.(*syntax.ListExpr); ok2 {
 				for _, te := range le.ElemList {
@@ -10847,8 +10917,8 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 					tn = named.Obj.Name
 				}
 				recordGen("T", declPkg, tn, "", callerPkg, args, token.Pos{})
-				inst := &types.Named{Obj: named.Obj, Under: named.Under, Methods: named.Methods, TParams: named.TParams, TArgs: args}
-				return inst
+				inst := types.NewNamedFull(named.Obj, named.Under, named.Methods, named.TParams, args)
+				return inst.Type()
 			}
 		}
 		return base
@@ -10946,7 +11016,7 @@ func exportedFieldName(name string) (ok bool) {
 // isForeignNamed reports whether t is a named type declared in a package other
 // than the one being compiled.
 func (fb *ssaFuncBuilder) isForeignNamed(t types.Type) (ok bool) {
-	named, isN := t.(*types.Named)
+	named := types.AsNamed(t); isN := named != nil
 	if !isN || named.Obj == nil || named.Obj.Pkg == nil {
 		return false
 	}
@@ -10968,10 +11038,10 @@ func (fb *ssaFuncBuilder) fieldIndex(t types.Type, name string) (n int32) {
 	if t == nil {
 		return -1
 	}
-	if pt, ok := types.SafeUnderlying(t).(*types.Pointer); ok {
+	if pt := types.AsPointer(types.SafeUnderlying(t)); pt != nil {
 		t = pt.Base
 	}
-	if st, ok := types.SafeUnderlying(t).(*types.TCStruct); ok {
+	if st := types.AsTCStruct(types.SafeUnderlying(t)); st != nil {
 		for i := 0; i < st.NumFields(); i++ {
 			if st.Field(i).Name == name {
 				return i
@@ -10986,10 +11056,10 @@ func (fb *ssaFuncBuilder) findEmbeddedFieldPath(t types.Type, name string) (ss [
 	if t == nil {
 		return nil
 	}
-	if pt2, ok48 := types.SafeUnderlying(t).(*types.Pointer); ok48 {
+	if pt2 := types.AsPointer(types.SafeUnderlying(t)); pt2 != nil {
 		t = pt2.Base
 	}
-	st, ok := types.SafeUnderlying(t).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(t)); ok := st != nil
 	if !ok {
 		return nil
 	}
@@ -10999,7 +11069,7 @@ func (fb *ssaFuncBuilder) findEmbeddedFieldPath(t types.Type, name string) (ss [
 			continue
 		}
 		embedType := f.Typ
-		if pt3, ok49 := types.SafeUnderlying(embedType).(*types.Pointer); ok49 {
+		if pt3 := types.AsPointer(types.SafeUnderlying(embedType)); pt3 != nil {
 			embedType = pt3.Base
 		}
 		inner := fb.fieldIndex(embedType, name)
@@ -11030,10 +11100,10 @@ func (fb *ssaFuncBuilder) fieldType(t types.Type, idx int32) (tv types.Type) {
 	if t == nil {
 		return nil
 	}
-	if pt, ok := types.SafeUnderlying(t).(*types.Pointer); ok {
+	if pt := types.AsPointer(types.SafeUnderlying(t)); pt != nil {
 		t = pt.Base
 	}
-	st, isStruct := types.SafeUnderlying(t).(*types.TCStruct)
+	st := types.AsTCStruct(types.SafeUnderlying(t)); isStruct := st != nil
 	if !isStruct || idx < 0 || idx >= st.NumFields() {
 		return nil
 	}
@@ -11045,7 +11115,7 @@ func (fb *ssaFuncBuilder) fieldType(t types.Type, idx int32) (tv types.Type) {
 	// value and printing it printed nothing. src/internal/trace's
 	// `ordering.queue` (a queue[Event]) depends on this to reach
 	// (*queue).pop at all.
-	if gn, okg := t.(*types.Named); okg && len(gn.TArgs) > 0 && len(namedTParams(gn)) > 0 {
+	if gn := types.AsNamed(t); gn != nil && (len(gn.TArgs) > 0 && len(namedTParams(gn)) > 0) {
 		tparams := namedTParams(gn)
 		merged := map[string]types.Type{}
 		for k, v := range fb.typeSubst {
@@ -11097,38 +11167,43 @@ func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
 	if t == nil || sub == nil {
 		return t
 	}
-	switch tt := t.(type) {
-	case *types.TypeParam:
+	if tt := types.AsTypeParam(t); tt != nil {
 		if r, ok := sub[tt.String()]; ok {
 			return r
 		}
-	case *types.Pointer:
+	}
+	if tt := types.AsPointer(t); tt != nil {
 		e := substTypeIn(tt.Base, sub)
 		if e != tt.Base {
-			return types.NewPointer(e)
+			return types.NewPointer(e).Type()
 		}
-	case *types.Slice:
+	}
+	if tt := types.AsSlice(t); tt != nil {
 		e := substTypeIn(tt.Elem, sub)
 		if e != tt.Elem {
-			return types.NewSlice(e)
+			return types.NewSlice(e).Type()
 		}
-	case *types.Array:
+	}
+	if tt := types.AsArray(t); tt != nil {
 		e := substTypeIn(tt.Elem, sub)
 		if e != tt.Elem {
-			return types.NewArray(e, tt.Len)
+			return types.NewArray(e, tt.Len).Type()
 		}
-	case *types.TCMap:
+	}
+	if tt := types.AsTCMap(t); tt != nil {
 		k := substTypeIn(tt.Key, sub)
 		v := substTypeIn(tt.Elem, sub)
 		if k != tt.Key || v != tt.Elem {
-			return types.NewTCMap(k, v)
+			return types.NewTCMap(k, v).Type()
 		}
-	case *types.TCChan:
+	}
+	if tt := types.AsTCChan(t); tt != nil {
 		e := substTypeIn(tt.Elem, sub)
 		if e != tt.Elem {
-			return types.NewTCChan(tt.Dir, e)
+			return types.NewTCChan(tt.Dir, e).Type()
 		}
-	case *types.TCStruct:
+	}
+	if tt := types.AsTCStruct(t); tt != nil {
 		changed := false
 		var fields []*types.TCVar
 		for i := int32(0); i < tt.NumFields(); i++ {
@@ -11140,9 +11215,10 @@ func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
 			push(fields, types.NewTCField(f.Pkg, f.Name, nt, f.Anonymous))
 		}
 		if changed {
-			return types.NewTCStruct(fields, tt.Tags)
+			return types.NewTCStruct(fields, tt.Tags).Type()
 		}
-	case *types.Named:
+	}
+	if tt := types.AsNamed(t); tt != nil {
 		tparams := namedTParams(tt)
 		if len(tparams) == 0 {
 			return t
@@ -11192,11 +11268,12 @@ func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
 			if r, ok := inner[tt.TParams[i].String()]; ok {
 				push(args, r)
 			} else {
-				push(args, tt.TParams[i])
+				push(args, tt.TParams[i].Type())
 			}
 		}
-		return &types.Named{Obj: tt.Obj, Under: tt.Under, Methods: tt.Methods, TParams: tt.TParams, TArgs: args}
-	case *types.Signature:
+		return types.NewNamedFull(tt.Obj, tt.Under, tt.Methods, tt.TParams, args).Type()
+	}
+	if tt := types.AsSignature(t); tt != nil {
 		changed := false
 		var params []*types.TCVar
 		if tt.Params != nil {
@@ -11233,7 +11310,7 @@ func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
 			if len(results) > 0 {
 				rT = types.NewTuple(results...)
 			}
-			return types.NewSignature(nil, pT, rT, tt.Variadic)
+			return types.NewSignature(nil, pT, rT, tt.Variadic).Type()
 		}
 	}
 	return t
@@ -11257,13 +11334,13 @@ func ssaExtractConst(v SSAValue) (s *SSAConst) {
 func constValType(cv types.ConstVal) (t types.Type) {
 	switch cv.(type) {
 	case *types.ConstInt:
-		return types.Typ[types.UntypedInt]
+		return types.Typ[types.UntypedInt].Type()
 	case *types.ConstFloat:
-		return types.Typ[types.UntypedFloat]
+		return types.Typ[types.UntypedFloat].Type()
 	case *types.ConstStr:
-		return types.Typ[types.UntypedString]
+		return types.Typ[types.UntypedString].Type()
 	case *types.ConstBool:
-		return types.Typ[types.UntypedBool]
+		return types.Typ[types.UntypedBool].Type()
 	}
 	return nil
 }
@@ -11311,13 +11388,13 @@ func mangleGenericName(plainName string, typeArgs []types.Type) (s string) {
 		if t == nil {
 			s = s | "nil"
 		} else {
-			ts := t.String()
+			ts := types.TypeString(t)
 			// A function-local type argument needs its discriminator here too:
 			// two local types named T in one package would otherwise mangle to
 			// ONE instantiation name, the second call would reuse the first
 			// body, and the checker would report
 			// "cannot use value of type []main.T as []main.T in assignment".
-			if nt, isN := t.(*types.Named); isN && nt.Obj != nil {
+			if nt := types.AsNamed(t); nt != nil && (nt.Obj != nil) {
 				ts = ts | localTypeTagOf(nt.Obj)
 			}
 			for j := 0; j < len(ts); j++ {
@@ -11375,10 +11452,10 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 	case *syntax.DotsType:
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 		// See tcResolveNameInline's DotsType: a nil element type leaves the
 		// parameter `void` while the variadic flag stays true.
@@ -11387,10 +11464,10 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 	case *syntax.SliceType:
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 	case *syntax.ArrayType:
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
@@ -11404,20 +11481,20 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 					n = ci3.V
 				}
 			}
-			return types.NewArray(elem, n)
+			return types.NewArray(elem, n).Type()
 		}
 	case *syntax.Operation:
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := resolveTypeExprWithSubst(ev.X, typeSubst, pkgScope)
 			if base != nil {
-				return types.NewPointer(base)
+				return types.NewPointer(base).Type()
 			}
 		}
 	case *syntax.MapType:
 		key := resolveTypeExprWithSubst(ev.Key, typeSubst, pkgScope)
 		val := resolveTypeExprWithSubst(ev.Value, typeSubst, pkgScope)
 		if key != nil && val != nil {
-			return types.NewTCMap(key, val)
+			return types.NewTCMap(key, val).Type()
 		}
 	case *syntax.ChanType:
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
@@ -11428,12 +11505,12 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			} else if ev.Dir == syntax.RecvOnly {
 				dir = types.TCRecvOnly
 			}
-			return types.NewTCChan(dir, elem)
+			return types.NewTCChan(dir, elem).Type()
 		}
 	case *syntax.InterfaceType:
-		return resolveInterfaceFromAST(ev)
+		return resolveInterfaceFromAST(ev).Type()
 	case *syntax.FuncType:
-		return resolveSignatureWithSubst(ev, typeSubst, pkgScope)
+		return resolveSignatureWithSubst(ev, typeSubst, pkgScope).Type()
 	case *syntax.IndexExpr:
 		// Generic instantiation Curve[P]: erase to the base named type for
 		// layout, but carry the instantiation args on a shallow Named copy
@@ -11441,7 +11518,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 		// by the type param are substituted at use sites via fb.typeSubst.
 		base := resolveTypeExprWithSubst(ev.X, typeSubst, pkgScope)
 		args := resolveTypeArgsExpr(ev.Index, typeSubst, pkgScope)
-		if named, ok := base.(*types.Named); ok && named.TArgs == nil && len(args) > 0 {
+		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && len(args) > 0) {
 			declPkg := ""
 			if named.Obj != nil && named.Obj.Pkg != nil {
 				declPkg = named.Obj.Pkg.Path
@@ -11452,8 +11529,8 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 				tn = named.Obj.Name
 			}
 			recordGen("T", declPkg, tn, "", callerPkg, args, token.Pos{})
-			inst := &types.Named{Obj: named.Obj, Under: named.Under, Methods: named.Methods, TParams: named.TParams, TArgs: args}
-			return inst
+			inst := types.NewNamedFull(named.Obj, named.Under, named.Methods, named.TParams, args)
+			return inst.Type()
 		}
 		return base
 	case *syntax.SelectorExpr:
@@ -11573,7 +11650,7 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 	case *syntax.Operation:
 		// pointer param AST: *T is Operation{Op: Mul, Y: nil}
 		if pt.Y == nil && pt.Op == token.Mul {
-			if p, ok := types.SafeUnderlying(argType).(*types.Pointer); ok {
+			if p := types.AsPointer(types.SafeUnderlying(argType)); p != nil {
 				matchTypeParam(pt.X, p.Base, tparams, typeMap)
 			}
 		}
@@ -11581,14 +11658,14 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 		u := types.SafeUnderlying(argType)
 		// In Moxie, string and []byte are the same type. Treat string as
 		// []byte when matching against a slice type parameter.
-		if b, ok := u.(*types.Basic); ok && b.Kind == types.TCString {
-			u = types.NewSlice(types.Typ[types.Uint8])
+		if b := types.AsBasic(u); b != nil && (b.Kind == types.TCString) {
+			u = types.NewSlice(types.Typ[types.Uint8].Type()).Type()
 		}
-		if sl, ok := u.(*types.Slice); ok {
+		if sl := types.AsSlice(u); sl != nil {
 			matchTypeParam(pt.Elem, sl.Elem, tparams, typeMap)
 		}
 	case *syntax.FuncType:
-		sig, ok := types.SafeUnderlying(argType).(*types.Signature)
+		sig := types.AsSignature(types.SafeUnderlying(argType)); ok := sig != nil
 		if !ok {
 			return
 		}
@@ -11606,10 +11683,10 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 		// Generic instantiation Curve[T] in the parameter: bind the type
 		// args from the argument's instantiation args (a shallow Named
 		// with TArgs). E.g. Curve[T] vs Curve[int32] binds T=int32.
-		argNamed, ok := argType.(*types.Named)
+		argNamed := types.AsNamed(argType); ok := argNamed != nil
 		if !ok {
-			if p, ok2 := types.SafeUnderlying(argType).(*types.Pointer); ok2 {
-				argNamed, ok = p.Base.(*types.Named)
+			if p := types.AsPointer(types.SafeUnderlying(argType)); p != nil {
+				argNamed = types.AsNamed(p.Base); ok = argNamed != nil
 			}
 		}
 		if ok && argNamed.TArgs != nil {
@@ -11653,11 +11730,11 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 		// type is string (Basic), treat it as []byte for constraint matching.
 		ct := concreteType
 		u := types.SafeUnderlying(ct)
-		if b, ok := u.(*types.Basic); ok && b.Kind == types.TCString {
-			ct = types.NewSlice(types.Typ[types.Uint8])
+		if b := types.AsBasic(u); b != nil && (b.Kind == types.TCString) {
+			ct = types.NewSlice(types.Typ[types.Uint8].Type()).Type()
 			u = ct
 		}
-		if sl, ok := u.(*types.Slice); ok {
+		if sl := types.AsSlice(u); sl != nil {
 			if name, ok2 := c.Elem.(*syntax.Name); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
@@ -11671,7 +11748,7 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 	case *syntax.MapType:
 		// ~map[K]V constraints (e.g. maps.All[Map ~map[K]V, K, V]): bind
 		// the key and value type params from the concrete map type.
-		if m, ok := types.SafeUnderlying(concreteType).(*types.TCMap); ok {
+		if m := types.AsTCMap(types.SafeUnderlying(concreteType)); m != nil {
 			if name, ok2 := c.Key.(*syntax.Name); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
@@ -12021,7 +12098,7 @@ func (fb *ssaFuncBuilder) emitCallToSSAFunc(fn *SSAFunction, args []SSAValue, ha
 		if fn.Signature.Results.Len() == 1 {
 			retType = fn.Signature.Results.At(0).Typ
 		} else if fn.Signature.Results.Len() > 1 {
-			retType = fn.Signature.Results
+			retType = fn.Signature.Results.Type()
 		}
 	}
 	call := &SSACall{Call: SSACallCommon{Value: fn, Args: args}}

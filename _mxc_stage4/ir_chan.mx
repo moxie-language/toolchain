@@ -50,11 +50,11 @@ func (e *irEmitter) codecIface() (t *types.TCInterface) {
 			continue
 		}
 		ot := types.ObjectType(obj)
-		if iface, ok := ot.(*types.TCInterface); ok {
+		if iface := types.AsTCInterface(ot); iface != nil {
 			return iface
 		}
-		if named, ok := ot.(*types.Named); ok {
-			if iface, ok2 := types.SafeUnderlying(named).(*types.TCInterface); ok2 {
+		if named := types.AsNamed(ot); named != nil {
+			if iface := types.AsTCInterface(types.SafeUnderlying(named.Type())); iface != nil {
 				return iface
 			}
 		}
@@ -103,7 +103,7 @@ func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
 // moxie.Codec. Mirrors the legacy elemTypeImplementsCodec: value- and
 // pointer-receiver method sets both count.
 func (e *irEmitter) elemImplementsCodec(t types.Type) (implements bool) {
-	if ch, ok := types.SafeUnderlying(t).(*types.TCChan); ok {
+	if ch := types.AsTCChan(types.SafeUnderlying(t)); ch != nil {
 		t = ch.Elem
 	}
 	codec := e.codecIface()
@@ -113,14 +113,14 @@ func (e *irEmitter) elemImplementsCodec(t types.Type) (implements bool) {
 	if types.Implements(t, codec) {
 		return true
 	}
-	return types.Implements(types.NewPointer(t), codec)
+	return types.Implements(types.NewPointer(t).Type(), codec)
 }
 
 // emitCodecIface builds a moxie.Codec interface value {*T typecode, &v} and
 // returns the LLVM register holding it. valPtr must already be a T* alloca.
 func (e *irEmitter) emitCodecIface(elemType types.Type, valPtr string) (reg string) {
 	ity := e.ifaceType()
-	typeid := e.typeIDHash(types.NewPointer(elemType))
+	typeid := e.typeIDHash(types.NewPointer(elemType).Type())
 	e.nextReg++
 	t1 := "%codec" | irItoa(e.nextReg)
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" undef, ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(typeid) ; e.w(", 0\n")
@@ -746,7 +746,7 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	ipt := e.intptrType()
 	elemType := "i8"
 	var elem types.Type
-	if ch, ok := types.SafeUnderlying(m.SSAType()).(*types.TCChan); ok && ch.Elem != nil {
+	if ch := types.AsTCChan(types.SafeUnderlying(m.SSAType())); ch != nil && (ch.Elem != nil) {
 		et := e.llvmType(ch.Elem)
 		if et != "void" && et != "" {
 			elemType = et
@@ -769,7 +769,7 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	if elem != nil {
 		budget = e.frameBudget(elem, nil, 0)
 		if budget > 16<<20 {
-			reportCompileError("spawn: " | elem.String() | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
+			reportCompileError("spawn: " | types.TypeString(elem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 			budget = 16 << 20
 		}
 	}
@@ -827,24 +827,27 @@ func opaquePointerPath(t types.Type, depth int32) (where string) {
 	if t == nil || depth > 16 {
 		return ""
 	}
-	switch u := types.SafeUnderlying(t).(type) {
-	case *types.Basic:
+	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
 		if u.Kind == types.UnsafePointer {
 			return "unsafe.Pointer"
 		}
-	case *types.Pointer:
+	}
+	if u := types.AsPointer(types.SafeUnderlying(t)); u != nil {
 		if w := opaquePointerPath(u.Base, depth+1); w != "" {
 			return "*" | w
 		}
-	case *types.Slice:
+	}
+	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
 		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
 			return "[]" | w
 		}
-	case *types.Array:
+	}
+	if u := types.AsArray(types.SafeUnderlying(t)); u != nil {
 		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
 			return "[" | irItoa64(u.Len) | "]" | w
 		}
-	case *types.TCStruct:
+	}
+	if u := types.AsTCStruct(types.SafeUnderlying(t)); u != nil {
 		for i := int32(0); i < u.NumFields(); i++ {
 			f := u.Field(i)
 			if w := opaquePointerPath(f.Typ, depth+1); w != "" {
@@ -859,7 +862,7 @@ func opaquePointerPath(t types.Type, depth int32) (where string) {
 // value to another domain: a channel element, an edge endpoint and a spawn
 // value parameter.
 func opaquePointerCrossing(what string, t types.Type, w string) (msg string) {
-	return what | " " | t.String() | " carries " | w | ": unsafe.Pointer cannot cross a domain boundary - the codec copies the address and never follows it, so the receiver would alias this sender's arena; send the data the message needs, not an address"
+	return what | " " | types.TypeString(t) | " carries " | w | ": unsafe.Pointer cannot cross a domain boundary - the codec copies the address and never follows it, so the receiver would alias this sender's arena; send the data the message needs, not an address"
 }
 
 // frameBudget is an upper bound, in bytes, on the structural encoding of one
@@ -894,11 +897,11 @@ func offsetScalarOrText(b *types.Basic) (ok bool) {
 // the runtime's KindBytes does.
 func offsetBytesType(t types.Type) (ok bool) {
 	u := types.SafeUnderlying(t)
-	if b, isB := u.(*types.Basic); isB {
+	if b := types.AsBasic(u); b != nil {
 		return b.Info&types.IsString != 0
 	}
-	if sl, isS := u.(*types.Slice); isS {
-		if eb, isE := types.SafeUnderlying(sl.Elem).(*types.Basic); isE {
+	if sl := types.AsSlice(u); sl != nil {
+		if eb := types.AsBasic(types.SafeUnderlying(sl.Elem)); eb != nil {
 			return eb.Kind == types.Uint8
 		}
 	}
@@ -906,21 +909,22 @@ func offsetBytesType(t types.Type) (ok bool) {
 }
 
 func offsetIsStruct(u types.Type) (ok bool) {
-	_, ok = u.(*types.TCStruct)
+	ok = types.AsTCStruct(u) != nil
 	return
 }
 
 func offsetEligibleType(t types.Type) (ok bool) {
 	u := types.SafeUnderlying(t)
-	switch tt := u.(type) {
-	case *types.Basic:
+	if tt := types.AsBasic(u); tt != nil {
 		return offsetScalarOrText(tt)
-	case *types.Slice:
-		return offsetBytesType(tt)
-	case *types.TCStruct:
+	}
+	if tt := types.AsSlice(u); tt != nil {
+		return offsetBytesType(tt.Type())
+	}
+	if tt := types.AsTCStruct(u); tt != nil {
 		for i := int32(0); i < tt.NumFields(); i++ {
 			fu := types.SafeUnderlying(tt.Field(i).Typ)
-			fb, isB := fu.(*types.Basic)
+			fb := types.AsBasic(fu); isB := fb != nil
 			if isB {
 				if !offsetScalarOrText(fb) {
 					return false
@@ -956,7 +960,7 @@ func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
 		}
 		return n
 	}
-	st, isS := u.(*types.TCStruct)
+	st := types.AsTCStruct(u); isS := st != nil
 	if !isS {
 		return 0
 	}
@@ -988,8 +992,7 @@ func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth
 	if u == nil {
 		u = t
 	}
-	switch ut := u.(type) {
-	case *types.Basic:
+	if ut := types.AsBasic(u); ut != nil {
 		if ut.Info&types.IsString != 0 {
 			c := budgetDim(dims, di)
 			if c == 0 {
@@ -1000,27 +1003,54 @@ func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth
 		}
 		// A basic value is written raw: no tag byte.
 		return budgetBasicWidth(ut.Kind)
-	case *types.Slice:
+	}
+	if ut := types.AsSlice(u); ut != nil {
 		if c := budgetDim(dims, di); c > 0 {
 			return int32(1 + 10 + c*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
 		}
 		return 1 + 10 + 4096
-	case *types.Array:
+	}
+	if ut := types.AsArray(u); ut != nil {
 		return int32(1 + 10 + ut.Len*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
-	case *types.Pointer:
+	}
+	if ut := types.AsPointer(u); ut != nil {
 		return 1 + e.frameBudgetDepth(ut.Base, dims, di, depth+1)
-	case *types.TCMap:
+	}
+	if ut := types.AsTCMap(u); ut != nil {
 		if c := budgetDim(dims, di); c > 0 {
 			return int32(1 + 5 + c*int64(e.frameBudgetDepth(ut.Key, nil, 0, depth+1)+e.frameBudgetDepth(ut.Elem, nil, 0, depth+1)))
 		}
 		return 1 + 5 + 4096
-	case *types.TCStruct:
+	}
+	if ut := types.AsTCStruct(u); ut != nil {
 		n = 1 + 5
 		for i := int32(0); i < ut.NumFields(); i++ {
 			n += e.frameBudgetDepth(ut.Field(i).Typ, budgetTagCounts(ut.Tag(i)), 0, depth+1)
 		}
 		return n
-	case *types.TCChan, *types.TCInterface, *types.Signature, *types.TypeParam:
+	}
+	if ut := types.AsTCChan(u); ut != nil {
+		// Not sizeable, and not legal in a spawn frame either: the spawn
+		// validator refuses those types by name, so the budget is not the
+		// gate. Counting one page keeps the number an over-estimate instead of
+		// crashing the compiler while it prints a diagnostic for every channel
+		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
+	}
+	if ut := types.AsTCInterface(u); ut != nil {
+		// Not sizeable, and not legal in a spawn frame either: the spawn
+		// validator refuses those types by name, so the budget is not the
+		// gate. Counting one page keeps the number an over-estimate instead of
+		// crashing the compiler while it prints a diagnostic for every channel
+		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
+	}
+	if ut := types.AsSignature(u); ut != nil {
+		// Not sizeable, and not legal in a spawn frame either: the spawn
+		// validator refuses those types by name, so the budget is not the
+		// gate. Counting one page keeps the number an over-estimate instead of
+		// crashing the compiler while it prints a diagnostic for every channel
+		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
+	}
+	if ut := types.AsTypeParam(u); ut != nil {
 		// Not sizeable, and not legal in a spawn frame either: the spawn
 		// validator refuses those types by name, so the budget is not the
 		// gate. Counting one page keeps the number an over-estimate instead of
@@ -1119,12 +1149,12 @@ func (e *irEmitter) frameNoteDepth(t types.Type, path, tag string, depth int32) 
 	if u == nil {
 		u = t
 	}
-	switch ut := u.(type) {
-	case *types.Basic:
+	if ut := types.AsBasic(u); ut != nil {
 		if ut.Info&types.IsString != 0 {
 			return capNoteEntry(path, tag)
 		}
-	case *types.Slice:
+	}
+	if ut := types.AsSlice(u); ut != nil {
 		if mxsrc.LIndex(tag, []byte("cap:\"")) >= 0 || budgetElemIsByte(ut.Elem) {
 			return capNoteEntry(path, tag)
 		}
@@ -1132,15 +1162,19 @@ func (e *irEmitter) frameNoteDepth(t types.Type, path, tag string, depth int32) 
 			return capNoteEntry(path, tag) | "; " | sub
 		}
 		return capNoteEntry(path, tag)
-	case *types.Array:
+	}
+	if ut := types.AsArray(u); ut != nil {
 		return e.frameNoteDepth(ut.Elem, path, tag, depth+1)
-	case *types.Pointer:
+	}
+	if ut := types.AsPointer(u); ut != nil {
 		return e.frameNoteDepth(ut.Base, path, tag, depth+1)
-	case *types.TCMap:
+	}
+	if ut := types.AsTCMap(u); ut != nil {
 		return capNoteEntry(path, tag)
-	case *types.TCStruct:
+	}
+	if ut := types.AsTCStruct(u); ut != nil {
 		if path == "" {
-			path = t.String()
+			path = types.TypeString(t)
 		}
 		parts := ""
 		for i := int32(0); i < ut.NumFields(); i++ {
@@ -1175,7 +1209,7 @@ func budgetElemIsByte(t types.Type) (ok bool) {
 	if u == nil {
 		return false
 	}
-	b, isB := u.(*types.Basic)
+	b := types.AsBasic(u); isB := b != nil
 	return isB && b.Kind == types.Uint8
 }
 
@@ -1187,7 +1221,7 @@ func budgetElemIsByte(t types.Type) (ok bool) {
 func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 	ipt := e.intptrType()
 	var inElem, outElem types.Type
-	if st, ok := types.SafeUnderlying(instantiatedUnder(m.Edges)).(*types.TCStruct); ok && st.NumFields() == 3 {
+	if st := types.AsTCStruct(types.SafeUnderlying(instantiatedUnder(m.Edges))); st != nil && (st.NumFields() == 3) {
 		inElem = ssaChanElemType(st.Field(0).Typ)
 		outElem = ssaChanElemType(st.Field(1).Typ)
 	}
@@ -1227,11 +1261,11 @@ func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 		outBudget = e.frameBudget(outElem, nil, 0)
 	}
 	if inBudget > 16<<20 {
-		reportCompileError("edge: " | inElem.String() | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
+		reportCompileError("edge: " | types.TypeString(inElem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 		inBudget = 16 << 20
 	}
 	if outBudget > 16<<20 {
-		reportCompileError("edge: " | outElem.String() | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
+		reportCompileError("edge: " | types.TypeString(outElem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 		outBudget = 16 << 20
 	}
 	depth := e.sextToIpt(m.Size, e.operand(m.Size))

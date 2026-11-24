@@ -305,12 +305,13 @@ func initCompileCtx() {
 // inferred calls both arrive here with concrete type arguments, which is why a
 // source rewriter must not try to infer them a second time.
 func manifestTypeName(t types.Type) (s string) {
-	switch x := t.(type) {
-	case nil:
+	if t == nil {
 		return "?"
-	case *types.Basic:
+	}
+	if x := types.AsBasic(t); x != nil {
 		return x.Name
-	case *types.Named:
+	}
+	if x := types.AsNamed(t); x != nil {
 		if x.Obj == nil {
 			return "?"
 		}
@@ -318,22 +319,29 @@ func manifestTypeName(t types.Type) (s string) {
 			return x.Obj.Pkg.Path | "." | x.Obj.Name
 		}
 		return x.Obj.Name
-	case *types.Pointer:
+	}
+	if x := types.AsPointer(t); x != nil {
 		return "*" | manifestTypeName(x.Elem())
-	case *types.Slice:
+	}
+	if x := types.AsSlice(t); x != nil {
 		return "[]" | manifestTypeName(x.Elem)
-	case *types.Array:
+	}
+	if x := types.AsArray(t); x != nil {
 		return "[" | irItoa64(x.Len) | "]" | manifestTypeName(x.Elem)
-	case *types.TCMap:
+	}
+	if x := types.AsTCMap(t); x != nil {
 		return "map[" | manifestTypeName(x.Key) | "]" | manifestTypeName(x.Elem)
-	case *types.TCChan:
+	}
+	if x := types.AsTCChan(t); x != nil {
 		return "chan " | manifestTypeName(x.Elem)
-	case *types.TypeParam:
+	}
+	if x := types.AsTypeParam(t); x != nil {
 		if x.Obj == nil {
 			return "?"
 		}
 		return x.Obj.Name
-	case *types.Signature:
+	}
+	if types.AsSignature(t) != nil {
 		return "func"
 	}
 	return "?"
@@ -840,7 +848,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		if !ok2 || tn == nil {
 			continue
 		}
-		named, ok3 := tn.Typ.(*types.Named)
+		named := types.AsNamed(tn.Typ); ok3 := named != nil
 		if !ok3 || named == nil {
 			continue
 		}
@@ -880,7 +888,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if target == nil {
 				continue
 			}
-			if _, isIface := types.SafeUnderlying(target).(*types.TCInterface); isIface {
+			if types.AsTCInterface(types.SafeUnderlying(target)) != nil {
 				continue
 			}
 			tn.Typ = target
@@ -899,7 +907,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 			obj := scope.Lookup(td.Name.Value)
 			if tn, ok2 := obj.(*types.TypeName); ok2 && tn != nil {
-				if n, ok3 := tn.Typ.(*types.Named); ok3 && n != nil && n.Under == nil {
+				if n := types.AsNamed(tn.Typ); n != nil && (n != nil && n.Under == nil) {
 					if td.Type != nil {
 						under := resolveTypeExprWithSubst(td.Type, nil, scope)
 						if under != nil {
@@ -1017,7 +1025,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
 				if tn, ok2 := obj.(*types.TypeName); ok2 {
-					named, ok3 := tn.Typ.(*types.Named)
+					named := types.AsNamed(tn.Typ); ok3 := named != nil
 					if ok3 {
 						if len(td.TParamList) > 0 {
 							tScope = types.NewScope(scope)
@@ -1028,7 +1036,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 										tpv = types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil)
 										push(named.TParams, tpv)
 									}
-									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv))
+									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv.Type()))
 								}
 							}
 						}
@@ -1060,8 +1068,8 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
 				if tn, ok2 := obj.(*types.TypeName); ok2 {
-					if named, ok3 := tn.Typ.(*types.Named); ok3 {
-						if iface, ok4 := named.Underlying().(*types.TCInterface); ok4 && len(iface.Embeds) > 0 {
+					if named := types.AsNamed(tn.Typ); named != nil {
+						if iface := types.AsTCInterface(named.Underlying()); iface != nil && (len(iface.Embeds) > 0) {
 							iface.Completed = false
 							iface.AllMethods = nil
 							iface.Complete()
@@ -1076,9 +1084,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		switch dd := d.(type) {
 		case *syntax.VarDecl:
 			declared := tcResolveNameInline(dd.Type, scope)
-			if arr, ok := declared.(*types.Array); ok && arr.Len < 0 && dd.Values != nil {
+			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && dd.Values != nil) {
 				if cl, ok2 := dd.Values.(*syntax.CompositeLit); ok2 {
-					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList)))
+					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList))).Type()
 				}
 			}
 			for i, n := range dd.NameList {
@@ -1125,7 +1133,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				obj := scope.Lookup(dd.Name.Value)
 				if obj != nil {
 					if fn, ok := obj.(*types.TCFunc); ok && sig != nil {
-						fn.Typ = sig
+						fn.Typ = sig.Type()
 					}
 				}
 			}
@@ -1158,14 +1166,14 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				// in this scope, where they are indistinguishable from a typo.
 				reportUndefinedSignatureTypes(fd.Type, scope)
 			}
-			fn := types.NewTCFunc(pkg, fd.Name.Value, sig)
+			fn := types.NewTCFunc(pkg, fd.Name.Value, sig.Type())
 			isPtr := false
 			var named *types.Named
-			if pt, ok2 := recvType.(*types.Pointer); ok2 {
-				named, _ = pt.Base.(*types.Named)
+			if pt := types.AsPointer(recvType); pt != nil {
+				named = types.AsNamed(pt.Base)
 				isPtr = true
 			} else {
-				named, _ = recvType.(*types.Named)
+				named = types.AsNamed(recvType)
 			}
 			if named != nil {
 				// A universe type's method set is fixed by pkg/types: a
@@ -1491,7 +1499,7 @@ func ScanGenericDecls(src []byte, name string) {
 				}
 				scope.Insert(tn)
 			} else if tn, ok := existing.(*types.TypeName); ok {
-				if n, ok2 := tn.Typ.(*types.Named); ok2 && n.Under == nil {
+				if n := types.AsNamed(tn.Typ); n != nil && (n.Under == nil) {
 					if dd.Type != nil {
 						under := resolveTypeExprWithSubst(dd.Type, nil, scope)
 						if under != nil {
@@ -2034,15 +2042,15 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	case *syntax.BasicLit:
 		switch ex.Kind {
 		case token.StringLit:
-			return types.Typ[types.TCString]
+			return types.Typ[types.TCString].Type()
 		case token.IntLit:
-			return types.Typ[types.Int32]
+			return types.Typ[types.Int32].Type()
 		case token.FloatLit:
-			return types.Typ[types.Float64]
+			return types.Typ[types.Float64].Type()
 		}
 	case *syntax.Name:
 		if ex.Value == "true" || ex.Value == "false" {
-			return types.Typ[types.Bool]
+			return types.Typ[types.Bool].Type()
 		}
 		if t0 := tcResolveNameInline(ex, scope); t0 != nil {
 			return t0
@@ -2081,7 +2089,7 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 					if cctx.universe != nil && cctx.universe.Uintptr != nil && cctx.universe.Uintptr.Typ != nil {
 						return cctx.universe.Uintptr.Typ
 					}
-					return types.Typ[types.Uintptr]
+					return types.Typ[types.Uintptr].Type()
 				}
 			}
 		}
@@ -2108,23 +2116,23 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		return tcInferTypeFromExpr(ex.X, scope)
 	case *syntax.CompositeLit:
 		tt := tcResolveNameInline(ex.Type, scope)
-		if arr, ok := tt.(*types.Array); ok && arr.Len < 0 {
-			return types.NewArray(arr.Elem, int64(len(ex.ElemList)))
+		if arr := types.AsArray(tt); arr != nil && (arr.Len < 0) {
+			return types.NewArray(arr.Elem, int64(len(ex.ElemList))).Type()
 		}
 		return tt
 	case *syntax.Operation:
 		if ex.Y == nil {
 			if ex.Op == token.And {
-				return types.NewPointer(tcInferTypeFromExpr(ex.X, scope))
+				return types.NewPointer(tcInferTypeFromExpr(ex.X, scope)).Type()
 			}
 			if ex.Op == token.Mul {
-				if p, ok := types.SafeUnderlying(tcInferTypeFromExpr(ex.X, scope)).(*types.Pointer); ok {
+				if p := types.AsPointer(types.SafeUnderlying(tcInferTypeFromExpr(ex.X, scope))); p != nil {
 					return p.Base
 				}
 				return nil
 			}
 			if ex.Op == token.Not {
-				return types.Typ[types.Bool]
+				return types.Typ[types.Bool].Type()
 			}
 			// +x, -x and ^x keep the operand's type. Without this arm a
 			// binding whose initializer is a unary operator over a typed
@@ -2148,13 +2156,13 @@ func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) 
 	if bl, ok := e.(*syntax.BasicLit); ok {
 		switch bl.Kind {
 		case token.IntLit:
-			return types.Typ[types.UntypedInt]
+			return types.Typ[types.UntypedInt].Type()
 		case token.FloatLit:
-			return types.Typ[types.UntypedFloat]
+			return types.Typ[types.UntypedFloat].Type()
 		}
 	}
 	if n, ok := e.(*syntax.Name); ok && (n.Value == "true" || n.Value == "false") {
-		return types.Typ[types.UntypedBool]
+		return types.Typ[types.UntypedBool].Type()
 	}
 	// A reference to another constant takes THAT constant's recorded type. The
 	// declared type is applied when the declaration is processed (see c.Typ =
@@ -2219,7 +2227,7 @@ func constTypeIsTyped(t types.Type) (ok bool) {
 	if t == nil {
 		return false
 	}
-	if b, isB := types.SafeUnderlying(t).(*types.Basic); isB && b.Info&types.IsUntyped != 0 {
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil && (b.Info&types.IsUntyped != 0) {
 		return false
 	}
 	return true
@@ -2250,12 +2258,12 @@ func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) 
 	switch ex := e.(type) {
 	case *syntax.CallExpr:
 		if id, ok := ex.Fun.(*syntax.Name); ok && (id.Value == "len" || id.Value == "cap") {
-			return types.Typ[types.Int32]
+			return types.Typ[types.Int32].Type()
 		}
 	case *syntax.BasicLit:
 		if ex.Kind == token.RuneLit {
 			// rune is int32 in Moxie; an untyped rune binding takes it.
-			return types.Typ[types.Int32]
+			return types.Typ[types.Int32].Type()
 		}
 	}
 	t = tcInferConstTypeFromExpr(e, scope)
@@ -2310,7 +2318,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	if !ok {
 		return nil
 	}
-	sig, ok := fn.Typ.(*types.Signature)
+	sig := types.AsSignature(fn.Typ); ok := sig != nil
 	if !ok || sig.Results == nil || sig.Results.Len() == 0 {
 		return nil
 	}
@@ -2328,7 +2336,7 @@ func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			return nil
 		}
 	}
-	return types.NewTuple(sig.Results.Vars...)
+	return types.NewTuple(sig.Results.Vars...).Type()
 }
 
 func compileTargetArch() (s string) {
@@ -2502,7 +2510,7 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
 			if k, ok := obj.(*types.TCConst); ok && k.Typ != nil {
-				if bb, ok2 := types.SafeUnderlying(k.Typ).(*types.Basic); ok2 {
+				if bb := types.AsBasic(types.SafeUnderlying(k.Typ)); bb != nil {
 					return bb
 				}
 			}
@@ -2511,7 +2519,7 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 		return tcConstExprBasic(ex.X, scope)
 	case *syntax.CallExpr:
 		if t := tcResolveNameInline(ex.Fun, scope); t != nil {
-			if bb, ok := types.SafeUnderlying(t).(*types.Basic); ok {
+			if bb := types.AsBasic(types.SafeUnderlying(t)); bb != nil {
 				return bb
 			}
 		}
@@ -2936,7 +2944,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		// (e.g. _p224Cached *Curve[*nistec.P224Point] must not collapse to
 		// the bare generic Curve, which breaks type-arg inference).
 		base := tcResolveNameInline(ex.X, scope)
-		if named, ok := base.(*types.Named); ok && named.TArgs == nil && ex.Index != nil {
+		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && ex.Index != nil) {
 			var args []types.Type
 			if le, ok2 := ex.Index.(*syntax.ListExpr); ok2 {
 				for _, te := range le.ElemList {
@@ -2954,7 +2962,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 				push(args, ta)
 			}
 			if len(args) > 0 {
-				return &types.Named{Obj: named.Obj, Under: named.Under, Methods: named.Methods, TParams: named.TParams, TArgs: args}
+				return types.NewNamedFull(named.Obj, named.Under, named.Methods, named.TParams, args).Type()
 			}
 		}
 		return base
@@ -2964,15 +2972,15 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			if base == nil {
 				return nil
 			}
-			return types.NewPointer(base)
+			return types.NewPointer(base).Type()
 		}
 	case *syntax.SliceType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 	case *syntax.ArrayType:
 		elem := tcResolveNameInline(ex.Elem, scope)
@@ -3003,13 +3011,13 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 				// Fail loud, with the same meaning legacy gives it.
 				addCompileError("array length is not a constant: " | genSiteString(ex.Pos()))
 			}
-			return types.NewArray(elem, n)
+			return types.NewArray(elem, n).Type()
 		}
 	case *syntax.MapType:
 		key := tcResolveNameInline(ex.Key, scope)
 		val := tcResolveNameInline(ex.Value, scope)
 		if key != nil && val != nil {
-			return types.NewTCMap(key, val)
+			return types.NewTCMap(key, val).Type()
 		}
 	case *syntax.StructType:
 		var fields []*types.TCVar
@@ -3032,11 +3040,11 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			}
 			push(tags, tag)
 		}
-		return types.NewTCStruct(fields, tags)
+		return types.NewTCStruct(fields, tags).Type()
 	case *syntax.FuncType:
-		return tcResolveFuncInline(ex, scope)
+		return tcResolveFuncInline(ex, scope).Type()
 	case *syntax.InterfaceType:
-		return tcResolveInterfaceInline(ex, scope)
+		return tcResolveInterfaceInline(ex, scope).Type()
 	case *syntax.ChanType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
@@ -3046,15 +3054,15 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			} else if ex.Dir == syntax.RecvOnly {
 				dir = types.TCRecvOnly
 			}
-			return types.NewTCChan(dir, elem)
+			return types.NewTCChan(dir, elem).Type()
 		}
 	case *syntax.DotsType:
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
-			if b, ok := elem.(*types.Basic); ok && b.Kind == types.Uint8 {
-				return types.Typ[types.TCString]
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
 			}
-			return types.NewSlice(elem)
+			return types.NewSlice(elem).Type()
 		}
 		// A variadic parameter whose element type does not resolve used to fall
 		// through to nil. The parameter type then became `void` while the
