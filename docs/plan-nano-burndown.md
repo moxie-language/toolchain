@@ -39,10 +39,21 @@ file is kept as the change-set detail and archived. This file is the state.
 > **What still stands between this and a committed clean-tree gate:** the tree's
 > only uncommitted file is the `ManualArenaEnter` stopgap in
 > `pkg/types/tc_universe.mx`, and manual arenas are illegal (§1). The fixpoint
-> above was measured WITH it in place. Removing it re-opens the universe
-> lifetime defect its comment describes: `InitUniverse`'s helpers allocate the
-> type graph inside their own frames, and the sovereign borrow does not reach
-> them. That is the §3.2 work, and it is now the only thing ahead of the gate.
+> above was measured WITH it in place.
+>
+> It is still REQUIRED - tested, not assumed. With the stopgap reverted (plain
+> `SovereignSetArena(RootArena())` around `buildUniverse`), the compiler builds,
+> but the FIRST self-build dies compiling `runtime`:
+>
+>     ; undefined: n
+>     ; line:549 in (*uintptr).String: not enough arguments in call (want 1, have 0)
+>
+> That is the universe lifetime defect the stopgap's comment describes, not a
+> consequence of the sovereign batch bug: the batch fix (`3d72d82f`) did not
+> remove the need for it. So the cheap path is closed and §3.2 is what remains:
+> either thread the arena through the ~280 constructor sites in 11 files, or
+> find a legal way to make one call tree allocate into the root arena. The
+> stopgap stays uncommitted until one of those lands.
 The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
@@ -255,6 +266,10 @@ is the arena threading, then the gate.
 - [x] 1G fixpoint, `s2 == s3` - REACHED, `3d72d82f`: s1 -> s2 132 s, s2 -> s3
   123 s, `cmp` identical (6,406,608 bytes). Measured with the stopgap in the
   tree; the clean-tree gate waits on §3.2 replacing it.
+- [-] clean-tree fixpoint - MEASURED AND REFUSED for now: reverting the stopgap
+  builds, but the first self-build dies on `runtime` with `undefined: n` /
+  `not enough arguments in call` from a corrupted type graph. The stopgap is
+  still required; §3.2 (arena threading or an equivalent) is the entry.
 - [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
@@ -449,6 +464,13 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, twelfth stop (goal round 7), head `c335e71c`. Tested whether the
+  sovereign batch fix made the `ManualArenaEnter` stopgap unnecessary: reverted
+  it, built (rc=0), ran the first self-build - it dies compiling `runtime` with
+  `undefined: n` / `line:549 in (*uintptr).String: not enough arguments in call
+  (want 1, have 0)`, which is the universe lifetime corruption. The stopgap is
+  still required, so the fixpoint stays a working-tree result until §3.2 lands.
+  Stopgap restored; tree back to its single dirty file.
 - 2026-11-24, eleventh stop (goal round 6), head `3d72d82f`. Found the last
   defect by counting call sites in the emitted IR rather than by profiling:
   every borrowing function that RETURNS A VALUE lacked
