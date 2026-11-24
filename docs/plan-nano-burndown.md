@@ -18,11 +18,15 @@ file is kept as the change-set detail and archived. This file is the state.
 > packages needed.
 >
 > The self-build now compiles every package and then stops inside the emission
-> of `main`: 928 MB RSS at the 1G ceiling, 111M allocations in the 16-32 byte
-> bin, a `DISP fn=...` line per emitBinOp. That is the next M7 site, and it is
-> what the fixpoint is waiting on now that the fingerprint pass is gone. Profiling
-> the emitter on `main` is the next work; the arena threading (§3.2) is still
-> required in parallel because the fixpoint refuses a dirty tree. §3.1 is DONE and measured. The bisect answered itself: the tree
+> of `main`: ~90k segments / 919KB of IR, not finished after 10 minutes at
+> ~950MB RSS inside the 1G box, ~6.7 ms per emitted segment. The leftover
+> `DISP fn=...` diagnostic was removed (`63f3ce14`) and it did NOT move the
+> allocation histogram (~111M allocations in the 16-32 byte bin, unchanged), so
+> the emitter's per-segment cost is somewhere else: profile it there next. That
+> is the last M7 site, and it is what the fixpoint waits on now that the
+> fingerprint pass and the return-relocation walk are gone. The arena threading
+> (§3.2) is still required in parallel because the fixpoint refuses a dirty
+> tree. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
 > compile ANY package, because the declaration-form migration left every
 > package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
@@ -291,9 +295,12 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   (~15 s per construction; phase 169 s -> <1 s, hello build 200 s -> 30 s).
   FIXED, `a8813ee7`: `^uintptr(0)` and `unsafe.Sizeof` initializers lost their
   type in a binding, which stopped the self-build at `syscall` and then `os`.
-  REMAINING: emitting the compiler's own `main` - 928 MB RSS at the 1G ceiling,
-  111M allocations in the 16-32 byte bin, one `DISP fn=...` diagnostic per
-  `emitBinOp`. Profile that emitter next.
+  REMAINING: emitting the compiler's own `main` - ~90k segments, 919KB of IR,
+  not finished after 10 min at ~950MB RSS (1G box), ~6.7 ms per segment, and
+  ~111M allocations in the 16-32 byte bin. `63f3ce14` removed the leftover
+  `DISP fn=` diagnostic; the histogram did not move, so the cost is in the
+  per-segment path itself (the emitter is sovereign, so its garbage is not
+  compacted until a select, which a compiler never runs). Profile there next.
 
 ## 4. Decisions pending
 
@@ -353,8 +360,9 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   next round - if it holds, §3.2's ~280 call sites may be unnecessary.
 - M7, fixed part: fingerprint phase 169 s -> <1 s; hello build at 1G 200 s ->
   30 s; six phase-0b rule fixtures in 86 s (seven took 678 s before).
-- M7, remaining: emission of the compiler's own `main` reaches 928 MB inside
-  the 1G box with 111M allocations in the 16-32 byte bin.
+- M7, remaining: emission of the compiler's own `main` - killed at 608 s,
+  ~950 MB RSS, ~90k segments, 919KB of IR, and the same ~111M allocations in
+  the 16-32 byte bin after the `DISP` diagnostic was removed (`63f3ce14`).
 
 - M0 at 1G, pre-change: `s2 == s3 == 28983aad...`, 117 s and 188 s, 704/615 MB.
 - this change set: legacy to stage4 `1m51s`, RSS under 250 MB, exit 0, three
@@ -375,6 +383,13 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, fourth stop (goal round 1, continued), head `63f3ce14`. Removed
+  the "Diagnostic (remove before merge)" SSAType arm-list print, which fired on
+  every binop of the compiler's own SSA code. It removed hundreds of thousands
+  of stderr lines and did not change the allocation histogram, so the emitter's
+  cost on `main` is per-segment work, not the print: the self-build is killed at
+  608 s / ~950 MB / ~90k segments. Next: profile the emitter on `main`;
+  hello still builds and runs, and §3.1's six rule fixtures still pass.
 - 2026-11-24, third stop (goal round 1), head `89f385de`. M7 profiled by
   instrumenting the compiler rather than guessing: marks around
   `newIREmitter` showed the log's last line before each `main` package for
