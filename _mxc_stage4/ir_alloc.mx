@@ -178,103 +178,98 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 }
 
 func (e *irEmitter) inferAllocTypeFromStores(a *SSAAlloc) (s string) {
-	allocName := a.SSAName()
-	for _, b := range e.curFunc.Blocks {
-		for _, instr := range b.Instrs {
-			if sv := (*SSAStore)(asStore(instr)); sv != nil && sv.Addr != nil && sv.Addr.SSAName() == allocName {
-				if at, ok2 := e.allocTypes[sv.Val]; ok2 && at != "ptr" && at != "void" {
-					return at
-				}
-				vt := e.llvmType(sv.Val.SSAType())
-				if vt != "void" && vt != "" {
-					return vt
-				}
-				if call, ok3 := sv.Val.(*SSACall); ok3 {
-					if b2, ok4 := call.Call.Value.(*SSABuiltin); ok4 && b2.SSAName() == "push" {
-						return e.sliceType()
-					}
-				}
-				if _, ok4 := sv.Val.(*SSASlice); ok4 {
-					return e.sliceType()
-				}
-				if _, ok5 := sv.Val.(*SSAMakeSlice); ok5 {
-					return e.sliceType()
-				}
-				}
+	// The stores to this address were indexed once for this member in the
+	// emit pass (devByAddr). This used to walk every block and instruction of
+	// the member per call site - O(instructions) each time, on the compiler's
+	// own emitBinOp (736 blocks) that was ~30 ms per instruction.
+	for _, sv := range e.devByAddr[a.SSAName()] {
+		if at, ok2 := e.allocTypes[sv.Val]; ok2 && at != "ptr" && at != "void" {
+			return at
+		}
+		vt := e.llvmType(sv.Val.SSAType())
+		if vt != "void" && vt != "" {
+			return vt
+		}
+		if call, ok3 := sv.Val.(*SSACall); ok3 {
+			if b2, ok4 := call.Call.Value.(*SSABuiltin); ok4 && b2.SSAName() == "push" {
+				return e.sliceType()
+			}
+		}
+		if _, ok4 := sv.Val.(*SSASlice); ok4 {
+			return e.sliceType()
+		}
+		if _, ok5 := sv.Val.(*SSAMakeSlice); ok5 {
+			return e.sliceType()
 		}
 	}
 	return "ptr"
 }
-
 func (e *irEmitter) inferAllocTypeFromReturn(a *SSAAlloc) (s string) {
-	allocName := a.SSAName()
-	for _, b := range e.curFunc.Blocks {
-		for _, instr := range b.Instrs {
-			ret := (*SSAReturn)(asReturn(instr))
-			if ret == nil {
+	// retLoadIdx records the first return slot that loads each alloc, in the
+	// same block order the scan below used. The first matching slot decides:
+	// if its type is unusable the answer is "", not the next return's type.
+	ri, found := e.retLoadIdx[a.SSAName()]
+	if !found {
+		return ""
+	}
+	sig := e.curFunc.Signature
+	if sig != nil && sig.Results != nil && ri < sig.Results.Len() {
+		rt := e.llvmType(sig.Results.At(ri).Typ)
+		if rt != "void" && rt != "ptr" && rt != "" {
+			return rt
+		}
+	}
+	return ""
+}
+func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
+	// Both halves of this scan are indexed per member: mulByBase holds the
+	// load names whose operand is this alloc, and calls is every call in the
+	// member in block order. The first half used to be one full scan and the
+	// second another, per call site.
+	loadNames := map[string]bool{}
+	for _, ln := range e.mulByBase[a.SSAName()] {
+		loadNames[ln] = true
+	}
+	if len(loadNames) == 0 {
+		return ""
+	}
+	for _, call := range e.calls {
+		callee := call.Call.Value
+		if callee == nil {
+			continue
+		}
+		var sig *types.Signature
+		if cfn, ok2 := callee.(*SSAFunction); ok2 && cfn.Signature != nil {
+			sig = cfn.Signature
+		} else {
+			sig, _ = types.SafeUnderlying(callee.SSAType()).(*types.Signature)
+		}
+		if sig == nil || sig.Params == nil {
+			continue
+		}
+		recvOff := int32(0)
+		if sig.Recv != nil {
+			recvOff = 1
+		}
+		for i, arg := range call.Call.Args {
+			if arg == nil {
 				continue
 			}
-			for i, rv := range ret.Results {
-				if rv == nil {
-					continue
-				}
-				if uop, ok2 := rv.(*SSAUnOp); ok2 && uop.Op == OpMul && uop.X != nil && uop.X.SSAName() == allocName {
-					sig := e.curFunc.Signature
-					if sig != nil && sig.Results != nil && i < sig.Results.Len() {
-						rt := e.llvmType(sig.Results.At(i).Typ)
-						if rt != "void" && rt != "ptr" && rt != "" {
-							return rt
-						}
-					}
-					return ""
-				}
+			if !loadNames[arg.SSAName()] {
+				continue
+			}
+			sigIdx := i - recvOff
+			if sigIdx < 0 || sigIdx >= sig.Params.Len() {
+				continue
+			}
+			pt := e.llvmType(sig.Params.At(sigIdx).Typ)
+			if pt != "void" && pt != "ptr" && pt != "" && len(pt) > 0 && pt[0] == '{' {
+				return pt
 			}
 		}
 	}
 	return ""
 }
-
-func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
-	allocName := a.SSAName()
-	loadNames := map[string]bool{}
-	for _, b := range e.curFunc.Blocks {
-		for _, instr := range b.Instrs {
-			if uop := (*SSAUnOp)(asUnOp(instr)); uop != nil && uop.Op == OpMul && uop.X != nil && uop.X.SSAName() == allocName {
-				loadNames[uop.SSAName()] = true
-			}
-		}
-	}
-	for _, b := range e.curFunc.Blocks {
-		for _, instr := range b.Instrs {
-			call := (*SSACall)(asCall(instr))
-			if call == nil { continue }
-			callee := call.Call.Value
-			if callee == nil { continue }
-			var sig *types.Signature
-			if cfn, ok2 := callee.(*SSAFunction); ok2 && cfn.Signature != nil {
-				sig = cfn.Signature
-			} else {
-				sig, _ = types.SafeUnderlying(callee.SSAType()).(*types.Signature)
-			}
-			if sig == nil || sig.Params == nil { continue }
-			recvOff := 0
-			if sig.Recv != nil { recvOff = 1 }
-			for i, arg := range call.Call.Args {
-				if arg == nil { continue }
-				if !loadNames[arg.SSAName()] { continue }
-				sigIdx := i - recvOff
-				if sigIdx < 0 || sigIdx >= sig.Params.Len() { continue }
-				pt := e.llvmType(sig.Params.At(sigIdx).Typ)
-				if pt != "void" && pt != "ptr" && pt != "" && len(pt) > 0 && pt[0] == '{' {
-					return pt
-				}
-			}
-		}
-	}
-	return ""
-}
-
-
 func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (s string) {
 	allocName := a.SSAName()
 	// The indexes are per function and built once, in emitFunctionOf. Walking

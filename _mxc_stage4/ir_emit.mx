@@ -89,6 +89,12 @@ type irEmitter struct {
 	mulByBase  map[string][]string
 	devByAddr  map[string][]*SSAStore
 	ldByName   map[string][]*SSAUnOp
+	// retLoadIdx and calls complete the per-member index set. Without them the
+	// three inferAllocTypeFrom* helpers rescanned every instruction of the
+	// member per call site, which is quadratic in the member: the compiler's
+	// own emitBinOp (736 blocks) spent minutes there, ~30 ms per instruction.
+	retLoadIdx map[string]int32
+	calls      []*SSACall
 	deferList  []*SSADefer
 	deferID    int32
 	deferFrame string    // deferFrame alloca reg for functions with defers
@@ -938,6 +944,8 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.mulByBase = nil
 	e.devByAddr = nil
 	e.ldByName = nil
+	e.retLoadIdx = nil
+	e.calls = nil
 	e.missingStores = nil
 	fn.Blocks = nil
 	fn.Locals = nil
@@ -2382,6 +2390,13 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	}
 	e.w(" {\n")
 	fnBodyStart := int32(len(e.segs)) // segment index where this function's body starts
+	if cctx.blkDiagOn {
+		cctx.blkDiagT0 = runtime.NowNano()
+		for zk := int32(0); zk < int32(len(cctx.instrNano)); zk++ {
+			cctx.instrNano[zk] = 0
+			cctx.instrCount[zk] = 0
+		}
+	}
 
 	// Pre-scan: set allocTypes, detect cross-block alloca references
 	e.allocBlock = map[SSAValue]int32{}
@@ -2473,6 +2488,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.mulByBase = map[string][]string{}
 	e.devByAddr = map[string][]*SSAStore{}
 	e.ldByName = map[string][]*SSAUnOp{}
+	e.retLoadIdx = map[string]int32{}
+	e.calls = []*SSACall{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			e.instrOperands(instr)
@@ -2513,6 +2530,24 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					sl := e.devByAddr[k]
 					push(sl, i)
 					e.devByAddr[k] = sl
+				}
+			case instrReturn:
+				// The first return slot that loads an alloc is the one the
+				// type is inferred from; later slots cannot override it.
+				i := (*SSAReturn)(asReturn(instr))
+				if i != nil {
+					for ri, rv := range i.Results {
+						if uop, okR := rv.(*SSAUnOp); okR && uop.Op == OpMul && uop.X != nil {
+							k := uop.X.SSAName()
+							if _, seen := e.retLoadIdx[k]; !seen {
+								e.retLoadIdx[k] = int32(ri)
+							}
+						}
+					}
+				}
+			case instrCall:
+				if c := (*SSACall)(asCall(instr)); c != nil {
+					push(e.calls, c)
 				}
 			}
 		}
@@ -2634,7 +2669,22 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		// still a fraction of one per-function arena.
 		e.emitBlk++
 		if e.emitBlk%8 == 0 {
+			tD0 := runtime.NowNano()
 			runtime.SovDrainCompactions(8)
+			tD1 := runtime.NowNano()
+			if cctx.blkDiagOn {
+				cctx.blkDiagNano += tD1 - tD0
+				cctx.blkDiagN++
+			}
+		}
+		if cctx.blkDiagOn && b.Index > 0 {
+			top := ""
+			for kt := int32(0); kt < int32(len(cctx.instrNano)); kt++ {
+				if cctx.instrNano[kt] > 20000000 {
+					top = top | " k" | mxutil.SimpleItoa(kt) | "=" | mxutil.SimpleItoa64(cctx.instrNano[kt]/1000000) | "ms/" | mxutil.SimpleItoa(cctx.instrCount[kt])
+				}
+			}
+			mxutil.WriteStr(2, "    DR el="|mxutil.SimpleItoa64((runtime.NowNano()-cctx.blkDiagT0)/1000000)|"ms blk="|mxutil.SimpleItoa(b.Index)|" of="|mxutil.SimpleItoa(int32(len(f.Blocks)))|" fn="|f.name|" drains="|mxutil.SimpleItoa(cctx.blkDiagN)|" drainMs="|mxutil.SimpleItoa64(cctx.blkDiagNano/1000000)|" instr"|top|"\n")
 		}
 	}
 	e.hoisted = nil
@@ -2929,6 +2979,17 @@ func (e *irEmitter) blockLabel(b *SSABasicBlock) (s string) {
 }
 
 func (e *irEmitter) emitInstr(instr SSAInstruction) {
+	if cctx.blkDiagOn {
+		t0 := runtime.NowNano()
+		e.emitInstrBody(instr)
+		cctx.instrNano[int32(instr.kind)] += runtime.NowNano() - t0
+		cctx.instrCount[int32(instr.kind)]++
+		return
+	}
+	e.emitInstrBody(instr)
+}
+
+func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 	switch instr.kind {
 	case instrAlloc:
 		i := (*SSAAlloc)(asAlloc(instr))
