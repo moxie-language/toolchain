@@ -168,9 +168,8 @@ func ssaConstEqual(a, b *SSAConst) (eq bool) {
 	if a.val == nil || b.val == nil {
 		return false
 	}
-	switch av := a.val.(type) {
-	case *types.ConstStr:
-		if bv, ok := b.val.(*types.ConstStr); ok {
+	if av := types.AsConstStr(a.val); av != nil {
+		if bv := types.AsConstStr(b.val); bv != nil {
 			if len(av.S) != len(bv.S) {
 				return false
 			}
@@ -181,12 +180,14 @@ func ssaConstEqual(a, b *SSAConst) (eq bool) {
 			}
 			return true
 		}
-	case *types.ConstInt:
-		if bv, ok := b.val.(*types.ConstInt); ok {
+	}
+	if av := types.AsConstInt(a.val); av != nil {
+		if bv := types.AsConstInt(b.val); bv != nil {
 			return av.V == bv.V
 		}
-	case *types.ConstBool:
-		if bv, ok := b.val.(*types.ConstBool); ok {
+	}
+	if av := types.AsConstBool(a.val); av != nil {
+		if bv := types.AsConstBool(b.val); bv != nil {
 			return av.V == bv.V
 		}
 	}
@@ -2440,9 +2441,9 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		// math.J0(2.5) was -0.404278302239057 instead of -0.04838377646819797.
 		var one SSAValue
 		if b := types.AsBasic(types.SafeUnderlying(lv.SSAType())); b != nil && (b.Info&types.IsFloat != 0) {
-			one = &SSAConst{typ: lv.SSAType(), val: &types.ConstFloat{V:1.0}}
+			one = &SSAConst{typ: lv.SSAType(), val: (&types.ConstFloat{Kind: types.ConstFloatKind, V:1.0}).Const()}
 		} else {
-			one = &SSAConst{typ: lv.SSAType(), val: &types.ConstInt{V:1}}
+			one = &SSAConst{typ: lv.SSAType(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:1}).Const()}
 		}
 		op := OpAdd
 		if s.Op == token.Sub {
@@ -2605,7 +2606,7 @@ func (fb *ssaFuncBuilder) coerceSendValue(val SSAValue, elem types.Type) (out SS
 		return val
 	}
 	if val.SSAType() == nil {
-		return &SSAConst{typ: elem, val: &types.ConstNil{}}
+		return &SSAConst{typ: elem, val: (&types.ConstNil{Kind: types.ConstNilKind, }).Const()}
 	}
 	return fb.coerceToInterface(val, elem)
 }
@@ -2914,7 +2915,7 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 	// considered: an untyped int is Assignable to int8, but 1000 is not.
 	if cv, explicitNeg := constValueOf(val); cv != nil {
 		if msg := constReprError(cv, T); msg != "" && !constReprSkipUnsigned(T, cv, explicitNeg) {
-			addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | types.TypeString(T) | " in " | what | " (" | msg | ")")
+			addCompileError(fb.errPos() | "cannot use " | types.ConstText(cv) | " as " | types.TypeString(T) | " in " | what | " (" | msg | ")")
 			return
 		}
 	}
@@ -3092,7 +3093,7 @@ func (fb *ssaFuncBuilder) checkConstConvert(val SSAValue, T types.Type) {
 		return
 	}
 	if msg := constReprError(cv, T); msg != "" && !constReprSkipUnsigned(T, cv, explicitNeg) {
-		addCompileError(fb.errPos() | "cannot convert " | cv.String() | " to " | types.TypeString(T) | " (" | msg | ")")
+		addCompileError(fb.errPos() | "cannot convert " | types.ConstText(cv) | " to " | types.TypeString(T) | " (" | msg | ")")
 	}
 }
 
@@ -3164,8 +3165,7 @@ func constReprError(cv types.ConstVal, T types.Type) (msg string) {
 	if !isB {
 		return ""
 	}
-	switch c := cv.(type) {
-	case *types.ConstInt:
+	if c := types.AsConstInt(cv); c != nil {
 		if bt.Info&types.IsInteger != 0 {
 			// The exact value is authoritative when it is known: V holds the low
 			// 64 bits, so a legal uint64 constant such as 1<<63 looks negative
@@ -3182,7 +3182,8 @@ func constReprError(cv types.ConstVal, T types.Type) (msg string) {
 				return "overflows " | types.TypeString(T)
 			}
 		}
-	case *types.ConstFloat:
+	}
+	if c := types.AsConstFloat(cv); c != nil {
 		if bt.Info&types.IsInteger != 0 {
 			if c.V < -9.2e18 || c.V > 9.2e18 {
 				return "overflows " | types.TypeString(T)
@@ -3210,11 +3211,11 @@ func constValueOf(val SSAValue) (cv types.ConstVal, explicitNeg bool) {
 	}
 	if u, ok := val.(*SSAUnOp); ok && u.Op == OpSub {
 		if c := ssaExtractConst(u.X); c != nil {
-			switch k := c.val.(type) {
-			case *types.ConstInt:
-				return &types.ConstInt{V: -k.V}, true
-			case *types.ConstFloat:
-				return &types.ConstFloat{V: -k.V, Lit: "-" | k.Lit}, true
+			if k := types.AsConstInt(c.val); k != nil {
+				return (&types.ConstInt{Kind: types.ConstIntKind, V: -k.V}).Const(), true
+			}
+			if k := types.AsConstFloat(c.val); k != nil {
+				return (&types.ConstFloat{Kind: types.ConstFloatKind, V: -k.V, Lit: "-" | k.Lit}).Const(), true
 			}
 		}
 	}
@@ -3233,10 +3234,10 @@ func constReprSkipUnsigned(T types.Type, cv types.ConstVal, explicitNeg bool) (s
 	if !isB || bt.Info&types.IsUnsigned == 0 {
 		return false
 	}
-	switch c := cv.(type) {
-	case *types.ConstInt:
+	if c := types.AsConstInt(cv); c != nil {
 		return c.V < 0
-	case *types.ConstFloat:
+	}
+	if c := types.AsConstFloat(cv); c != nil {
 		return c.V < 0
 	}
 	return false
@@ -3252,7 +3253,7 @@ func shiftConstWiden(x SSAValue, T types.Type) (rt types.Type) {
 	if c == nil || c.val == nil {
 		return nil
 	}
-	ci, ok := c.val.(*types.ConstInt)
+	ci := types.AsConstInt(c.val); ok := ci != nil
 	if !ok {
 		return nil
 	}
@@ -3357,7 +3358,7 @@ func (fb *ssaFuncBuilder) checkDefaultRepr(val SSAValue, what string) {
 		return
 	}
 	if msg := constReprError(cv, dt); msg != "" && !constReprSkipUnsigned(dt, cv, explicitNeg) {
-		addCompileError(fb.errPos() | "cannot use " | cv.String() | " as " | types.TypeString(dt) | " value in " | what | " (" | msg | ")")
+		addCompileError(fb.errPos() | "cannot use " | types.ConstText(cv) | " as " | types.TypeString(dt) | " value in " | what | " (" | msg | ")")
 	}
 }
 
@@ -3951,7 +3952,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			fb.iotaVal = 0
 		}
 		if dd.Values == nil && len(dd.NameList) == 1 {
-			fb.localConsts[dd.NameList[0].Value] = &SSAConst{typ: types.Typ[types.UntypedInt].Type(), val: &types.ConstInt{V: fb.iotaVal}}
+			fb.localConsts[dd.NameList[0].Value] = &SSAConst{typ: types.Typ[types.UntypedInt].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: fb.iotaVal}).Const()}
 		} else if dd.Values != nil {
 			if list, ok := dd.Values.(*syntax.ListExpr); ok {
 				for i, name := range dd.NameList {
@@ -4058,7 +4059,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		return types.EvalBasicLitLocal(ev)
 	case *syntax.Name:
 		if ev.Value == "iota" {
-			return &types.ConstInt{V: iotaVal}
+			return (&types.ConstInt{Kind: types.ConstIntKind, V: iotaVal}).Const()
 		}
 		if lc, ok := fb.localConsts[ev.Value]; ok && lc != nil && lc.val != nil {
 			return lc.val
@@ -4084,8 +4085,8 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		// without this arm the fold would simply fail and the caller would
 		// report something unrelated. Name the operator where it is read.
 		if ev.Op == token.Add {
-			_, xs := xr.(*types.ConstStr)
-			_, ys := yr.(*types.ConstStr)
+			xs := types.AsConstStr(xr) != nil
+			ys := types.AsConstStr(yr) != nil
 			if xs || ys {
 				addCompileError(fb.errPos() | "'+' is not allowed for text concatenation, use | operator")
 				return nil
@@ -4110,12 +4111,12 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 	case *syntax.CallExpr:
 		if name, ok := ev.Fun.(*syntax.Name); ok && name.Value == "len" && len(ev.ArgList) == 1 {
 			lenArg := fb.evalLocalConstExpr(ev.ArgList[0], iotaVal)
-			if cs, ok2 := lenArg.(*types.ConstStr); ok2 {
-				return &types.ConstInt{V: int64(len(cs.S))}
+			if cs := types.AsConstStr(lenArg); cs != nil {
+				return (&types.ConstInt{Kind: types.ConstIntKind, V: int64(len(cs.S))}).Const()
 			}
 			// len of an array-typed expression is a compile-time constant.
 			if arr := types.AsArray(types.SafeUnderlying(fb.exprStaticType(ev.ArgList[0]))); arr != nil {
-				return &types.ConstInt{V: arr.Len}
+				return (&types.ConstInt{Kind: types.ConstIntKind, V: arr.Len}).Const()
 			}
 		}
 		if sel, ok := ev.Fun.(*syntax.SelectorExpr); ok {
@@ -4123,17 +4124,17 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 				switch sel.Sel.Value {
 				case "Offsetof":
 					if off, ok3 := fb.evalOffsetofArg(ev.ArgList[0]); ok3 {
-						return &types.ConstInt{V: off}
+						return (&types.ConstInt{Kind: types.ConstIntKind, V: off}).Const()
 					}
 					return nil
 				case "Sizeof":
 					if t := fb.exprStaticType(ev.ArgList[0]); t != nil {
-						return &types.ConstInt{V: types.TypeSize(t)}
+						return (&types.ConstInt{Kind: types.ConstIntKind, V: types.TypeSize(t)}).Const()
 					}
 					return nil
 				case "Alignof":
 					if t := fb.exprStaticType(ev.ArgList[0]); t != nil {
-						return &types.ConstInt{V: types.TypeAlign(t)}
+						return (&types.ConstInt{Kind: types.ConstIntKind, V: types.TypeAlign(t)}).Const()
 					}
 					return nil
 				}
@@ -4644,13 +4645,13 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 				if tc, ok1 := tag.(*SSAConst); ok1 {
 					if cc, ok2 := caseVal.(*SSAConst); ok2 {
 						eq := ssaConstEqual(tc, cc)
-						zzq50 = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V: eq}}
+						zzq50 = &SSAConst{typ: types.Typ[types.Bool].Type(), val: (&types.ConstBool{Kind: types.ConstBoolKind, V: eq}).Const()}
 						if cond == nil {
 							cond = zzq50
 						} else {
 							// OR with previous: true || x = true, false || x = x
 							if pc, ok3 := cond.(*SSAConst); ok3 {
-								if pb, ok4 := pc.val.(*types.ConstBool); ok4 {
+								if pb := types.AsConstBool(pc.val); pb != nil {
 									if pb.V {
 										cond = pc // already true
 									} else {
@@ -4688,7 +4689,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 			}
 			// If cond folded to a constant, emit unconditional branch.
 			if cc, ok := cond.(*SSAConst); ok {
-				if cb, ok2 := cc.val.(*types.ConstBool); ok2 {
+				if cb := types.AsConstBool(cc.val); cb != nil {
 					if cb.V {
 						fb.emit((&SSAJump{Comment: "switch.const.true"}).toInstr())
 						fb.pushSucc(fb.currentBlock, caseBlock)
@@ -5218,7 +5219,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 			break
 		}
 		nextCheck := fb.newBlock("select.check")
-		zzq23 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(i)}}
+		zzq23 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:int64(i)}).Const()}
 		zzq24 = &SSABinOp{Op: OpEql, X: idxExt, Y: zzq23}
 		zzq24.typ = types.Typ[types.Bool].Type()
 		zzq24.name = fb.nextName()
@@ -6240,7 +6241,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		fb.currentBlock = rhsBlock
 		yv := fb.buildExpr(e.Y)
 		if yv == nil {
-			yv = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:false}}
+			yv = &SSAConst{typ: types.Typ[types.Bool].Type(), val: (&types.ConstBool{Kind: types.ConstBoolKind, V:false}).Const()}
 		}
 		fb.emit((&SSAJump{Comment: "sc.merge"}).toInstr())
 		fb.pushSucc(fb.currentBlock, mergeBlock)
@@ -6248,9 +6249,9 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		fb.currentBlock = mergeBlock
 		var shortVal SSAValue
 		if op == OpLand {
-			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:false}}
+			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: (&types.ConstBool{Kind: types.ConstBoolKind, V:false}).Const()}
 		} else {
-			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: &types.ConstBool{V:true}}
+			shortVal = &SSAConst{typ: types.Typ[types.Bool].Type(), val: (&types.ConstBool{Kind: types.ConstBoolKind, V:true}).Const()}
 		}
 		phi := &SSAPhi{Edges: []SSAValue{shortVal, yv}, Comment: "sc"}
 		phi.typ = types.Typ[types.Bool].Type()
@@ -6322,12 +6323,12 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 							// operand's int truncated `1/2.0` to 0 at every
 							// use. EvalBinaryLocal already mixes the kinds, so
 							// the folded value decides here too.
-							if _, isFloat := folded.(*types.ConstFloat); isFloat {
+							if types.AsConstFloat(folded) != nil {
 								ct = types.Typ[types.UntypedFloat].Type()
 							}
 						}
 					}
-					if _, isBool := folded.(*types.ConstBool); isBool {
+					if types.AsConstBool(folded) != nil {
 						ct = types.Typ[types.Bool].Type()
 					}
 					// A typed constant fold must stay inside its type's range.
@@ -6338,7 +6339,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 					// the restriction fixture can assert the message.
 					if ct != nil && !isUntypedBasicType(ct) {
 						under := false
-						if ci, isI := folded.(*types.ConstInt); isI {
+						if ci := types.AsConstInt(folded); ci != nil {
 							under = op == OpSub && ci.V < 0 && !ci.Unsigned && ci.Exact == nil
 						}
 						// A shift of an UNSIGNED typed operand by less than its
@@ -6352,7 +6353,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 						shiftPattern := false
 						if op == OpShl || op == OpShr {
 							if cb := types.AsBasic(types.SafeUnderlying(ct)); cb != nil && (cb.Info&types.IsUnsigned != 0) {
-								if ci, isI := folded.(*types.ConstInt); isI && ci.V < 0 && ci.Exact == nil {
+								if ci := types.AsConstInt(folded); ci != nil && (ci != nil && ci.V < 0 && ci.Exact == nil) {
 									shiftPattern = true
 								}
 							}
@@ -6361,7 +6362,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 							reportCompileError(fb.errPos() | "constant subtraction underflows its unsigned type (overflows " | types.TypeString(ct) | ")")
 						} else if !shiftPattern {
 							if msg := constReprError(folded, ct); msg != "" {
-								reportCompileError(fb.errPos() | "constant " | folded.String() | " " | msg)
+								reportCompileError(fb.errPos() | "constant " | types.ConstText(folded) | " " | msg)
 							}
 						}
 					}
@@ -6907,7 +6908,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 	}
 	nVariadic := len(args) - nFixed
 	if nVariadic <= 0 {
-		nilSlice := NewSSAConst(&types.ConstNil{}, sig.Params.At(sig.Params.Len()-1).Typ)
+		nilSlice := NewSSAConst((&types.ConstNil{Kind: types.ConstNilKind, }).Const(), sig.Params.At(sig.Params.Len()-1).Typ)
 		result2 := []SSAValue{:nFixed:nFixed + 1}
 		copy(result2, args[:nFixed])
 		push(result2, nilSlice)
@@ -6938,7 +6939,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 			return args
 		}
 	}
-	lenVal := NewSSAConst(&types.ConstInt{V:int64(nVariadic)}, types.Typ[types.Int32].Type())
+	lenVal := NewSSAConst((&types.ConstInt{Kind: types.ConstIntKind, V:int64(nVariadic)}).Const(), types.Typ[types.Int32].Type())
 	ms := &SSAMakeSlice{Len: lenVal, Cap: lenVal}
 	ms.typ = sliceType
 	ms.name = fb.nextName()
@@ -6946,7 +6947,7 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 	{
 		var zzq30 *SSAIndexAddr
 	for i := 0; i < nVariadic; i++ {
-		idx := NewSSAConst(&types.ConstInt{V:int64(i)}, types.Typ[types.Int32].Type())
+		idx := NewSSAConst((&types.ConstInt{Kind: types.ConstIntKind, V:int64(i)}).Const(), types.Typ[types.Int32].Type())
 		zzq30 = &SSAIndexAddr{X: ms, Index: idx}
 		zzq30.typ = types.NewPointer(elemType).Type()
 		zzq30.name = fb.nextName()
@@ -7081,8 +7082,8 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 	case types.BuiltinLen, types.BuiltinCap:
 		if b.id == types.BuiltinLen && len(args) == 1 {
 			if c, ok := args[0].(*SSAConst); ok {
-				if cs, ok2 := c.val.(*types.ConstStr); ok2 {
-					return &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(len(cs.S))}}
+				if cs := types.AsConstStr(c.val); cs != nil {
+					return &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:int64(len(cs.S))}).Const()}
 				}
 			}
 		}
@@ -7339,7 +7340,7 @@ func (fb *ssaFuncBuilder) emitPopShrink(target syntax.Expr, sval SSAValue, n SSA
 	fb.emit(lc.toInstr())
 	var cnt SSAValue
 	if n == nil {
-		cnt = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: 1}}
+		cnt = &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: 1}).Const()}
 	} else {
 		lc2 := &SSACall{Call: SSACallCommon{Value: &SSABuiltin{id: types.BuiltinLen, name: "len"}, Args: []SSAValue{n}}}
 		lc2.typ = types.Typ[types.Int32].Type()
@@ -7410,7 +7411,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		// so a constant below one is a declaration that cannot work.
 		if len(sizeArgs) > 0 {
 			if c, ok := sizeArgs[0].(*SSAConst); ok {
-				if ci, ok2 := c.val.(*types.ConstInt); ok2 && ci.V < 1 {
+				if ci := types.AsConstInt(c.val); ci != nil && (ci != nil && ci.V < 1) {
 					reportCompileError("channel capacity must be at least 1: a Moxie domain has one thread, so an unbuffered channel has no possible listener")
 					return nil
 				}
@@ -8173,10 +8174,10 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 	// consts. Return as SSAConst so switch folding and string compare work.
 	if imported.Path == "runtime" || imported.Path == "internal/goarch" {
 		if memberName == "GOOS" {
-			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: &types.ConstStr{S:compileTargetOS()}}
+			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: (&types.ConstStr{Kind: types.ConstStrKind, S:compileTargetOS()}).Const()}
 		}
 		if memberName == "GOARCH" {
-			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: &types.ConstStr{S:compileTargetArch()}}
+			return &SSAConst{typ: types.Typ[types.TCString].Type(), val: (&types.ConstStr{Kind: types.ConstStrKind, S:compileTargetArch()}).Const()}
 		}
 	}
 	if ob := types.AsTCConst(obj); ob != nil {
@@ -8989,7 +8990,7 @@ func (fb *ssaFuncBuilder) arrayLitKey(el syntax.Expr) (v int32, ok bool) {
 	if !isConst {
 		return 0, false
 	}
-	ci, isInt := c.val.(*types.ConstInt)
+	ci := types.AsConstInt(c.val); isInt := ci != nil
 	if !isInt {
 		return 0, false
 	}
@@ -9005,7 +9006,7 @@ func arrayLitElemInt(el syntax.Expr) (v int64, ok bool) {
 			return 0, false
 		}
 		cv := types.EvalBasicLitLocal(ex)
-		ci, cok := cv.(*types.ConstInt)
+		ci := types.AsConstInt(cv); cok := ci != nil
 		if !cok {
 			return 0, false
 		}
@@ -9019,7 +9020,7 @@ func arrayLitElemInt(el syntax.Expr) (v int64, ok bool) {
 			return 0, false
 		}
 		cv := types.EvalBasicLitLocal(inner)
-		ci, cok := cv.(*types.ConstInt)
+		ci := types.AsConstInt(cv); cok := ci != nil
 		if !cok {
 			return 0, false
 		}
@@ -9156,7 +9157,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 			// An unkeyed element follows the last KEY, not the previous
 			// element's slot: `[6]int{0: 'a', 'b'}` puts 'b' at index 1.
 			posIdx = idx + 1
-			zzq36 = &SSAIndexAddr{X: dst, Index: &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: int64(idx)}}}
+			zzq36 = &SSAIndexAddr{X: dst, Index: &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: int64(idx)}).Const()}}
 			zzq36.typ = types.NewPointer(ar.Elem).Type()
 			zzq36.name = fb.nextName()
 			fb.emit(zzq36.toInstr())
@@ -9305,7 +9306,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	// offsets - []uint16{0x00: 0x80, 0x01: 0x80} was indistinguishable from a
 	// positional one.
 	n := fb.sliceLitLen(e)
-	nVal := &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(n)}}
+	nVal := &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:int64(n)}).Const()}
 	ms := &SSAMakeSlice{}
 	ms.typ = typ
 	ms.name = fb.nextName()
@@ -9319,7 +9320,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	// are 2,000-19,000 constant elements, and one store per element is one basic
 	// block that the backend then spends minutes selecting.
 	if text, bytes, cok := fb.constArrayLitText(e, types.NewArray(elemTyp, int64(n))); cok {
-		zero := &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V: 0}}
+		zero := &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: 0}).Const()}
 		dst := &SSAIndexAddr{X: ms, Index: zero}
 		dst.typ = types.NewPointer(elemTyp).Type()
 		dst.name = fb.nextName()
@@ -9357,7 +9358,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 			retypeUntypedShift(bin, elemTyp)
 		}
 		fb.checkAssignable(v, elemTyp, "array or slice literal")
-		zzq38 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: &types.ConstInt{V:int64(idx)}}
+		zzq38 = &SSAConst{typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:int64(idx)}).Const()}
 		zzq39 = &SSAIndexAddr{X: ms, Index: zzq38}
 		zzq39.typ = types.NewPointer(elemTyp).Type()
 		zzq39.name = fb.nextName()
@@ -9707,7 +9708,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 				sz = types.TypeSize(t)
 			}
 		}
-		return NewSSAConst(&types.ConstInt{V:sz}, fb.wordType())
+		return NewSSAConst((&types.ConstInt{Kind: types.ConstIntKind, V:sz}).Const(), fb.wordType())
 	}
 	if imported.Path == "unsafe" && funcName == "Alignof" {
 		al := int64(8)
@@ -9716,7 +9717,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 				al = types.TypeAlign(t)
 			}
 		}
-		return NewSSAConst(&types.ConstInt{V:al}, fb.wordType())
+		return NewSSAConst((&types.ConstInt{Kind: types.ConstIntKind, V:al}).Const(), fb.wordType())
 	}
 	if imported.Path == "unsafe" && funcName == "TypeOf" {
 		if len(argList) != 1 {
@@ -9740,7 +9741,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 				off = o
 			}
 		}
-		return NewSSAConst(&types.ConstInt{V:off}, fb.wordType())
+		return NewSSAConst((&types.ConstInt{Kind: types.ConstIntKind, V:off}).Const(), fb.wordType())
 	}
 	if imported.Path == "internal/abi" && (funcName == "Escape" || funcName == "NoEscape") {
 		// Escape is a no-op identity in the arena model (values are
@@ -10833,7 +10834,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 				if cv == nil && fb.localConsts != nil {
 					cv = fb.evalLocalConstExpr(ev.Len, -1)
 				}
-				if ci2, ok47 := cv.(*types.ConstInt); ok47 {
+				if ci2 := types.AsConstInt(cv); ci2 != nil {
 					n = ci2.V
 				}
 			}
@@ -11336,14 +11337,14 @@ func ssaExtractConst(v SSAValue) (s *SSAConst) {
 
 // constValType returns the untyped SSA type matching a constant value.
 func constValType(cv types.ConstVal) (t types.Type) {
-	switch cv.(type) {
-	case *types.ConstInt:
+	switch types.ConstKindOf(cv) {
+	case types.ConstIntKind:
 		return types.Typ[types.UntypedInt].Type()
-	case *types.ConstFloat:
+	case types.ConstFloatKind:
 		return types.Typ[types.UntypedFloat].Type()
-	case *types.ConstStr:
+	case types.ConstStrKind:
 		return types.Typ[types.UntypedString].Type()
-	case *types.ConstBool:
+	case types.ConstBoolKind:
 		return types.Typ[types.UntypedBool].Type()
 	}
 	return nil
@@ -11481,7 +11482,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 				n = ssaParseInt64(lit.Value)
 			} else if ev.Len != nil && pkgScope != nil {
 				cv := tcEvalConstExpr(ev.Len, pkgScope, -1)
-				if ci3, ok52 := cv.(*types.ConstInt); ok52 {
+				if ci3 := types.AsConstInt(cv); ci3 != nil {
 					n = ci3.V
 				}
 			}

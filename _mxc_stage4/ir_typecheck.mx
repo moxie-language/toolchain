@@ -975,7 +975,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				}
 				for _, n := range cd.NameList {
 					if val != nil {
-						if ci, ok2 := val.(*types.ConstInt); ok2 {
+						if ci := types.AsConstInt(val); ci != nil {
 							// The map is read later by ScanGenericDecls of
 							// OTHER packages (array lengths resolving
 							// through tcEvalConstExpr), so its buckets must
@@ -2543,7 +2543,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		return types.EvalBasicLitLocal(ex)
 	case *syntax.Name:
 		if ex.Value == "iota" && iotaVal >= 0 {
-			return &types.ConstInt{V:iotaVal}
+			return (&types.ConstInt{Kind: types.ConstIntKind, V:iotaVal}).Const()
 		}
 		if scope != nil {
 			_, obj := scope.LookupParent(ex.Value)
@@ -2553,7 +2553,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		}
 		if cctx.constValMap != nil {
 			if v, ok := cctx.constValMap[ex.Value]; ok {
-				return &types.ConstInt{V:v}
+				return (&types.ConstInt{Kind: types.ConstIntKind, V:v}).Const()
 			}
 		}
 	case *syntax.Operation:
@@ -2583,8 +2583,8 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		// longer concatenates text with '+', which is what let the operator
 		// hide behind a fold.
 		if ex.Op == token.Add {
-			_, xs := xr2.(*types.ConstStr)
-			_, ys := yr.(*types.ConstStr)
+			xs := types.AsConstStr(xr2) != nil
+			ys := types.AsConstStr(yr) != nil
 			if xs || ys {
 				reportConstOverflow(cctx.curPkgPath, "'+' is not allowed for text concatenation, use | operator")
 				return nil
@@ -2601,20 +2601,20 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		if id, ok := ex.Fun.(*syntax.Name); ok && id.Value == "len" && len(ex.ArgList) == 1 {
 			if lit, ok2 := ex.ArgList[0].(*syntax.BasicLit); ok2 && lit.Kind == token.StringLit {
 				lv := types.EvalBasicLitLocal(lit)
-				if cs, ok3 := lv.(*types.ConstStr); ok3 {
-					return &types.ConstInt{V:int64(len(cs.S))}
+				if cs := types.AsConstStr(lv); cs != nil {
+					return (&types.ConstInt{Kind: types.ConstIntKind, V:int64(len(cs.S))}).Const()
 				}
 			}
 			inner := tcEvalConstExpr(ex.ArgList[0], scope, iotaVal)
-			if cs, ok2 := inner.(*types.ConstStr); ok2 {
-				return &types.ConstInt{V:int64(len(cs.S))}
+			if cs := types.AsConstStr(inner); cs != nil {
+				return (&types.ConstInt{Kind: types.ConstIntKind, V:int64(len(cs.S))}).Const()
 			}
 		}
 		if sel, ok := ex.Fun.(*syntax.SelectorExpr); ok {
 			if pg, ok2 := sel.X.(*syntax.Name); ok2 && pg.Value == "unsafe" {
 				switch sel.Sel.Value {
 				case "Sizeof", "Alignof", "Offsetof":
-					return &types.ConstInt{V:8}
+					return (&types.ConstInt{Kind: types.ConstIntKind, V:8}).Const()
 				}
 			}
 		}
@@ -2637,10 +2637,10 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		}
 		if pkgName.Value == "runtime" {
 			if ex.Sel.Value == "GOARCH" {
-				return &types.ConstStr{S:compileTargetArch()}
+				return (&types.ConstStr{Kind: types.ConstStrKind, S:compileTargetArch()}).Const()
 			}
 			if ex.Sel.Value == "GOOS" {
-				return &types.ConstStr{S:compileTargetOS()}
+				return (&types.ConstStr{Kind: types.ConstStrKind, S:compileTargetOS()}).Const()
 			}
 		}
 		var imported *types.TCPackage
@@ -2991,7 +2991,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			} else if ex.Len != nil {
 				cv := tcEvalConstExpr(ex.Len, scope, -1)
 				if cv != nil {
-					if ci, ok4 := cv.(*types.ConstInt); ok4 {
+					if ci := types.AsConstInt(cv); ci != nil {
 						n = ci.V
 					}
 				}

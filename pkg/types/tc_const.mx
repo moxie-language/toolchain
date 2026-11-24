@@ -25,16 +25,16 @@ func EvalBasicLitLocal(e *syntax.BasicLit) (c ConstVal) {
 		return intConst(uint64(ParseIntLocal(e.Value)))
 	case token.FloatLit:
 		f := parseFloatLocal(e.Value)
-		return &ConstFloat{V:f, Lit:e.Value, Exact:ExactFloatText(e.Value)}
+		return (&ConstFloat{Kind: ConstFloatKind, V:f, Lit:e.Value, Exact:ExactFloatText(e.Value)}).Const()
 	case token.StringLit:
 		s := interpStringLocal(e.Value)
-		return &ConstStr{S:s}
+		return (&ConstStr{Kind: ConstStrKind, S:s}).Const()
 	case token.RuneLit:
 		s := interpStringLocal(e.Value)
 		if len(s) > 0 {
-			return &ConstInt{V:int64(decodeFirstRune(s))}
+			return (&ConstInt{Kind: ConstIntKind, V:int64(decodeFirstRune(s))}).Const()
 		}
-		return &ConstInt{V:0}
+		return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 	}
 	return nil
 }
@@ -237,31 +237,31 @@ func EvalUnaryLocal(op token.Operator, x ConstVal) (c ConstVal) {
 	case token.Add:
 		return x
 	case token.Sub:
-		if ci, ok := x.(*ConstInt); ok {
-			return &ConstInt{V:-ci.V}
+		if ci := AsConstInt(x); ci != nil {
+			return (&ConstInt{Kind: ConstIntKind, V:-ci.V}).Const()
 		}
-		if cf, ok := x.(*ConstFloat); ok {
+		if cf := AsConstFloat(x); cf != nil {
 			neg := ""
 			if cf.Lit != "" {
 				neg = "-" | cf.Lit
 			}
-			r := floatExact(cf)
+			r := floatExact(cf.Const())
 			if r == nil {
-				return &ConstFloat{V:-cf.V, Lit:neg}
+				return (&ConstFloat{Kind: ConstFloatKind, V:-cf.V, Lit:neg}).Const()
 			}
 			nr := r.Negated()
-			return &ConstFloat{V:nr.Float64(), Lit:neg, Exact:&nr}
+			return (&ConstFloat{Kind: ConstFloatKind, V:nr.Float64(), Lit:neg, Exact:&nr}).Const()
 		}
 	case token.Xor:
-		if ci, ok := x.(*ConstInt); ok {
+		if ci := AsConstInt(x); ci != nil {
 			if ci.Unsigned {
 				return intConst(^uint64(ci.V))
 			}
-			return &ConstInt{V:^ci.V}
+			return (&ConstInt{Kind: ConstIntKind, V:^ci.V}).Const()
 		}
 	case token.Not:
-		if cb, ok := x.(*ConstBool); ok {
-			return &ConstBool{V:!cb.V}
+		if cb := AsConstBool(x); cb != nil {
+			return (&ConstBool{Kind: ConstBoolKind, V:!cb.V}).Const()
 		}
 	}
 	return nil
@@ -270,7 +270,7 @@ func EvalUnaryLocal(op token.Operator, x ConstVal) (c ConstVal) {
 // cvUnsigned reports whether an integer constant's exact value is
 // non-negative but too large for the signed 64-bit slot.
 func cvUnsigned(v ConstVal) (ok bool) {
-	if ci, matched := v.(*ConstInt); matched {
+	if ci := AsConstInt(v); ci != nil {
 		return ci.Unsigned
 	}
 	return false
@@ -287,9 +287,9 @@ func cvUint(v ConstVal) (u uint64) {
 // constants (a literal -1) on the signed path.
 func intConst(v uint64) (c ConstVal) {
 	if v > 1<<63-1 {
-		return &ConstInt{V:int64(v), Unsigned:true}
+		return (&ConstInt{Kind: ConstIntKind, V:int64(v), Unsigned:true}).Const()
 	}
-	return &ConstInt{V:int64(v)}
+	return (&ConstInt{Kind: ConstIntKind, V:int64(v)}).Const()
 }
 
 // unsignedFold reports whether integer arithmetic between x and y must be done
@@ -335,7 +335,7 @@ func EvalBinaryChecked(op token.Operator, x ConstVal, y ConstVal) (r ConstVal, e
 // (every finite float64 is a rational). A non-finite value has no rational, so
 // the caller falls back to float64 arithmetic.
 func floatExact(v ConstVal) (r *mxexact.Rat) {
-	if cf, isFloat := v.(*ConstFloat); isFloat {
+	if cf := AsConstFloat(v); cf != nil {
 		if cf.Exact != nil {
 			return cf.Exact
 		}
@@ -345,7 +345,7 @@ func floatExact(v ConstVal) (r *mxexact.Rat) {
 		}
 		return &fq
 	}
-	if ci, isInt := v.(*ConstInt); isInt {
+	if ci := AsConstInt(v); ci != nil {
 		// Exact is the authoritative value when the constant does not fit 64
 		// bits. Reading V here made every mixed int/float operation use the low
 		// bits: `1.0/(1<<70)` folded to 0 and `2.5 > 1<<129` folded to true for
@@ -370,9 +370,9 @@ func floatExact(v ConstVal) (r *mxexact.Rat) {
 func floatConstOf(v ConstVal) (c ConstVal) {
 	r := floatExact(v)
 	if r == nil {
-		return &ConstFloat{V:cvFloat(v)}
+		return (&ConstFloat{Kind: ConstFloatKind, V:cvFloat(v)}).Const()
 	}
-	return &ConstFloat{V:r.Float64(), Exact:r}
+	return (&ConstFloat{Kind: ConstFloatKind, V:r.Float64(), Exact:r}).Const()
 }
 
 // floatOp folds a float binary operation exactly, as go/types does. The
@@ -386,35 +386,35 @@ func floatOp(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 		yf := cvFloat(y)
 		switch op {
 		case token.Add:
-			return &ConstFloat{V:xf + yf}
+			return (&ConstFloat{Kind: ConstFloatKind, V:xf + yf}).Const()
 		case token.Sub:
-			return &ConstFloat{V:xf - yf}
+			return (&ConstFloat{Kind: ConstFloatKind, V:xf - yf}).Const()
 		case token.Mul:
-			return &ConstFloat{V:xf * yf}
+			return (&ConstFloat{Kind: ConstFloatKind, V:xf * yf}).Const()
 		case token.Div:
 			if yf == 0.0 {
-				return &ConstFloat{V:0.0}
+				return (&ConstFloat{Kind: ConstFloatKind, V:0.0}).Const()
 			}
-			return &ConstFloat{V:xf / yf}
+			return (&ConstFloat{Kind: ConstFloatKind, V:xf / yf}).Const()
 		}
 		return nil
 	}
 	switch op {
 	case token.Add:
 		r := xr.Add(yr)
-		return &ConstFloat{V:r.Float64(), Exact:&r}
+		return (&ConstFloat{Kind: ConstFloatKind, V:r.Float64(), Exact:&r}).Const()
 	case token.Sub:
 		r := xr.Sub(yr)
-		return &ConstFloat{V:r.Float64(), Exact:&r}
+		return (&ConstFloat{Kind: ConstFloatKind, V:r.Float64(), Exact:&r}).Const()
 	case token.Mul:
 		r := xr.Mul(yr)
-		return &ConstFloat{V:r.Float64(), Exact:&r}
+		return (&ConstFloat{Kind: ConstFloatKind, V:r.Float64(), Exact:&r}).Const()
 	case token.Div:
 		if yr.Sign() == 0 {
-			return &ConstFloat{V:0.0}
+			return (&ConstFloat{Kind: ConstFloatKind, V:0.0}).Const()
 		}
 		r := xr.Quo(yr)
-		return &ConstFloat{V:r.Float64(), Exact:&r}
+		return (&ConstFloat{Kind: ConstFloatKind, V:r.Float64(), Exact:&r}).Const()
 	}
 	return nil
 }
@@ -545,7 +545,7 @@ func decTextInt32(s string) (n int32) {
 // intNeedsBig reports whether an integer constant is carried exactly because
 // its value does not fit 64 bits.
 func intNeedsBig(v ConstVal) (ok bool) {
-	if ci, isInt := v.(*ConstInt); isInt {
+	if ci := AsConstInt(v); ci != nil {
 		return ci.Exact != nil
 	}
 	return false
@@ -554,7 +554,7 @@ func intNeedsBig(v ConstVal) (ok bool) {
 // intExact returns an integer constant's value, widening to big.Int when the
 // compact form cannot hold it.
 func intExact(v ConstVal) (x *mxexact.Int) {
-	ci, isInt := v.(*ConstInt)
+	ci := AsConstInt(v); isInt := ci != nil
 	if !isInt || ci == nil {
 		z := mxexact.Int{}
 		return &z
@@ -575,18 +575,18 @@ func intExact(v ConstVal) (x *mxexact.Int) {
 // the exact form only while more than 64 bits are needed.
 func intConstBig(x *mxexact.Int) (c ConstVal) {
 	if x == nil {
-		return &ConstInt{V:0}
+		return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 	}
 	if x.IsI64() {
-		return &ConstInt{V:x.I64()}
+		return (&ConstInt{Kind: ConstIntKind, V:x.I64()}).Const()
 	}
 	lo := x.U64()
 	if x.Sign() >= 0 && x.IsU64() {
-		return &ConstInt{V:int64(lo), Unsigned:true}
+		return (&ConstInt{Kind: ConstIntKind, V:int64(lo), Unsigned:true}).Const()
 	}
 	// Wider than uint64. V still carries the low bits, as it always did, and
 	// Exact is what an exact reader must use.
-	return &ConstInt{V:int64(lo), Unsigned:true, Exact:x}
+	return (&ConstInt{Kind: ConstIntKind, V:int64(lo), Unsigned:true, Exact:x}).Const()
 }
 
 // intFoldBig folds an integer binary operation exactly. It returns nil for an
@@ -605,12 +605,12 @@ func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 		r = xi.Mul(yi)
 	case token.Div:
 		if yi.IsZero() {
-			return &ConstInt{V:0}
+			return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 		}
 		r = xi.Quo(yi)
 	case token.Rem:
 		if yi.IsZero() {
-			return &ConstInt{V:0}
+			return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 		}
 		r = xi.Rem(yi)
 	case token.And:
@@ -634,9 +634,9 @@ func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 		}
 		if sh > 512 {
 			if xi.Sign() < 0 {
-				return &ConstInt{V: -1}
+				return (&ConstInt{Kind: ConstIntKind, V: -1}).Const()
 			}
-			return &ConstInt{V: 0}
+			return (&ConstInt{Kind: ConstIntKind, V: 0}).Const()
 		}
 		r = xi.Rsh(uint32(sh))
 	default:
@@ -652,12 +652,12 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	// is 0) and folded to 1; math.MaxFloat64 is 0x1p1023*(1+(1-0x1p-52)), so
 	// it folded 2^1023 * 2 and overflowed to +Inf, taking Pow, the float64
 	// Stringer and everything else that reads MaxFloat64 with it.
-	if _, xFloat := x.(*ConstFloat); xFloat {
-		if _, yInt := y.(*ConstInt); yInt {
+	if AsConstFloat(x) != nil {
+		if AsConstInt(y) != nil {
 			y = floatConstOf(y)
 		}
-	} else if _, yFloat := y.(*ConstFloat); yFloat {
-		if _, xInt := x.(*ConstInt); xInt {
+	} else if AsConstFloat(y) != nil {
+		if AsConstInt(x) != nil {
 			x = floatConstOf(x)
 		}
 	}
@@ -666,8 +666,8 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	// fold with big.Int and convert once at the end. Without this `1 << 129`
 	// loses its high bits, which silently turned the guard `x > 1<<129` true for
 	// every positive x in math's Bessel functions.
-	if _, xInt := x.(*ConstInt); xInt {
-		if _, yInt := y.(*ConstInt); yInt {
+	if AsConstInt(x) != nil {
+		if AsConstInt(y) != nil {
 			if intNeedsBig(x) || intNeedsBig(y) || op == token.Shl {
 				if r := intFoldBig(op, x, y); r != nil {
 					return r
@@ -677,14 +677,14 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	}
 	switch op {
 	case token.Add:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V) + cvUint(y))
 			}
-			return &ConstInt{V:xi.V + cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V + cvInt(y)}).Const()
 		}
-		if xf, ok := x.(*ConstFloat); ok {
-			return floatOp(op, xf, y)
+		if xf := AsConstFloat(x); xf != nil {
+			return floatOp(op, xf.Const(), y)
 		}
 		// No text arm: '+' on text is a type error everywhere, so it is
 		// never folded. This arm used to concatenate, and folding is exactly
@@ -693,154 +693,154 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 		// the ban saw only typed operands. Text concatenation is '|'
 		// (token.Or below), which is the arm that remains.
 	case token.Sub:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V) - cvUint(y))
 			}
-			return &ConstInt{V:xi.V - cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V - cvInt(y)}).Const()
 		}
-		if xf, ok := x.(*ConstFloat); ok {
-			return floatOp(op, xf, y)
+		if xf := AsConstFloat(x); xf != nil {
+			return floatOp(op, xf.Const(), y)
 		}
 	case token.Mul:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V) * cvUint(y))
 			}
-			return &ConstInt{V:xi.V * cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V * cvInt(y)}).Const()
 		}
-		if xf, ok := x.(*ConstFloat); ok {
-			return floatOp(op, xf, y)
+		if xf := AsConstFloat(x); xf != nil {
+			return floatOp(op, xf.Const(), y)
 		}
 	case token.Div:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				du := cvUint(y)
 				if du == 0 {
-					return &ConstInt{V:0}
+					return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 				}
 				return intConst(uint64(xi.V) / du)
 			}
 			d := cvInt(y)
 			if d == 0 {
-				return &ConstInt{V:0}
+				return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 			}
-			return &ConstInt{V:xi.V / d}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V / d}).Const()
 		}
-		if xf, ok := x.(*ConstFloat); ok {
-			return floatOp(op, xf, y)
+		if xf := AsConstFloat(x); xf != nil {
+			return floatOp(op, xf.Const(), y)
 		}
 	case token.Rem:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				du := cvUint(y)
 				if du == 0 {
-					return &ConstInt{V:0}
+					return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 				}
 				return intConst(uint64(xi.V) % du)
 			}
 			d := cvInt(y)
 			if d == 0 {
-				return &ConstInt{V:0}
+				return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 			}
-			return &ConstInt{V:xi.V % d}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V % d}).Const()
 		}
 	case token.And:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V & cvInt(y)))
 			}
-			return &ConstInt{V:xi.V & cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V & cvInt(y)}).Const()
 		}
 	case token.Or:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V | cvInt(y)))
 			}
-			return &ConstInt{V:xi.V | cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V | cvInt(y)}).Const()
 		}
-		if xs, ok := x.(*ConstStr); ok {
-			return &ConstStr{S:xs.S | cvStr(y)}
+		if xs := AsConstStr(x); xs != nil {
+			return (&ConstStr{Kind: ConstStrKind, S:xs.S | cvStr(y)}).Const()
 		}
 	case token.Xor:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V ^ cvInt(y)))
 			}
-			return &ConstInt{V:xi.V ^ cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V ^ cvInt(y)}).Const()
 		}
 	case token.Shl:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			shift := uint32(cvInt(y))
 			var uv uint64
 			if shift < 64 {
 				uv = uint64(xi.V) << shift
 			}
 			if xi.Unsigned {
-				return &ConstInt{V:int64(uv), Unsigned:true}
+				return (&ConstInt{Kind: ConstIntKind, V:int64(uv), Unsigned:true}).Const()
 			}
 			if shift >= 64 && xi.V != 0 {
 				// The exact value is a positive multiple of 2^64, which is
 				// at least 2^63 even though the low bits are zero.
-				return &ConstInt{V:0, Unsigned:true}
+				return (&ConstInt{Kind: ConstIntKind, V:0, Unsigned:true}).Const()
 			}
 			return intConst(uv)
 		}
 	case token.Shr:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			shift := uint32(cvInt(y))
 			if xi.Unsigned {
 				if shift >= 64 {
-					return &ConstInt{V:0}
+					return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 				}
 				return intConst(uint64(xi.V) >> shift)
 			}
 			if shift >= 64 {
 				if xi.V < 0 {
-					return &ConstInt{V:-1}
+					return (&ConstInt{Kind: ConstIntKind, V:-1}).Const()
 				}
-				return &ConstInt{V:0}
+				return (&ConstInt{Kind: ConstIntKind, V:0}).Const()
 			}
-			return &ConstInt{V:xi.V >> shift}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V >> shift}).Const()
 		}
 	case token.AndNot:
-		if xi, ok := x.(*ConstInt); ok {
+		if xi := AsConstInt(x); xi != nil {
 			if unsignedFold(x, y) {
 				return intConst(uint64(xi.V &^ cvInt(y)))
 			}
-			return &ConstInt{V:xi.V &^ cvInt(y)}
+			return (&ConstInt{Kind: ConstIntKind, V:xi.V &^ cvInt(y)}).Const()
 		}
 	case token.Eql:
-		return &ConstBool{V:constEqual(x, y)}
+		return (&ConstBool{Kind: ConstBoolKind, V:constEqual(x, y)}).Const()
 	case token.Neq:
-		return &ConstBool{V:!constEqual(x, y)}
+		return (&ConstBool{Kind: ConstBoolKind, V:!constEqual(x, y)}).Const()
 	case token.Lss:
-		return &ConstBool{V:constLess(x, y)}
+		return (&ConstBool{Kind: ConstBoolKind, V:constLess(x, y)}).Const()
 	case token.Leq:
-		return &ConstBool{V:constLess(x, y) || constEqual(x, y)}
+		return (&ConstBool{Kind: ConstBoolKind, V:constLess(x, y) || constEqual(x, y)}).Const()
 	case token.Gtr:
-		return &ConstBool{V:constLess(y, x)}
+		return (&ConstBool{Kind: ConstBoolKind, V:constLess(y, x)}).Const()
 	case token.Geq:
-		return &ConstBool{V:constLess(y, x) || constEqual(x, y)}
+		return (&ConstBool{Kind: ConstBoolKind, V:constLess(y, x) || constEqual(x, y)}).Const()
 	case token.OrOr:
-		xb, xok := x.(*ConstBool)
-		yb, yok := y.(*ConstBool)
+		xb := AsConstBool(x); xok := xb != nil
+		yb := AsConstBool(y); yok := yb != nil
 		if xok && yok {
-			return &ConstBool{V:xb.V || yb.V}
+			return (&ConstBool{Kind: ConstBoolKind, V:xb.V || yb.V}).Const()
 		}
 	case token.AndAnd:
-		xb, xok := x.(*ConstBool)
-		yb, yok := y.(*ConstBool)
+		xb := AsConstBool(x); xok := xb != nil
+		yb := AsConstBool(y); yok := yb != nil
 		if xok && yok {
-			return &ConstBool{V:xb.V && yb.V}
+			return (&ConstBool{Kind: ConstBoolKind, V:xb.V && yb.V}).Const()
 		}
 	}
 	return nil
 }
 
 func constEqual(x ConstVal, y ConstVal) (eq bool) {
-	if xi, matched := x.(*ConstInt); matched {
-		if _, yFloat := y.(*ConstFloat); !yFloat {
+	if xi := AsConstInt(x); xi != nil {
+		if AsConstFloat(y) == nil {
 			if intNeedsBig(x) || intNeedsBig(y) {
 				return intExact(x).Cmp(intExact(y)) == 0
 			}
@@ -850,14 +850,14 @@ func constEqual(x ConstVal, y ConstVal) (eq bool) {
 			return xi.V == cvInt(y)
 		}
 	}
-	if _, matched := x.(*ConstFloat); matched {
+	if AsConstFloat(x) != nil {
 		return floatCompare(x, y) == 0
 	}
-	if xs, matched := x.(*ConstStr); matched {
+	if xs := AsConstStr(x); xs != nil {
 		return xs.S == cvStr(y)
 	}
-	if xb, matched := x.(*ConstBool); matched {
-		if yb, matched2 := y.(*ConstBool); matched2 {
+	if xb := AsConstBool(x); xb != nil {
+		if yb := AsConstBool(y); yb != nil {
 			return xb.V == yb.V
 		}
 	}
@@ -865,8 +865,8 @@ func constEqual(x ConstVal, y ConstVal) (eq bool) {
 }
 
 func constLess(x ConstVal, y ConstVal) (lt bool) {
-	if xi, matched := x.(*ConstInt); matched {
-		if _, yFloat := y.(*ConstFloat); !yFloat {
+	if xi := AsConstInt(x); xi != nil {
+		if AsConstFloat(y) == nil {
 			if intNeedsBig(x) || intNeedsBig(y) {
 				return intExact(x).Cmp(intExact(y)) < 0
 			}
@@ -876,10 +876,10 @@ func constLess(x ConstVal, y ConstVal) (lt bool) {
 			return xi.V < cvInt(y)
 		}
 	}
-	if _, matched := x.(*ConstFloat); matched {
+	if AsConstFloat(x) != nil {
 		return floatCompare(x, y) < 0
 	}
-	if xs, matched := x.(*ConstStr); matched {
+	if xs := AsConstStr(x); xs != nil {
 		return xs.S < cvStr(y)
 	}
 	return false
@@ -906,7 +906,7 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 		// an untyped target through unchanged and rebuilds a sized one without
 		// Exact, which is right - a sized value really is truncated.
 		var exact *mxexact.Int
-		if ci, isInt := v.(*ConstInt); isInt {
+		if ci := AsConstInt(v); ci != nil {
 			unsigned = ci.Unsigned
 			exact = ci.Exact
 		}
@@ -915,13 +915,13 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 		// hold a value near 2^63: time's absoluteToInternal is exactly
 		// -9223371966606163200 while float64 rounds it to ...942944, which is
 		// why time.Date and time.Parse were wrong on stage4 and right on legacy.
-		if cf, isFloat := v.(*ConstFloat); isFloat {
-			if r := floatExact(cf); r != nil {
+		if cf := AsConstFloat(v); cf != nil {
+			if r := floatExact(cf.Const()); r != nil {
 				iv = ratTruncInt64(r)
 				unsigned = iv < 0 && r.Sign() > 0
 			}
 		}
-		return MaskConstToBasic(&ConstInt{V:iv, Unsigned:unsigned, Exact:exact}, b)
+		return MaskConstToBasic((&ConstInt{Kind: ConstIntKind, V:iv, Unsigned:unsigned, Exact:exact}).Const(), b)
 	case b.Info&IsFloat != 0:
 		// An untyped target keeps the exact value; a sized one rounds to it
 		// (float32(0.1) is the float32 value, not the decimal literal).
@@ -934,13 +934,13 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 		}
 		q, ok := mxexact.RatFromF64(fv)
 		if !ok {
-			return &ConstFloat{V:fv}
+			return (&ConstFloat{Kind: ConstFloatKind, V:fv}).Const()
 		}
-		return &ConstFloat{V:fv, Exact:&q}
+		return (&ConstFloat{Kind: ConstFloatKind, V:fv, Exact:&q}).Const()
 	case b.Info&IsString != 0:
 		if cvKind(v) == 3 {
 			n := cvInt(v)
-			return &ConstStr{S:runeToStr(rune(n))}
+			return (&ConstStr{Kind: ConstStrKind, S:runeToStr(rune(n))}).Const()
 		}
 		return v
 	}
@@ -951,7 +951,7 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 // given sized basic integer type.  Untyped and non-integer types pass
 // through unchanged.
 func MaskConstToBasic(v ConstVal, b *Basic) (c ConstVal) {
-	ci, ok := v.(*ConstInt)
+	ci := AsConstInt(v); ok := ci != nil
 	if !ok || b == nil || b.Info&IsInteger == 0 || b.Info&IsUntyped != 0 {
 		return v
 	}
@@ -971,14 +971,14 @@ func MaskConstToBasic(v ConstVal, b *Basic) (c ConstVal) {
 		n = int64(uint32(n))
 	case Int64:
 		// A signed 64-bit target is a genuinely signed value.
-		return &ConstInt{V:n}
+		return (&ConstInt{Kind: ConstIntKind, V:n}).Const()
 	case Uint64:
 		// 64-bit: the int64 bit pattern is already exact. The value IS unsigned
 		// here - the target type says so - so the unsigned mark follows the
 		// conversion, not the operand's previous mark. Without that, ^uint64(0)
 		// stayed "signed" through the fold and `(^uint64(0)) >> 32` shifted
 		// arithmetically to -1 instead of 4294967295.
-		return &ConstInt{V:n, Unsigned:true}
+		return (&ConstInt{Kind: ConstIntKind, V:n, Unsigned:true}).Const()
 	default:
 		return v
 	}
@@ -986,9 +986,9 @@ func MaskConstToBasic(v ConstVal, b *Basic) (c ConstVal) {
 	// the range (uint64(0)-1) is detected instead of silently wrapping.
 	switch b.Kind {
 	case Uint8, Uint16, Uint32, Uintptr:
-		return &ConstInt{V:n, Unsigned:true}
+		return (&ConstInt{Kind: ConstIntKind, V:n, Unsigned:true}).Const()
 	}
-	return &ConstInt{V:n}
+	return (&ConstInt{Kind: ConstIntKind, V:n}).Const()
 }
 
 // constExprBasic resolves the basic type of a constant expression, used to
@@ -1010,16 +1010,19 @@ func UntypedTypeOfCV(v ConstVal) (t Type) {
 }
 
 func cvKind(val ConstVal) (n int32) {
-	switch val.(type) {
-	case *ConstBool:
+	if val == nil {
+		return 0
+	}
+	switch ConstKindOf(val) {
+	case ConstBoolKind:
 		return 1
-	case *ConstStr:
+	case ConstStrKind:
 		return 2
-	case *ConstInt:
+	case ConstIntKind:
 		return 3
-	case *ConstFloat:
+	case ConstFloatKind:
 		return 4
-	case *ConstNil:
+	case ConstNilKind:
 		return 0
 	}
 	return 0
@@ -1038,7 +1041,7 @@ func ratTruncInt64(r *mxexact.Rat) (n int64) {
 }
 
 func cvInt(v ConstVal) (n int64) {
-	if ci, ok := v.(*ConstInt); ok {
+	if ci := AsConstInt(v); ci != nil {
 		if ci.Exact != nil {
 			// Wider than int64: the low 64 bits are what a narrowing conversion
 			// produces, and the range check is what rejects it.
@@ -1046,14 +1049,14 @@ func cvInt(v ConstVal) (n int64) {
 		}
 		return ci.V
 	}
-	if cf, ok := v.(*ConstFloat); ok {
+	if cf := AsConstFloat(v); cf != nil {
 		return int64(cf.V)
 	}
 	return 0
 }
 
 func cvFloat(v ConstVal) (f float64) {
-	if cf, ok := v.(*ConstFloat); ok {
+	if cf := AsConstFloat(v); cf != nil {
 		// Exact is authoritative; V is whatever float64 the literal was parsed
 		// into, and an inline hex-float literal took a path that doubled it.
 		if cf.Exact != nil {
@@ -1061,7 +1064,7 @@ func cvFloat(v ConstVal) (f float64) {
 		}
 		return cf.V
 	}
-	if ci, ok := v.(*ConstInt); ok {
+	if ci := AsConstInt(v); ci != nil {
 		// An unsigned-marked constant's exact value is >= 2^63 and V holds its
 		// low bits, so the signed conversion flips it: `10.0 >= 1<<63` folded
 		// to `10.0 >= -9223372036854775808.0` and was true.
@@ -1077,7 +1080,7 @@ func cvFloat(v ConstVal) (f float64) {
 }
 
 func cvStr(v ConstVal) (s string) {
-	if cs, ok := v.(*ConstStr); ok {
+	if cs := AsConstStr(v); cs != nil {
 		return cs.S
 	}
 	return ""

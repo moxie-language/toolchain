@@ -179,12 +179,102 @@ func NewTCConst(pkg *TCPackage, name string, typ Type, val ConstVal) (t *TCConst
 func (o *TCConst) String() (s string) {
 	v := ""
 	if o.Val != nil {
-		v = o.Val.String()
+		v = ConstText(o.Val)
 	}
 	return "const " | o.Name | " = " | v
 }
 
-type ConstVal = interface{ String() string }
+// ConstVal is a constant's value, a tagged pointer like Object: the Const*
+// structs in tc_universe.mx start with CNode, the header below.
+type ConstKind int32
+
+enum (
+	ConstInvalid ConstKind = iota
+	ConstBoolKind
+	ConstStrKind
+	ConstIntKind
+	ConstFloatKind
+	ConstNilKind
+)
+
+type CNode struct {
+	Kind ConstKind
+}
+
+// ConstVal is the address of a CNode. It is defined over unsafe.Pointer, not
+// over *CNode: a typed pointer result is deep-copied by the return protocol
+// whenever the pointee is not in a stable arena, and the protocol sizes that
+// copy from the STATIC pointee type - so a returning function would copy a
+// CNode (the 4-byte tag) and leave V and the payload behind. unsafe.Pointer is
+// a BASIC codec kind: copied as one word, never followed. Measured: a ConstInt
+// built in a callee frame read back V=0 through a *CNode result, and V=42
+// through this one.
+type ConstVal unsafe.Pointer
+
+func (c *ConstBool) Const() (x ConstVal)  { return ConstVal(unsafe.Pointer(c)) }
+func (c *ConstInt) Const() (x ConstVal)   { return ConstVal(unsafe.Pointer(c)) }
+func (c *ConstFloat) Const() (x ConstVal) { return ConstVal(unsafe.Pointer(c)) }
+func (c *ConstStr) Const() (x ConstVal)   { return ConstVal(unsafe.Pointer(c)) }
+func (c *ConstNil) Const() (x ConstVal)   { return ConstVal(unsafe.Pointer(c)) }
+
+func AsConstBool(c ConstVal) (v *ConstBool) {
+	if c == nil || (*CNode)(c).Kind != ConstBoolKind {
+		return nil
+	}
+	return (*ConstBool)(unsafe.Pointer(c))
+}
+func AsConstInt(c ConstVal) (v *ConstInt) {
+	if c == nil || (*CNode)(c).Kind != ConstIntKind {
+		return nil
+	}
+	return (*ConstInt)(unsafe.Pointer(c))
+}
+func AsConstFloat(c ConstVal) (v *ConstFloat) {
+	if c == nil || (*CNode)(c).Kind != ConstFloatKind {
+		return nil
+	}
+	return (*ConstFloat)(unsafe.Pointer(c))
+}
+func AsConstStr(c ConstVal) (v *ConstStr) {
+	if c == nil || (*CNode)(c).Kind != ConstStrKind {
+		return nil
+	}
+	return (*ConstStr)(unsafe.Pointer(c))
+}
+func AsConstNil(c ConstVal) (v *ConstNil) {
+	if c == nil || (*CNode)(c).Kind != ConstNilKind {
+		return nil
+	}
+	return (*ConstNil)(unsafe.Pointer(c))
+}
+
+// ConstKindOf is the tag of a constant value. nil is ConstInvalid.
+func ConstKindOf(c ConstVal) (k ConstKind) {
+	if c == nil {
+		return ConstInvalid
+	}
+	return (*CNode)(c).Kind
+}
+
+// ConstText is the String() of a constant value, dispatched on the tag.
+func ConstText(c ConstVal) (s string) {
+	if c == nil {
+		return ""
+	}
+	switch (*CNode)(c).Kind {
+	case ConstBoolKind:
+		return AsConstBool(c).String()
+	case ConstStrKind:
+		return AsConstStr(c).String()
+	case ConstIntKind:
+		return AsConstInt(c).String()
+	case ConstFloatKind:
+		return AsConstFloat(c).String()
+	case ConstNilKind:
+		return AsConstNil(c).String()
+	}
+	return ""
+}
 
 // ----------------------------------------------------------------------------
 // PkgName (an imported package)
