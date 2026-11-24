@@ -270,7 +270,20 @@ Order, with the reason each step is where it is:
    attempt should keep the call sites as METHODS (a struct wrapper rather than
    a defined pointer, with an explicit invalid value instead of nil) or make
    the dispatch a couple of instructions, and must measure the compiler's own
-   build time before touching the gate. Measured numbers: 501 `.SSAType()` calls, 72
+   build time before touching the gate. TWO TRAPS measured on the way:
+   (a) adding the tag to `ssaInstr` moves the `block` link from offset 0 to
+   offset 8, so `asHead`'s invariant in ssa_types.mx ("the block link is the
+   payload's first word") becomes false - `setInstrBlock` still works because
+   it names the field, but any code that reads the first word as a block is a
+   silent corruption; the comment must be rewritten with the tag.
+   (b) stage4 emits `noinline optnone` only for big-aggregate carriers
+   (`bigAggregateElems`, ir_emit.mx), so LLVM inlines everything else at -O2:
+   a dispatch body duplicated at 500 call sites is 500 copies for the
+   optimizer to chew through, which is consistent with the 20-minute `main`
+   emission. A method-shaped dispatch does not avoid this by itself - the
+   dispatch has to stay OUT of line (a function value, or `noinline` on it)
+   before the call-site count is safe again.
+   Measured numbers: 501 `.SSAType()` calls, 72
    `.SSAName()`, 24 `.String()`, 141 assertions, ~1000 constructions of the six
    standalone kinds, and 36 instruction payloads that already share
    `ssaRegister`). **The named-pointer-with-methods shape is IMPOSSIBLE and was
