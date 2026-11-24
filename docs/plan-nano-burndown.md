@@ -17,8 +17,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `d0abad79` (nano steps 1-2: `Type` and `Object` are tagged
->   pointers), one dirty file: the `ManualArenaEnter` stopgap in
+> - Code HEAD `81471312` (nano steps 1-3: `Type`, `Object` and `ConstVal` are
+>   tagged pointers), one dirty file: the `ManualArenaEnter` stopgap in
 >   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
 >   do not lose it - without it the first self-build dies in `runtime` with
 >   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
@@ -27,9 +27,9 @@ file is kept as the change-set detail and archived. This file is the state.
 >   diagnostics), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0), and `cmp s2 s3` is
 >   byte-identical, **6,292,176 bytes**. `./moxie` in the tree IS the fixpoint
 >   binary; keep both facts holding at every nano commit.
-> - Steps 1-2 landed and their counts are in §3.0 (interfaces 19 -> 9). The
->   next interface is the two `ConstVal`s, then `SSAValue`, then the syntax
->   AST (6 declarations, the largest).
+> - Steps 1-3 landed and their counts are in §3.0 (interfaces 19 -> 7). What
+>   is left in the interface step is `SSAValue` and the syntax AST (6
+>   declarations, the largest).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -76,13 +76,13 @@ file is kept as the change-set detail and archived. This file is the state.
 
 | item | value |
 | --- | --- |
-| HEAD | `d0abad79` (nano steps 1-2: `Type`, `Object` are tagged pointers) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,289,272 bytes, whole gate chain 6m19 at 1G |
+| HEAD | `81471312` (nano steps 1-3: `Type`, `Object`, `ConstVal` are tagged) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,106,512 bytes, whole gate chain 5m17 at 1G |
 | change set | `80967429`, 800 files, +11568/-12833, ungated |
 | form support in legacy | `2202df4e` |
 | `const` / `var` at column 0 | 0 / 0 |
 | `enum (` blocks | 137 |
 | `push` in `_mxc_stage4` / `pkg/` | 582 / 114 |
-| interfaces in the closure | 9 (was 19; `eb3b7069` `Type`, `d0abad79` `Object`) |
+| interfaces in the closure | 7 (was 19; `eb3b7069` `Type`, `d0abad79` `Object`, `81471312` `ConstVal` x2) |
 | pointer channel elements | 6 |
 | untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
 | uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
@@ -191,18 +191,17 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 371 | 1 | 582 | 517 | 3 |
-| `pkg/types` | 26 | 1 | 40 | 37 | 0 |
+| `pkg/types` | 26 | 0 | 40 | 37 | 0 |
 | `pkg/syntax` | 0 | 6 | 17 | 32 | 1 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
-| `pkg/typeapi`, `pkg/token` | 0 | 1 | 0 | 0 | 0 |
+| `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **9** | **696** | **617** | **4** |
+| **total** | **410** | **7** | **699** | **617** | **4** |
 
-The nine remaining interface declarations, named because each is a step:
-`_mxc_stage4/ssa_types.mx:101` (`SSAValue`), `pkg/types/tc_object.mx:150`
-(`ConstVal`), `pkg/token/tokens.mx:124` (its own `ConstVal`), and
+The seven remaining interface declarations, named because each is a step:
+`_mxc_stage4/ssa_types.mx:101` (`SSAValue`) and
 `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
 `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
 moved by one or two because the conversion added accessors and removed the
@@ -702,6 +701,21 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-sixth stop (goal round 19, continued), code head
+  `81471312`. NANO STEP 3: `ConstVal` is a tag over unsafe.Pointer, and
+  pkg/token's second copy of the interface is gone (dead: nothing implemented
+  or read it, and its one field user never set it). THE GATE CAUGHT A REAL
+  DEFECT: with `*CNode` as the value type, the return protocol deep-copied a
+  constant as its STATIC pointee (a 4-byte CNode), so every constant built in
+  a frame read back as 0 - the rebuilt compiler reported seven
+  `duplicate case in switch` in pkg/mxregexp because its enum constants all
+  keyed "i0". unsafe.Pointer is a BASIC codec kind (one word, never followed)
+  and keeps nil semantics; measured V=0 through *CNode against V=42 through
+  unsafe.Pointer on the same fixture. Also caught: stage4's own
+  `&types.ConstInt{...}` literals were untagged, so enum/iota constants
+  carried tag 0. Gate: s1 -> s2 -> s3 rc 0, `cmp s2 s3` identical at
+  6,106,512 bytes, 5m17; hello runs and the const fixture prints V=42.
+  Interface count 9 -> 7.
 - 2026-11-24, twenty-fifth stop (goal round 19, continued), code head
   `d0abad79`. NANO STEP 2: `Object` became a tagged pointer. The `object`
   header every entity embeds already sits at offset zero of all seven, so the
