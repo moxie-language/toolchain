@@ -5367,7 +5367,7 @@ func graphNeedsInit(pkgs []*pkgInfo) {
 	if cctx.pkgNeeds == nil {
 		computeGraphNeeds(pkgs)
 	}
-	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(int32(len(cctx.pkgNeeds)))|" bypath="|simpleItoa(int32(len(cctx.pkgByPath)))|" lastuse="|simpleItoa(int32(len(cctx.dispLastUse)))|" arenas="|simpleItoa(int32(len(cctx.dispTier2Arena)))|"\n")
+	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(int32(len(cctx.pkgNeeds)))|" bypath="|simpleItoa(int32(len(cctx.pkgByPath)))|" lastuse="|simpleItoa(cctx.dispLastUse.Len())|" arenas="|simpleItoa(int32(len(cctx.dispTier2Arena)))|"\n")
 	retainGraphsOnly(nil)
 	resetParseScope()
 }
@@ -7656,16 +7656,38 @@ func ensurePkgClosure(key string) {
 	for k := range set {
 		ks = push(ks, k)
 	}
-	ord := cctx.pkgOrder
-	for a := 1; a < len(ks); a++ {
-		for b := a; b > 0 && ord[ks[b]] < ord[ks[b-1]]; b-- {
-			ks[b], ks[b-1] = ks[b-1], ks[b]
-		}
-	}
+	sortByPkgOrder(ks)
 	for _, k := range ks {
 		ensurePkgLoaded(k, cctx.pkgByPath, cctx.graphCacheBase)
-		if l, ok := cctx.dispLastUse[k]; !ok || l < cctx.curPkgIdx {
-			cctx.dispLastUse[k] = cctx.curPkgIdx
+		if l, ok := cctx.dispLastUse.Get(k); !ok || l < cctx.curPkgIdx {
+			dispLastUseSet(k, cctx.curPkgIdx)
+		}
+	}
+}
+
+// dispLastUseSet raises the last-use index of a package key. The table belongs
+// to the ROOT arena: it is built by the pre-pass, whose own frame dies before
+// the first package is compiled, and it is refreshed during emits where a
+// member arena is current - so the insert, which is what can grow the table,
+// states the arena the table belongs to.
+func dispLastUseSet(k string, idx int32) {
+	runtime.ManualArenaEnter(runtime.RootArena())
+	cctx.dispLastUse.Set(k, idx)
+	runtime.ManualArenaExit(runtime.RootArena())
+}
+
+// sortByPkgOrder orders keys by their position in the link's package list, so a
+// package is loaded after the packages it depends on. Both callers build the
+// same list from pkgClosure and both need this order.
+func sortByPkgOrder(ks []string) {
+	for a := 1; a < len(ks); a++ {
+		for b := a; b > 0; b-- {
+			bv, _ := cctx.pkgOrder.Get(ks[b])
+			pv, _ := cctx.pkgOrder.Get(ks[b-1])
+			if bv >= pv {
+				break
+			}
+			ks[b], ks[b-1] = ks[b-1], ks[b]
 		}
 	}
 }
@@ -7678,19 +7700,21 @@ func ensurePkgClosure(key string) {
 // while it parses.
 func computeGraphNeeds(pkgs []*pkgInfo) {
 	byPath := map[string]*pkgInfo{}
-	order := map[string]int32{}
+	order := mxutil.StrTab{}
+	runtime.ManualArenaEnter(runtime.RootArena())
 	for i, p := range pkgs {
 		byPath[p.path] = p
 		byPath[dispPkgKey(p)] = p
-		order[p.path] = int32(i)
-		order[dispPkgKey(p)] = int32(i)
+		order.Set(p.path, int32(i))
+		order.Set(dispPkgKey(p), int32(i))
 	}
+	runtime.ManualArenaExit(runtime.RootArena())
 	if cctx.pkgNeeds == nil {
 		cctx.pkgNeeds = map[string][]string{}
 	}
 	cctx.pkgByPath = byPath
 	cctx.pkgOrder = order
-	cctx.dispLastUse = map[string]int32{}
+	cctx.dispLastUse.Clear()
 	for i, p := range pkgs {
 		key := dispPkgKey(p)
 		// Typecheck needs the import closure only. Dispatch providers are
@@ -7703,14 +7727,10 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 		for k := range set {
 			ks = push(ks, k)
 		}
-		for a := 1; a < len(ks); a++ {
-			for b := a; b > 0 && order[ks[b]] < order[ks[b-1]]; b-- {
-				ks[b], ks[b-1] = ks[b-1], ks[b]
-			}
-		}
+		sortByPkgOrder(ks)
 		cctx.pkgNeeds[key] = ks
 		for _, k := range ks {
-			cctx.dispLastUse[k] = int32(i)
+			dispLastUseSet(k, int32(i))
 		}
 	}
 }

@@ -182,7 +182,7 @@ type compileCtx struct {
 	// from the .mxh files without materialising a TCPackage.
 	typeDB               *TypeDB
 	dispIfaceMethods     map[string]bool
-	dispLastUse          map[string]int32
+	dispLastUse          mxutil.StrTab
 	dispTier2Arena       map[string]*runtime.Arena
 	// dispProviders: method name -> the package keys whose mxh declares it.
 	// pkgMentioned: the selector-method names each package's source calls.
@@ -235,7 +235,12 @@ type compileCtx struct {
 	// let the emitter load a dispatch provider on demand.
 	buildArena           *runtime.Arena
 	pkgByPath            map[string]*pkgInfo
-	pkgOrder             map[string]int32
+	// pkgOrder and dispLastUse are position tables over the link's package
+	// list. They belong to the ROOT arena: they are created by the pre-pass,
+	// whose own frame dies before the first package is compiled, and they are
+	// read until the last. Growth happens at insert sites whose current arena is
+	// some frame that dies, so every insert states the root.
+	pkgOrder             mxutil.StrTab
 	graphCacheBase       string
 	curPkgIdx            int32
 	arenaCheckBase       uint64
@@ -1322,8 +1327,8 @@ func ScanGenericDecls(src []byte, name string) {
 	// of source parses to 201MB of AST, nothing imports main, and it was being
 	// parsed at the first package and held until the last, for its own use.
 	if cctx.scanPhase == 1 {
-		own, okOwn := cctx.pkgOrder[name]
-		last, okLast := cctx.dispLastUse[name]
+		own, okOwn := cctx.pkgOrder.Get(name)
+		last, okLast := cctx.dispLastUse.Get(name)
 		if okOwn && okLast && last <= own {
 			return
 		}
