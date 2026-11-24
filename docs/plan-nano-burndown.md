@@ -28,8 +28,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `e134b319` on branch `nano-moxie` (nano steps 1-5 plus twelve
->   maps conversions and the
+> - Code HEAD `f5c0f510` on branch `nano-moxie` (nano steps 1-5, twelve maps
+>   conversions, and `syntax.Decl` - the first of the AST's four interfaces - and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
@@ -41,14 +41,17 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,250,416 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,250,608 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps steps 1-12 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 316 by the code-only method). What is
->   left in the interface step is the AST's four declarations - `Node`,
->   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
->   other, so they convert as one step. Then the rest of the maps, the fixed
+> - Steps 1-5, maps steps 1-12 and the Decl interface have landed; their
+>   counts are in §3.0 (interfaces 19 -> 3, maps 409 -> 316 by the code-only
+>   method). What is left in the interface step is the AST's other three -
+>   `Node`, `Expr`, `Stmt`. They do NOT have to convert together: only `Node`
+>   is embedded by the others, so `Stmt`, then `Expr`, then `Node` can land as
+>   separate gated steps, and `Decl` proved the pattern (`decl` base moved
+>   FIRST, kind in the base, one-word wrapper, two-value `As*` accessors,
+>   kind-switch with one accessor line per arm). Then the rest of the maps, the fixed
 >   arrays, and `push` (generics are already zero).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
@@ -237,7 +240,7 @@ and maps steps 1-12:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **316** | **4** | **691** | **587** | **0** |
+| **total** | **316** | **3** | **691** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -248,7 +251,7 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 316 (mostly this recount; one table
+interfaces 19 -> 3 and maps 409 -> 316 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs).
 
@@ -817,6 +820,21 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, forty-fifth stop (goal round 17), code head `f5c0f510`. INTERFACE
+  STEP, first of four: `syntax.Decl` is a one-word tagged pointer, not an
+  interface. The kind lives in the node and the five declaration structs put
+  `decl` FIRST so the base is at offset zero (a Go ast declaration puts it
+  last). Accessors are two-value, so the 22 assertions and 9 type switches keep
+  their control flow. TWO MEASURED TRAPS, one gate each: a package-scope
+  `const (...)` block is not a declaration in Moxie (the parser demands
+  `enum (...)`), and that rejected parse surfaced as a bogus
+  `"os" imported as  and not used`; and `token.Pos` is a STRUCT, so
+  `token.Pos(0)` is a constant-to-struct conversion, which emitted
+  `trunc i32 0 to {ptr, i32, i32}` and clang refused it - the zero value is
+  `token.Pos{}`. The second is a COMPILER DEFECT to fix on its own: a
+  conversion that cannot be a cast must be a compile error, not invalid IR.
+  Gate: s1 -> s2 -> s3, cmp identical at 5,250,608 bytes. Interfaces 4 -> 3.
 
 - 2026-11-24, forty-fourth stop (goal round 16), code head `e134b319`. MAPS STEP
   12: `concatSources`' import set is a StrTab, and it exposed a lifetime rule the
