@@ -2992,6 +2992,17 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 					n = resolveArrayLenFromSrc(epos, cctx.constValMap)
 				}
 			}
+			if n < 0 {
+				// An array length must be a compile-time constant, which is
+				// what legacy (go/types) enforces: "invalid array length nn".
+				// A silent -1 here made llvmType render the array as the slice
+				// header {ptr, i64, i64}, so the declared layout and the
+				// indexing paths disagreed, the emitted GEP was rejected by
+				// LLVM, and where it survived the miscompile surfaced as a
+				// runtime SIGSEGV or decode error instead of a diagnostic.
+				// Fail loud, with the same meaning legacy gives it.
+				addCompileError("array length is not a constant")
+			}
 			return types.NewArray(elem, n)
 		}
 	case *syntax.MapType:
