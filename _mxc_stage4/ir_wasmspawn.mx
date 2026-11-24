@@ -27,16 +27,16 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	mxutil.WriteStr(2, "  wasm-spawn: call\n")
 	ipt := e.intptrType()
 	i32 := "i32"
-	reg := e.regName(c)
+	reg := e.regName(c.ssa())
 
-	targetFn, ok := c.Call.Args[0].(*SSAFunction)
+	targetFn := (*SSAFunction)(asSSAFunction(c.Call.Args[0])); ok := targetFn != nil
 	if !ok {
 		addCompileError("spawn: the target must be a static top-level function")
-		e.emitZeroReg(reg, c.SSAType())
+		e.emitZeroReg(reg, (c.ssa()).SSAType())
 		return
 	}
 	if !e.checkSpawnTarget(targetFn) {
-		e.emitZeroReg(reg, c.SSAType())
+		e.emitZeroReg(reg, (c.ssa()).SSAType())
 		return
 	}
 	fnIdx := int32(-1)
@@ -49,12 +49,12 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 		// means the numbering would not match the child's switch, so refuse
 		// rather than hand spawn_domain an index that dispatches nowhere.
 		addCompileError("spawn: " | targetFn.name | " is not in the wasm dispatch table; a wasm spawn target must be a static function in the same package as the spawn call")
-		e.emitZeroReg(reg, c.SSAType())
+		e.emitZeroReg(reg, (c.ssa()).SSAType())
 		return
 	}
 	mxutil.WriteStr(2, "    call: target=" | targetFn.name | "\n")
 	if targetFn.Signature == nil {
-		e.emitZeroReg(reg, c.SSAType())
+		e.emitZeroReg(reg, (c.ssa()).SSAType())
 		return
 	}
 	// A function with no parameters has a NIL Params list, not an empty one.
@@ -66,7 +66,7 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	}
 	if len(c.Call.Args)-1 != nParams {
 		addCompileError("spawn: " | targetFn.name | " argument count does not match its parameters")
-		e.emitZeroReg(reg, c.SSAType())
+		e.emitZeroReg(reg, (c.ssa()).SSAType())
 		return
 	}
 
@@ -77,13 +77,13 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	for i := int32(0); i < nParams; i++ {
 			arg := c.Call.Args[i+1]
 			isChan2 := false
-		if types.AsTCChan(types.SafeUnderlying(arg.SSAType())) != nil {
+		if types.AsTCChan(types.SafeUnderlying((arg).SSAType())) != nil {
 			isChan2 = true
 		}
 			if !isChan2 {
 			continue
 		}
-		elemT := e.chanElemTType(arg.SSAType())
+		elemT := e.chanElemTType((arg).SSAType())
 			elemSz := int32(64)
 		if elemT != nil {
 			if tsz := types.TypeSize(elemT); tsz > 0 {
@@ -114,14 +114,14 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	total := int32(0)
 	for i := int32(0); i < nParams; i++ {
 		arg := c.Call.Args[i+1]
-		if types.AsTCChan(types.SafeUnderlying(arg.SSAType())) != nil {
+		if types.AsTCChan(types.SafeUnderlying((arg).SSAType())) != nil {
 			continue
 		}
-		lt := e.llvmType(arg.SSAType())
+		lt := e.llvmType((arg).SSAType())
 		if lt == "" || lt == "void" {
 			lt = ipt
 		}
-		sz := int32(types.TypeSize(arg.SSAType()))
+		sz := int32(types.TypeSize((arg).SSAType()))
 		push(scalarVals, e.operand(arg))
 		push(scalarTys, lt)
 		push(scalarSizes, sz)
@@ -192,7 +192,7 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 
 	// spawn() yields the domain's lifecycle channel: the parent's end of the
 	// breaker ring, marked spawn-bound so close() and <- reach the child.
-	e.w("  ") ; e.w(e.regName(c)) ; e.w(" = call ptr @runtime.SpawnChannelWrap(") ; e.w(ipt) ; e.w(" ") ; e.w(brk) ; e.w(", ") ; e.w(ipt) ; e.w(" 0, ptr null)\n")
+	e.w("  ") ; e.w(e.regName(c.ssa())) ; e.w(" = call ptr @runtime.SpawnChannelWrap(") ; e.w(ipt) ; e.w(" ") ; e.w(brk) ; e.w(", ") ; e.w(ipt) ; e.w(" 0, ptr null)\n")
 }
 
 // emitWasmSpawnEntry emits the child-side dispatch the Worker calls instead of

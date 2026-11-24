@@ -6,9 +6,9 @@ import (
 )
 
 func (e *irEmitter) emitMakeInterface(m *SSAMakeInterface) {
-	reg := e.regName(m)
+	reg := e.regName(m.ssa())
 	val := e.operand(m.X)
-	valType := e.llvmType(m.X.SSAType())
+	valType := e.llvmType((m.X).SSAType())
 	ity := e.ifaceType()
 	if m.IType != nil {
 		e.keepIfaceImpls(m.IType)
@@ -18,8 +18,8 @@ func (e *irEmitter) emitMakeInterface(m *SSAMakeInterface) {
 		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" zeroinitializer, " | ipt | " 0, 0\n")
 		return
 	}
-	if _, isAlloc := m.X.(*SSAAlloc); !isAlloc {
-		if _, isIA := m.X.(*SSAIndexAddr); !isIA {
+	if (*SSAAlloc)(asSSAAlloc(m.X)) == nil {
+		if (*SSAIndexAddr)(asSSAIndexAddr(m.X)) == nil {
 			if at, ok := e.allocTypes[m.X]; ok && at != "ptr" && at != "void" {
 				valType = at
 			}
@@ -39,7 +39,7 @@ func (e *irEmitter) emitMakeInterface(m *SSAMakeInterface) {
 	var valPtr string
 	if valType == "ptr" {
 		valPtr = val
-	} else if e.ifaceInlineSize(m.X.SSAType()) > 0 {
+	} else if e.ifaceInlineSize((m.X).SSAType()) > 0 {
 		// A value whose store size fits in a pointer is stored INLINE in the
 		// value slot - scalars as a bitcast of the word, small aggregates as
 		// packed bytes. The shared codec (codecEncodeValue KindInterface) and
@@ -59,7 +59,7 @@ func (e *irEmitter) emitMakeInterface(m *SSAMakeInterface) {
 		e.w("  store ") ; e.w(valType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valPtr) ; e.w("\n")
 		e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
 	}
-	typeid := e.typeIDHash(m.X.SSAType())
+	typeid := e.typeIDHash((m.X).SSAType())
 	t1 := e.nextReg2("mi")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ") ; e.w(typeid) ; e.w(", 0\n")
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue " | e.ifaceType() | " ") ; e.w(t1) ; e.w(", ptr ") ; e.w(valPtr) ; e.w(", 1\n")
@@ -1232,7 +1232,7 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 	}
 	// Use the impl's actual return type (not the caller's expected type)
 	// so the declaration matches the definition in the defining package.
-	retType := e.llvmType(inv.SSAType())
+	retType := e.llvmType((inv.ssa()).SSAType())
 	if impl.fn != nil && impl.fn.Signature != nil && impl.fn.Signature.Results != nil {
 		implRet := e.llvmType(impl.fn.Signature.Results.Type())
 		if implRet != "" && implRet != "void" {
@@ -1272,7 +1272,7 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 		}
 	} else {
 		for _, arg := range inv.Args {
-			argT := e.llvmType(arg.SSAType())
+			argT := e.llvmType((arg).SSAType())
 			if argT == "void" {
 				argT = "ptr"
 			}
@@ -1306,7 +1306,7 @@ func (e *irEmitter) emitExtInvokeCall(reg, retType, funcSym, recvLLVM, recv stri
 		sig = impl.extSig
 	}
 	for i, arg := range inv.Args {
-		argT := e.llvmType(arg.SSAType())
+		argT := e.llvmType((arg).SSAType())
 		if argT == "void" {
 			argT = "ptr"
 		}
@@ -1645,7 +1645,7 @@ func (e *irEmitter) prepareInvokeArgs(inv *SSAInvoke, impl ifaceImpl) (ss []invo
 	}
 	var result []invokeArg
 	for i, arg := range inv.Args {
-		argT := e.llvmType(arg.SSAType())
+		argT := e.llvmType((arg).SSAType())
 		if at, ok := e.allocTypes[arg]; ok && at != "ptr" && at != "void" {
 			argT = at
 		}
@@ -1728,18 +1728,18 @@ func (e *irEmitter) implCoversIface(impl ifaceImpl, ifaceT *types.TCInterface, m
 // for the call. When the param is not an interface or the arg is already
 // an interface, returns the input unchanged.
 func (e *irEmitter) boxConcreteToIfaceParam(paramType types.Type, arg SSAValue, argT, argV string) (s string, v string) {
-	if paramType == nil || arg == nil || arg.SSAType() == nil {
+	if paramType == nil || ssaIsNil(arg) || (arg).SSAType() == nil {
 		return argT, argV
 	}
 	if types.AsTCInterface(types.SafeUnderlying(paramType)) == nil {
 		return argT, argV
 	}
-	if types.AsTCInterface(types.SafeUnderlying(arg.SSAType())) != nil {
+	if types.AsTCInterface(types.SafeUnderlying((arg).SSAType())) != nil {
 		return argT, argV
 	}
 	ity := e.ifaceType()
 	if argT != "ptr" {
-		if e.ifaceInlineSize(arg.SSAType()) > 0 {
+		if e.ifaceInlineSize((arg).SSAType()) > 0 {
 			// Fits in a pointer: inline in the value slot.
 			argV = e.emitIfacePack(argT, argV, "box")
 		} else {
@@ -1754,7 +1754,7 @@ func (e *irEmitter) boxConcreteToIfaceParam(paramType types.Type, arg SSAValue, 
 			argV = vp
 		}
 	}
-	typeid := e.typeIDHash(arg.SSAType())
+	typeid := e.typeIDHash((arg).SSAType())
 	e.nextReg++
 	t1 := "%boxc" | irItoa(e.nextReg)
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" undef, ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(typeid) ; e.w(", 0\n")
@@ -1765,9 +1765,9 @@ func (e *irEmitter) boxConcreteToIfaceParam(paramType types.Type, arg SSAValue, 
 }
 
 func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
-	reg := e.regName(inv)
+	reg := e.regName(inv.ssa())
 	ifaceVal := e.operand(inv.X)
-	retSSAType := inv.SSAType()
+	retSSAType := (inv.ssa()).SSAType()
 	if retSSAType == nil && inv.IfaceType != nil {
 		for i := 0; i < inv.IfaceType.NumMethods(); i++ {
 			m := inv.IfaceType.Method(i)
@@ -1784,7 +1784,7 @@ func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
 	retType := e.llvmType(retSSAType)
 	isVoid := retType == "void"
 
-	xtype := inv.X.SSAType()
+	xtype := (inv.X).SSAType()
 	concretePtr := false
 	if xtype != nil {
 		u := types.SafeUnderlying(xtype)
@@ -2094,7 +2094,7 @@ func (e *irEmitter) emitIfaceChain(inv *SSAInvoke, impls []ifaceImpl, tidPtr str
 }
 
 func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
-	reg := e.regName(t)
+	reg := e.regName(t.ssa())
 	val := e.operand(t.X)
 	if t.AssertedType == nil {
 		if t.CommaOk {
@@ -2115,8 +2115,8 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 		assertedType = "ptr"
 	}
 	var xType types.Type
-	if t.X != nil {
-		xType = t.X.SSAType()
+	if !ssaIsNil(t.X) {
+		xType = (t.X).SSAType()
 	}
 	if xType == nil {
 		if t.CommaOk && len(assertedType) > 0 {
@@ -2179,8 +2179,8 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 			tidOut := typePtr
 			if typePtr == "null" {
 				tidOut = "0"
-				if t.X.SSAType() != nil {
-					tidOut = e.typeIDHash(t.X.SSAType())
+				if (t.X).SSAType() != nil {
+					tidOut = e.typeIDHash((t.X).SSAType())
 				}
 			}
 			selTid := e.nextReg2("ta")
@@ -2244,7 +2244,7 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 		e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, ") ; e.w(assertedType) ; e.w(" ") ; e.w(loaded) ; e.w(", 0\n")
 		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t1) ; e.w(", i1 ") ; e.w(ok) ; e.w(", 1\n")
 		if voidAssert {
-			e.allocTypes[t] = tupType
+			e.allocTypes[t.ssa()] = tupType
 		}
 	} else {
 		// Single-result assertion: panic on type-ID mismatch (Go semantics).
@@ -2282,8 +2282,8 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 			tidOut := typePtr
 			if typePtr == "null" {
 				tidOut = "0"
-				if t.X.SSAType() != nil {
-					tidOut = e.typeIDHash(t.X.SSAType())
+				if (t.X).SSAType() != nil {
+					tidOut = e.typeIDHash((t.X).SSAType())
 				}
 			}
 			agg0 := e.nextReg2("ta")
@@ -2303,7 +2303,7 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 			e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(assertedType) ; e.w(", ptr ") ; e.w(valPtr) ; e.w("\n")
 		}
 		if voidAssert {
-			e.allocTypes[t] = assertedType
+			e.allocTypes[t.ssa()] = assertedType
 		}
 	}
 }

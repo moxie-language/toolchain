@@ -573,7 +573,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 }
 
 func (e *irEmitter) regName(v SSAValue) (s string) {
-	if v == nil {
+	if ssaIsNil(v) {
 		e.nextReg++
 		return "%r" | irItoa(e.nextReg)
 	}
@@ -888,21 +888,22 @@ func emitNextMemberName(e *irEmitter, emitted map[string]bool) (name string) {
 
 // ssaValTag names the concrete kind of an SSA value for MX_EMIT_TRACE.
 func ssaValTag(v SSAValue) (s string) {
-	switch v.(type) {
-	case *SSAConst:
+	switch ssaKind(v) {
+	case ValKindConst:
 		return "const"
-	case *SSAGlobal:
+	case ValKindGlobal:
 		return "global"
-	case *SSAFunction:
+	case ValKindFunc:
 		return "func"
-	case *ssaRegister:
-		return "reg"
-	case *SSAParameter:
+	case ValKindParam:
 		return "param"
-	case *SSAFreeVar:
+	case ValKindFreeVar:
 		return "free"
-	case *SSABuiltin:
+	case ValKindBuiltin:
 		return "builtin"
+	}
+	if !ssaIsNil(v) {
+		return "reg"
 	}
 	return "other"
 }
@@ -1345,9 +1346,9 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 	}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if st := (*SSAStore)(asStore(instr)); st != nil && st.Addr != nil && st.Val != nil {
-					if g, ok3 := st.Addr.(*SSAGlobal); ok3 {
-						vt := e.llvmType(st.Val.SSAType())
+				if st := (*SSAStore)(asStore(instr)); st != nil && !ssaIsNil(st.Addr) && !ssaIsNil(st.Val) {
+					if g := (*SSAGlobal)(asSSAGlobal(st.Addr)); g != nil {
+						vt := e.llvmType((st.Val).SSAType())
 						if vt != "ptr" && vt != "void" && vt != "i1" && vt != "" {
 							name := e.globalName(g)
 							gt := ""
@@ -1368,9 +1369,9 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 			for _, instr := range b.Instrs {
 				load := (*SSAUnOp)(asUnOp(instr))
 				if load == nil || load.Op != OpMul { continue }
-				g, ok3 := load.X.(*SSAGlobal)
+				g := (*SSAGlobal)(asSSAGlobal(load.X)); ok3 := g != nil
 				if !ok3 { continue }
-				e.loadToGlobal[load.SSAName()] = g
+				e.loadToGlobal[(load.ssa()).SSAName()] = g
 			}
 		}
 		for _, b := range fn.Blocks {
@@ -1381,7 +1382,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					if rets == nil || rets.Len() == 0 { continue }
 					for i, res := range ret.Results {
 						if i >= rets.Len() { break }
-						if g, ok3 := e.loadToGlobal[res.SSAName()]; ok3 {
+						if g, ok3 := e.loadToGlobal[(res).SSAName()]; ok3 {
 							rt := rets.At(i)
 							if rt == nil { continue }
 							expectType := e.llvmType(rt.Typ)
@@ -1397,12 +1398,12 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				call := (*SSACall)(asCall(instr))
 				if call == nil { continue }
 				callee := call.Call.Value
-				if callee == nil { continue }
+				if ssaIsNil(callee) { continue }
 				var sig *types.Signature
-				if cfn, ok3 := callee.(*SSAFunction); ok3 && cfn.Signature != nil {
+				if cfn := (*SSAFunction)(asSSAFunction(callee)); cfn != nil && (cfn != nil && cfn.Signature != nil) {
 					sig = cfn.Signature
 				} else {
-					ct := callee.SSAType()
+					ct := (callee).SSAType()
 					if ct != nil {
 						sig = types.AsSignature(types.SafeUnderlying(ct))
 					}
@@ -1415,12 +1416,12 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					recvOff = 1
 				}
 				for i, arg := range call.Call.Args {
-					if arg == nil { continue }
+					if ssaIsNil(arg) { continue }
 					sigIdx := i - recvOff
 					if sigIdx < 0 || sigIdx >= params.Len() { continue }
 					pt := params.At(sigIdx)
 					if pt == nil { continue }
-					g, found := e.loadToGlobal[arg.SSAName()]
+					g, found := e.loadToGlobal[(arg).SSAName()]
 					if !found { continue }
 					expectType := e.llvmType(pt.Typ)
 					name := e.globalName(g)
@@ -1434,24 +1435,24 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 		}
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
-				if rng := (*SSARange)(asRange(instr)); rng != nil && rng.X != nil {
-					if g, ok3 := e.loadToGlobal[rng.X.SSAName()]; ok3 {
+				if rng := (*SSARange)(asRange(instr)); rng != nil && !ssaIsNil(rng.X) {
+					if g, ok3 := e.loadToGlobal[(rng.X).SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
 							e.globalTypes[name] = "ptr"
 						}
 					}
 				}
-				if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil && mu.Map != nil {
-					if g, ok3 := e.loadToGlobal[mu.Map.SSAName()]; ok3 {
+				if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil && !ssaIsNil(mu.Map) {
+					if g, ok3 := e.loadToGlobal[(mu.Map).SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
 							e.globalTypes[name] = "ptr"
 						}
 					}
 				}
-				if lu := (*SSALookup)(asLookup(instr)); lu != nil && lu.X != nil {
-					if g, ok3 := e.loadToGlobal[lu.X.SSAName()]; ok3 {
+				if lu := (*SSALookup)(asLookup(instr)); lu != nil && !ssaIsNil(lu.X) {
+					if g, ok3 := e.loadToGlobal[(lu.X).SSAName()]; ok3 {
 						name := e.globalName(g)
 						if _, exists := e.globalTypes[name]; !exists {
 							e.globalTypes[name] = "ptr"
@@ -1460,11 +1461,11 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				}
 				bop := (*SSABinOp)(asBinOp(instr))
 				if bop == nil { continue }
-				if bop.X == nil || bop.Y == nil { continue }
-				gx, xIsGlobal := e.loadToGlobal[bop.X.SSAName()]
-				gy, yIsGlobal := e.loadToGlobal[bop.Y.SSAName()]
+				if ssaIsNil(bop.X) || ssaIsNil(bop.Y) { continue }
+				gx, xIsGlobal := e.loadToGlobal[(bop.X).SSAName()]
+				gy, yIsGlobal := e.loadToGlobal[(bop.Y).SSAName()]
 				if xIsGlobal {
-					yt := e.llvmType(bop.Y.SSAType())
+					yt := e.llvmType((bop.Y).SSAType())
 					if yt != "ptr" && yt != "void" && yt != "i1" && yt != "" {
 						name := e.globalName(gx)
 						if _, exists := e.globalTypes[name]; !exists {
@@ -1473,7 +1474,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					}
 				}
 				if yIsGlobal {
-					xt := e.llvmType(bop.X.SSAType())
+					xt := e.llvmType((bop.X).SSAType())
 					if xt != "ptr" && xt != "void" && xt != "i1" && xt != "" {
 						name := e.globalName(gy)
 						if _, exists := e.globalTypes[name]; !exists {
@@ -2249,7 +2250,7 @@ func fnCarriesBigAggregate(f *SSAFunction) (ok bool) {
 		}
 	}
 	for _, a := range f.Locals {
-		if typeBigArray(a.SSAType(), 0) {
+		if typeBigArray((a.ssa()).SSAType(), 0) {
 			return true
 		}
 	}
@@ -2260,7 +2261,7 @@ func fnCarriesBigAggregate(f *SSAFunction) (ok bool) {
 // emitAllFunctions. `emitFunction` was a method, so the emitter's sovereign
 // arena was borrowed for the WHOLE function and nothing allocated under that
 // borrow - including the decode copies of every string an accessor returns
-// (`x.SSAName()` on any SSAValue) - could be compacted until the function
+// (`(x).SSAName()` on any SSAValue) - could be compacted until the function
 // ended. Measured on `strconv`: 4.5M sovAddRec records and a 219 MB record
 // table inside one function's emit, 1.2 GB -> 3.3 GB.
 func emitFunctionOf(e *irEmitter, f *SSAFunction) {
@@ -2336,15 +2337,15 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.typeCache = map[types.Type]string{}
 	usedNames := map[string]int32{}
 	for i, p := range f.Params {
-		pname := p.SSAName()
+		pname := (p.ssa()).SSAName()
 		if pname == "" {
 			pname = "p" | irItoa(i)
 		}
 		if cnt, ok := usedNames[pname]; ok {
 			pname = pname | "." | irItoa(cnt)
 		}
-		usedNames[p.SSAName()]++
-		e.valName[p] = "%" | pname
+		usedNames[(p.ssa()).SSAName()]++
+		e.valName[p.ssa()] = "%" | pname
 		e.nameUsed["%" | pname] = true
 	}
 
@@ -2377,13 +2378,13 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	isExport := f.externalSymbol != ""
 	for _, p := range f.Params {
 		if nParam > 0 { e.w(", ") }
-		pt := e.llvmType(p.SSAType())
+		pt := e.llvmType((p.ssa()).SSAType())
 		if pt == "void" {
 			pt = "ptr"
 		}
 		e.w(pt)
 		e.w(" ")
-		e.w(e.regName(p))
+		e.w(e.regName(p.ssa()))
 		nParam++
 	}
 	if !isExport {
@@ -2411,23 +2412,23 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if n := (*SSANext)(asNext(instr)); n != nil {
-				if ri, ok2 := n.Iter.(*SSARange); ok2 {
-					if arr := types.AsArray(types.SafeUnderlying(ri.X.SSAType())); arr != nil {
+				if ri := (*SSARange)(asSSARange(n.Iter)); ri != nil {
+					if arr := types.AsArray(types.SafeUnderlying((ri.X).SSAType())); arr != nil {
 						elemType := e.llvmType(arr.Elem)
-						e.allocTypes[n] = "{i1, i32, " | elemType | "}"
-					} else if sl := types.AsSlice(types.SafeUnderlying(ri.X.SSAType())); sl != nil {
+						e.allocTypes[n.ssa()] = "{i1, i32, " | elemType | "}"
+					} else if sl := types.AsSlice(types.SafeUnderlying((ri.X).SSAType())); sl != nil {
 						elemType := e.llvmType(sl.Elem)
-						e.allocTypes[n] = "{i1, i32, " | elemType | "}"
+						e.allocTypes[n.ssa()] = "{i1, i32, " | elemType | "}"
 					}
 				}
 			}
 			if c := (*SSACall)(asCall(instr)); c != nil {
-				if b2, ok2 := c.Call.Value.(*SSABuiltin); ok2 && b2.SSAName() == "recover" {
-					e.allocTypes[c] = e.ifaceType()
+				if b2 := (*SSABuiltin)(asSSABuiltin(c.Call.Value)); b2 != nil && (b2 != nil && (b2.ssa()).SSAName() == "recover") {
+					e.allocTypes[c.ssa()] = e.ifaceType()
 				}
 			}
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
-				e.allocBlock[a] = b.Index
+				e.allocBlock[a.ssa()] = b.Index
 			}
 		}
 	}
@@ -2452,8 +2453,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoisted := map[SSAValue]bool{}
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs[a] && !a.Heap {
-				hoisted[a] = true
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs[a.ssa()] && !a.Heap {
+				hoisted[a.ssa()] = true
 			}
 		}
 	}
@@ -2470,7 +2471,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			for _, ti := range tb.Instrs {
 				e.instrOperands(ti)
 				for j, to := range e.operandBuf {
-					if to == nil {
+					if ssaIsNil(to) {
 						continue
 					}
 					mxutil.WriteStr(2, "TRO i=" | mxutil.SimpleItoa(n) | " op=" | mxutil.SimpleItoa(j) | " k=" | ssaValTag(to) | "\n")
@@ -2482,11 +2483,11 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.storedTo = map[string]bool{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
-			if s := (*SSAStore)(asStore(instr)); s != nil && s.Addr != nil {
+			if s := (*SSAStore)(asStore(instr)); s != nil && !ssaIsNil(s.Addr) {
 				if tr {
-					mxutil.WriteStr(2, "TRS " | s.Addr.SSAName() | "\n")
+					mxutil.WriteStr(2, "TRS " | (s.Addr).SSAName() | "\n")
 				}
-				e.storedTo[s.Addr.SSAName()] = true
+				e.storedTo[(s.Addr).SSAName()] = true
 			}
 		}
 	}
@@ -2502,39 +2503,39 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		for _, instr := range b.Instrs {
 			e.instrOperands(instr)
 			for j, ref := range e.operandBuf {
-				if ref != nil {
+				if !ssaIsNil(ref) {
 					if tr {
-						mxutil.WriteStr(2, "TRU i=" | mxutil.SimpleItoa(instrNo) | " op=" | mxutil.SimpleItoa(j) | " k=" | ssaValTag(ref) | " n=" | ref.SSAName() | "\n")
+						mxutil.WriteStr(2, "TRU i=" | mxutil.SimpleItoa(instrNo) | " op=" | mxutil.SimpleItoa(j) | " k=" | ssaValTag(ref) | " n=" | (ref).SSAName() | "\n")
 					}
-					e.usedAs[ref.SSAName()] = true
+					e.usedAs[(ref).SSAName()] = true
 				}
 			}
 			instrNo++
 			switch instr.kind {
 			case instrFieldAddr:
 				i := (*SSAFieldAddr)(asFieldAddr(instr))
-				if i.X != nil {
-					k := i.X.SSAName()
+				if !ssaIsNil(i.X) {
+					k := (i.X).SSAName()
 					sl := e.faByBase[k]
 					push(sl, i)
 					e.faByBase[k] = sl
 				}
 			case instrUnOp:
 				i := (*SSAUnOp)(asUnOp(instr))
-				if i.Op == OpMul && i.X != nil {
-					k := i.X.SSAName()
+				if i.Op == OpMul && !ssaIsNil(i.X) {
+					k := (i.X).SSAName()
 					sl := e.mulByBase[k]
-					push(sl, i.SSAName())
+					push(sl, (i.ssa()).SSAName())
 					e.mulByBase[k] = sl
 				}
-				ln := i.SSAName()
+				ln := (i.ssa()).SSAName()
 				ls := e.ldByName[ln]
 				push(ls, i)
 				e.ldByName[ln] = ls
 			case instrStore:
 				i := (*SSAStore)(asStore(instr))
-				if i.Addr != nil {
-					k := i.Addr.SSAName()
+				if !ssaIsNil(i.Addr) {
+					k := (i.Addr).SSAName()
 					sl := e.devByAddr[k]
 					push(sl, i)
 					e.devByAddr[k] = sl
@@ -2545,8 +2546,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				i := (*SSAReturn)(asReturn(instr))
 				if i != nil {
 					for ri, rv := range i.Results {
-						if uop, okR := rv.(*SSAUnOp); okR && uop.Op == OpMul && uop.X != nil {
-							k := uop.X.SSAName()
+						if uop := (*SSAUnOp)(asSSAUnOp(rv)); uop != nil && (uop != nil && uop.Op == OpMul && !ssaIsNil(uop.X)) {
+							k := (uop.X).SSAName()
 							if _, seen := e.retLoadIdx[k]; !seen {
 								e.retLoadIdx[k] = int32(ri)
 							}
@@ -2570,21 +2571,21 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			if alloc == nil {
 				continue
 			}
-			if !e.usedAs[load.SSAName()] && !e.storedTo[alloc.SSAName()] && hoistAllocs[alloc] {
-				srcAlloc, isSrcAlloc := load.X.(*SSAAlloc)
+			if !e.usedAs[(load.ssa()).SSAName()] && !e.storedTo[(alloc.ssa()).SSAName()] && hoistAllocs[alloc.ssa()] {
+				srcAlloc := (*SSAAlloc)(asSSAAlloc(load.X)); isSrcAlloc := srcAlloc != nil
 				if !isSrcAlloc {
 					continue
 				}
-				srcType := e.llvmType(srcAlloc.SSAType())
-				if p := types.AsPointer(types.SafeUnderlying(srcAlloc.SSAType())); p != nil && (p.Base != nil) {
+				srcType := e.llvmType((srcAlloc.ssa()).SSAType())
+				if p := types.AsPointer(types.SafeUnderlying((srcAlloc.ssa()).SSAType())); p != nil && (p.Base != nil) {
 					srcType = e.llvmType(p.Base)
 				}
 				if len(srcType) > 0 && srcType[0] == '[' {
 					if e.missingStores == nil {
 						e.missingStores = map[SSAValue]SSAValue{}
 					}
-					e.missingStores[load] = alloc
-					e.allocTypes[alloc] = srcType
+					e.missingStores[load.ssa()] = alloc.ssa()
+					e.allocTypes[alloc.ssa()] = srcType
 				}
 			}
 		}
@@ -2598,7 +2599,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoistN := int32(0)
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a.ssa()] {
 				hoistN++
 			}
 		}
@@ -2609,14 +2610,14 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	// (both are slices). Using hoisted map only as a set membership check.
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a.ssa()] {
 				hoistList[hoistI] = a
 				hoistI++
 			}
 		}
 	}
 	for i := 1; i < len(hoistList); i++ {
-		for j := i; j > 0 && hoistList[j].SSAName() < hoistList[j-1].SSAName(); j-- {
+		for j := i; j > 0 && (hoistList[j].ssa()).SSAName() < (hoistList[j - 1].ssa()).SSAName(); j-- {
 			hoistList[j], hoistList[j-1] = hoistList[j-1], hoistList[j]
 		}
 	}
@@ -2949,8 +2950,8 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 			// The only instruction ever stored in missingStores is the load
 			// (emitBlock's hoist pass), so that is the kind to look up by.
 			if v := (*SSAUnOp)(asUnOp(instr)); v != nil {
-				if dst, ok3 := e.missingStores[v]; ok3 {
-					loadReg := e.regName(v)
+				if dst, ok3 := e.missingStores[v.ssa()]; ok3 {
+					loadReg := e.regName(v.ssa())
 					dstReg := e.regName(dst)
 					arrType := e.allocTypes[dst]
 					e.w("  store ") ; e.w(arrType) ; e.w(" ") ; e.w(loadReg) ; e.w(", ptr ") ; e.w(dstReg) ; e.w("\n")
@@ -3001,7 +3002,7 @@ func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 	switch instr.kind {
 	case instrAlloc:
 		i := (*SSAAlloc)(asAlloc(instr))
-		if e.hoisted != nil && e.hoisted[i] {
+		if e.hoisted != nil && e.hoisted[i.ssa()] {
 			break
 		}
 		e.emitAlloc(i)
@@ -3117,19 +3118,19 @@ func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 }
 
 func (e *irEmitter) emitStore(s *SSAStore) {
-	if s.Val == nil || s.Addr == nil {
+	if ssaIsNil(s.Val) || ssaIsNil(s.Addr) {
 		e.w("  ; store with nil val/addr\n")
 		return
 	}
-	valType := e.llvmType(s.Val.SSAType())
+	valType := e.llvmType((s.Val).SSAType())
 	val := e.operand(s.Val)
-	if load, ok := s.Val.(*SSAUnOp); ok && load.Op == OpMul {
-		if g, ok2 := load.X.(*SSAGlobal); ok2 {
+	if load := (*SSAUnOp)(asSSAUnOp(s.Val)); load != nil && (load != nil && load.Op == OpMul) {
+		if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil  {
 			valType = e.resolveGlobalDeclType(g)
 		}
 	}
-	_, isStoreAlloc := s.Val.(*SSAAlloc)
-	_, isStoreIA := s.Val.(*SSAIndexAddr)
+	isStoreAlloc := (*SSAAlloc)(asSSAAlloc(s.Val)) != nil
+	isStoreIA := (*SSAIndexAddr)(asSSAIndexAddr(s.Val)) != nil
 	if !isStoreAlloc && !isStoreIA {
 		if at, ok := e.allocTypes[s.Val]; ok && at != valType {
 			bothScalar := len(valType) > 0 && valType[0] == 'i' && len(at) > 0 && at[0] == 'i'
@@ -3158,7 +3159,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 			}
 		}
 	} else if valType == "ptr" {
-		if uop, ok := s.Val.(*SSAUnOp); ok && uop.Op == OpMul {
+		if uop := (*SSAUnOp)(asSSAUnOp(s.Val)); uop != nil && (uop != nil && uop.Op == OpMul) {
 			if at, ok2 := e.allocTypes[s.Addr]; ok2 && at != "ptr" && at != "void" {
 				valType = at
 				if val == "null" && valType != "ptr" {
@@ -3168,9 +3169,9 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 		}
 	}
 	if valType == "void" {
-		if _, isFV := s.Addr.(*SSAFreeVar); isFV {
-			valType = e.llvmType(s.Addr.SSAType())
-		} else if p := types.AsPointer(types.SafeUnderlying(s.Addr.SSAType())); p != nil {
+		if (*SSAFreeVar)(asSSAFreeVar(s.Addr)) != nil {
+			valType = e.llvmType((s.Addr).SSAType())
+		} else if p := types.AsPointer(types.SafeUnderlying((s.Addr).SSAType())); p != nil {
 			valType = e.llvmType(p.Base)
 		}
 		if valType == "void" {
@@ -3202,7 +3203,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 		valType = at
 		val = "zeroinitializer"
 	}
-	if p := types.AsPointer(types.SafeUnderlying(s.Addr.SSAType())); p != nil {
+	if p := types.AsPointer(types.SafeUnderlying((s.Addr).SSAType())); p != nil {
 		elemT := e.llvmType(p.Base)
 		if len(elemT) > 1 && elemT[0] == 'i' && len(valType) > 1 && valType[0] == 'i' && elemT != valType {
 			vw := irParseIntWidth(valType)
@@ -3222,7 +3223,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 				val = trunc
 				valType = elemT
 			} else if ew > 0 && vw > 0 && vw < ew {
-				if c, ok2 := s.Val.(*SSAConst); ok2 {
+				if c := (*SSAConst)(asSSAConst(s.Val)); c != nil {
 					if ci := types.AsConstInt(c.val); ci != nil {
 						val = irItoa64(ci.V)
 						valType = elemT
@@ -3234,7 +3235,7 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 					ext := "%se" | irItoa(e.nextReg)
 					// Source signedness decides the extension (Go semantics).
 					extOp := "sext"
-					if b := types.AsBasic(types.SafeUnderlying(s.Val.SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
+					if b := types.AsBasic(types.SafeUnderlying((s.Val).SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
 						extOp = "zext"
 					}
 					e.w("  ")
@@ -3272,8 +3273,8 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 }
 
 func (e *irEmitter) emitPhi(p *SSAPhi) {
-	reg := e.regName(p)
-	typ := e.llvmType(p.SSAType())
+	reg := e.regName(p.ssa())
+	typ := e.llvmType((p.ssa()).SSAType())
 	blk := e.currentEmitBlock
 	if blk == nil {
 		return
@@ -3350,7 +3351,7 @@ func (e *irEmitter) flushPhiTruncs() {
 // width, pointer/int and zero mismatches. Same conversions the single-result
 // return path applies.
 func (e *irEmitter) returnOperand(res SSAValue, expectType string) (val string) {
-	typ := e.llvmType(res.SSAType())
+	typ := e.llvmType((res).SSAType())
 	val = e.operand(res)
 	if typ == "void" {
 		typ = expectType
@@ -3361,7 +3362,7 @@ func (e *irEmitter) returnOperand(res SSAValue, expectType string) (val string) 
 	if val == "null" && expectType != "ptr" {
 		return "zeroinitializer"
 	}
-	val = e.coerceInt(val, typ, expectType, e.isUnsignedType(res.SSAType()))
+	val = e.coerceInt(val, typ, expectType, e.isUnsignedType((res).SSAType()))
 	if typ != expectType && val != "zeroinitializer" {
 		if expectType == "ptr" && e.intBits(typ) > 0 {
 			e.nextReg++
@@ -3399,7 +3400,7 @@ func (e *irEmitter) bindSpawnClosed(a *SSAAlloc) {
 	as := e.nextReg2("brk")
 	e.w("  ") ; e.w(as) ; e.w(" = call ptr @runtime.AssertBreaker(ptr ") ; e.w(reg) ; e.w(", ptr null)\n")
 	e.declareRuntime("runtime.AssertBreaker", "ptr", "ptr")
-	e.w("  store ptr ") ; e.w(as) ; e.w(", ptr ") ; e.w(e.regName(a)) ; e.w("\n")
+	e.w("  store ptr ") ; e.w(as) ; e.w(", ptr ") ; e.w(e.regName(a.ssa())) ; e.w("\n")
 }
 
 func (e *irEmitter) emitReturn(r *SSAReturn) {
@@ -3421,7 +3422,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 			nr := e.curFunc.NamedResults[i]
 			nrt := e.namedResultType(nr)
 			val := e.returnOperand(res, nrt)
-			e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(e.regName(nr)) ; e.w("\n")
+			e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
 		}
 		savedIntoResults = true
 	}
@@ -3456,7 +3457,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 				nrt := e.namedResultType(nr)
 				e.nextReg++
 				tmp := "%nr" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr)) ; e.w("\n")
+				e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
 				if e.sretType != "" {
 					e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(tmp) ; e.w(", ptr %retval\n")
 					e.w("  ret void\n")
@@ -3473,7 +3474,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 					nrt := e.namedResultType(nr)
 					e.nextReg++
 					tmp := "%nr" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr)) ; e.w("\n")
+					e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
 					e.nextReg++
 					gep := "%nr" | irItoa(e.nextReg)
 					e.w("  ") ; e.w(gep) ; e.w(" = getelementptr ") ; e.w(aggRT) ; e.w(", ptr ") ; e.w(agg) ; e.w(", i32 0, i32 ") ; e.w(irItoa(i)) ; e.w("\n")
@@ -3509,7 +3510,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 	}
 	sig := e.curFunc.Signature
 	if len(r.Results) == 1 {
-		typ := e.llvmType(r.Results[0].SSAType())
+		typ := e.llvmType((r.Results[0]).SSAType())
 		val := e.operand(r.Results[0])
 		expectType := typ
 		if sig != nil && sig.Results != nil && sig.Results.Len() == 1 {
@@ -3520,7 +3521,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 		if val == "null" && expectType != "ptr" {
 			val = "zeroinitializer"
 		} else {
-			val = e.coerceInt(val, typ, expectType, e.isUnsignedType(r.Results[0].SSAType()))
+			val = e.coerceInt(val, typ, expectType, e.isUnsignedType((r.Results[0]).SSAType()))
 		}
 		if typ != expectType && val != "zeroinitializer" {
 			if expectType == "ptr" && e.intBits(typ) > 0 {
@@ -3566,7 +3567,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 		if i < len(expectTypes) {
 			push(rtSegs, expectTypes[i])
 		} else {
-			push(rtSegs, e.llvmType(res.SSAType()))
+			push(rtSegs, e.llvmType((res).SSAType()))
 		}
 	}
 	push(rtSegs, "}")
@@ -3574,7 +3575,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 	prev := "undef"
 	for i := 0; i < len(r.Results); i++ {
 		res := r.Results[i]
-		valType := e.llvmType(res.SSAType())
+		valType := e.llvmType((res).SSAType())
 		valOp := e.operand(res)
 		elemType := valType
 		if i < len(expectTypes) {
@@ -3600,7 +3601,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 			} else if (elemType == "double" || elemType == "float") && e.intBits(valType) > 0 {
 				valOp = e.intToFloat(valOp, valType, elemType)
 			} else {
-				valOp = e.coerceInt(valOp, valType, elemType, e.isUnsignedType(res.SSAType()))
+				valOp = e.coerceInt(valOp, valType, elemType, e.isUnsignedType((res).SSAType()))
 			}
 			if valType == "double" && elemType == "float" {
 				e.nextReg++
@@ -3654,7 +3655,7 @@ func (e *irEmitter) emitJump(j *SSAJump) {
 
 func (e *irEmitter) emitIf(i *SSAIf) {
 	blk := e.currentEmitBlock
-	if i.Cond == nil {
+	if ssaIsNil(i.Cond) {
 		if len(blk.Succs) >= 2 {
 			e.w("  br label ")
 			e.w(e.blockLabel(blk.Succs[1]))
@@ -3665,11 +3666,11 @@ func (e *irEmitter) emitIf(i *SSAIf) {
 		return
 	}
 	cond := e.operand(i.Cond)
-	condType := e.llvmType(i.Cond.SSAType())
+	condType := e.llvmType((i.Cond).SSAType())
 	if at, ok := e.allocTypes[i.Cond]; ok {
 		condType = at
 	}
-	if bop, ok := i.Cond.(*SSABinOp); ok && isComparisonOp(bop.Op) {
+	if bop := (*SSABinOp)(asSSABinOp(i.Cond)); bop != nil && (bop != nil && isComparisonOp(bop.Op)) {
 		condType = "i1"
 	}
 	if condType != "i1" && condType != "" && condType != "void" {
@@ -3728,9 +3729,9 @@ func isRuneSlice(t types.Type) (ok bool) {
 }
 
 func (e *irEmitter) emitConvert(c *SSAConvert) {
-	reg := e.regName(c)
-	srcType := e.llvmType(c.X.SSAType())
-	dstType := e.llvmType(c.SSAType())
+	reg := e.regName(c.ssa())
+	srcType := e.llvmType((c.X).SSAType())
+	dstType := e.llvmType((c.ssa()).SSAType())
 	val := e.operand(c.X)
 
 	if srcType != "ptr" {
@@ -3740,11 +3741,11 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		}
 	}
 
-	if srcType == "void" || c.X.SSAType() == nil {
+	if srcType == "void" || (c.X).SSAType() == nil {
 		if dstType == "ptr" {
-			e.valName[c] = "null"
+			e.valName[c.ssa()] = "null"
 		} else {
-			e.valName[c] = "zeroinitializer"
+			e.valName[c.ssa()] = "zeroinitializer"
 		}
 		return
 	}
@@ -3758,29 +3759,29 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	// x/net/idna's punycode decoder produced interleaved NULs, and
 	// []rune("abc") returned the string's bytes reinterpreted as code points.
 	// Both directions go through the runtime encoders, exactly as legacy does.
-	if isRuneSlice(c.X.SSAType()) && e.isStringLike(c.SSAType()) {
+	if isRuneSlice((c.X).SSAType()) && e.isStringLike((c.ssa()).SSAType()) {
 		e.declareRuntime("runtime.stringFromRunes", e.sliceType(), e.sliceType())
 		e.w("  ") ; e.w(reg) ; e.w(" = call ") ; e.w(e.sliceType()) ; e.w(" @runtime.stringFromRunes(") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
-		e.setRegType(c, reg, e.sliceType())
+		e.setRegType(c.ssa(), reg, e.sliceType())
 		return
 	}
-	if e.isStringLike(c.X.SSAType()) && isRuneSlice(c.SSAType()) {
+	if e.isStringLike((c.X).SSAType()) && isRuneSlice((c.ssa()).SSAType()) {
 		e.declareRuntime("runtime.stringToRunes", e.sliceType(), e.sliceType())
 		e.w("  ") ; e.w(reg) ; e.w(" = call ") ; e.w(e.sliceType()) ; e.w(" @runtime.stringToRunes(") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
-		e.setRegType(c, reg, e.sliceType())
+		e.setRegType(c.ssa(), reg, e.sliceType())
 		return
 	}
 
 	if srcType == dstType {
-		e.valName[c] = val
-		e.allocTypes[c] = srcType
+		e.valName[c.ssa()] = val
+		e.allocTypes[c.ssa()] = srcType
 		return
 	}
 
 	// Constant int->int conversions fold at emission. Materializing an
 	// untyped constant at its default width and extending loses high bits
 	// (e.g. uint64(0xFFFFFFFFFFFFFFFF) emitted as zext i32 -1 -> 0xFFFFFFFF).
-	if k, ok := c.X.(*SSAConst); ok {
+	if k := (*SSAConst)(asSSAConst(c.X)); k != nil {
 		if ci := types.AsConstInt(k.val); ci != nil {
 			sb := e.intBits(srcType)
 			db := e.intBits(dstType)
@@ -3789,14 +3790,14 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 				if db < 64 {
 					v = v & ((int64(1) << uint32(db)) - 1)
 				}
-				e.valName[c] = irItoa64(v)
+				e.valName[c.ssa()] = irItoa64(v)
 				return
 			}
 		}
 	}
 
 	if dstType == e.ifaceType() {
-		dstIsIface := types.AsTCInterface(types.SafeUnderlying(c.SSAType())) != nil
+		dstIsIface := types.AsTCInterface(types.SafeUnderlying((c.ssa()).SSAType())) != nil
 		if dstIsIface {
 			var valPtr string
 			if srcType == "ptr" {
@@ -3832,7 +3833,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 				e.w("  store ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valPtr) ; e.w("\n")
 				e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
 			}
-			typeid := e.typeIDHash(c.X.SSAType())
+			typeid := e.typeIDHash((c.X).SSAType())
 			t1 := e.nextReg2("cv")
 			e.w("  ") ; e.w(t1) ; e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ") ; e.w(typeid) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = insertvalue " | e.ifaceType() | " ") ; e.w(t1) ; e.w(", ptr ") ; e.w(valPtr) ; e.w(", 1\n")
@@ -3841,14 +3842,14 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 
 	srcIsInt := false
-	if b := types.AsBasic(types.SafeUnderlying(c.X.SSAType())); b != nil {
+	if b := types.AsBasic(types.SafeUnderlying((c.X).SSAType())); b != nil {
 		srcIsInt = b.Info&types.IsInteger != 0
 	}
 	if !srcIsInt && len(srcType) > 0 && srcType[0] == 'i' {
 		srcIsInt = true
 	}
-	if e.isStringLike(c.SSAType()) && srcIsInt {
-		if k, ok := c.X.(*SSAConst); ok {
+	if e.isStringLike((c.ssa()).SSAType()) && srcIsInt {
+		if k := (*SSAConst)(asSSAConst(c.X)); k != nil {
 			rv := int64(0)
 			if ci := types.AsConstInt(k.val); ci != nil {
 				rv = ci.V
@@ -3857,7 +3858,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 			idx := e.addStringConst(s)
 			ipt := e.intptrType()
 			slen := irItoa64(int64(len(s)))
-			e.valName[c] = "{ ptr " | e.strConstGlobal(idx) | ", " | ipt | " " | slen | ", " | ipt | " " | slen | " }"
+			e.valName[c.ssa()] = "{ ptr " | e.strConstGlobal(idx) | ", " | ipt | " " | slen | ", " | ipt | " " | slen | " }"
 			return
 		}
 		e.declareRuntime("runtime.stringFromUnicode", e.sliceType(), "i32")
@@ -3865,9 +3866,9 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		if srcType != "i32" {
 			e.nextReg++
 			srcVal = "%cv" | irItoa(e.nextReg)
-			if e.typeBits(c.X.SSAType()) < 32 {
+			if e.typeBits((c.X).SSAType()) < 32 {
 				e.w("  ") ; e.w(srcVal) ; e.w(" = sext ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(" to i32\n")
-			} else if e.typeBits(c.X.SSAType()) > 32 {
+			} else if e.typeBits((c.X).SSAType()) > 32 {
 				e.w("  ") ; e.w(srcVal) ; e.w(" = trunc ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(" to i32\n")
 			}
 		}
@@ -3876,15 +3877,15 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 
 	srcIsSlice := false
-	if types.AsSlice(types.SafeUnderlying(c.X.SSAType())) != nil {
+	if types.AsSlice(types.SafeUnderlying((c.X).SSAType())) != nil {
 		srcIsSlice = true
-	} else if e.isStringLike(c.X.SSAType()) {
+	} else if e.isStringLike((c.X).SSAType()) {
 		srcIsSlice = true
 	} else if srcType == e.sliceType() {
 		srcIsSlice = true
 	}
 	if srcIsSlice {
-		if types.AsArray(types.SafeUnderlying(c.SSAType())) != nil {
+		if types.AsArray(types.SafeUnderlying((c.ssa()).SSAType())) != nil {
 			dp := e.nextReg2("cv")
 			e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(dstType) ; e.w(", ptr ") ; e.w(dp) ; e.w("\n")
@@ -3892,7 +3893,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		}
 	}
 
-	op := e.conversionOp(c.X.SSAType(), c.SSAType())
+	op := e.conversionOp((c.X).SSAType(), (c.ssa()).SSAType())
 	// An integer constant that does not fit the signed slot carries the Unsigned
 	// marker on its VALUE, while its TYPE says nothing about it - an untyped
 	// integer constant is not an unsigned type. conversionOp therefore answered
@@ -3937,12 +3938,12 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	}
 	if op == "ptrtoint" && e.intBits(dstType) == 0 {
 		if dstType == e.ifaceType() {
-			typeid := e.typeIDHash(c.X.SSAType())
+			typeid := e.typeIDHash((c.X).SSAType())
 			t1 := e.nextReg2("cv")
 			e.w("  ") ; e.w(t1) ; e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ") ; e.w(typeid) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = insertvalue " | e.ifaceType() | " ") ; e.w(t1) ; e.w(", ptr ") ; e.w(val) ; e.w(", 1\n")
 		} else {
-			e.valName[c] = "zeroinitializer"
+			e.valName[c.ssa()] = "zeroinitializer"
 		}
 		return
 	}
@@ -3951,9 +3952,9 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 			e.nextReg++
 			r := "%cv" | irItoa(e.nextReg)
 			e.w("  ") ; e.w(r) ; e.w(" = extractvalue ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", 1\n")
-			e.valName[c] = r
+			e.valName[c.ssa()] = r
 		} else {
-			e.valName[c] = "null"
+			e.valName[c.ssa()] = "null"
 		}
 		return
 	}
@@ -3969,21 +3970,21 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	e.w(dstType)
 	e.w("\n")
 	if e.intBits(dstType) > 0 || dstType == "ptr" {
-		e.setRegType(c, reg, dstType)
+		e.setRegType(c.ssa(), reg, dstType)
 	}
 }
 
 func (e *irEmitter) emitChangeType(c *SSAChangeType) {
-	srcType := e.llvmType(c.X.SSAType())
-	dstType := e.llvmType(c.SSAType())
+	srcType := e.llvmType((c.X).SSAType())
+	dstType := e.llvmType((c.ssa()).SSAType())
 	if at, ok := e.allocTypes[c.X]; ok && at != "ptr" && at != "void" {
 		srcType = at
 	}
 	if srcType == dstType || (srcType == "ptr" && dstType == "ptr") {
-		e.valName[c] = e.operand(c.X)
+		e.valName[c.ssa()] = e.operand(c.X)
 		return
 	}
-	reg := e.regName(c)
+	reg := e.regName(c.ssa())
 	val := e.operand(c.X)
 	e.nextReg++
 	tmp := "%ct" | irItoa(e.nextReg)
@@ -3995,7 +3996,7 @@ func (e *irEmitter) emitChangeType(c *SSAChangeType) {
 // emitTypeDescAddr emits the address of the type-descriptor global for the
 // static type carried by an unsafe.TypeOf call.
 func (e *irEmitter) emitTypeDescAddr(td *SSATypeDesc) {
-	reg := e.regName(td)
+	reg := e.regName(td.ssa())
 	if td.t == nil {
 		e.w("  ") ; e.w(reg) ; e.w(" = ptr null\n")
 		return
@@ -4008,8 +4009,8 @@ func (e *irEmitter) emitTypeDescAddr(td *SSATypeDesc) {
 }
 
 func (e *irEmitter) resolveFieldAddrBase(f *SSAFieldAddr) (s string) {
-	baseType := e.llvmType(f.X.SSAType())
-	if p := types.AsPointer(types.SafeUnderlying(f.X.SSAType())); p != nil && (p.Base != nil) {
+	baseType := e.llvmType((f.X).SSAType())
+	if p := types.AsPointer(types.SafeUnderlying((f.X).SSAType())); p != nil && (p.Base != nil) {
 		elem := p.Base
 		if p2 := types.AsPointer(types.SafeUnderlying(elem)); p2 != nil && (p2.Base != nil) {
 			baseType = e.llvmType(p2.Base)
@@ -4030,8 +4031,8 @@ func (e *irEmitter) failNilOperandEmit(what string, node SSAValue) {
 		m = e.curFunc.name
 	}
 	n := "?"
-	if node != nil {
-		n = node.SSAName()
+	if !ssaIsNil(node) {
+		n = (node).SSAName()
 	}
 	mxutil.WriteStr(2, "EMIT nil operand: member=" | m | " node=" | n | " site=" | what | "\n")
 	panic("nil SSA operand in " | m | " at " | what)
@@ -4039,22 +4040,22 @@ func (e *irEmitter) failNilOperandEmit(what string, node SSAValue) {
 
 func (e *irEmitter) emitFieldAddr(f *SSAFieldAddr) {
 	// A nil operand here is a BUILDER defect: the emitter used to walk into
-	// uop.X.SSAType() and die in an interface dispatch thunk that named neither
+	// (uop.X).SSAType() and die in an interface dispatch thunk that named neither
 	// the member nor the node (region.md 0.3ab). Stop loud instead.
-	if f.X == nil {
-		e.failNilOperandEmit("fieldaddr.X", f)
+	if ssaIsNil(f.X) {
+		e.failNilOperandEmit("fieldaddr.X", f.ssa())
 	}
-	if uop, isU := f.X.(*SSAUnOp); isU && uop != nil && uop.X == nil {
-		e.failNilOperandEmit("fieldaddr.X.unop.X", f)
+	if uop := (*SSAUnOp)(asSSAUnOp(f.X)); uop != nil && (uop != nil && uop != nil && ssaIsNil(uop.X)) {
+		e.failNilOperandEmit("fieldaddr.X.unop.X", f.ssa())
 	}
-	reg := e.regName(f)
+	reg := e.regName(f.ssa())
 	baseType := e.resolveFieldAddrBase(f)
 	base := e.operand(f.X)
-	if uop, ok := f.X.(*SSAUnOp); ok {
-		_, isFreeVar := uop.X.(*SSAFreeVar)
-		addrType := e.llvmType(uop.X.SSAType())
+	if uop := (*SSAUnOp)(asSSAUnOp(f.X)); uop != nil {
+		isFreeVar := (*SSAFreeVar)(asSSAFreeVar(uop.X)) != nil
+		addrType := e.llvmType((uop.X).SSAType())
 		useSource := false
-		if p := types.AsPointer(types.SafeUnderlying(uop.X.SSAType())); p != nil && (p.Base != nil) {
+		if p := types.AsPointer(types.SafeUnderlying((uop.X).SSAType())); p != nil && (p.Base != nil) {
 			elem := p.Base
 			if types.AsPointer(types.SafeUnderlying(elem)) != nil {
 				// double-pointer: alloca holds **T, keep the loaded *T as base
@@ -4086,11 +4087,12 @@ func (e *irEmitter) emitFieldAddr(f *SSAFieldAddr) {
 // markAddressAccess marks the IndexAddr at the root of an address chain as
 // element-accessed, following field and element links (out[i].f, out[i][j]).
 func markAddressAccess(v SSAValue) {
-	switch a := v.(type) {
-	case *SSAIndexAddr:
+	if a := (*SSAIndexAddr)(asSSAIndexAddr(v)); a != nil {
 		a.accessed = true
 		markAddressAccess(a.X)
-	case *SSAFieldAddr:
+		return
+	}
+	if a := (*SSAFieldAddr)(asSSAFieldAddr(v)); a != nil {
 		markAddressAccess(a.X)
 	}
 }
@@ -4189,9 +4191,9 @@ func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst
 }
 
 func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
-	reg := e.regName(idx)
-	elemType := e.llvmType(idx.SSAType())
-	if p := types.AsPointer(types.SafeUnderlying(idx.SSAType())); p != nil {
+	reg := e.regName(idx.ssa())
+	elemType := e.llvmType((idx.ssa()).SSAType())
+	if p := types.AsPointer(types.SafeUnderlying((idx.ssa()).SSAType())); p != nil {
 		elemType = e.llvmType(p.Base)
 	}
 	if idx.byteStep {
@@ -4202,11 +4204,11 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	}
 	base := e.operand(idx.X)
 	index := e.operand(idx.Index)
-	baseType := e.llvmType(idx.X.SSAType())
+	baseType := e.llvmType((idx.X).SSAType())
 	resolvedBase := e.resolvedType(idx.X, baseType)
-	isSlice := types.AsSlice(types.SafeUnderlying(idx.X.SSAType())) != nil
+	isSlice := types.AsSlice(types.SafeUnderlying((idx.X).SSAType())) != nil
 	if !isSlice {
-		if b := types.AsBasic(types.SafeUnderlying(idx.X.SSAType())); b != nil && (b.Info&types.IsString != 0) {
+		if b := types.AsBasic(types.SafeUnderlying((idx.X).SSAType())); b != nil && (b.Info&types.IsString != 0) {
 			isSlice = true
 		}
 	}
@@ -4224,7 +4226,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	// loaded header is then treated exactly like a slice value, so the branch
 	// below - bounds check included - needs no second copy.
 	if !isSlice && !idx.byteStep {
-		if p := types.AsPointer(types.SafeUnderlying(idx.X.SSAType())); p != nil && (p.Base != nil) {
+		if p := types.AsPointer(types.SafeUnderlying((idx.X).SSAType())); p != nil && (p.Base != nil) {
 			under := types.SafeUnderlying(p.Base)
 			var elemGo types.Type
 			header := false
@@ -4263,7 +4265,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		}
 	}
 	if isSlice && (elemType == "void" || elemType == "i8" || elemType == "ptr") {
-		baseU := types.SafeUnderlying(idx.X.SSAType())
+		baseU := types.SafeUnderlying((idx.X).SSAType())
 		if sl := types.AsSlice(baseU); sl != nil && (sl.Elem != nil) {
 			elemType = e.llvmType(sl.Elem)
 			if b := types.AsBasic(types.SafeUnderlying(sl.Elem)); b != nil && (b.Info&types.IsString != 0) {
@@ -4279,14 +4281,14 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 			elemType = "i8"
 		}
 	}
-	idxType := e.resolvedType(idx.Index, e.llvmType(idx.Index.SSAType()))
+	idxType := e.resolvedType(idx.Index, e.llvmType((idx.Index).SSAType()))
 	// GEP indices are interpreted as signed: a raw i8/i16 index from a
 	// uint8/uint16 value >= half-range goes negative and reads garbage.
 	// Normalize narrow indices to i32 with the extension matching the
 	// source signedness.
 	if idxType == "i8" || idxType == "i16" {
 		ext := "sext"
-		if b := types.AsBasic(types.SafeUnderlying(idx.Index.SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
+		if b := types.AsBasic(types.SafeUnderlying((idx.Index).SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
 			ext = "zext"
 		}
 		e.nextReg++
@@ -4308,7 +4310,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		if idx.accessed {
 			lenReg := e.nextReg2("lb")
 			e.w("  ") ; e.w(lenReg) ; e.w(" = extractvalue ") ; e.w(e.sliceType()) ; e.w(" ") ; e.w(base) ; e.w(", 1\n")
-			e.emitIndexBoundsCheck(index, idxType, lenReg, 0, idx.Index.SSAType())
+			e.emitIndexBoundsCheck(index, idxType, lenReg, 0, (idx.Index).SSAType())
 		}
 		e.w("  ")
 		e.w(reg)
@@ -4322,7 +4324,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w(index)
 		e.w("\n")
 		if elemType != "i8" {
-			e.allocTypes[idx] = elemType
+			e.allocTypes[idx.ssa()] = elemType
 		}
 		return
 	}
@@ -4336,7 +4338,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	// step instead of a row, so every i > 0 addressed row 0. legacy builds the
 	// GEP from the type LLVM already has and never had this shape.
 	if !isSlice && !idx.byteStep {
-		if p := types.AsPointer(types.SafeUnderlying(idx.X.SSAType())); p != nil && (p.Base != nil) {
+		if p := types.AsPointer(types.SafeUnderlying((idx.X).SSAType())); p != nil && (p.Base != nil) {
 			if types.AsArray(types.SafeUnderlying(p.Base)) != nil {
 				arrT := e.llvmType(p.Base)
 				e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
@@ -4344,59 +4346,59 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 				e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet := e.arrayElemType(arrT)
 				if aet != "" {
-					e.setRegType(idx, reg, aet)
+					e.setRegType(idx.ssa(), reg, aet)
 				}
 				return
 			}
 		}
 	}
-	arr := types.AsArray(types.SafeUnderlying(idx.X.SSAType())); isArray := arr != nil
+	arr := types.AsArray(types.SafeUnderlying((idx.X).SSAType())); isArray := arr != nil
 	if !isArray {
 		if at, ok4 := e.allocTypes[idx.X]; ok4 && len(at) > 0 && at[0] == '[' {
 			isArray = true
 		}
 	}
 	if !isArray {
-		if alloc, ok4 := idx.X.(*SSAAlloc); ok4 {
-			if p := types.AsPointer(types.SafeUnderlying(alloc.SSAType())); p != nil && (p.Base != nil) {
+		if alloc := (*SSAAlloc)(asSSAAlloc(idx.X)); alloc != nil {
+			if p := types.AsPointer(types.SafeUnderlying((alloc.ssa()).SSAType())); p != nil && (p.Base != nil) {
 				if ar := types.AsArray(types.SafeUnderlying(p.Base)); ar != nil && (ar.Len > 0) {
 					isArray = true
 					arrT := e.llvmType(p.Base)
 					if len(arrT) > 0 && arrT[0] == '[' {
-						e.allocTypes[alloc] = arrT
+						e.allocTypes[alloc.ssa()] = arrT
 					}
 				}
 			}
 		}
 	}
 	if !isArray {
-		if load, ok4 := idx.X.(*SSAUnOp); ok4 && load.Op == OpMul {
+		if load := (*SSAUnOp)(asSSAUnOp(idx.X)); load != nil && (load != nil && load.Op == OpMul) {
 			if at, ok5 := e.allocTypes[load.X]; ok5 && len(at) > 0 && at[0] == '[' {
 				isArray = true
 				e.allocTypes[idx.X] = at
 				allocBase := e.operand(load.X)
 				e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
 				e.w(at) ; e.w(", ptr ") ; e.w(allocBase) ; e.w(", i32 0, ")
-				e.w(e.llvmType(idx.Index.SSAType())) ; e.w(" ") ; e.w(index) ; e.w("\n")
+				e.w(e.llvmType((idx.Index).SSAType())) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet := e.arrayElemType(at)
-				if aet != "" { e.setRegType(idx, reg, aet) }
+				if aet != "" { e.setRegType(idx.ssa(), reg, aet) }
 				return
 			}
 		}
 	}
 	if isArray {
-		arrType := e.llvmType(idx.X.SSAType())
+		arrType := e.llvmType((idx.X).SSAType())
 		if at, ok4 := e.allocTypes[idx.X]; ok4 && len(at) > 0 && at[0] == '[' {
 			arrType = at
 		}
 		if arrType == "ptr" || arrType == "void" {
-			if p := types.AsPointer(types.SafeUnderlying(idx.X.SSAType())); p != nil && (p.Base != nil) {
+			if p := types.AsPointer(types.SafeUnderlying((idx.X).SSAType())); p != nil && (p.Base != nil) {
 				arrType = e.llvmType(p.Base)
 			}
 		}
-		_, isGlobal := idx.X.(*SSAGlobal)
-		_, isAlloc := idx.X.(*SSAAlloc)
-		_, isFieldAddr := idx.X.(*SSAFieldAddr)
+		isGlobal := (*SSAGlobal)(asSSAGlobal(idx.X)) != nil
+		isAlloc := (*SSAAlloc)(asSSAAlloc(idx.X)) != nil
+		isFieldAddr := (*SSAFieldAddr)(asSSAFieldAddr(idx.X)) != nil
 		if isGlobal || isAlloc || isFieldAddr {
 			_ = arr
 			e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
@@ -4404,15 +4406,15 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 			e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 			return
 		}
-		if load, ok4 := idx.X.(*SSAUnOp); ok4 && load.Op == OpMul {
-			_, srcAlloc := load.X.(*SSAAlloc)
-			_, srcGlobal := load.X.(*SSAGlobal)
-			_, srcField := load.X.(*SSAFieldAddr)
+		if load := (*SSAUnOp)(asSSAUnOp(idx.X)); load != nil && (load != nil && load.Op == OpMul) {
+			srcAlloc := (*SSAAlloc)(asSSAAlloc(load.X)) != nil
+			srcGlobal := (*SSAGlobal)(asSSAGlobal(load.X)) != nil
+			srcField := (*SSAFieldAddr)(asSSAFieldAddr(load.X)) != nil
 			// A load of an index/field-addr result is a load from an
 			// addressable chain (e.g. global[i][j]): forwarding to the
 			// source GEP keeps the element addressable so mutations
 			// through method receivers hit the original, not a spill copy.
-			_, srcIndex := load.X.(*SSAIndexAddr)
+			srcIndex := (*SSAIndexAddr)(asSSAIndexAddr(load.X)) != nil
 			if srcAlloc || srcGlobal || srcField || srcIndex {
 				// Index into a load-of-array: GEP the source address
 				// instead of spilling a copy. The spill alloca lands in
@@ -4424,7 +4426,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 				e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet0 := e.arrayElemType(arrType)
 				if aet0 != "" {
-					e.setRegType(idx, reg, aet0)
+					e.setRegType(idx.ssa(), reg, aet0)
 				}
 				return
 			}
@@ -4438,7 +4440,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 		aet := e.arrayElemType(arrType)
 		if aet != "" {
-			e.setRegType(idx, reg, aet)
+			e.setRegType(idx.ssa(), reg, aet)
 		}
 		return
 	}
@@ -4447,14 +4449,14 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
 		e.w(elemType) ; e.w(", ptr ") ; e.w(base) ; e.w(", i32 0, ")
 		e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
-		e.setRegType(idx, reg, aet)
+		e.setRegType(idx.ssa(), reg, aet)
 		return
 	}
 	e.w("  ")
 	if elemType == "void" || elemType == "" {
 		elemType = "i8"
 	}
-	baseLLT := e.llvmType(idx.X.SSAType())
+	baseLLT := e.llvmType((idx.X).SSAType())
 	if baseLLT != "ptr" && baseLLT != "void" && len(baseLLT) > 0 && (baseLLT[0] == 'i' || baseLLT == "float" || baseLLT == "double") {
 		e.nextReg++
 		casted := "%itp" | irItoa(e.nextReg)
@@ -4474,27 +4476,27 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 }
 
 func (e *irEmitter) emitExtract(ex *SSAExtract) {
-	reg := e.regName(ex)
-	tupType := e.llvmType(ex.Tuple.SSAType())
+	reg := e.regName(ex.ssa())
+	tupType := e.llvmType((ex.Tuple).SSAType())
 	if at, ok := e.allocTypes[ex.Tuple]; ok {
 		tupType = at
 	}
-	if n, ok := ex.Tuple.(*SSANext); ok {
-		rangeInstr := n.Iter.(*SSARange)
-		if mt := types.AsTCMap(types.SafeUnderlying(rangeInstr.X.SSAType())); mt != nil {
+	if n := (*SSANext)(asSSANext(ex.Tuple)); n != nil {
+		rangeInstr := (*SSARange)(asSSARange(n.Iter))
+		if mt := types.AsTCMap(types.SafeUnderlying((rangeInstr.X).SSAType())); mt != nil {
 			tupType = "{i1, " | e.llvmType(mt.Key) | ", " | e.llvmType(mt.Elem) | "}"
-		} else if arr := types.AsArray(types.SafeUnderlying(rangeInstr.X.SSAType())); arr != nil {
+		} else if arr := types.AsArray(types.SafeUnderlying((rangeInstr.X).SSAType())); arr != nil {
 			tupType = "{i1, i32, " | e.llvmType(arr.Elem) | "}"
-		} else if p := types.AsPointer(types.SafeUnderlying(rangeInstr.X.SSAType())); p != nil {
+		} else if p := types.AsPointer(types.SafeUnderlying((rangeInstr.X).SSAType())); p != nil {
 			if ar := types.AsArray(types.SafeUnderlying(p.Base)); ar != nil {
 				tupType = "{i1, i32, " | e.llvmType(ar.Elem) | "}"
 			}
-		} else if bt := types.AsBasic(types.SafeUnderlying(rangeInstr.X.SSAType())); bt != nil && (bt.Info&types.IsInteger != 0) {
+		} else if bt := types.AsBasic(types.SafeUnderlying((rangeInstr.X).SSAType())); bt != nil && (bt.Info&types.IsInteger != 0) {
 			// range-over-int: key in the operand's own integer type, no value.
 			tupType = "{i1, " | e.llvmType(bt.Type()) | ", i8}"
 		} else {
 			et := "i32"
-			if sl := types.AsSlice(types.SafeUnderlying(rangeInstr.X.SSAType())); sl != nil {
+			if sl := types.AsSlice(types.SafeUnderlying((rangeInstr.X).SSAType())); sl != nil {
 				et = e.llvmType(sl.Elem)
 			}
 			tupType = "{i1, i32, " | et | "}"
@@ -4504,19 +4506,19 @@ func (e *irEmitter) emitExtract(ex *SSAExtract) {
 	// Track extracted element type for downstream alloc/store consistency
 	extractedType := extractTupleField(tupType, ex.Index)
 	if extractedType != "" {
-		ssaType := e.llvmType(ex.SSAType())
+		ssaType := e.llvmType((ex.ssa()).SSAType())
 		if extractedType != ssaType {
-			e.allocTypes[ex] = extractedType
+			e.allocTypes[ex.ssa()] = extractedType
 		}
 	}
 	if tupType == "ptr" || tupType == "void" {
-		elemType := e.llvmType(ex.SSAType())
+		elemType := e.llvmType((ex.ssa()).SSAType())
 		if elemType == "void" { elemType = "ptr" }
 		e.nextReg++
 		castReg := "%ev" | irItoa(e.nextReg)
 		e.w("  ") ; e.w(castReg) ; e.w(" = getelementptr inbounds i8, ptr ") ; e.w(val) ; e.w(", i32 0\n")
 		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(castReg) ; e.w("\n")
-		e.allocTypes[ex] = elemType
+		e.allocTypes[ex.ssa()] = elemType
 		return
 	}
 	e.w("  ")
@@ -4532,10 +4534,10 @@ func (e *irEmitter) emitExtract(ex *SSAExtract) {
 
 func (e *irEmitter) sextToIpt(val SSAValue, op string) (s string) {
 	ipt := e.intptrType()
-	if val == nil {
+	if ssaIsNil(val) {
 		return op
 	}
-	valType := e.llvmType(val.SSAType())
+	valType := e.llvmType((val).SSAType())
 	if valType == ipt {
 		return op
 	}
@@ -4548,7 +4550,7 @@ func (e *irEmitter) sextToIpt(val SSAValue, op string) (s string) {
 		return ext
 	}
 	extOp := "sext"
-	if b := types.AsBasic(types.SafeUnderlying(val.SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
+	if b := types.AsBasic(types.SafeUnderlying((val).SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
 		extOp = "zext"
 	}
 	e.w("  ") ; e.w(ext) ; e.w(" = ") ; e.w(extOp) ; e.w(" ") ; e.w(valType) ; e.w(" ") ; e.w(op) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
@@ -4566,22 +4568,22 @@ func (e *irEmitter) emitConstMemCpy(m *SSAConstMemCpy) {
 }
 
 func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
-	reg := e.regName(m)
+	reg := e.regName(m.ssa())
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	lenOp := e.sextToIpt(m.Len, e.operand(m.Len))
 	capOp := lenOp
-	if m.Cap != nil {
+	if !ssaIsNil(m.Cap) {
 		capOp = e.sextToIpt(m.Cap, e.operand(m.Cap))
 	}
 	var dataPtr string
-	if m.Data != nil {
+	if !ssaIsNil(m.Data) {
 		dataPtr = e.operand(m.Data)
 	} else {
 		elemType := "i8"
-		if sl := types.AsSlice(types.SafeUnderlying(m.SSAType())); sl != nil {
+		if sl := types.AsSlice(types.SafeUnderlying((m.ssa()).SSAType())); sl != nil {
 			elemType = e.llvmType(sl.Elem)
-		} else if b := types.AsBasic(types.SafeUnderlying(m.SSAType())); b != nil && (b.Info&types.IsString != 0) {
+		} else if b := types.AsBasic(types.SafeUnderlying((m.ssa()).SSAType())); b != nil && (b.Info&types.IsString != 0) {
 			elemType = "i8"
 		}
 		e.nextReg++
@@ -4652,12 +4654,12 @@ func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
 }
 
 func (e *irEmitter) emitSliceOp(s *SSASlice) {
-	reg := e.regName(s)
+	reg := e.regName(s.ssa())
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	src := e.operand(s.X)
 	var oldPtr, oldLen, oldCap string
-	srcType := types.SafeUnderlying(s.X.SSAType())
+	srcType := types.SafeUnderlying((s.X).SSAType())
 	if p := types.AsPointer(srcType); p != nil && (p.Base != nil) {
 		if arr := types.AsArray(types.SafeUnderlying(p.Base)); arr != nil {
 			oldPtr = src
@@ -4668,7 +4670,7 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 	if oldPtr == "" {
 		if arr := types.AsArray(srcType); arr != nil {
 			// Array value: materialize to a heap copy to obtain its address.
-			arrType := e.llvmType(s.X.SSAType())
+			arrType := e.llvmType((s.X).SSAType())
 			e.nextReg++
 			sz := "%sl" | irItoa(e.nextReg)
 			e.w("  ") ; e.w(sz) ; e.w(" = ptrtoint ptr getelementptr (") ; e.w(arrType) ; e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
@@ -4694,24 +4696,24 @@ func (e *irEmitter) emitSliceOp(s *SSASlice) {
 		}
 	}
 	low := "0"
-	if s.Low != nil {
+	if !ssaIsNil(s.Low) {
 		low = e.sliceIdxToIpt(s.Low, ipt)
 	}
 	high := oldLen
-	if s.High != nil {
+	if !ssaIsNil(s.High) {
 		high = e.sliceIdxToIpt(s.High, ipt)
 	}
-	if s.Max != nil {
+	if !ssaIsNil(s.Max) {
 		_ = e.sliceIdxToIpt(s.Max, ipt)
 	}
 	elemType := "i8"
-	if sl := types.AsSlice(types.SafeUnderlying(s.X.SSAType())); sl != nil {
+	if sl := types.AsSlice(types.SafeUnderlying((s.X).SSAType())); sl != nil {
 		elemType = e.llvmType(sl.Elem)
 		if elemType == "void" { elemType = "i8" }
-	} else if ar := types.AsArray(types.SafeUnderlying(s.X.SSAType())); ar != nil {
+	} else if ar := types.AsArray(types.SafeUnderlying((s.X).SSAType())); ar != nil {
 		elemType = e.llvmType(ar.Elem)
 		if elemType == "void" { elemType = "i8" }
-	} else if p := types.AsPointer(types.SafeUnderlying(s.X.SSAType())); p != nil && (p.Base != nil) {
+	} else if p := types.AsPointer(types.SafeUnderlying((s.X).SSAType())); p != nil && (p.Base != nil) {
 		if ar2 := types.AsArray(types.SafeUnderlying(p.Base)); ar2 != nil {
 			elemType = e.llvmType(ar2.Elem)
 			if elemType == "void" { elemType = "i8" }
@@ -4775,7 +4777,7 @@ func (e *irEmitter) uminIpt(ipt, a, b string) (s string) {
 
 func (e *irEmitter) sliceIdxToIpt(val SSAValue, ipt string) (s string) {
 	operandStr := e.operand(val)
-	valType := e.llvmType(val.SSAType())
+	valType := e.llvmType((val).SSAType())
 	if valType == ipt {
 		return operandStr
 	}
@@ -4791,7 +4793,7 @@ func (e *irEmitter) sliceIdxToIpt(val SSAValue, ipt string) (s string) {
 		return ext
 	}
 	op := "sext"
-	if b := types.AsBasic(types.SafeUnderlying(val.SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
+	if b := types.AsBasic(types.SafeUnderlying((val).SSAType())); b != nil && (b.Info&types.IsUnsigned != 0) {
 		op = "zext"
 	}
 	e.w("  ") ; e.w(ext) ; e.w(" = ") ; e.w(op) ; e.w(" ") ; e.w(valType) ; e.w(" ") ; e.w(operandStr) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
@@ -4801,7 +4803,7 @@ func (e *irEmitter) sliceIdxToIpt(val SSAValue, ipt string) (s string) {
 func (e *irEmitter) emitPanic(p *SSAPanic) {
 	ity := e.sliceType()
 	arg := "zeroinitializer"
-	if p.X != nil && p.X.SSAType() != nil {
+	if !ssaIsNil(p.X) && (p.X).SSAType() != nil {
 		arg = e.operand(p.X)
 		if arg == "" {
 			arg = "zeroinitializer"
@@ -4813,10 +4815,10 @@ func (e *irEmitter) emitPanic(p *SSAPanic) {
 }
 
 func (e *irEmitter) operandNoSideEffect(v SSAValue) (s string) {
-	if v == nil {
+	if ssaIsNil(v) {
 		return "zeroinitializer"
 	}
-	if c, ok := v.(*SSAConst); ok {
+	if c := (*SSAConst)(asSSAConst(v)); c != nil {
 		return e.constOperand(c)
 	}
 	if n, ok := e.valName[v]; ok {
@@ -4826,16 +4828,16 @@ func (e *irEmitter) operandNoSideEffect(v SSAValue) (s string) {
 }
 
 func (e *irEmitter) operand(v SSAValue) (s string) {
-	if v == nil {
+	if ssaIsNil(v) {
 		return "zeroinitializer"
 	}
-	if c, ok := v.(*SSAConst); ok {
+	if c := (*SSAConst)(asSSAConst(v)); c != nil {
 		return e.constOperand(c)
 	}
-	if b, ok := v.(*SSABuiltin); ok {
-		return "@runtime." | b.SSAName()
+	if b := (*SSABuiltin)(asSSABuiltin(v)); b != nil {
+		return "@runtime." | (b.ssa()).SSAName()
 	}
-	if f, ok := v.(*SSAFunction); ok {
+	if f := (*SSAFunction)(asSSAFunction(v)); f != nil {
 		if !e.isPkgFunc(f) {
 			// Func used as a value: ensure the symbol is declared, the
 			// call-emission path is never reached for it.
@@ -4843,7 +4845,7 @@ func (e *irEmitter) operand(v SSAValue) (s string) {
 		}
 		return "{ ptr null, ptr " | e.funcSymbol(f) | " }"
 	}
-	if g, ok := v.(*SSAGlobal); ok {
+	if g := (*SSAGlobal)(asSSAGlobal(v)); g != nil {
 		e.declareExternalGlobal(g)
 		return e.globalName(g)
 	}
@@ -4902,7 +4904,7 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 					// bits just as much as a large negative one does
 					// (math.MaxUint64 is V=-1 with the mark).
 					if v < -2147483648 || v > 4294967295 || ci.Unsigned {
-						e.allocTypes[c] = "i64"
+						e.allocTypes[c.ssa()] = "i64"
 					}
 				}
 				return irItoa64(v)
@@ -4914,7 +4916,7 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 				if len(cs.S) == 0 {
 					return "zeroinitializer"
 				}
-				e.allocTypes[c] = e.sliceType()
+				e.allocTypes[c.ssa()] = e.sliceType()
 				return e.stringConstOperand(c, cs.S)
 			}
 			return types.ConstText(c.val)
@@ -5021,9 +5023,9 @@ func (e *irEmitter) instrOperands(instr SSAInstruction) {
 	case instrSlice:
 		i := (*SSASlice)(asSlice(instr))
 		push(e.operandBuf, i.X)
-		if i.Low != nil { push(e.operandBuf, i.Low) }
-		if i.High != nil { push(e.operandBuf, i.High) }
-		if i.Max != nil { push(e.operandBuf, i.Max) }
+		if !ssaIsNil(i.Low) { push(e.operandBuf, i.Low) }
+		if !ssaIsNil(i.High) { push(e.operandBuf, i.High) }
+		if !ssaIsNil(i.Max) { push(e.operandBuf, i.Max) }
 	case instrMapUpdate:
 		i := (*SSAMapUpdate)(asMapUpdate(instr))
 		push(e.operandBuf, i.Map, i.Key, i.Value)
@@ -5042,8 +5044,8 @@ func (e *irEmitter) instrOperands(instr SSAInstruction) {
 	case instrMakeSlice:
 		i := (*SSAMakeSlice)(asMakeSlice(instr))
 		push(e.operandBuf, i.Len)
-		if i.Cap != nil { push(e.operandBuf, i.Cap) }
-		if i.Data != nil { push(e.operandBuf, i.Data) }
+		if !ssaIsNil(i.Cap) { push(e.operandBuf, i.Cap) }
+		if !ssaIsNil(i.Data) { push(e.operandBuf, i.Data) }
 	}
 }
 

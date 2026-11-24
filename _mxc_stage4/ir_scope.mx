@@ -225,11 +225,10 @@ func testWrapsLibrary() (ok bool) {
 // not the storage itself - mutations through it land in the pointed-to
 // object (heap-local state). Whole-global stores (depth 0) are always flagged.
 func ssaGlobalRoot(v SSAValue, depth int32) (s string) {
-	if v == nil || depth > 12 {
+	if ssaIsNil(v) || depth > 12 {
 		return ""
 	}
-	switch x := v.(type) {
-	case *SSAGlobal:
+	if x := (*SSAGlobal)(asSSAGlobal(v)); x != nil {
 		if depth > 0 {
 			// SSAGlobal.typ is always NewPointer(valueType); the real
 			// declared type is on the object. A global whose declared
@@ -244,15 +243,20 @@ func ssaGlobalRoot(v SSAValue, depth int32) (s string) {
 			}
 		}
 		return x.name
-	case *SSAFieldAddr:
+	}
+	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
 		return ssaGlobalRoot(x.X, depth+1)
-	case *SSAIndexAddr:
+	}
+	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
 		return ssaGlobalRoot(x.X, depth+1)
-	case *SSAUnOp:
+	}
+	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
 		return ssaGlobalRoot(x.X, depth+1)
-	case *SSAChangeType:
+	}
+	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
 		return ssaGlobalRoot(x.X, depth+1)
-	case *SSAConvert:
+	}
+	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
 		return ssaGlobalRoot(x.X, depth+1)
 	}
 	return ""
@@ -337,7 +341,7 @@ func checkGlobalStores(f *SSAFunction, depth int32) {
 				}
 			case instrMakeClosure:
 				i := (*SSAMakeClosure)(asMakeClosure(instr))
-				if cf, ok := i.Fn.(*SSAFunction); ok {
+				if cf := (*SSAFunction)(asSSAFunction(i.Fn)); cf != nil {
 					checkGlobalStores(cf, depth+1)
 				}
 			}
@@ -370,11 +374,11 @@ func scanWasmSpawnTarget(p *SSAPackage, f *SSAFunction) {
 				if c == nil {
 					continue
 				}
-				bi, ok3 := c.Call.Value.(*SSABuiltin)
+				bi := (*SSABuiltin)(asSSABuiltin(c.Call.Value)); ok3 := bi != nil
 				if !ok3 || bi.id != types.BuiltinSpawn || len(c.Call.Args) == 0 {
 					continue
 				}
-				target, ok4 := c.Call.Args[0].(*SSAFunction)
+				target := (*SSAFunction)(asSSAFunction(c.Call.Args[0])); ok4 := target != nil
 				if !ok4 {
 					continue
 				}
@@ -1302,7 +1306,7 @@ func checkParamMutation(f *SSAFunction) {
 	//   store T %param, ptr %alloc
 	paramAllocs := map[SSAValue]bool{}
 	for _, p := range f.Params {
-		paramAllocs[SSAValue(p)] = true
+		paramAllocs[p.ssa()] = true
 	}
 	paramHolders := map[SSAValue]bool{}
 	for _, b := range f.Blocks {
@@ -1335,28 +1339,33 @@ func checkParamMutation(f *SSAFunction) {
 }
 
 func isParamDerivedEx(v SSAValue, holders map[SSAValue]bool, depth int32) (ok bool) {
-	if v == nil || depth > 20 {
+	if ssaIsNil(v) || depth > 20 {
 		return false
 	}
-	switch x := v.(type) {
-	case *SSAParameter:
+	if (*SSAParameter)(asSSAParameter(v)) != nil {
 		return true
-	case *SSAFieldAddr:
+	}
+	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
 		return isParamDerivedEx(x.X, holders, depth+1)
-	case *SSAIndexAddr:
+	}
+	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
 		return isParamDerivedEx(x.X, holders, depth+1)
-	case *SSAUnOp:
+	}
+	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
 		if x.Op == OpMul {
 			if holders[x.X] {
 				return true
 			}
 			return isParamDerivedEx(x.X, holders, depth+1)
 		}
-	case *SSAChangeType:
+	}
+	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
 		return isParamDerivedEx(x.X, holders, depth+1)
-	case *SSAConvert:
+	}
+	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
 		return isParamDerivedEx(x.X, holders, depth+1)
-	case *SSAPhi:
+	}
+	if x := (*SSAPhi)(asSSAPhi(v)); x != nil {
 		for _, edge := range x.Edges {
 			if isParamDerivedEx(edge, holders, depth+1) {
 				return true
@@ -1367,25 +1376,30 @@ func isParamDerivedEx(v SSAValue, holders map[SSAValue]bool, depth int32) (ok bo
 }
 
 func paramRootName(v SSAValue, holders map[SSAValue]bool, depth int32) (name string) {
-	if v == nil || depth > 20 {
+	if ssaIsNil(v) || depth > 20 {
 		return "?"
 	}
-	switch x := v.(type) {
-	case *SSAParameter:
-		return x.SSAName()
-	case *SSAFieldAddr:
+	if x := (*SSAParameter)(asSSAParameter(v)); x != nil {
+		return (x.ssa()).SSAName()
+	}
+	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
 		return paramRootName(x.X, holders, depth+1)
-	case *SSAIndexAddr:
+	}
+	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
 		return paramRootName(x.X, holders, depth+1)
-	case *SSAUnOp:
+	}
+	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
 		if x.Op == OpMul {
 			return paramRootName(x.X, holders, depth+1)
 		}
-	case *SSAChangeType:
+	}
+	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
 		return paramRootName(x.X, holders, depth+1)
-	case *SSAConvert:
+	}
+	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
 		return paramRootName(x.X, holders, depth+1)
-	case *SSAPhi:
+	}
+	if x := (*SSAPhi)(asSSAPhi(v)); x != nil {
 		for _, edge := range x.Edges {
 			n := paramRootName(edge, holders, depth+1)
 			if n != "?" {
@@ -1442,7 +1456,7 @@ func markReturnEscapes(f *SSAFunction) {
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
-				derived[SSAValue(a)] = []*SSAAlloc{a}
+				derived[a.ssa()] = []*SSAAlloc{a}
 			}
 		}
 	}
@@ -1456,53 +1470,53 @@ func markReturnEscapes(f *SSAFunction) {
 				switch instr.kind {
 				case instrSlice:
 					i := (*SSASlice)(asSlice(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrFieldAddr:
 					i := (*SSAFieldAddr)(asFieldAddr(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrIndexAddr:
 					i := (*SSAIndexAddr)(asIndexAddr(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrChangeType:
 					i := (*SSAChangeType)(asChangeType(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrConvert:
 					i := (*SSAConvert)(asConvert(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrMakeInterface:
 					i := (*SSAMakeInterface)(asMakeInterface(instr))
-					dst = i
+					dst = i.ssa()
 					srcs = derived[i.X]
 				case instrPhi:
 					i := (*SSAPhi)(asPhi(instr))
-					dst = i
+					dst = i.ssa()
 					for _, edge := range i.Edges {
 						srcs = srcs | derived[edge]
 					}
 				case instrUnOp:
 					i := (*SSAUnOp)(asUnOp(instr))
 					if i.Op == OpMul {
-						dst = i
+						dst = i.ssa()
 						for _, a := range derived[i.X] {
-							srcs = srcs | stored[a]
+							srcs = srcs | stored[a.ssa()]
 						}
 					}
 				case instrStore:
 					i := (*SSAStore)(asStore(instr))
 					if d := derived[i.Val]; len(d) > 0 {
 						for _, a := range derived[i.Addr] {
-							if mergeAllocs(stored, a, d) {
+							if mergeAllocs(stored, a.ssa(), d) {
 								changed = true
 							}
 						}
 					}
 				}
-				if dst != nil && len(srcs) > 0 {
+				if !ssaIsNil(dst) && len(srcs) > 0 {
 					if mergeAllocs(derived, dst, srcs) {
 						changed = true
 					}
@@ -1529,7 +1543,7 @@ func markReturnEscapes(f *SSAFunction) {
 					}
 					seen[a] = true
 					a.Heap = true
-					work = work | stored[a]
+					work = work | stored[a.ssa()]
 				}
 			}
 		}

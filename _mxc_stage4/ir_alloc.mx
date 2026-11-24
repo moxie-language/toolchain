@@ -12,7 +12,7 @@ import (
 // pointing at freed memory. The legacy compiler passes the same layout here
 // (createObjectLayout), so this is the stage4 side catching up.
 func (e *irEmitter) allocBlockTypeDesc(a *SSAAlloc) (td string) {
-	t := a.SSAType()
+	t := (a.ssa()).SSAType()
 	if t == nil {
 		return "null"
 	}
@@ -27,8 +27,8 @@ func (e *irEmitter) allocBlockTypeDesc(a *SSAAlloc) (td string) {
 }
 
 func (e *irEmitter) emitAlloc(a *SSAAlloc) {
-	reg := e.regName(a)
-	if at, ok := e.allocTypes[a]; ok && len(at) > 0 && at[0] == '[' {
+	reg := e.regName(a.ssa())
+	if at, ok := e.allocTypes[a.ssa()]; ok && len(at) > 0 && at[0] == '[' {
 		if a.Heap {
 			ipt := e.intptrType()
 			e.nextReg++
@@ -49,16 +49,16 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		}
 		return
 	}
-	if at, ok := e.allocTypes[a]; ok && !a.Heap && len(at) > 0 && at[0] == '{' {
+	if at, ok := e.allocTypes[a.ssa()]; ok && !a.Heap && len(at) > 0 && at[0] == '{' {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca ") ; e.w(at) ; e.w("\n")
 		if !a.NoZero {
 			e.emitZeroInit(reg, at)
 		}
 		return
 	}
-	elemType := e.llvmType(a.SSAType())
+	elemType := e.llvmType((a.ssa()).SSAType())
 	nilElem := false
-	if p := types.AsPointer(types.SafeUnderlying(a.SSAType())); p != nil {
+	if p := types.AsPointer(types.SafeUnderlying((a.ssa()).SSAType())); p != nil {
 		if p.Base != nil {
 			elemType = e.llvmType(p.Base)
 			if b := types.AsBasic(types.SafeUnderlying(p.Base)); b != nil && ((b.Kind == types.Invalid || b.Kind == types.UntypedNil)) {
@@ -69,23 +69,23 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		}
 	}
 	isDoublePtr := false
-	if p := types.AsPointer(types.SafeUnderlying(a.SSAType())); p != nil && (p.Base != nil) {
+	if p := types.AsPointer(types.SafeUnderlying((a.ssa()).SSAType())); p != nil && (p.Base != nil) {
 		if types.AsPointer(types.SafeUnderlying(p.Base)) != nil {
 			isDoublePtr = true
 		}
 	}
 	if isDoublePtr && elemType == "ptr" {
-		e.allocTypes[a] = elemType
+		e.allocTypes[a.ssa()] = elemType
 	} else if elemType == "void" {
 		inferred := e.inferAllocTypeFromStores(a)
 		elemType = inferred
-		e.allocTypes[a] = elemType
+		e.allocTypes[a.ssa()] = elemType
 	} else if elemType == "ptr" && nilElem {
 		inferred := e.inferAllocTypeFromStores(a)
 		if inferred != "ptr" && (len(inferred) == 0 || inferred[0] != '{') {
 			elemType = inferred
 		}
-		e.allocTypes[a] = elemType
+		e.allocTypes[a.ssa()] = elemType
 	} else {
 		isSimple := elemType == "i1" || elemType == "i8" || elemType == "i16" || elemType == "i32" || elemType == "i64" || elemType == "float" || elemType == "double" || elemType == "ptr"
 		if !isSimple {
@@ -97,14 +97,14 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 				isAggToScalar := len(elemType) > 0 && elemType[0] == '{' && len(override) > 0 && (override[0] == 'i' || override == "double" || override == "float")
 				if !bothScalar && !isFloatToInt && !isAggToScalar {
 					elemType = override
-					e.allocTypes[a] = elemType
+					e.allocTypes[a.ssa()] = elemType
 				}
 			}
 		}
 	}
 	// If SSAType indicates an aggregate but inference says scalar,
 	// use SSAType to avoid type mismatch cascades.
-	sst := e.llvmType(a.SSAType())
+	sst := e.llvmType((a.ssa()).SSAType())
 	if (sst != "void" && sst != "ptr" && len(sst) > 0 && sst[0] == '{') || sst == "ptr" {
 		ei := elemType
 		if sst == "ptr" {
@@ -114,11 +114,11 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			ei2 := ei == "i1" || ei == "i8" || ei == "i16" || ei == "i32" || ei == "i64" || ei == "float" || ei == "double"
 			if inf != "" && inf[0] == '{' && ei2 {
 				elemType = inf
-				e.allocTypes[a] = inf
+				e.allocTypes[a.ssa()] = inf
 			}
 		} else if ei == "i1" || ei == "i8" || ei == "i16" || ei == "i32" || ei == "i64" || ei == "float" || ei == "double" || ei == "ptr" {
 			elemType = sst
-			e.allocTypes[a] = sst
+			e.allocTypes[a.ssa()] = sst
 		}
 	}
 	isSimple2 := elemType == "i1" || elemType == "i8" || elemType == "i16" || elemType == "i32" || elemType == "i64" || elemType == "float" || elemType == "double" || elemType == "ptr"
@@ -135,18 +135,18 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			}
 			if elemType != best {
 				elemType = best
-				e.allocTypes[a] = elemType
+				e.allocTypes[a.ssa()] = elemType
 			}
 		}
 	}
 	// Final: if SSAType is aggregate but inference produced scalar,
 	// SSAType wins to prevent cascading type mismatches.
-	sst2 := e.llvmType(a.SSAType())
+	sst2 := e.llvmType((a.ssa()).SSAType())
 	if sst2 != "void" && sst2 != "ptr" && len(sst2) > 0 && sst2[0] == '{' {
 		ei2 := elemType
 		if ei2 == "i1" || ei2 == "i8" || ei2 == "i16" || ei2 == "i32" || ei2 == "i64" || ei2 == "float" || ei2 == "double" || ei2 == "ptr" {
 			elemType = sst2
-			e.allocTypes[a] = sst2
+			e.allocTypes[a.ssa()] = sst2
 		}
 	}
 	if a.Heap {
@@ -182,23 +182,23 @@ func (e *irEmitter) inferAllocTypeFromStores(a *SSAAlloc) (s string) {
 	// emit pass (devByAddr). This used to walk every block and instruction of
 	// the member per call site - O(instructions) each time, on the compiler's
 	// own emitBinOp (736 blocks) that was ~30 ms per instruction.
-	for _, sv := range e.devByAddr[a.SSAName()] {
+	for _, sv := range e.devByAddr[(a.ssa()).SSAName()] {
 		if at, ok2 := e.allocTypes[sv.Val]; ok2 && at != "ptr" && at != "void" {
 			return at
 		}
-		vt := e.llvmType(sv.Val.SSAType())
+		vt := e.llvmType((sv.Val).SSAType())
 		if vt != "void" && vt != "" {
 			return vt
 		}
-		if call, ok3 := sv.Val.(*SSACall); ok3 {
-			if b2, ok4 := call.Call.Value.(*SSABuiltin); ok4 && b2.SSAName() == "push" {
+		if call := (*SSACall)(asSSACall(sv.Val)); call != nil {
+			if b2 := (*SSABuiltin)(asSSABuiltin(call.Call.Value)); b2 != nil && (b2.ssa()).SSAName() == "push"  {
 				return e.sliceType()
 			}
 		}
-		if _, ok4 := sv.Val.(*SSASlice); ok4 {
+		if (*SSASlice)(asSSASlice(sv.Val)) != nil {
 			return e.sliceType()
 		}
-		if _, ok5 := sv.Val.(*SSAMakeSlice); ok5 {
+		if (*SSAMakeSlice)(asSSAMakeSlice(sv.Val)) != nil {
 			return e.sliceType()
 		}
 	}
@@ -208,7 +208,7 @@ func (e *irEmitter) inferAllocTypeFromReturn(a *SSAAlloc) (s string) {
 	// retLoadIdx records the first return slot that loads each alloc, in the
 	// same block order the scan below used. The first matching slot decides:
 	// if its type is unusable the answer is "", not the next return's type.
-	ri, found := e.retLoadIdx[a.SSAName()]
+	ri, found := e.retLoadIdx[(a.ssa()).SSAName()]
 	if !found {
 		return ""
 	}
@@ -227,7 +227,7 @@ func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
 	// member in block order. The first half used to be one full scan and the
 	// second another, per call site.
 	loadNames := map[string]bool{}
-	for _, ln := range e.mulByBase[a.SSAName()] {
+	for _, ln := range e.mulByBase[(a.ssa()).SSAName()] {
 		loadNames[ln] = true
 	}
 	if len(loadNames) == 0 {
@@ -235,14 +235,14 @@ func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
 	}
 	for _, call := range e.calls {
 		callee := call.Call.Value
-		if callee == nil {
+		if ssaIsNil(callee) {
 			continue
 		}
 		var sig *types.Signature
-		if cfn, ok2 := callee.(*SSAFunction); ok2 && cfn.Signature != nil {
+		if cfn := (*SSAFunction)(asSSAFunction(callee)); cfn != nil && (cfn != nil && cfn.Signature != nil) {
 			sig = cfn.Signature
 		} else {
-			sig = types.AsSignature(types.SafeUnderlying(callee.SSAType()))
+			sig = types.AsSignature(types.SafeUnderlying((callee).SSAType()))
 		}
 		if sig == nil || sig.Params == nil {
 			continue
@@ -252,10 +252,10 @@ func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
 			recvOff = 1
 		}
 		for i, arg := range call.Call.Args {
-			if arg == nil {
+			if ssaIsNil(arg) {
 				continue
 			}
-			if !loadNames[arg.SSAName()] {
+			if !loadNames[(arg).SSAName()] {
 				continue
 			}
 			sigIdx := i - recvOff
@@ -271,7 +271,7 @@ func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
 	return ""
 }
 func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (s string) {
-	allocName := a.SSAName()
+	allocName := (a.ssa()).SSAName()
 	// The indexes are per function and built once, in emitFunctionOf. Walking
 	// every instruction here, once per alloc and again per field address, is
 	// O(instructions^3) per function and allocates a string header per step -
@@ -289,18 +289,18 @@ func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (
 			if fa.Field > maxField {
 				maxField = fa.Field
 			}
-			faName := fa.SSAName()
+			faName := (fa.ssa()).SSAName()
 			for _, sv := range e.devByAddr[faName] {
-				ft := e.llvmType(sv.Val.SSAType())
+				ft := e.llvmType((sv.Val).SSAType())
 				if ft != "void" && ft != "" {
 					fieldTypes[fa.Field] = ft
 				}
 			}
 			for _, ld := range e.ldByName[faName] {
-				if ld.Op != OpMul || ld.X == nil {
+				if ld.Op != OpMul || ssaIsNil(ld.X) {
 					continue
 				}
-				ft := e.llvmType(ld.SSAType())
+				ft := e.llvmType((ld.ssa()).SSAType())
 				if ft != "void" && ft != "" && ft != "ptr" {
 					if _, exists := fieldTypes[fa.Field]; !exists {
 						fieldTypes[fa.Field] = ft

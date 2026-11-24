@@ -5,9 +5,9 @@ import (
 )
 
 func (e *irEmitter) emitRange(r *SSARange) {
-	reg := e.regName(r)
+	reg := e.regName(r.ssa())
 	ipt := e.intptrType()
-	if types.AsTCMap(types.SafeUnderlying(r.X.SSAType())) != nil {
+	if types.AsTCMap(types.SafeUnderlying((r.X).SSAType())) != nil {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca [48 x i8]\n")
 		e.w("  call void @llvm.memset.p0." | ipt | "(ptr ") ; e.w(reg) ; e.w(", i8 0, " | ipt | " 48, i1 false)\n")
 		e.declareRuntime("llvm.memset.p0." | ipt, "void", "ptr, i8, " | ipt | ", i1")
@@ -19,32 +19,32 @@ func (e *irEmitter) emitRange(r *SSARange) {
 }
 
 func (e *irEmitter) emitNext(n *SSANext) {
-	reg := e.regName(n)
-	rangeInstr := n.Iter.(*SSARange)
-	iterPtr := e.regName(rangeInstr)
+	reg := e.regName(n.ssa())
+	rangeInstr := (*SSARange)(asSSARange(n.Iter))
+	iterPtr := e.regName(rangeInstr.ssa())
 	collVal := e.operand(rangeInstr.X)
-	if mt := types.AsTCMap(types.SafeUnderlying(rangeInstr.X.SSAType())); mt != nil {
+	if mt := types.AsTCMap(types.SafeUnderlying((rangeInstr.X).SSAType())); mt != nil {
 		e.emitNextMap(reg, iterPtr, collVal, mt, n)
 		return
 	}
-	if arr := types.AsArray(types.SafeUnderlying(rangeInstr.X.SSAType())); arr != nil && (arr.Len >= 0) {
+	if arr := types.AsArray(types.SafeUnderlying((rangeInstr.X).SSAType())); arr != nil && (arr.Len >= 0) {
 		e.emitNextArray(reg, iterPtr, collVal, arr, n)
 		return
 	}
-	if p := types.AsPointer(types.SafeUnderlying(rangeInstr.X.SSAType())); p != nil {
+	if p := types.AsPointer(types.SafeUnderlying((rangeInstr.X).SSAType())); p != nil {
 		if ar := types.AsArray(types.SafeUnderlying(p.Base)); ar != nil && (ar.Len >= 0) {
 			e.emitNextPtrArray(reg, iterPtr, collVal, ar, n)
 			return
 		}
 	}
-	if bt := types.AsBasic(types.SafeUnderlying(rangeInstr.X.SSAType())); bt != nil && (bt.Info&types.IsInteger != 0) {
+	if bt := types.AsBasic(types.SafeUnderlying((rangeInstr.X).SSAType())); bt != nil && (bt.Info&types.IsInteger != 0) {
 		e.emitNextInt(reg, iterPtr, collVal, rangeInstr.X, bt, n)
 		return
 	}
-	collLLVM := e.llvmType(rangeInstr.X.SSAType())
+	collLLVM := e.llvmType((rangeInstr.X).SSAType())
 	if len(collLLVM) > 0 && collLLVM[0] == 'i' {
-		tupType := e.llvmType(n.SSAType())
-		if at, ok := e.allocTypes[n]; ok {
+		tupType := e.llvmType((n.ssa()).SSAType())
+		if at, ok := e.allocTypes[n.ssa()]; ok {
 			tupType = at
 		}
 		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" zeroinitializer, i1 false, 0\n")
@@ -64,7 +64,7 @@ func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt
 	idx := e.nextReg2("rn")
 	e.w("  ") ; e.w(idx) ; e.w(" = load ") ; e.w(ipt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	lim := collVal
-	valType := e.llvmType(bound.SSAType())
+	valType := e.llvmType((bound).SSAType())
 	if valType != ipt {
 		lim = e.nextReg2("rn")
 		op := "sext"
@@ -95,7 +95,7 @@ func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt
 		}
 	}
 	tupType := "{i1, " | keyLLVM | ", i8}"
-	e.allocTypes[n] = tupType
+	e.allocTypes[n.ssa()] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t1) ; e.w(", ") ; e.w(keyLLVM) ; e.w(" ") ; e.w(key) ; e.w(", 1\n")
@@ -124,10 +124,10 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	// blob GET/HEAD answered 404) and net/url rejected "http://host:8080".
 	elemType := "i32"
 	loadType := elemType
-	if sl := types.AsSlice(types.SafeUnderlying(rangeInstr.X.SSAType())); sl != nil {
+	if sl := types.AsSlice(types.SafeUnderlying((rangeInstr.X).SSAType())); sl != nil {
 		elemType = e.llvmType(sl.Elem)
 		loadType = elemType
-	} else if e.isStringLike(rangeInstr.X.SSAType()) {
+	} else if e.isStringLike((rangeInstr.X).SSAType()) {
 		loadType = "i8"
 	}
 	eptr := e.nextReg2("rn")
@@ -153,7 +153,7 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n] = tupType
+	e.allocTypes[n.ssa()] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -194,7 +194,7 @@ func (e *irEmitter) emitNextArray(reg, iterPtr, collVal string, arr *types.Array
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n] = tupType
+	e.allocTypes[n.ssa()] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -231,7 +231,7 @@ func (e *irEmitter) emitNextPtrArray(reg, iterPtr, collVal string, arr *types.Ar
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n] = tupType
+	e.allocTypes[n.ssa()] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -255,7 +255,7 @@ func (e *irEmitter) emitNextMap(reg, iterPtr, collVal string, mt *types.TCMap, n
 	e.w("  ") ; e.w(key) ; e.w(" = load ") ; e.w(keyType) ; e.w(", ptr ") ; e.w(keyAlloca) ; e.w("\n")
 	val := e.nextReg2("mn")
 	e.w("  ") ; e.w(val) ; e.w(" = load ") ; e.w(valType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
-	tupType := e.llvmType(n.SSAType())
+	tupType := e.llvmType((n.ssa()).SSAType())
 	t1 := e.nextReg2("mn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("mn")

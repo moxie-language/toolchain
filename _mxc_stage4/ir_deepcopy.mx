@@ -425,7 +425,7 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 			if store == nil {
 				continue
 			}
-			if _, isAlloc := store.Addr.(*SSAAlloc); !isAlloc {
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil {
 				continue
 			}
 			localStore[store.Addr] = store.Val
@@ -434,7 +434,7 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
-				if mu.Map != nil && ssaRecvRooted(mu.Map, recvParam, localStore) {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, recvParam.ssa(), localStore) {
 					return true
 				}
 				continue
@@ -443,10 +443,10 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 			if store == nil {
 				continue
 			}
-			if _, isAlloc := store.Addr.(*SSAAlloc); isAlloc {
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil {
 				continue
 			}
-			if ssaRecvRooted(store.Addr, recvParam, localStore) {
+			if ssaRecvRooted(store.Addr, recvParam.ssa(), localStore) {
 				return true
 			}
 		}
@@ -477,7 +477,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			if store == nil {
 				continue
 			}
-			if _, isAlloc := store.Addr.(*SSAAlloc); !isAlloc {
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil {
 				continue
 			}
 			localStore[store.Addr] = store.Val
@@ -494,7 +494,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			// lines into the package store and every key and value pointed at
 			// a frame that was released when the loader returned.
 			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
-				if mu.Map != nil && ssaRecvRooted(mu.Map, recvParam, localStore) {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, recvParam.ssa(), localStore) {
 					return true
 				}
 				continue
@@ -510,7 +510,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			// soon as it returned and the next Marshal dereferenced a
 			// released arena.
 			if call := (*SSACall)(asCall(instr)); call != nil {
-				if ssaCallHasReceiverWrite(call, recvParam, localStore, seen, depth) {
+				if ssaCallHasReceiverWrite(call, recvParam.ssa(), localStore, seen, depth) {
 					return true
 				}
 				continue
@@ -519,10 +519,10 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			if store == nil {
 				continue
 			}
-			if _, isAlloc := store.Addr.(*SSAAlloc); isAlloc {
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil {
 				continue
 			}
-			if ssaRecvRooted(store.Addr, recvParam, localStore) {
+			if ssaRecvRooted(store.Addr, recvParam.ssa(), localStore) {
 				return true
 			}
 		}
@@ -533,17 +533,17 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 // ssaCallHasReceiverWrite reports whether a call in fn mutates fn's receiver by
 // calling a method on it.
 func ssaCallHasReceiverWrite(call *SSACall, recvParam SSAValue, localStore map[SSAValue]SSAValue, seen map[*SSAFunction]bool, depth int32) (ok bool) {
-	if call == nil || recvParam == nil || len(call.Call.Args) == 0 {
+	if call == nil || ssaIsNil(recvParam) || len(call.Call.Args) == 0 {
 		return false
 	}
 	if !ssaRecvRooted(call.Call.Args[0], recvParam, localStore) {
 		return false
 	}
-	callee, okF := call.Call.Value.(*SSAFunction)
+	callee := (*SSAFunction)(asSSAFunction(call.Call.Value)); okF := callee != nil
 	if !okF || callee == nil || callee.Signature == nil || callee.Signature.Recv == nil {
 		return false
 	}
-	if !sameRecvType(recvParam.SSAType(), callee.Params) {
+	if !sameRecvType((recvParam).SSAType(), callee.Params) {
 		return false
 	}
 	return ssaFuncHasReceiverWriteSeen(callee, seen, depth+1)
@@ -559,7 +559,7 @@ func sameRecvType(recvType types.Type, calleeParams []*SSAParameter) (ok bool) {
 	if pa := types.AsPointer(types.SafeUnderlying(a)); pa != nil {
 		a = pa.Base
 	}
-	b := calleeParams[0].SSAType()
+	b := (calleeParams[0].ssa()).SSAType()
 	if pb := types.AsPointer(types.SafeUnderlying(b)); pb != nil {
 		b = pb.Base
 	}
@@ -590,7 +590,7 @@ type recvWalkItem struct {
 // question either way - the first node popped that IS the receiver param
 // answers it - and seen keeps the worklist bounded.
 func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore map[SSAValue]SSAValue) (ok bool) {
-	if v == nil {
+	if ssaIsNil(v) {
 		return false
 	}
 	seen := map[SSAValue]bool{}
@@ -599,29 +599,32 @@ func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore map[SSAValue]SSAVa
 	for i := int32(0); i < len(work); i++ {
 		x := work[i].v
 		depth := work[i].depth + 1
-		if x == nil || depth > 64 || seen[x] {
+		if ssaIsNil(x) || depth > 64 || seen[x] {
 			continue
 		}
 		seen[x] = true
 		if x == recvParam {
 			return true
 		}
-		switch vv := x.(type) {
-		case *SSAFieldAddr:
+		if vv := (*SSAFieldAddr)(asSSAFieldAddr(x)); vv != nil {
 			work = push(work, recvWalkItem{v: vv.X, depth: depth})
-		case *SSAIndexAddr:
+		}
+		if vv := (*SSAIndexAddr)(asSSAIndexAddr(x)); vv != nil {
 			work = push(work, recvWalkItem{v: vv.X, depth: depth})
-		case *SSASlice:
+		}
+		if vv := (*SSASlice)(asSSASlice(x)); vv != nil {
 			work = push(work, recvWalkItem{v: vv.X, depth: depth})
-		case *SSAUnOp:
+		}
+		if vv := (*SSAUnOp)(asSSAUnOp(x)); vv != nil {
 			next := vv.X
 			if vv.Op == OpMul {
-				if sv, has := localStore[vv.X]; has && sv != nil {
+				if sv, has := localStore[vv.X]; has && !ssaIsNil(sv) {
 					next = sv
 				}
 			}
 			work = push(work, recvWalkItem{v: next, depth: depth})
-		case *SSAMakeInterface:
+		}
+		if vv := (*SSAMakeInterface)(asSSAMakeInterface(x)); vv != nil {
 			work = push(work, recvWalkItem{v: vv.X, depth: depth})
 		}
 	}
@@ -691,7 +694,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		if named != nil {
 			if e.isSovereignNamedType(named) {
 				e.noteSovereignMutating(named)
-				recvName := e.operand(e.curFunc.Params[0])
+				recvName := e.operand(e.curFunc.Params[0].ssa())
 				// Acquire the receiver's sovereign group (root-arena
 				// hashmap keyed by receiver address), register its data
 				// arena as stable, open an allocation batch, and borrow the
@@ -747,7 +750,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		// as stable so returned views into receiver data stay views, while the
 		// method's own scratch lives in this fn arena and is freed at return.
 		if named := e.recvNamedType(); named != nil && e.isSovereignNamedType(named) && !recvWritesReceiver(e.pkg, e.curFunc) {
-			recvName := e.operand(e.curFunc.Params[0])
+			recvName := e.operand(e.curFunc.Params[0].ssa())
 			e.w("  call void @runtime.codecRegStable(ptr ") ; e.w(recvName) ; e.w(", ptr null)\n")
 			e.declareRuntime("runtime.codecRegStable", "void", "ptr")
 			e.stableReg = true

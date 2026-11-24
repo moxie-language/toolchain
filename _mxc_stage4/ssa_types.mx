@@ -97,13 +97,283 @@ func ssaConstString(val types.ConstVal) (s string) {
 	return types.ConstText(val)
 }
 
-// SSA Value interface.
-type SSAValue interface {
-	SSAName() (s string)
-	String() (s string)
-	SSAType() (t types.Type)
-	SSAParent() (f *SSAFunction)
-	SSAPos() (n int32)
+// SSAValue is a tagged pointer to an SSA value, like types.ConstVal: a defined
+// type over unsafe.Pointer, so nil is still the absent value (the old valNone)
+// and the concrete struct's address is the value. It cannot carry methods - a
+// type whose underlying is a pointer may not have any, and both compilers
+// reject it ("invalid receiver type V (pointer or interface type)") - so
+// SSAType/SSAName/String are the free functions ssaTypeOf, ssaNameOf and
+// ssaStringOf.
+//
+// The tag is the value's first word. Instruction payloads embed ssaInstr first,
+// so their tag is the instrKind the payload is built with; the six standalone
+// kinds use ValKind values far above any instrKind. Anything else (0 included)
+// is treated as a register payload, which is what an untagged payload would be.
+//
+// The accessors return unsafe.Pointer, NOT *T: a typed pointer result is
+// deep-copied by the return protocol when the pointee is in a data arena, and
+// SSA payloads live in the builder's arena. plan-nano-moxie.md §3 measured
+// 96 bytes per accessor call and a 2 GB cgroup OOM on the typed form.
+enum (
+	ValKindNone int32 = 1000 + iota
+	ValKindConst
+	ValKindBuiltin
+	ValKindParam
+	ValKindGlobal
+	ValKindFreeVar
+	ValKindFunc
+)
+
+// SSAValue is one word: the address of the value (the concrete struct's
+// address), or nil for the absent value. A STRUCT and not a defined
+// unsafe.Pointer because only a struct may carry methods, and the call sites
+// stay methods: turning 574 `.SSAType()` calls into calls of a dispatch
+// function is what made the compiler's own emission pathological (see the
+// plan). The field is read by the accessors and the three methods only.
+type SSAValue struct {
+	p unsafe.Pointer
+}
+
+func ssaMake(p unsafe.Pointer) (v SSAValue) { return SSAValue{p: p} }
+func ssaIsNil(v SSAValue) (ok bool) { return v.p == nil }
+
+
+
+func (c *SSAConst) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(c)} }
+func (b *SSABuiltin) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(b)} }
+func (p *SSAParameter) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(p)} }
+func (g *SSAGlobal) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(g)} }
+func (v *SSAFreeVar) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(v)} }
+func (f *SSAFunction) ssa() (x SSAValue) { return SSAValue{p: unsafe.Pointer(f)} }
+
+// The instruction payloads tag themselves when they become a value: the tag
+// lives in the ssaInstr header they share at offset zero, and a promoted field
+// cannot be set in a composite literal, so this is the one place that writes it.
+func (v *SSAAlloc) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrAlloc; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSABinOp) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrBinOp; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSACall) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrCall; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAChangeType) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrChangeType; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAConstMemCpy) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrConstMemCpy; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAConvert) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrConvert; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSACoverHit) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrCoverHit; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSADefer) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrDefer; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAExtract) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrExtract; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAFieldAddr) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrFieldAddr; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAIf) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrIf; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAIndexAddr) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrIndexAddr; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAInvoke) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrInvoke; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAJump) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrJump; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSALookup) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrLookup; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeChan) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeChan; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeClosure) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeClosure; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeEdge) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeEdge; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeInterface) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeInterface; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeMap) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeMap; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMakeSlice) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMakeSlice; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAMapUpdate) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrMapUpdate; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSANext) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrNext; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAPanic) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrPanic; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAPhi) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrPhi; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSARange) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrRange; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAReturn) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrReturn; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSARootLoad) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrRootLoad; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSARunDefers) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrRunDefers; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSASelect) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrSelect; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSASend) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrSend; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSASlice) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrSlice; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAStore) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrStore; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSATypeAssert) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrTypeAssert; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSATypeDesc) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrTypeDesc; return SSAValue{p: unsafe.Pointer(v)} }
+func (v *SSAUnOp) ssa() (x SSAValue) { (*ssaInstr)(unsafe.Pointer(v)).kind = instrUnOp; return SSAValue{p: unsafe.Pointer(v)} }
+
+
+func ssaKind(v SSAValue) (k int32) {
+	if v.p == nil {
+		return ValKindNone
+	}
+	return *(*int32)(v.p)
+}
+
+func ssaIsVal(v SSAValue, k int32) (ok bool) {
+	return v.p != nil && *(*int32)(v.p) == k
+}
+
+func asSSAConst(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindConst) {
+		return v.p
+	}
+	return nil
+}
+func asSSABuiltin(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindBuiltin) {
+		return v.p
+	}
+	return nil
+}
+func asSSAParameter(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindParam) {
+		return v.p
+	}
+	return nil
+}
+func asSSAGlobal(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindGlobal) {
+		return v.p
+	}
+	return nil
+}
+func asSSAFreeVar(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindFreeVar) {
+		return v.p
+	}
+	return nil
+}
+func asSSAFunction(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, ValKindFunc) {
+		return v.p
+	}
+	return nil
+}
+
+// asSSAAlloc .. asSSASelect are the instruction-payload accessors: the tag is
+// the instrKind the payload was constructed with.
+func asSSAAlloc(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrAlloc) { return v.p }
+	return nil
+}
+func asSSAPhi(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrPhi) { return v.p }
+	return nil
+}
+func asSSACall(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrCall) { return v.p }
+	return nil
+}
+func asSSABinOp(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrBinOp) { return v.p }
+	return nil
+}
+func asSSAUnOp(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrUnOp) { return v.p }
+	return nil
+}
+func asSSAChangeType(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrChangeType) { return v.p }
+	return nil
+}
+func asSSAConvert(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrConvert) { return v.p }
+	return nil
+}
+func asSSAFieldAddr(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrFieldAddr) { return v.p }
+	return nil
+}
+func asSSAIndexAddr(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrIndexAddr) { return v.p }
+	return nil
+}
+func asSSARange(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrRange) { return v.p }
+	return nil
+}
+func asSSANext(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrNext) { return v.p }
+	return nil
+}
+func asSSASlice(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrSlice) { return v.p }
+	return nil
+}
+func asSSAMakeSlice(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrMakeSlice) { return v.p }
+	return nil
+}
+func asSSAMakeInterface(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrMakeInterface) { return v.p }
+	return nil
+}
+func asSSAMakeClosure(v SSAValue) (p unsafe.Pointer) {
+	if ssaIsVal(v, instrMakeClosure) { return v.p }
+	return nil
+}
+
+func ssaTypeOf(v SSAValue) (t types.Type) {
+	switch ssaKind(v) {
+	case ValKindConst:
+		return (*SSAConst)(v.p).typ
+	case ValKindBuiltin:
+		return nil
+	case ValKindParam:
+		return (*SSAParameter)(v.p).typ
+	case ValKindGlobal:
+		return (*SSAGlobal)(v.p).typ
+	case ValKindFreeVar:
+		return (*SSAFreeVar)(v.p).typ
+	case ValKindFunc:
+		return (*SSAFunction)(v.p).SSAType()
+	}
+	if v.p == nil {
+		return nil
+	}
+	return (*ssaRegister)(v.p).typ
+}
+
+func ssaNameOf(v SSAValue) (s string) {
+	switch ssaKind(v) {
+	case ValKindConst:
+		return ssaConstString((*SSAConst)(v.p).val)
+	case ValKindBuiltin:
+		return (*SSABuiltin)(v.p).name
+	case ValKindParam:
+		return (*SSAParameter)(v.p).name
+	case ValKindGlobal:
+		return (*SSAGlobal)(v.p).name
+	case ValKindFreeVar:
+		return (*SSAFreeVar)(v.p).name
+	case ValKindFunc:
+		return (*SSAFunction)(v.p).name
+	}
+	if v.p == nil {
+		return ""
+	}
+	return (*ssaRegister)(v.p).name
+}
+
+func ssaStringOf(v SSAValue) (s string) {
+	switch ssaKind(v) {
+	case ValKindConst:
+		return ssaConstString((*SSAConst)(v.p).val)
+	case ValKindBuiltin:
+		return (*SSABuiltin)(v.p).name
+	case ValKindParam:
+		return (*SSAParameter)(v.p).name
+	case ValKindGlobal:
+		g := (*SSAGlobal)(v.p)
+		return g.pkg.Pkg.Path | "." | g.name
+	case ValKindFreeVar:
+		return (*SSAFreeVar)(v.p).name
+	case ValKindFunc:
+		return (*SSAFunction)(v.p).name
+	}
+	if v.p == nil {
+		return ""
+	}
+	return (*ssaRegister)(v.p).name
+}
+
+func (v *SSAValue) SSAType() (t types.Type) { return ssaTypeOf(v.self()) }
+func (v *SSAValue) SSAName() (s string) { return ssaNameOf(v.self()) }
+func (v *SSAValue) String() (s string) { return ssaStringOf(v.self()) }
+
+// self is the value a method was called through. A pointer receiver exists
+// because a struct's methods may not have a value receiver; the value is one
+// word and is passed by copy everywhere else.
+func (v *SSAValue) self() (x SSAValue) {
+	if v == nil {
+		return SSAValue{}
+	}
+	return *v
 }
 
 // SSA Instruction union.
@@ -842,7 +1112,7 @@ func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s *SSAFunc
 	// emission, so it is allocated in the package arena even when this is
 	// reached from inside a per-function build.
 	saveDurable := durableBegin()
-	fn := &SSAFunction{
+	fn := &SSAFunction{kind: ValKindFunc, 
 		name:      name,
 		Signature: sig,
 		Pkg:       p,
@@ -877,6 +1147,7 @@ func (p *SSAPackage) release() {
 
 // SSA Function.
 type SSAFunction struct {
+	kind           int32
 	name           string
 	object         *types.TCFunc
 	Signature      *types.Signature
@@ -950,8 +1221,9 @@ func (r *ssaRegister) SSAPos() (n int32) { return r.pos }
 func (r *ssaRegister) SSAParent() (s *SSAFunction) { if r.block != nil { return r.block.parent }; return nil }
 func (r *ssaRegister) String() (s string) { return r.name }
 
-// ssaInstr - base for all instructions.
+// ssaInstr - base for all instructions. Its first word is the SSAValue tag.
 type ssaInstr struct {
+	kind  int32
 	block *SSABasicBlock
 }
 
@@ -977,6 +1249,7 @@ func setInstrBlock(instr SSAInstruction, b *SSABasicBlock) {
 
 // Package-level global variable.
 type SSAGlobal struct {
+	kind   int32
 	name   string
 	object *types.TCVar
 	typ    types.Type
@@ -1007,6 +1280,7 @@ type SSANamedConst struct {
 
 // Parameter.
 type SSAParameter struct {
+	kind   int32
 	name   string
 	object *types.TCVar
 	typ    types.Type
@@ -1022,6 +1296,7 @@ func (p *SSAParameter) SSAPos() (n int32) { return p.pos }
 
 // FreeVar (closure capture).
 type SSAFreeVar struct {
+	kind   int32
 	name   string
 	typ    types.Type
 	pos    int32
@@ -1036,12 +1311,13 @@ func (v *SSAFreeVar) SSAPos() (n int32) { return v.pos }
 
 // Const value.
 type SSAConst struct {
+	kind int32
 	typ types.Type
 	val types.ConstVal
 }
 
 func NewSSAConst(val types.ConstVal, typ types.Type) (s *SSAConst) {
-	return &SSAConst{typ: typ, val: val}
+	return &SSAConst{kind: ValKindConst, typ: typ, val: val}
 }
 
 func (c *SSAConst) SSAName() (s string) { return ssaConstString(c.val) }
@@ -1052,6 +1328,7 @@ func (c *SSAConst) SSAPos() (n int32) { return 0 }
 func (c *SSAConst) Value() (cv types.ConstVal) { return c.val }
 
 type SSABuiltin struct {
+	kind int32
 	id   types.BuiltinID
 	name string
 }
