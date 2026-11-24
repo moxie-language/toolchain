@@ -368,20 +368,20 @@ func (e *irEmitter) emitKeepIfaceUsed() {
 	if len(e.keepIfaceTypes) == 0 {
 		return
 	}
-	seenIf := map[string]bool{}
+	seenIf := mxutil.StrTab{}
 	var sigs []*types.Signature
 	var syms []string
-	seenSym := map[string]bool{}
+	seenSym := mxutil.StrTab{}
 	for _, ift := range e.keepIfaceTypes {
 		it := types.AsTCInterface(types.SafeUnderlying(ift)); ok := it != nil
 		if !ok || it.IsEmpty() || it.NumMethods() == 0 {
 			continue
 		}
 		key := e.typeDescName(ift)
-		if seenIf[key] {
+		if seenIf.Has(key) {
 			continue
 		}
-		seenIf[key] = true
+		seenIf.Set(key, 1)
 		for mi := int32(0); mi < it.NumMethods(); mi++ {
 			im := it.Method(mi)
 			if im == nil || im.Sig == nil {
@@ -412,10 +412,10 @@ func (e *irEmitter) emitKeepIfaceUsed() {
 			continue
 		}
 		sym := e.funcSymbol(fn)
-		if mxutil.HasPrefix(sym, "@__mxc_nil_func") || seenSym[sym] {
+		if mxutil.HasPrefix(sym, "@__mxc_nil_func") || seenSym.Has(sym) {
 			continue
 		}
-		seenSym[sym] = true
+		seenSym.Set(sym, 1)
 		push(syms, sym)
 	}
 	if len(syms) == 0 {
@@ -483,7 +483,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		}
 	}
 	var impls []ifaceImpl
-	hasType := map[string]bool{}
+	hasType := mxutil.StrTab{}
 	var mkeys []string
 	for k := range e.pkg.Members {
 		push(mkeys, k)
@@ -552,7 +552,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 			// materializeIfaceValue materializes out of the slot.
 			push(impls, ifaceImpl{fn: fn, recvType: tn.Typ, ptrRecv: false})
 		}
-		hasType[tname] = true
+		hasType.Set(tname, 1)
 	}
 	scopeNames := e.pkg.Pkg.Scope.Names()
 	for sni := 0; sni < len(scopeNames); sni++ {
@@ -564,7 +564,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		if gn2 := types.AsNamed(tn2.Typ); gn2 != nil && (len(gn2.TParams) > 0) {
 			continue
 		}
-		if hasType[sname] {
+		if hasType.Has(sname) {
 			continue
 		}
 		chain, fn, embedT := e.findEmbedMethod(tn2.Typ, methodName, 0)
@@ -589,7 +589,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 				embedType:  embedT,
 				embedChain: chain,
 			})
-			hasType[sname] = true
+			hasType.Set(sname, 1)
 		} else if chain2, ifaceT2, isig2 := findEmbedIfaceMethod(tn2.Typ, methodName, 0); isig2 != nil {
 			push(impls, ifaceImpl{
 				recvType:   types.NewPointer(tn2.Typ).Type(),
@@ -609,7 +609,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 				embedIface: true,
 				extSig:     isig2,
 			})
-			hasType[sname] = true
+			hasType.Set(sname, 1)
 		}
 	}
 	// Monomorphized METHOD clones: "<defpkg>.(*T).M__<typeargs>", emitted into
@@ -638,25 +638,25 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 	}
 	selfPath := normalizePkgPath(e.pkg.Pkg.Path)
 	var importedPkgs []*types.TCPackage
-	seenPkg := map[string]bool{}
+	seenPkg := mxutil.StrTab{}
 	// Explicit import list first: scope scanning misses imports that lost
 	// a local-name collision (imports are file-scoped).
 	for _, ip := range e.pkg.Pkg.Imports {
-		if seenPkg[ip.Path] {
+		if seenPkg.Has(ip.Path) {
 			continue
 		}
 		push(importedPkgs, ip)
-		seenPkg[ip.Path] = true
+		seenPkg.Set(ip.Path, 1)
 	}
 	scopeNames2 := e.pkg.Pkg.Scope.Names()
 	for sni2 := 0; sni2 < len(scopeNames2); sni2++ {
 		obj := e.pkg.Pkg.Scope.Lookup(scopeNames2[sni2])
 		pn := types.AsPkgName(obj); ok := pn != nil
-		if !ok || pn.Imported == nil || seenPkg[pn.Imported.Path] {
+		if !ok || pn.Imported == nil || seenPkg.Has(pn.Imported.Path) {
 			continue
 		}
 		push(importedPkgs, pn.Imported)
-		seenPkg[pn.Imported.Path] = true
+		seenPkg.Set(pn.Imported.Path, 1)
 	}
 	// The build is two-phase: every package in the link set is type-checked
 	// (TypeCheckOnly/loadMxh) before any package is emitted, so the registry
@@ -686,7 +686,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 	for rpi := 0; rpi < len(regPaths); rpi++ {
 		rPath := regPaths[rpi]
 		rPkg := cctx.universe.Registry[rPath]
-		if rPkg == nil || seenPkg[rPath] {
+		if rPkg == nil || seenPkg.Has(rPath) {
 			continue
 		}
 		if rPath == "runtime" || rPath == "unsafe" {
@@ -928,7 +928,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 // comes from an embed while another package supplies a same-named one.
 func (e *irEmitter) pkgDispFingerprint() (s string) {
 	var methods []string
-	seen := map[string]bool{}
+	seen := mxutil.StrTab{}
 	for _, mname := range e.pkg.Members {
 		fn := memberFunc(mname)
 		if fn == nil {
@@ -938,10 +938,10 @@ func (e *irEmitter) pkgDispFingerprint() (s string) {
 			instrs := fn.Blocks[bi].Instrs
 			for ii := 0; ii < len(instrs); ii++ {
 				inv := (*SSAInvoke)(asInvoke(instrs[ii]))
-				if inv == nil || inv.MethodName == "" || seen[inv.MethodName] {
+				if inv == nil || inv.MethodName == "" || seen.Has(inv.MethodName) {
 					continue
 				}
-				seen[inv.MethodName] = true
+				seen.Set(inv.MethodName, 1)
 				push(methods, inv.MethodName)
 			}
 		}
@@ -1386,16 +1386,16 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 		msigs = keepS
 	}
 	n := int32(len(mnames))
-	allCount := map[string]int32{}
-	valCount := map[string]int32{}
+	allCount := mxutil.StrTab{}
+	valCount := mxutil.StrTab{}
 	var order []string
 	// One seen-set for the whole walk, cleared per method. A fresh map per
 	// iteration is a map literal in this method's sovereign arena, and the
 	// entries of the previous method's set stay reachable from the group.
-	seen := map[string]bool{}
+	seen := mxutil.StrTab{}
 	for mi := int32(0); mi < n; mi++ {
 		impls := e.findIfaceImpls(mnames[mi])
-		clear(seen)
+		seen.Clear()
 		for ii := 0; ii < len(impls); ii++ {
 			// An impl must match the interface method's results and parameter
 			// types, not merely its name. Cross-package impls arrive as an
@@ -1450,17 +1450,17 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 			if isPtrForm {
 				fkey = base | "#p"
 			}
-			if seen[fkey] {
+			if seen.Has(fkey) {
 				continue
 			}
-			seen[fkey] = true
-			if _, have := allCount[base]; !have {
+			seen.Set(fkey, 1)
+			if !allCount.Has(base) {
 				push(order, base)
 			}
 			if isPtrForm {
-				allCount[base] = allCount[base] + 1
+				ac, _ := allCount.Get(base); allCount.Set(base, ac+1)
 			} else {
-				valCount[base] = valCount[base] + 1
+				vc, _ := valCount.Get(base); valCount.Set(base, vc+1)
 			}
 		}
 	}
@@ -1468,10 +1468,10 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 	var tids []string
 	for oi := 0; oi < len(order); oi++ {
 		base := order[oi]
-		if allCount[base] == n {
+		if ac2, _ := allCount.Get(base); ac2 == n {
 			push(tids, "ptrtoint (ptr " | irQuoteName(pfx | "pointer:" | base[len(pfx):]) | " to " | e.intptrType() | ")")
 		}
-		if valCount[base] == n {
+		if vc2, _ := valCount.Get(base); vc2 == n {
 			push(tids, "ptrtoint (ptr " | irQuoteName(base) | " to " | e.intptrType() | ")")
 		}
 	}
@@ -1557,14 +1557,14 @@ func collectIfaceMethodInfo(ifaceT *types.TCInterface, depth int32) (ss []string
 			}
 		}
 	}
-	seen := map[string]bool{}
+	seen := mxutil.StrTab{}
 	var outN []string
 	var outS []*types.Signature
 	for i := 0; i < len(names); i++ {
-		if seen[names[i]] {
+		if seen.Has(names[i]) {
 			continue
 		}
-		seen[names[i]] = true
+		seen.Set(names[i], 1)
 		push(outN, names[i])
 		if i < len(sigList) {
 			push(outS, sigList[i])
