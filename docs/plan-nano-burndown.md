@@ -451,6 +451,19 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- 15/15 census, BUILD side now 1 failure, not 6. All four units that used to
+  stop in the compiler now type-check, emit, compile, link and RUN - their
+  failures are runtime ones (round 10):
+  `0a/jpeg_progressive_cmyk` prints `FAIL: progressive decode error` (the
+  decoder's progressive path); `0a/addr_of_composite_lit` panics
+  `index out of range`; `0a/abi_arrays_pipe_times` dies `caught signal SIGSEGV`.
+  `0a/arena_deep_nest` passes end to end. Only `0a/generic_aggregate_subst`
+  still dies inside the compiler (SIGSEGV), so the remaining census work is
+  runtime correctness in three programs plus that compiler crash - which is
+  where §3.3 (boundary) and §3.4 (subslice) begin to bite.
+  The jpeg build failure was a SOURCE defect, not IR: its marker bindings
+  (`rst0Marker = 0xd0`, ...) were inferred int32 variables, so every byte
+  context was a type error; they are typed uint8 now (`9e200d37`).
 - 15/15 census moved (`d5e81696`): indexing through a pointer to a slice
   (`r.buf[i]` on a struct field, or an array whose LLVM type is the slice
   layout) emitted `getelementptr {ptr,i64,i64}, ptr %fieldaddr, i32 0, i32 %i`,
@@ -497,6 +510,14 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, fifteenth stop (goal round 10), head `9e200d37`. Pushed the
+  census on the three units left over from round 9. Two were the compiler's
+  pointer-to-slice GEP (fixed in `d5e81696`); the third, jpeg, was source: its
+  marker bindings are int32 variables under the declaration form, so every byte
+  context is a type error. Typed them uint8. Result: all three now build, link
+  and run; their failures are runtime (decode error, index out of range,
+  SIGSEGV), so only `0a/generic_aggregate_subst` still fails inside the
+  compiler.
 - 2026-11-24, fourteenth stop (goal round 9), head `d5e81696`. Took the second
   half of the census instead of starting the threading with 200k tokens left:
   the four 0a failures that shared `fmt.ll: invalid getelementptr indices` were
