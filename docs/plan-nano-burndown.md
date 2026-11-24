@@ -17,17 +17,18 @@ file is kept as the change-set detail and archived. This file is the state.
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `bd94d137` (the commits after it are plan-only), one dirty file:
->   the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`. Illegal manual
->   mode (§1): do not commit it, and do not lose it - without it the first
->   self-build dies in `runtime` with `undefined: n` / `not enough arguments in
->   call`. §3.2 owns that work.
-> - **Cold self-build 159 s, zero diagnostics**: `./moxie clean`, then
->   `./moxie build -a -no-main-arena -o out ./_mxc_stage4` (inside
->   `scripts/moxbox.sh`).
-> - **Fixpoint re-measured: `s2 == s3`, byte-identical, 6,409,096 bytes**, the
->   stage4-built generation in under 260 s. `./moxie` in the tree IS the
->   fixpoint binary; keep both facts holding at every nano commit.
+> - Code HEAD `eb3b7069` (nano step 1: the `Type` interface is a tagged
+>   pointer), one dirty file: the `ManualArenaEnter` stopgap in
+>   `pkg/types/tc_universe.mx`. Illegal manual mode (§1): do not commit it, and
+>   do not lose it - without it the first self-build dies in `runtime` with
+>   `undefined: n` / `not enough arguments in call`. §3.2 owns that work.
+> - **Gate re-measured, whole chain 6m23 at 1G**: `./moxie clean`, then
+>   `./moxie build -a -no-main-arena -o s1 ./_mxc_stage4` (rc 0, zero
+>   diagnostics), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0), and `cmp s2 s3` is
+>   byte-identical, **6,292,176 bytes**. `./moxie` in the tree IS the fixpoint
+>   binary; keep both facts holding at every nano commit.
+> - Step 1 landed and its count is in §3.0 (interfaces 19 -> 10). The next
+>   interface is `Object`/`ConstVal`, then `SSAValue`, then the syntax AST.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -74,12 +75,13 @@ file is kept as the change-set detail and archived. This file is the state.
 
 | item | value |
 | --- | --- |
-| HEAD | `bd94d137` (stdlib array lengths) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,409,096 bytes, cold self-build 159 s |
+| HEAD | `eb3b7069` (nano step 1, `Type` is a tagged pointer) plus one dirty file, the stopgap in `pkg/types/tc_universe.mx`; fixpoint re-measured `s2 == s3` = 6,292,176 bytes, whole gate chain 6m23 at 1G |
 | change set | `80967429`, 800 files, +11568/-12833, ungated |
 | form support in legacy | `2202df4e` |
 | `const` / `var` at column 0 | 0 / 0 |
 | `enum (` blocks | 137 |
-| `push` in `_mxc_stage4` / `pkg/` | 580 / 117 |
+| `push` in `_mxc_stage4` / `pkg/` | 582 / 114 |
+| interfaces in the closure | 10 (was 19; `eb3b7069` converted `typeapi.Type`) |
 | pointer channel elements | 6 |
 | untracked | `tests/restrictions/reject_chan_pointer*.mx`, `reject_spawn_pointer_param.mx`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, `release-publish.sh` |
 | uncommitted | `pkg/types/tc_universe.mx` only (the stopgap). Untracked, pre-existing: `release-publish.sh`, `scripts/snapshot.sh`, `tests/generics/`, `tests/phase9_generics.sh`, three `reject_chan_/spawn_pointer` fixtures |
@@ -183,33 +185,40 @@ works is the compiler building itself.
 Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
+Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
+
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 370 | 7 | 582 | 518 | 3 |
-| `pkg/types` | 26 | 4 | 40 | 37 | 0 |
+| `_mxc_stage4` | 371 | 1 | 582 | 517 | 3 |
+| `pkg/types` | 26 | 2 | 40 | 37 | 0 |
 | `pkg/syntax` | 0 | 6 | 17 | 32 | 1 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
-| `pkg/typeapi`, `pkg/token` | 0 | 2 | 3 | 0 | 0 |
+| `pkg/typeapi`, `pkg/token` | 0 | 1 | 0 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **409** | **19** | **699** | **618** | **4** |
+| **total** | **410** | **10** | **696** | **617** | **4** |
+
+The ten remaining interface declarations, named because each is a step:
+`_mxc_stage4/ssa_types.mx:101` (`SSAValue`), `pkg/types/tc_object.mx:6`
+(`Object`) and `:150` (`ConstVal`), `pkg/token/tokens.mx:124` (its own
+`ConstVal`), and `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`,
+`Expr`, `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
+moved by one or two because the conversion added accessors and removed the
+`typeapi.Type` interface; `push(` in `pkg/typeapi` fell to zero with the
+interface.
 
 Order, with the reason each step is where it is:
 
-1. **Interfaces** (`types.Type` is the big one, 19 declarations). They dictate
-   the shapes every map and slice holds, so converting them last would mean
-   converting everything twice. The designs are already measured in
-   `plan-nano-moxie.md` §3: `SSAInstruction` and `SSAValue` become tagged
-   structs with an accessor that returns the raw pointer, not `*T`.
-   START HERE - the declarations, measured:
-   `pkg/typeapi/typeapi.mx:3` (`Type`, the root of the type system),
-   `pkg/types/tc_object.mx:6` (`Object`),
-   `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
-   `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST), and
-   `_mxc_stage4/ssa_types.mx:101` (`SSAValue`, the last one, design already
-   measured). Convert `Type` first: every map and slice in the compiler is
-   keyed or filled by it, and its accessor pattern is the one the rest copy.
+1. **Interfaces** (10 declarations left). They dictate the shapes every map
+   and slice holds, so converting them last would mean converting everything
+   twice. The designs are already measured in `plan-nano-moxie.md` §3:
+   `SSAInstruction` and `SSAValue` become tagged structs with an accessor that
+   returns the raw pointer, not `*T`. DONE, `eb3b7069`: `pkg/typeapi.Type` is
+   a tagged pointer (`{TypeTag, then the concrete struct}` at offset zero) with
+   tag-checked accessors, and the whole compiler and pkg/types use it. NEXT:
+   `Object` and the two `ConstVal`s with the same pattern, then `SSAValue`,
+   then the syntax AST (the largest: 6 declarations the parser is built on).
 2. **Maps** (409). The runtime already exposes the explicit API
    (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
    so each `map[K]V` becomes a typed wrapper over it. Most of the 409 are
@@ -691,6 +700,25 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-fourth stop (goal round 19), code head `eb3b7069`. NANO
+  STEP 1: converted `pkg/typeapi.Type` from an interface to a tagged pointer.
+  Type is a DEFINED pointer to a shared header (tag first, concrete struct at
+  the same address); `AsBasic`/`AsNamed`/... check the tag and are the only
+  reads, `.Type()` methods are the only writes, `types.TypeString` is the
+  render dispatch, and nil/identity semantics are unchanged. A defined pointer,
+  not an alias of `*TNode`: measured on the first bootstrap, the legacy-built
+  compiler could not name an alias of a pointer across a package boundary
+  (`undefined: typeapi.Type`), and not a `{kind, ptr}` struct because the tag
+  must be the header of the concrete allocation or every accessor needs a
+  second load. 32 files, +2036/-1607. The diagnostic now prints file:line
+  (`errPos` maps the concatenated line through `concatSourceMap`), which is
+  what made the 500+ conversion sites locatable; legacy's go/types was the
+  error oracle while stage4's error path was the unstable one (§2.2 item 4).
+  Gate: s1 (built by the previous fixpoint binary, 6,351,344 bytes) -> s2 ->
+  s3, `cmp s2 s3` identical at 6,292,176 bytes, whole chain 6m23; hello builds
+  and runs on the fixpoint binary. Interface count 19 -> 10; the remaining ten
+  are named in §3.0. The stopgap was swapped out for the commit and restored
+  after it, so the tree still carries exactly one dirty file.
 - 2026-11-23, head `73e81141`. Restated the position as revision 2. No build
   run. Open: §3.1, the bisect, everything in §3. Noted while drafting: the
   tree also carries an uncommitted universe-arena fix, ungated.
