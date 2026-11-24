@@ -276,6 +276,10 @@ is the arena threading, then the gate.
   The idiom is `src/encoding/asn1/typeinfo.mx:283`: `p :=
   runtime.ArenaAlloc(a, sz); zeroBytes(p, sz)`, with `arenaBytes`/`arenaInts`
   for the copies.
+  Ruled out this round: moving `InitUniverse` into an initialiser to get the
+  root frame for free. It is called from `run`/`main` (`_mxc_stage4/main.mx:8075`,
+  `:9528`), not from `init()`, so its frame is an ordinary one and the graph
+  must be allocated into the root explicitly. There is no shortcut.
   Not started in this session; the stopgap is still the uncommitted change the
   compiler is built with.
 - [ ] commit the docs as their own commit.
