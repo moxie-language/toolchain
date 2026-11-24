@@ -2030,6 +2030,25 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 		return nil
 	case *syntax.CallExpr:
+		// unsafe.Sizeof/Alignof/Offsetof are builtins, not functions, so
+		// neither resolver below sees them. Their result is the canonical
+		// uintptr - NOT types.Typ[Uintptr]: the universe declares uintptr as a
+		// NAMED type over the target's word Basic, and the SSA builder types
+		// these builtins with wordType(), which is that Named. Returning the
+		// Basic made the two sides "uintptr as uintptr" - equal by string,
+		// distinct to types.Identical. os's
+		// `blockSize = 8192 - 2*unsafe.Sizeof(int32(0))` was the site.
+		if sel, ok := ex.Fun.(*syntax.SelectorExpr); ok {
+			if pg, ok2 := sel.X.(*syntax.Name); ok2 && pg.Value == "unsafe" {
+				switch sel.Sel.Value {
+				case "Sizeof", "Alignof", "Offsetof":
+					if cctx.universe != nil && cctx.universe.Uintptr != nil && cctx.universe.Uintptr.Typ != nil {
+						return cctx.universe.Uintptr.Typ
+					}
+					return types.Typ[types.Uintptr]
+				}
+			}
+		}
 		resolved := tcResolveNameInline(ex.Fun, scope)
 		if resolved != nil {
 			return resolved
@@ -2058,8 +2077,27 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 		return tt
 	case *syntax.Operation:
-		if ex.Y == nil && ex.Op == token.And {
-			return types.NewPointer(tcInferTypeFromExpr(ex.X, scope))
+		if ex.Y == nil {
+			if ex.Op == token.And {
+				return types.NewPointer(tcInferTypeFromExpr(ex.X, scope))
+			}
+			if ex.Op == token.Mul {
+				if p, ok := types.SafeUnderlying(tcInferTypeFromExpr(ex.X, scope)).(*types.Pointer); ok {
+					return p.Base
+				}
+				return nil
+			}
+			if ex.Op == token.Not {
+				return types.Typ[types.Bool]
+			}
+			// +x, -x and ^x keep the operand's type. Without this arm a
+			// binding whose initializer is a unary operator over a typed
+			// conversion lost its type and took the default int32: syscall's
+			// `minus1 = ^uintptr(0)` became an int32 binding, and the stage4
+			// compiler refused its own syscall package ("cannot use value of
+			// type int32 as uintptr in argument to function", line 3579 of
+			// Seteuid) while legacy accepted it.
+			return tcInferTypeFromExpr(ex.X, scope)
 		}
 	}
 	return nil
