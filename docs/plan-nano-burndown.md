@@ -257,12 +257,20 @@ Order, with the reason each step is where it is:
    unsafe.Pointer (NOT over `*CNode`: the return protocol deep-copies a typed
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
    4-byte tag - §8 records the measurement).
-   `SSAValue` WAS ATTEMPTED 2026-11-24 and is stashed (`ssa-value-wip-2`):
-   the conversion itself is complete enough that `legacy` builds it, but the
-   rebuilt compiler hangs building `pkg/mxregexp`'s `classFrag` (static RSS,
-   27 min), so it is not landable as-is. The measured shape below still holds;
-   the loop is the first thing to localise, and the stash is the reference
-   diff. Measured numbers: 501 `.SSAType()` calls, 72
+   `SSAValue` WAS ATTEMPTED TWICE 2026-11-24 and is stashed
+   (`ssa-value-wip-3`). First attempt: the rebuilt compiler hung building
+   `pkg/mxregexp`'s `classFrag` (static RSS, 27 min). Second attempt, with
+   MOXIEROOT correct and a verified tree: the WIP COMPILER BUILDS, but the
+   compiler's own emission becomes pathological - `main` reached
+   `(*irEmitter).findIfaceImpls` with 8192+ segments and was still there after
+   20 minutes at 527 MB, where the committed tree emits all of `main` in about
+   two minutes. The likely cause is the shape chosen: 574 `.SSAType()` /
+   `.SSAName()` call sites became calls to a 7-arm dispatch function, and
+   every one of them is emitted in the compiler's own hot path. The next
+   attempt should keep the call sites as METHODS (a struct wrapper rather than
+   a defined pointer, with an explicit invalid value instead of nil) or make
+   the dispatch a couple of instructions, and must measure the compiler's own
+   build time before touching the gate. Measured numbers: 501 `.SSAType()` calls, 72
    `.SSAName()`, 24 `.String()`, 141 assertions, ~1000 constructions of the six
    standalone kinds, and 36 instruction payloads that already share
    `ssaRegister`). **The named-pointer-with-methods shape is IMPOSSIBLE and was
@@ -528,7 +536,17 @@ feature the bootstrap does not use, so the feature has a witness:
   waiting for a host with a different directory hash order.
 - Builds run on root@workhorse (see the rule in the Resume block). The tree
   there is `/root/nano-work`; the gate script is `/root/nano-gate.sh`; the
-  cache is `/root/moxie/cache`.
+  cache is `/root/moxie/cache`. A MANUAL build must `export MOXIEROOT` to the
+  tree it builds: without it the compiler resolves the stdlib from
+  `$HOME/moxie` (the unrelated old checkout) and reports nonsense like
+  `"moxielang.dev/pkg/mxutil" imported as  and not used` against
+  `src/errors/join.mx`. The gate script sets it, so a gate verdict is safe; a
+  hand-run build that fails this way is a missing export, not a defect.
+- Before any gate, verify the build host's tree with `md5sum`/`git status` in
+  the SAME ssh session that starts the build. A `git stash pop` on that host
+  silently re-applies a parked WIP, and a gate then measures the wrong tree
+  (measured: a "committed" gate that built a 5,211,400-byte s1 and hung in
+  `classFrag` - the WIP's size, not the fixpoint's 6,104,760).
 - adding a keyword means retuning both perfect-hash tables and the token name
   tables, and adding it to the scanner's nlsemi set if it can end a statement.
 - legacy never sees `enum`: `RewriteDeclForms` rewrites it to `const (` and
@@ -768,6 +786,18 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, twenty-ninth stop (goal round 4), code head `da52d1e3`
+  (code `a3d357eb`), no code change. Re-examined the parked `SSAValue` WIP on
+  workhorse: the first "deterministic" failures were a MISSING MOXIEROOT in my
+  hand-run builds (the compiler then compiled the stdlib of the unrelated
+  `/root/moxie` checkout and produced bogus import errors), and a gate that
+  measured a tree reverted to the WIP by a remote `git stash pop`. Both traps
+  are now in §5. With the tree verified (`md5sum` in the same session as the
+  build) and MOXIEROOT set, the committed tree's gate is green again:
+  s1 -> s2 -> s3, `cmp` identical at 6,104,760 bytes, ~5m30. The WIP itself
+  converts and builds, but makes the compiler's own emission pathological
+  (§3.0 records the numbers and the shape to try next); it stays parked as
+  `ssa-value-wip-3`, and the tree stays at the gated state.
 - 2026-11-24, twenty-eighth stop (goal round 3), code head `1fc8c49a`
   (code `a3d357eb`). The workhorse gate is GREEN and fast: with the sorted
   file list, `./moxie` (6,104,760, installed) builds s1, s1 -> s2 and
