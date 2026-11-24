@@ -37,13 +37,18 @@ file is kept as the change-set detail and archived. This file is the state.
 > file; the only difference is which compiler built the binary.
 >
 > So s2 is slow because its drains are slow, and a drain costs what the queued
-> sovereign groups cost to mark. Next measurement: compare, in the two
-> binaries, how many groups are queued and how many records they hold at the
-> first drain (`SovDrainCompactions` accounting / `SOVDOMAIN` lines); that
-> number decides whether the emitter creates ~900x more groups under
-> stage4-emitted code (a codegen or arena-bookkeeping difference) or marks the
-> same groups far more slowly (a runtime code difference). Do not guess past
-> that point.
+> sovereign groups cost to mark. The SOVDOMAIN line answers which side of that
+> it is: the legacy-built s1 reports `glive=187296 / 151552` (live sovereign
+> records) while s2 reports **`glive=2427200`**, 13-16x more, for the same
+> build at the same point. So under stage4-emitted code the emitter's
+> allocations land in the sovereign arena far more often than under
+> legacy-emitted code, and marking cost is superlinear in them. The next
+> question is therefore ARENA ROUTING, not the drain: why does a method's
+> scratch go to the borrowed sovereign arena in s2 but to a frame in s1? The
+> prologue/epilogue that decides it is emitted by both compilers - compare the
+> emitted code for one self-mutating emitter method between the two, and the
+> `borrows=`/`roothits=` counts on the SOVDOMAIN line. That is a wood-law
+> mirroring question, and it is the last thing between here and a fixpoint.
 >
 > The arena threading (§3.2) is still required in parallel because the fixpoint
 > script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
@@ -323,8 +328,10 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   legacy-built s1, and the owner is measured: the sovereign compaction groom.
   In s2's build, 1088 drains cost 136.7 s (126 ms each); the same build under
   s1 has 6717 drains for 0.92 s (0.14 ms each) - ~900x per drain, same runtime
-  code. Count the queued groups and their records at the first drain in each
-  binary before changing anything.
+  code. Cause narrowed to arena routing: s2's SOVDOMAIN `glive=2427200` vs
+  s1's `187296/151552`, 13-16x more live sovereign records, and marking is
+  superlinear in them. Compare the emitted prologue/epilogue of one
+  self-mutating emitter method between the two compilers next.
 
 ## 4. Decisions pending
 
@@ -407,6 +414,10 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   is the sovereign drain under stage4-emitted code.
 - A self-host build WITHOUT `-no-main-arena` timeouts at 400 s (rc=124),
   reconfirming the flag is required.
+- M7, s2's drain, refined: SOVDOMAIN `glive=` (live sovereign records) is
+  `2427200` under s2 and `187296`/`151552` under s1 - 13-16x - so the
+  difference is how much of a method's scratch lands in the borrowed sovereign
+  arena. `comp=`/`pend=` are comparable (15/4 vs 75-79/0-5).
 - 15/15 gap, measured (not from this round's changes - the same failures occur
   with the previous binary): `0a/abi_arrays_pipe_times`,
   `0a/addr_of_composite_lit`, `0a/arena_deep_nest`, `0a/jpeg_progressive_cmyk`
