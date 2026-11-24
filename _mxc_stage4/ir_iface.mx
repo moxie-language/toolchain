@@ -467,6 +467,16 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 	// The precomputed provider index replaces the whole-link registry scan:
 	// only packages that can supply this method are materialised, and only
 	// when a dispatch actually asks for them.
+	// The cache is for EMISSION. The fingerprint measurement builds an
+	// emitter per package inside a 16MB measurement arena that is freed at the
+	// end of the measurement, and reusing arms across that boundary is what
+	// crashed the pass: the measurement asks each name once per package
+	// anyway, so it has nothing to gain from a cache.
+	if !e.fingerprintOnly && e.dispCache != nil {
+		if cached, okC := e.dispCache[methodName]; okC {
+			return cached
+		}
+	}
 	if providers := cctx.dispProviders[methodName]; providers != nil {
 		for _, p := range providers {
 			ensurePkgClosure(p)
@@ -890,6 +900,12 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		for j := i; j > 0 && impls[j].recvType.String() < impls[j-1].recvType.String(); j-- {
 			impls[j], impls[j-1] = impls[j-1], impls[j]
 		}
+	}
+	if !e.fingerprintOnly {
+		if e.dispCache == nil {
+			e.dispCache = map[string][]ifaceImpl{}
+		}
+		e.dispCache[methodName] = impls
 	}
 	return impls
 }

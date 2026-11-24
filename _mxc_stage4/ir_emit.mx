@@ -95,6 +95,14 @@ type irEmitter struct {
 	// own emitBinOp (736 blocks) spent minutes there, ~30 ms per instruction.
 	retLoadIdx map[string]int32
 	calls      []*SSACall
+	// dispCache memoises findIfaceImpls for the member being emitted. One
+	// member invokes the same method many times (the compiler's emitBinOp
+	// invokes SSAType 29 times), and each uncached call scans every member of
+	// the package plus the scopes of every provider package: measured ~6.3 s
+	// per invoke, 183 s for those 29. It is per MEMBER, not per package,
+	// because monomorphised method clones are registered while bodies are
+	// built and an arm list computed before one existed would miss it.
+	dispCache map[string][]ifaceImpl
 	deferList  []*SSADefer
 	deferID    int32
 	deferFrame string    // deferFrame alloca reg for functions with defers
@@ -946,6 +954,7 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.ldByName = nil
 	e.retLoadIdx = nil
 	e.calls = nil
+	e.dispCache = nil
 	e.missingStores = nil
 	fn.Blocks = nil
 	fn.Locals = nil
@@ -2684,7 +2693,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					top = top | " k" | mxutil.SimpleItoa(kt) | "=" | mxutil.SimpleItoa64(cctx.instrNano[kt]/1000000) | "ms/" | mxutil.SimpleItoa(cctx.instrCount[kt])
 				}
 			}
-			mxutil.WriteStr(2, "    DR el="|mxutil.SimpleItoa64((runtime.NowNano()-cctx.blkDiagT0)/1000000)|"ms blk="|mxutil.SimpleItoa(b.Index)|" of="|mxutil.SimpleItoa(int32(len(f.Blocks)))|" fn="|f.name|" drains="|mxutil.SimpleItoa(cctx.blkDiagN)|" drainMs="|mxutil.SimpleItoa64(cctx.blkDiagNano/1000000)|" instr"|top|"\n")
+			mxutil.WriteStr(2, "    DR el="|mxutil.SimpleItoa64((runtime.NowNano()-cctx.blkDiagT0)/1000000)|"ms blk="|mxutil.SimpleItoa(b.Index)|" of="|mxutil.SimpleItoa(int32(len(f.Blocks)))|" fn="|f.name|" drains="|mxutil.SimpleItoa(cctx.blkDiagN)|" drainMs="|mxutil.SimpleItoa64(cctx.blkDiagNano/1000000)|" nilX="|mxutil.SimpleItoa(cctx.binopNilX)|" recMs="|mxutil.SimpleItoa64(cctx.binopRecNano/1000000)|" instr"|top|"\n")
 		}
 	}
 	e.hoisted = nil
