@@ -17,22 +17,26 @@ file is kept as the change-set detail and archived. This file is the state.
 > (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
 > packages needed.
 >
-> The self-build compiles all 39 non-`main` packages in **14 s** and then
-> emits `main`, where ONE member - `(*irEmitter).emitBinOp`, 736 basic blocks,
-> the largest body in the tree - still dominates. Every other member emits in
-> ~28 ms; this one was taking minutes, and the reason is now known and partly
-> fixed: three `inferAllocTypeFrom*` helpers rescanned every instruction of the
-> member per call site, so their cost was quadratic in it. They use the
-> member's own index now (`f8555896`; hello-world's IR for all 17 packages is
-> byte-identical before and after), which moved the wall from `instrUnOp`
-> (~30 ms each) to **`instrBinOp` at ~114 ms each** - and the only
-> full-function scan on that path is the `b.X == nil` recovery in `emitBinOp`
-> (`ir_binop.mx:147`), which runs for any binop whose left operand is nil.
-> Instrument that count next: if the binops have nil operands, the defect is
-> upstream in the SSA builder and this emitter path is the symptom.
+> **THE SELF-BUILD COMPLETES.** `legacy/moxie` -> s1, then s1 -> s2: rc=0 in
+> **133 s**, a 6.4 MB binary (`ea50cb62`). The wall was the interface-arm scan:
+> `findIfaceImpls` was called once per invoke, each call scanning every member
+> of the package plus every provider package's scope - measured **6.3 s per
+> invoke**, 29 invokes of the same `SSAType` inside
+> `(*irEmitter).emitBinOp` = 183 s. It is memoised per member now. Two earlier
+> quadratic sites fell before it: three `inferAllocTypeFrom*` helpers that
+> rescanned the member per call (`f8555896`, hello's IR byte-identical), and
+> the two leftover emission diagnostics (`63f3ce14`, `e06818f6`).
+>
+> **The fixpoint is NOT reached.** s2 (stage4-built) compiling s3 exceeds
+> **583 s**; the pre-change record for a whole generation is 188 s. So s2 is
+> ~3x slower at compiling than the legacy-built s1 - the one-extra-generation
+> difference the bootstrap notes allow, but 3x is too much to call noise.
+> Next measurement: run s2's own build with `MOXIE_BLK_DIAG=1` (the per-member
+> and per-kind timers that found the last three sites) and read which member or
+> kind owns the 3x. That, not another guess, decides the next fix.
 >
 > The arena threading (§3.2) is still required in parallel because the fixpoint
-> refuses a dirty tree. §3.1 is DONE and measured. The bisect answered itself: the tree
+> script refuses a dirty tree and the stopgap is still the dirty file. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
 > compile ANY package, because the declaration-form migration left every
 > package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
@@ -240,13 +244,11 @@ is the arena threading, then the gate.
   declaration-form candidate was the one that mattered; the subslice copy and
   the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
   measurable behaviour.
-- [-] 1G fixpoint, `s2 == s3` - blocked on TWO things, and the first one moved.
-  (a) The arena threading: the script refuses a dirty tree and the tree's only
-  uncommitted code is the stopgap. (b) M7: the fingerprint phase is fixed
-  (169 s -> <1 s, see the Resume block), and the self-build now reaches the
-  emission of `main`, where it sits at 928 MB of the 1G ceiling with 111M
-  allocations in the 16-32 byte bin. Until that emission is profiled and fixed,
-  the fixpoint cannot finish a generation.
+- [-] 1G fixpoint, `s2 == s3` - the first generation now completes (s1 -> s2,
+  rc=0, 133 s) but s2 -> s3 exceeds 583 s against a 188 s pre-change record, so
+  there is no verdict to compare. Blocked on s2's speed, and separately on the
+  stopgap (the script refuses a dirty tree; the manual two-generation chain is
+  the same measurement).
 - [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
@@ -305,10 +307,11 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   and instruction of the member per call site (quadratic); they read the
   per-member index instead (devByAddr / retLoadIdx / mulByBase+calls), with
   hello-world's 17 package `.ll` files byte-identical before and after.
-  REMAINING: the same member, now at `instrBinOp` ~114 ms per instruction.
-  The only O(function) scan left on that path is the `b.X == nil` recovery in
-  `ir_binop.mx:147`; count the nil operands first - if they are real, the SSA
-  builder is the defect and the emitter path is the symptom.
+  FIXED, `ea50cb62`: `findIfaceImpls` per invoke (6.3 s each, 29 of them in one
+  member) is memoised per member; the self-build completes in 133 s.
+  REMAINING: the stage4-built s2 compiles the same tree ~3x slower than the
+  legacy-built s1 (s2 -> s3 > 583 s vs 188 s pre-change). Measure s2's build
+  with `MOXIE_BLK_DIAG=1` and read the owning member/kind - do not guess.
 
 ## 4. Decisions pending
 
@@ -380,6 +383,10 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   ~30 ms to ~15 ms each and `instrBinOp` is now the top at ~114 ms each
   (57.7 s for 506 of them). IR equivalence: 17/17 hello-world packages
   byte-identical against the previous compiler.
+- M7, invoke memo (`ea50cb62`): `findIfaceImpls` 6.3 s per invoke (29 invokes =
+  183 s inside one member) -> memoised per member; legacy -> s1 -> s2 rc=0 in
+  **133 s** (first completed self-build). s2 -> s3 exceeds 583 s (pre-change
+  record 188 s); not a fixpoint verdict yet.
 - 15/15 gap, measured (not from this round's changes - the same failures occur
   with the previous binary): `0a/abi_arrays_pipe_times`,
   `0a/addr_of_composite_lit`, `0a/arena_deep_nest`, `0a/jpeg_progressive_cmyk`
@@ -405,6 +412,13 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, seventh stop (goal round 3, continued), head `ea50cb62`.
+  Followed the per-kind timers into the invoke path: `instrInvoke` cost 6.3 s
+  each (29 = 183 s) because `findIfaceImpls` rescans the package and every
+  provider per call. Memoised per member (emission only: the same cache in the
+  fingerprint pass segfaulted it, because that pass frees its measurement arena
+  per package). Result: the self-build completes, s1 -> s2 in 133 s. Fixpoint
+  not reached: s2 -> s3 > 583 s. Next: measure s2's build with the same timers.
 - 2026-11-24, sixth stop (goal round 3), head `f8555896`. Timed the emission
   per instruction kind (MOXIE_BLK_DIAG): inside `(*irEmitter).emitBinOp`,
   `instrUnOp` cost ~30 ms and `instrCall` ~20 ms each. Both are served by
