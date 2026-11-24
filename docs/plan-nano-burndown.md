@@ -222,26 +222,33 @@ works is the compiler building itself.
 Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
-Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
+Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
+and the first maps conversion:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 371 | 0 | 582 | 517 | 0 |
-| `pkg/types` | 26 | 0 | 40 | 37 | 0 |
-| `pkg/syntax` | 0 | 4 | 17 | 32 | 0 |
+| `_mxc_stage4` | 361 | 0 | 562 | 494 | 0 |
+| `pkg/types` | 25 | 0 | 40 | 34 | 0 |
+| `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
-| `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
+| `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **406** | **4** | **702** | **617** | **0** |
+| **total** | **393** | **4** | **682** | **587** | **0** |
 
-The seven remaining interface declarations, named because each is a step:
-`pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
-`typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST). The counts
-moved by one or two because the conversion added accessors and removed the
-`typeapi.Type` interface; `push(` in `pkg/typeapi` fell to zero with the
-interface.
+The FOUR remaining interface declarations, all in the parser - `Node`,
+`Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
+dispatch, every AST field is one of them, and they embed each other, so they
+convert together or not at all.
+
+METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
+comments are excluded, because prose that mentions `map[K]V` or `push(` is
+not usage. The earlier rows (409/19/699/618) counted comments, so they are
+not comparable; the rows from here on are. The real burndown so far is
+interfaces 19 -> 4 and maps 409 -> 393 (mostly this recount; one table
+converted in `08f347d0`).
+
 
 Order, with the reason each step is where it is:
 
@@ -807,6 +814,13 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-third stop (goal round 9), code head `08f347d0` (the
+  audit and the plan only). `nano_audit.sh` had been counting comment lines,
+  so the closure's "409 maps" was 393 in code, and push/arrays the same. The
+  audit now drops whole-line comments and §3.0's table and remaining-interface
+  sentence are re-stated with the method change called out - a metric whose
+  method silently changes is worse than no metric. No compiler change; the
+  gate stands at 5,233,184 bytes.
 - 2026-11-24, thirty-second stop (goal round 8), code head `08f347d0`. MAPS
   STEP 1: `pkg/mxutil`'s alloc-site memo (`map[string]bool` +
   `map[string]int32`, one entry per allocating function) became three
