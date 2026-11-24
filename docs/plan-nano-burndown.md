@@ -28,7 +28,8 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `179a0fcb` (nano steps 1-5 plus three maps conversions:
+> - Code HEAD `598550e4` (nano steps 1-5 plus four maps conversions and the
+>   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
 >   memo, plus the directory-order fix), one
@@ -39,7 +40,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,234,104 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,237,344 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
 > - Steps 1-5 and maps step 1 have landed; their counts are in §3.0
@@ -227,7 +228,7 @@ and the first maps conversion:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 356 | 0 | 566 | 494 | 0 |
+| `_mxc_stage4` | 352 | 0 | 566 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -235,7 +236,7 @@ and the first maps conversion:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **388** | **4** | **686** | **587** | **0** |
+| **total** | **384** | **4** | **686** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -815,6 +816,16 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-sixth stop (goal round 12), code head `598550e4`. MAPS
+  STEP 4: `mxutil.StrTab`, the string-keyed table the bulk of the maps need -
+  open addressing, FNV-1a, int32 values (a set is the same table), tombstones,
+  3/4 load factor with rehash. Written in the core language because the
+  runtime's hashmap entry points are package-private to src/runtime. First
+  customer: `ir_emit.nameUsed`, a set of thousands of register names. Gate:
+  s1 -> s2 -> s3, cmp identical at 5,237,344 bytes (3 KB larger than the map
+  it replaces; the count is the measure here, not the bytes). Maps 388 -> 384.
+  From here each remaining map of the three big shapes is a per-file
+  conversion against this table.
 - 2026-11-24, thirty-fifth stop (goal round 11), code head `179a0fcb`. MAPS
   STEP 3: `ir_alloc`'s `loadNames` set is a string slice, and the membership
   scan moved into `ir_util.hasString` once, replacing edgeaffine's private
