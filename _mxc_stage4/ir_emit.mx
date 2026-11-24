@@ -679,10 +679,10 @@ func (e *irEmitter) externDropsCtx(fn *SSAFunction) (ok bool) {
 	if fn.externalSymbol != "" {
 		return true
 	}
-	if cctx.compileExportMap == nil {
+	if len(cctx.compileExportMap) == 0 {
 		return false
 	}
-	if _, hit := cctx.compileExportMap[fn.name]; hit {
+	if _, hit := pairGet(cctx.compileExportMap, fn.name); hit {
 		return true
 	}
 	// The declaration is also emitted for a synthetic function built from the
@@ -695,9 +695,8 @@ func (e *irEmitter) externDropsCtx(fn *SSAFunction) (ok bool) {
 	if len(sym) >= 2 && sym[0] == '"' && sym[len(sym)-1] == '"' {
 		sym = sym[1 : len(sym)-1]
 	}
-	for k, v := range cctx.compileExportMap {
-		_ = k
-		if v == sym {
+	for pi := 0; pi < len(cctx.compileExportMap); pi++ {
+		if cctx.compileExportMap[pi].val == sym {
 			return true
 		}
 	}
@@ -1951,8 +1950,10 @@ func sortedMemberKeys(e *irEmitter) (keys []string) {
 
 func (e *irEmitter) emitGlobal(g *SSAGlobal) {
 	name := e.globalName(g)
-	if cctx.externGlobals != nil {
-		if _, ok := cctx.externGlobals[g.name]; ok {
+	// The length test is the fast path for the common case (no //:extern
+	// pragmas in this package), not a guard on the lookup below.
+	if len(cctx.externGlobals) > 0 {
+		if _, ok := pairGet(cctx.externGlobals, g.name); ok {
 			// Extern global: reference the C runtime's symbol. A definition
 			// here would shadow it with a zeroed (and thread-local) object,
 			// so the first read sees nil instead of environ/__ehdr_start.
@@ -2075,8 +2076,8 @@ func (e *irEmitter) embedElemSize(elemType string) (sz int32) {
 }
 
 func (e *irEmitter) globalName(g *SSAGlobal) (s string) {
-	if cctx.externGlobals != nil {
-		if tgt, ok := cctx.externGlobals[g.name]; ok {
+	if len(cctx.externGlobals) > 0 {
+		if tgt, ok := pairGet(cctx.externGlobals, g.name); ok {
 			if irNeedsQuote(tgt) {
 				return irQuoteName(tgt)
 			}
@@ -2122,8 +2123,8 @@ func (e *irEmitter) funcSymbol(f *SSAFunction) (s string) {
 		}
 		return "@" | sym
 	}
-	if cctx.linknameMap != nil {
-		if target, ok := cctx.linknameMap[f.name]; ok {
+	if len(cctx.linknameMap) > 0 {
+		if target, ok := pairGet(cctx.linknameMap, f.name); ok {
 			if irNeedsQuote(target) {
 				return irQuoteName(target)
 			}
@@ -2267,8 +2268,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		// If function has a linkname, the declare uses the target symbol
 		// but consuming packages reference the original fully-qualified name.
 		// Emit a forwarding wrapper so the linker can resolve both.
-		if cctx.linknameMap != nil {
-			if target, ok := cctx.linknameMap[f.name]; ok {
+		if len(cctx.linknameMap) > 0 {
+			if target, ok := pairGet(cctx.linknameMap, f.name); ok {
 				pkg := e.pkg.Pkg.Path
 				if f.Pkg != nil {
 					pkg = f.Pkg.Pkg.Path

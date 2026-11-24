@@ -152,8 +152,28 @@ func scanEmbedPragmas(src []byte, pkgDir string) {
 	}
 }
 
-func scanExportPragmas(src []byte) (m map[string]string) {
-	result := map[string]string{}
+// strPair is one name->name entry in a package's pragma tables (//:extern,
+// //:linkname, //:wasmexport). These are SLICES, not maps: a package carries a
+// handful of pragmas, a scan of ten entries is cheaper than a hash table's
+// bounds checks and growth, and duplicates cost a slot instead of a rehash.
+// pairGet returns the LAST match, which is what repeated assignment to a map
+// meant.
+type strPair struct {
+	key string
+	val string
+}
+
+func pairGet(ps []strPair, k string) (v string, ok bool) {
+	for i := len(ps) - 1; i >= 0; i-- {
+		if ps[i].key == k {
+			return ps[i].val, true
+		}
+	}
+	return "", false
+}
+
+func scanExportPragmas(src []byte) (result []strPair) {
+	result = []strPair{}
 	exportPrefix := []byte("//export ")
 	wasmPrefix := []byte("//:wasmexport ")
 	funcPrefix := []byte("func ")
@@ -181,7 +201,7 @@ func scanExportPragmas(src []byte) (m map[string]string) {
 					ns := srcTrimStart(src, rs, paren)
 					ne := srcTrimEnd(src, ns, paren)
 					if ne > ns {
-						result[string(src[ns:ne])] = pendingExport
+						result = push(result, strPair{key: string(src[ns:ne]), val: pendingExport})
 					}
 				}
 			}
@@ -216,8 +236,8 @@ func scanExportPragmas(src []byte) (m map[string]string) {
 //
 // Such a global must be declared external, never defined: defining it shadows
 // the real libc object with a zeroed variable and SIGSEGVs on first read.
-func scanExternGlobals(src []byte) (m map[string]string) {
-	m = map[string]string{}
+func scanExternGlobals(src []byte) (m []strPair) {
+	m = []strPair{}
 	slen := int32(len(src))
 	pending := ""
 	i := int32(0)
@@ -256,7 +276,7 @@ func scanExternGlobals(src []byte) (m map[string]string) {
 					break
 				}
 				if ve > vs && pending != "" {
-					m[string(src[vs:ve])] = pending
+					m = push(m, strPair{key: string(src[vs:ve]), val: pending})
 				}
 			}
 			pending = ""
@@ -341,8 +361,8 @@ func scanLinkdataPragmas(src []byte) {
 	}
 }
 
-func scanLinknameMap(src []byte) (m map[string]string) {
-	result := map[string]string{}
+func scanLinknameMap(src []byte) (result []strPair) {
+	result = []strPair{}
 	prefix := []byte("//:linkname ")
 	slen := int32(len(src))
 	i := int32(0)
@@ -367,7 +387,7 @@ func scanLinknameMap(src []byte) (m map[string]string) {
 					ts2 := srcTrimStart(src, sp+1, re)
 					if ts2 < re {
 						targetName := string(src[ts2:re])
-						result[localName] = targetName
+						result = push(result, strPair{key: localName, val: targetName})
 					}
 				}
 			}
