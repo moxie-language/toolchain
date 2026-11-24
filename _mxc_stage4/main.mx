@@ -2976,7 +2976,7 @@ func extractImports(data []byte) (ss []string) {
 	// knows which bytes are code, and it is the one the parser uses, so the two
 	// cannot drift. It returns raw import specs - with the quotes, and with any
 	// alias or blank identifier - so each is reduced to its path here.
-	_, _, fimps := scanFileRegions(data, map[string]bool{})
+	_, _, fimps := scanFileRegions(data)
 	for _, spec := range fimps {
 		if imp := mxutil.ExtractQuoted(spec); imp != "" {
 			ss = appendUniq(ss, imp)
@@ -3094,7 +3094,11 @@ func firstCodeOnLine(data []byte, start, end int32, inBlock bool) (codeStart int
 // extract import specs. No SplitLines, no per-line copies. Returns
 // bodyStart (byte offset of first non-package/import line) and the
 // source line number of that offset (1-based).
-func scanFileRegions(data []byte, imports map[string]bool) (bodyStart int32, bodyLine int32, fimps []string) {
+// scanFileRegions returns where the body starts and the raw import specs it
+// saw. It does NOT fill a set: the specs are the return value, and a caller that
+// wants them deduped does that in its own frame. Filling a caller's table from
+// here would allocate its backing in THIS frame, which dies at return.
+func scanFileRegions(data []byte) (bodyStart int32, bodyLine int32, fimps []string) {
 	off := int32(0)
 	lineNum := int32(1)
 	bodyStart = -1
@@ -3169,7 +3173,6 @@ func scanFileRegions(data []byte, imports map[string]bool) (bodyStart int32, bod
 				}
 				if len(bt) > 0 {
 					spec := string(bt)
-					imports[spec] = true
 					push(fimps, spec)
 				}
 			}
@@ -3178,7 +3181,6 @@ func scanFileRegions(data []byte, imports map[string]bool) (bodyStart int32, bod
 		}
 		if len(trimmed) >= 7 && string(trimmed[:7]) == "import " && (len(trimmed) < 8 || trimmed[7] != '(') {
 			spec := string(trimmed[7:])
-			imports[spec] = true
 			push(fimps, spec)
 			lineNum++
 			importsDone = true
@@ -3232,7 +3234,7 @@ func putStr(dst []byte, off int32, s string) (n int32) {
 // body starts, the line the body starts on, the file's import specs, and the
 // package name. The read buffer belongs to this helper, so it is released when
 // the scan returns: the caller never holds a package's file bytes.
-func scanSourceFile(path string, imports map[string]bool) (bodyStart, bodyLine, size int32, fimps []string, pkgName string) {
+func scanSourceFile(path string) (bodyStart, bodyLine, size int32, fimps []string, pkgName string) {
 	size = mxutil.FileSize(path)
 	if size < 0 {
 		return -1, 0, 0, nil, ""
@@ -3256,7 +3258,7 @@ func scanSourceFile(path string, imports map[string]bool) (bodyStart, bodyLine, 
 		size = got
 	}
 	pkgName = extractPkgName(data)
-	bodyStart, bodyLine, fimps = scanFileRegions(data, imports)
+	bodyStart, bodyLine, fimps = scanFileRegions(data)
 	return
 }
 
@@ -3323,7 +3325,7 @@ func CopySegSpecs(a *runtime.Arena, specs []string) (out []string) {
 }
 
 func concatSources(dir string, files []string) (buf []byte) {
-	imports := map[string]bool{}
+	imports := mxutil.StrTab{}
 	pkgName := ""
 	type fileSpan struct {
 		path      string
@@ -3337,9 +3339,12 @@ func concatSources(dir string, files []string) (buf []byte) {
 	bodyLen := int32(0)
 	for _, f := range files {
 		p := mxutil.JoinPath(dir, f)
-		bs, bl, size, fimps, name := scanSourceFile(p, imports)
+		bs, bl, size, fimps, name := scanSourceFile(p)
 		if bs < 0 {
 			continue
+		}
+		for _, spec := range fimps {
+			imports.Set(spec, 1)
 		}
 		if pkgName == "" {
 			pkgName = name
@@ -3351,8 +3356,12 @@ func concatSources(dir string, files []string) (buf []byte) {
 			bodyLen++
 		}
 	}
-	impKeys := []string{:0:int32(len(imports))}
-	for imp := range imports {
+	impKeys := []string{:0:imports.Len()}
+	for si := int32(0); si < imports.Slots(); si++ {
+		imp, ok := imports.KeyAt(si)
+		if !ok {
+			continue
+		}
 		push(impKeys, imp)
 	}
 	for i := int32(1); i < int32(len(impKeys)); i++ {
@@ -6743,7 +6752,7 @@ func cmdUpdate(rebuildAll bool) {
 	// list holding a package also holds its imports earlier in the same list, so
 	// a package's first occurrence never precedes an unbuilt import.
 	var pkgs []*pkgInfo
-	added := map[string]bool{}
+	added := mxutil.StrTab{}
 	for _, pkgDir := range pkgDirs {
 		pkgPath := ""
 		for i := 0; i < len(pkgDir); i++ {
@@ -6757,10 +6766,10 @@ func cmdUpdate(rebuildAll bool) {
 			continue
 		}
 		for _, rp := range resolveAll(pkgPath, root) {
-			if added[rp.path] {
+			if added.Has(rp.path) {
 				continue
 			}
-			added[rp.path] = true
+			added.Set(rp.path, 1)
 			pkgs = push(pkgs, rp)
 		}
 	}
@@ -7384,7 +7393,7 @@ func renamePkgMain(src string) (out string) {
 }
 
 func concatTestSources(dir string, files []string, testMainFile string) (buf []byte) {
-	imports := map[string]bool{}
+	imports := mxutil.StrTab{}
 	var bodies [][]byte
 	var bodyFiles []string
 	var bodyStartLines []int32
@@ -7430,7 +7439,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 						break
 					}
 					if imp != "" {
-						imports[imp] = true
+						imports.Set(imp, 1)
 						push(fimps, imp)
 					}
 				}
@@ -7438,7 +7447,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 			}
 			if mxutil.HasPrefix(line, "import ") && !mxutil.HasPrefix(line, "import (") {
 				imp := line[7:]
-				imports[imp] = true
+				imports.Set(imp, 1)
 				push(fimps, imp)
 				i++
 				continue
@@ -7477,7 +7486,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 						break
 					}
 					if imp != "" {
-						imports[imp] = true
+						imports.Set(imp, 1)
 						push(fimps, imp)
 					}
 				}
@@ -7485,7 +7494,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 			}
 			if mxutil.HasPrefix(line, "import ") && !mxutil.HasPrefix(line, "import (") {
 				imp := line[7:]
-				imports[imp] = true
+				imports.Set(imp, 1)
 				push(fimps, imp)
 				i++
 				continue
@@ -7504,9 +7513,13 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 
 	var out []byte
 	out = out | ("package " | pkgName | "\n")
-	if len(imports) > 0 {
-		impKeys := []string{:0:len(imports)}
-		for imp := range imports {
+	if imports.Len() > 0 {
+		impKeys := []string{:0:imports.Len()}
+		for si := int32(0); si < imports.Slots(); si++ {
+			imp, ok := imports.KeyAt(si)
+			if !ok {
+				continue
+			}
 			push(impKeys, imp)
 		}
 		for i := int32(1); i < int32(len(impKeys)); i++ {
@@ -7924,7 +7937,6 @@ func scanIsIdentPart(c byte) (ok bool) {
 }
 
 func scanSelectorCalls(src []byte) (methods []string) {
-	seen := map[string]bool{}
 	n := int32(len(src))
 	pos := int32(0)
 	for pos < n {
@@ -8009,11 +8021,9 @@ func scanSelectorCalls(src []byte) (methods []string) {
 		if known {
 			continue
 		}
+		// No seen-set: the byte comparison above already excluded every name
+		// that is in methods, so this name is new by construction.
 		name := string(src[ms:pos])
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
 		push(methods, name)
 	}
 	for i := 1; i < int32(len(methods)); i++ {
@@ -8497,16 +8507,16 @@ func main() {
 			rtPkgs := resolveAll("runtime", root)
 			// prepend runtime deps before user packages
 			var merged []*pkgInfo
-			seen := map[string]bool{}
+			seen := mxutil.StrTab{}
 			for _, p := range rtPkgs {
-				if !seen[p.path] {
-					seen[p.path] = true
+				if !seen.Has(p.path) {
+					seen.Set(p.path, 1)
 					push(merged, p)
 				}
 			}
 			for _, p := range pkgs {
-				if !seen[p.path] {
-					seen[p.path] = true
+				if !seen.Has(p.path) {
+					seen.Set(p.path, 1)
 					push(merged, p)
 				}
 			}
@@ -8531,15 +8541,15 @@ func main() {
 			}
 		}
 		if !hasRT {
-			baked := map[string]bool{}
+			baked := mxutil.StrTab{}
 			for _, rp := range []string{"internal/task", "runtime"} {
 				for _, bp := range resolveAll(rp, root) {
-					baked[bp.path] = true
+					baked.Set(bp.path, 1)
 				}
 			}
 			var filtered []*pkgInfo
 			for _, p := range pkgs {
-				if baked[p.path] {
+				if baked.Has(p.path) {
 					mxutil.WriteStr(2, "  baked " | p.path | "\n")
 					compilePath := p.path
 					if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(compilePath, "../") {
