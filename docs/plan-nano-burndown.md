@@ -218,8 +218,23 @@ Order, with the reason each step is where it is:
    a tagged pointer (`{TypeTag, then the concrete struct}` at offset zero) with
    tag-checked accessors, and the whole compiler and pkg/types use it.
    DONE, `d0abad79`: `Object` is the same pattern through the shared `object`
-   header (and TCVar's own tag). NEXT: the two `ConstVal`s, then `SSAValue`,
-   then the syntax AST (the largest: 6 declarations the parser is built on).
+   header (and TCVar's own tag). DONE, `81471312`: `ConstVal` is a tag over
+   unsafe.Pointer (NOT over `*CNode`: the return protocol deep-copies a typed
+   pointer's pointee at the STATIC type, so a `*CNode` result copied only the
+   4-byte tag - §8 records the measurement).
+   THE NEXT ONE, `SSAValue` (measured 2026-11-24: 501 `.SSAType()` calls, 72
+   `.SSAName()`, 24 `.String()`, 141 assertions, 6 struct kinds plus the 36
+   instruction payloads that already share `ssaRegister`). The call sites are
+   the reason to declare it as a NAMED POINTER type with methods -
+   `type SSAValue *ssaNode` plus `func (v SSAValue) SSAType() ...` - because a
+   named pointer may carry methods and nil is still nil, so the 501 call sites
+   and every `== nil` stay as they are; only the tag, the accessors and the
+   constructions (`&SSAConst{...}` becoming an SSAValue) move. Dispatch inside
+   the methods switches on the tag in the `ssaNode` header, which is the
+   `ssaRegister` field every instruction payload already carries at offset 0.
+   Do NOT make it `*ssaNode` with a struct union: that costs the 501 methods
+   and the nil comparisons for no gain, and `CNode`'s copy trap is the same
+   risk the header design avoids.
 2. **Maps** (409). The runtime already exposes the explicit API
    (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
    so each `map[K]V` becomes a typed wrapper over it. Most of the 409 are
