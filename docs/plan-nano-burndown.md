@@ -225,15 +225,15 @@ Re-measured 2026-11-24 after step 1 (`eb3b7069`, the `Type` interface):
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 371 | 1 | 582 | 517 | 3 |
+| `_mxc_stage4` | 371 | 1 | 582 | 517 | 0 |
 | `pkg/types` | 26 | 0 | 40 | 37 | 0 |
-| `pkg/syntax` | 0 | 6 | 17 | 32 | 1 |
+| `pkg/syntax` | 0 | 6 | 17 | 32 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 4 | 0 | 14 | 2 | 0 |
 | `pkg/mxsrc` | 2 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **410** | **7** | **699** | **617** | **4** |
+| **total** | **410** | **7** | **699** | **617** | **0** |
 
 The seven remaining interface declarations, named because each is a step:
 `_mxc_stage4/ssa_types.mx:101` (`SSAValue`) and
@@ -301,11 +301,18 @@ Order, with the reason each step is where it is:
    depends on 1-4 (the per-type grow helper is §3.5's design; `resize` already
    exists in nano).
 
-Gate at EVERY commit, not at the end: the compiler still builds itself
-(`./moxie build -a -no-main-arena -o out ./_mxc_stage4`) and the fixpoint still
-holds (`s2 == s3`). A step that cannot keep both is reverted, not fixed
-forward. The count in the table must fall with each commit; paste the new row
-into §8 as it does.
+These counts are MEASURED, not estimated: `scripts/nano_audit.sh` prints this
+table (per package and total) from the source. Its `generics` column counts
+generic DECLARATIONS, and the closure has none - the earlier "4" was a mention
+count (`[T]` also appears in comments); no stage4 or pkg file declares or
+instantiates a generic type of its own.
+
+Gate at EVERY commit, not at the end: the compiler still builds itself and the
+fixpoint still holds (`s2 == s3`). A step that cannot keep both is reverted,
+not fixed forward. The gate is `scripts/nano_gate.sh`, run ON THE BUILD HOST
+(it verifies the tree, sets MOXIEROOT, runs s1 -> s2 -> s3 and `cmp`);
+`ssh root@workhorse 'cd /root/nano-work && scripts/nano_gate.sh'`. The count
+in the table must fall with each commit; paste the new row into §8 as it does.
 
 ### 3.1 Close the gaps in what landed
 
@@ -787,7 +794,13 @@ worth starting while the base is unverified.
 ## 8. Session log
 
 - 2026-11-24, twenty-ninth stop (goal round 4), code head `da52d1e3`
-  (code `a3d357eb`), no code change. Re-examined the parked `SSAValue` WIP on
+  (code `a3d357eb`), no compiler change. TWO SCRIPTS are committed so the next
+  rounds cannot repeat this round's mistakes: `scripts/nano_audit.sh` prints
+  the §3.0 table from the source (and establishes that the closure declares
+  ZERO generics - the old "4" counted comments), and `scripts/nano_gate.sh`
+  is the gate, which prints the tree state and the `ssa_types.mx` hash before
+  it builds, so a gate cannot silently measure a parked WIP again. The gate
+  ran green from the script: s1 -> s2 -> s3, `cmp` identical at 6,104,760. Re-examined the parked `SSAValue` WIP on
   workhorse: the first "deterministic" failures were a MISSING MOXIEROOT in my
   hand-run builds (the compiler then compiled the stdlib of the unrelated
   `/root/moxie` checkout and produced bogus import errors), and a gate that
