@@ -5,6 +5,18 @@ interface sites converted); M0 in flight on the workhorse build host - s3 is
 still emitting, see §8. Revised 2026-11-23 with the dependency closure: the
 compiler's own source is no longer the whole target.
 
+**Read this together with `plan-nano-burndown.md` §3.0 (2026-11-24).** The
+baselines in §1 below are from the `nano-moxie` branch at `287accaf`/`9fe81ac1`
+(15 min self-build legacy-built, 6 h 07 min stage4-built). The mainline tree has
+moved a long way since: at `bd94d137` a COLD self-build is 159 s, the fixpoint
+`s2 == s3` is byte-identical at 6,409,096 bytes, and a stage4-built generation
+takes under 260 s - so the loop this plan describes is now cheap enough to run
+per file, and `plan-nano-burndown.md` §3.0 carries the measured inventory (409
+maps, 19 interfaces, 699 `push`, 618 fixed arrays, 4 generics in the compiler's
+closure) and the order. The design sections here (§3's SSAInstruction and
+SSAValue tagged-struct decisions, §4 burn-down, §5 core checker) are still the
+design of record for the work.
+
 ## 0. Premise
 
 nano-Moxie is the core: structs, tagged unions, slices and buffers, pointers,

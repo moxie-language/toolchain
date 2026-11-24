@@ -663,9 +663,12 @@ feature the bootstrap does not use, so the feature has a witness:
 
 ## 7. Order
 
-3.1, then the bisect, then the gate; then the boundary; then the subslice
-audit; then `push`. Nothing after the gate is worth starting while the base is
-unverified.
+**3.0 first** (nano-ize the compiler's closure), because the base it needs is
+verified: cold self-build, fixpoint, census. The old sequence - 3.1, bisect,
+gate, boundary, subslice audit, `push` - is what that base was built on and is
+kept as the record; 3.5's `push` design feeds 3.0's last step. Then 3.7, the
+fixtures for everything nano stopped exercising. Nothing after the gate is
+worth starting while the base is unverified.
 
 ## 8. Session log
 
