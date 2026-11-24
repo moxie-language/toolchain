@@ -16,6 +16,17 @@ file is kept as the change-set detail and archived. This file is the state.
 > step AFTER it is writing fixtures to debug the code the bootstrap no longer
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
+> **BUILDS RUN ON `root@workhorse`, NOT ON THIS MACHINE** (owner's rule,
+> 2026-11-24). Every `moxie build`, every gate generation, every fixture run is
+> executed over `ssh root@workhorse`, in the tree there, inside
+> `scripts/moxbox.sh` (1 GB, two CPUs) exactly as the rules say. The local
+> checkout is the editing surface only; a build started here is a mistake -
+> kill it. The remote tree lives at `/root/nano-work` and is the same git
+> repository: commit locally, `git -C /root/nano-work pull` (or rsync) there,
+> then build. Workhorse has 4 CPUs and 15 GB, so it does NOT need the 1 GB
+> ceiling relaxed - the box is a diagnostic, not a budget, and
+> `MXBOX_CPUS` stays at the default.
+>
 > State at this handoff (`git log -1` is authoritative):
 > - Code HEAD `81471312` (nano steps 1-3: `Type`, `Object` and `ConstVal` are
 >   tagged pointers), one dirty file: the `ManualArenaEnter` stopgap in
