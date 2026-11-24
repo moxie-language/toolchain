@@ -3,10 +3,26 @@
 Revision 3, 2026-11-23. Replaces the position in `globals-push.md` rev 1; that
 file is kept as the change-set detail and archived. This file is the state.
 
-> **Resume here.** HEAD is the docs commit on top of `884f5d12` (the plan
+> **Resume here.** HEAD is the commit after `a8813ee7`/`89f385de` (the plan
 > cannot name its own hash; read `git log -1`). Tree dirty in ONE file: the uncommitted
 > universe-arena stopgap in `pkg/types/tc_universe.mx` (illegal manual mode; do
-> not commit). The docs are committed. §3.1 is DONE and measured. The bisect answered itself: the tree
+> not commit). The docs are committed.
+>
+> M7 IS FIXED, in two commits. The dispatch-fingerprint phase of a hello build
+> was 169 s of a 200 s build because `newIREmitter` returned a pointer-bearing
+> emitter and one field (`compileArena *runtime.Arena`) made the return protocol
+> walk the live-arena linked list on every construction; the emitter is now
+> filled at its destination (`89f385de`) and that phase is under a second, the
+> whole build 30 s. `a8813ee7` taught the binding inference two more shapes
+> (`^uintptr(0)`, `unsafe.Sizeof`) that the compiler's own syscall and os
+> packages needed.
+>
+> The self-build now compiles every package and then stops inside the emission
+> of `main`: 928 MB RSS at the 1G ceiling, 111M allocations in the 16-32 byte
+> bin, a `DISP fn=...` line per emitBinOp. That is the next M7 site, and it is
+> what the fixpoint is waiting on now that the fingerprint pass is gone. Profiling
+> the emitter on `main` is the next work; the arena threading (§3.2) is still
+> required in parallel because the fixpoint refuses a dirty tree. §3.1 is DONE and measured. The bisect answered itself: the tree
 > was the problem, and it was worse than "10x" - the stage4 compiler could not
 > compile ANY package, because the declaration-form migration left every
 > package-scope binding with no type. That is `8bf0fdb5`, and with it the tree
@@ -128,13 +144,15 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    `src/os/tempfile.mx` (3), `src/net/url/url.mx:872`,
    `src/vendor/.../dnsmessage/message.mx` (5 `+=`). Found by compiling all 287
    `src/` directories with the restored legacy rule, not by grep.
-4. **The compiler is unstable on error paths** (open; §3.2). One fixture build
-   in three segfaulted in the SSA build; the other two reached clang and died
-   on `NUL character is not allowed in names` in a
+4. **The compiler is unstable, and the split is now sharp** (open; §3.2). One
+   fixture build in three segfaulted in the SSA build; two reached clang and
+   died on `NUL character is not allowed in names` in a
    `reflect/types.type:struct:{...}` descriptor whose field names were NUL
-   bytes. Same binary, same input, three outcomes across tree revisions. This
-   is the universe-lifetime bug the stopgap papers over, and it is why no gate
-   verdict is trustworthy until §3.2 lands.
+   bytes. In the round that fixed M7, a hello build with `-a` succeeded and the
+   SAME build without `-a` segfaulted in `M3 globals` - so the cold path is
+   sound and the incremental path is not. This is the universe-lifetime bug the
+   stopgap papers over, and it is why no gate verdict is trustworthy until §3.2
+   lands.
 5. **`reject_generic_assign_mismatch` is red** (open). stage4 identifies an
    instantiated generic by its origin only, so `Box[int32]` assigns to
    `Box[uint32]`; legacy (go/types) rejects it. A type-identity defect, after
@@ -212,14 +230,13 @@ is the arena threading, then the gate.
   declaration-form candidate was the one that mattered; the subslice copy and
   the `+` to `|` migration inside `_mxc_stage4` were not implicated by any
   measurable behaviour.
-- [-] 1G fixpoint, `s2 == s3` - blocked on TWO things now. (a) The arena
-  threading: the script refuses a dirty tree and the tree's only uncommitted
-  code is the stopgap. (b) M7: a self-build of the committed tree (`8bf0fdb5`
-  + `f6f45e5b`, stopgap in place) spent >600 s in `dispindex` on the `main`
-  package alone at 228 MB RSS and was killed, against the pre-change record of
-  117 s and 188 s for a WHOLE generation. §3.6's M7 bullet is therefore
-  promoted: the fixpoint cannot be run until `dispindex` is back in seconds,
-  and the gate order becomes §3.2 threading, then M7, then the fixpoint.
+- [-] 1G fixpoint, `s2 == s3` - blocked on TWO things, and the first one moved.
+  (a) The arena threading: the script refuses a dirty tree and the tree's only
+  uncommitted code is the stopgap. (b) M7: the fingerprint phase is fixed
+  (169 s -> <1 s, see the Resume block), and the self-build now reaches the
+  emission of `main`, where it sits at 928 MB of the 1G ceiling with 111M
+  allocations in the 16-32 byte bin. Until that emission is profiled and fixed,
+  the fixpoint cannot finish a generation.
 - [-] 15/15 - same block, same reasons.
 - [-] census, with any rise explained
 
@@ -268,11 +285,15 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
 - [ ] 15/15 on a tree-built compiler
 - [ ] `generic_aggregate_subst` SIGSEGV
 - [ ] `spawn_closed_crosspkg` no output
-- [ ] M7: measured 2026-11-24 as `dispindex` (measureDispFingerprints), not
-  the emitter: >600 s on the compiler's own `main` package, 228 MB, killed.
-  The bisect did not name it - it named the declaration form, which was a
-  compile failure and is fixed - so M7 gets its own measurement before any
-  guess about the emitter hot path.
+- [~] M7: two of its sites are fixed and one remains. FIXED, `89f385de`: the
+  fingerprint pass constructed one emitter per package by value, so the return
+  protocol walked the live-arena graph through `compileArena *runtime.Arena`
+  (~15 s per construction; phase 169 s -> <1 s, hello build 200 s -> 30 s).
+  FIXED, `a8813ee7`: `^uintptr(0)` and `unsafe.Sizeof` initializers lost their
+  type in a binding, which stopped the self-build at `syscall` and then `os`.
+  REMAINING: emitting the compiler's own `main` - 928 MB RSS at the 1G ceiling,
+  111M allocations in the 16-32 byte bin, one `DISP fn=...` diagnostic per
+  `emitBinOp`. Profile that emitter next.
 
 ## 4. Decisions pending
 
@@ -327,7 +348,13 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   verdict.
 - `SetCurrentArena(root)`-around-`buildUniverse` experiment (§2.2 item 7):
   legacy -> stage4 116 s, hello builds and runs, self-build reaches `dispindex`
-  without a segfault, then the same M7 stall. Reverted, unverified.
+  without a segfault, then the same M7 stall. Reverted, unverified. NOTE: that
+  stall is now fixed, so this experiment can be judged on its own merits in the
+  next round - if it holds, §3.2's ~280 call sites may be unnecessary.
+- M7, fixed part: fingerprint phase 169 s -> <1 s; hello build at 1G 200 s ->
+  30 s; six phase-0b rule fixtures in 86 s (seven took 678 s before).
+- M7, remaining: emission of the compiler's own `main` reaches 928 MB inside
+  the 1G box with 111M allocations in the 16-32 byte bin.
 
 - M0 at 1G, pre-change: `s2 == s3 == 28983aad...`, 117 s and 188 s, 704/615 MB.
 - this change set: legacy to stage4 `1m51s`, RSS under 250 MB, exit 0, three
@@ -348,6 +375,17 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, third stop (goal round 1), head `89f385de`. M7 profiled by
+  instrumenting the compiler rather than guessing: marks around
+  `newIREmitter` showed the log's last line before each `main` package for
+  seconds, and the mark inside the function body proved the time was in the
+  RETURN - the emitter is pointer-bearing and `compileArena` made the codec
+  walk the live-arena list. Emitter now filled at its destination; fingerprint
+  phase 169 s -> <1 s and a hello build 200 s -> 30 s. Two more binding shapes
+  (`^uintptr(0)`, `unsafe.Sizeof`) got types (`a8813ee7`). The self-build now
+  reaches emission of `main` and stops at the 1G ceiling (928 MB, 111M
+  allocations in the 16-32 byte bin). Also observed: `-a` build succeeds where
+  the same build without `-a` segfaults in `M3 globals` (§2.2 item 4).
 - 2026-11-24, second stop, head `9c4cb768` (docs; code `8bf0fdb5`,
   `f6f45e5b`, `4013bdf5`, `884f5d12`). Ran the self-build on the committed
   tree and killed it in `dispindex` after >600 s (`main`, 228 MB). Tried
