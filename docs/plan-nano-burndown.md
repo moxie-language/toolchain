@@ -265,6 +265,17 @@ is the arena threading, then the gate.
   The runtime's own phase mechanism (`ManualArenaEnter`, used by the typecheck
   and compile phases) is the thing being deleted, so "use it here too" is not
   an option; it is the inventory, not a precedent (§1).
+  Where they are (round 8 count, per file):
+  `tc_universe.mx` 31 (NewTypeName 22, NewNamed 5, NewTCFunc 3, NewScope 1) -
+  the universe build itself and its helpers; `main.mx` 42; `tc_object.mx`,
+  `tc_types.mx`, `tc_scope.mx`, `tc_package.mx`, `tc_assign.mx` 6 (the
+  constructors' own internal calls); `compile_exports.mx` 6,
+  `ssa_builder.mx` 14, `ir_typecheck.mx` 11, `ir_util.mx` 1. Start with
+  `tc_universe.mx` + the constructor bodies: that is the subtree whose
+  allocations must outlive it, and the gate is the `rune.Methods` path.
+  The idiom is `src/encoding/asn1/typeinfo.mx:283`: `p :=
+  runtime.ArenaAlloc(a, sz); zeroBytes(p, sz)`, with `arenaBytes`/`arenaInts`
+  for the copies.
   Not started in this session; the stopgap is still the uncommitted change the
   compiler is built with.
 - [ ] commit the docs as their own commit.
