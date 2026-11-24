@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `54bd3f5b` (nano steps 1-5 plus five maps conversions and the
+> - Code HEAD `00de748e` (nano steps 1-5 plus six maps conversions and the
 >   string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
@@ -40,11 +40,11 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,236,872 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,238,568 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5 and maps step 1 have landed; their counts are in §3.0
->   (interfaces 19 -> 4, maps 409 -> 393 by the code-only method). What is
+> - Steps 1-5 and maps steps 1-6 have landed; their counts are in §3.0
+>   (interfaces 19 -> 4, maps 409 -> 370 by the code-only method). What is
 >   left in the interface step is the AST's four declarations - `Node`,
 >   `Decl`, `Expr`, `Stmt` - which carry the parser's dispatch and embed each
 >   other, so they convert as one step. Then the rest of the maps, the fixed
@@ -224,11 +224,11 @@ Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and the first maps conversion:
+and maps steps 1-6:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 347 | 0 | 566 | 494 | 0 |
+| `_mxc_stage4` | 338 | 0 | 566 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -236,7 +236,7 @@ and the first maps conversion:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **379** | **4** | **686** | **587** | **0** |
+| **total** | **370** | **4** | **686** | **587** | **0** |
 
 The FOUR remaining interface declarations, all in the parser - `Node`,
 `Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
@@ -247,8 +247,8 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 4 and maps 409 -> 393 (mostly this recount; one table
-converted in `08f347d0`).
+interfaces 19 -> 4 and maps 409 -> 370 (mostly this recount; one table
+converted in `08f347d0`, then six files of sets against `mxutil.StrTab`).
 
 
 Order, with the reason each step is where it is:
@@ -816,6 +816,18 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-24, thirty-eighth stop (goal round 14), code head `00de748e`. MAPS
+  STEP 6: nine frame-local sets in `ir_iface.mx` are StrTabs - `seenIf`,
+  `seenSym`, `hasType`, `seenPkg`, the `pkgDispFingerprint` seen-set,
+  `collectIfaceMethodInfo`'s, and `emitIfaceAssertOK`'s
+  `allCount`/`valCount`/`seen`. The counters needed
+  `Get`-then-`Set(v+1)`, and `emitIfaceAssertOK` reused one set across methods
+  with `clear()`, so StrTab gained `Clear`: it drops the backing slices rather
+  than zeroing them, which keeps the comment's ownership argument intact - the
+  next `Set` allocates in whatever arena is current then. `dispCache` at
+  `ir_iface.mx:906` is a `map[string][]ifaceImpl` and did NOT convert (a table
+  of int32 values cannot hold a slice), so it stays counted. Gate:
+  s1 -> s2 -> s3, cmp identical at 5,238,568 bytes. Maps 379 -> 370.
 - 2026-11-24, thirty-seventh stop (goal round 13), code head `54bd3f5b`. MAPS
   STEP 5: `ir_emit.spawnWrappers` is a StrTab (two sites in ir_call), and
   three dead sets are deleted rather than converted - `extTypeIDs`,
