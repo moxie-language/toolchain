@@ -451,6 +451,19 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- 15/15 census, `a2107f25`: TWO of the six now pass end to end.
+  `0a/arena_deep_nest` (pointer-to-slice GEP, `d5e81696`) and
+  `0a/addr_of_composite_lit` (a binding-length array: `&[bucketSize]event{}`).
+  The second was not an emitter bug at all - stage4 accepted a non-constant
+  array length where legacy refuses it, kept length -1, lowered the array to a
+  slice header, and indexing it panicked "index out of range". Stage4 now says
+  "array length is not a constant", the same meaning legacy gives; the fixture
+  uses the literal. This is the fail-loud version of the guard the -1 fallback
+  was, and the tree has no remaining var-length array: the compiler builds
+  itself with the diagnostic active in 132 s.
+  Still failing: `0a/jpeg_progressive_cmyk` (runtime "progressive decode
+  error"), `0a/abi_arrays_pipe_times` (runtime SIGSEGV),
+  `0a/generic_aggregate_subst` (compiler SIGSEGV).
 - 15/15 census, BUILD side now 1 failure, not 6. All four units that used to
   stop in the compiler now type-check, emit, compile, link and RUN - their
   failures are runtime ones (round 10):
@@ -540,6 +553,15 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, eighteenth stop (goal round 13), head `a2107f25`. Resolved the
+  round-12 decision by MEASURING it instead of choosing: legacy rejects
+  `[nn]byte` ("invalid array length nn") while stage4 accepted it and lowered
+  the array to a slice header. So the -1 fallback was a stage4-only silent
+  divergence, and restoring parity means failing loud, not adding a constant
+  form. Implemented that (one diagnostic), fixed the fixture that relied on the
+  invalid source, and `0a/addr_of_composite_lit` now PASSES. The tree has no
+  remaining var-length array - the compiler self-builds in 132 s with the
+  diagnostic active.
 - 2026-11-24, seventeenth stop (goal round 12), head `cd519599`. Followed the
   array-length class to its root: the declaration form has NO named-constant
   spelling (R2 deleted `const`, and `enum` cannot express one arbitrary value),
