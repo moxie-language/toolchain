@@ -401,7 +401,17 @@ feature the bootstrap does not use, so the feature has a witness:
       ~60 non-constant array lengths in `src/` (crypto, vendor, net, tar,
       compress, math/rand, ...), each fixed to a literal or to an `enum`
       constant. The compiler's own closure is already clean (cold build is
-      green); these are the packages it does not import.
+      green); these are the packages it does not import. Known sites, measured:
+      `compress/flate/deflate.mx:79-80` (`[hashSize]`, `[windowSize]` =
+      131072/32768) and `:102` (`[maxMatchLength - 1]` = 257),
+      `compress/flate/huffman_bit_writer.mx:46-47`, `compress/flate/inflate.mx`
+      (two), `math/rand/rng.mx:20,178` (`[rngLen]` = 607) - the rng fix then
+      exposes `cannot use 9223372036854775808 as int32 in assignment` in the
+      same package, which is a second, separate defect. A unit run after the
+      flate/rng fixes still failed `asn1_builder_der` (that overflow, in
+      `math/rand`), `compress_roundtrip` (`huffman_bit_writer.mx:46`) and
+      `bzip2_gif_roundtrip` (runtime SIGSEGV), so the backlog is deeper than
+      the array lengths.
 - [ ] `0a/bzip2_gif_roundtrip` dies SIGSEGV at runtime - a codegen defect, not a
       source one, and the only census unit in the sample that still fails.
 - [ ] re-run the whole 0a phase cold: 147 units, hours, one session.
