@@ -201,6 +201,14 @@ Order, with the reason each step is where it is:
    converting everything twice. The designs are already measured in
    `plan-nano-moxie.md` §3: `SSAInstruction` and `SSAValue` become tagged
    structs with an accessor that returns the raw pointer, not `*T`.
+   START HERE - the declarations, measured:
+   `pkg/typeapi/typeapi.mx:3` (`Type`, the root of the type system),
+   `pkg/types/tc_object.mx:6` (`Object`),
+   `pkg/syntax/nodes.mx:10,34,102,248,308,313` (`Node`, `Decl`, `Expr`,
+   `typeInfo`, `Stmt`, `SimpleStmt` - the parser's whole AST), and
+   `_mxc_stage4/ssa_types.mx:101` (`SSAValue`, the last one, design already
+   measured). Convert `Type` first: every map and slice in the compiler is
+   keyed or filled by it, and its accessor pattern is the one the rest copy.
 2. **Maps** (409). The runtime already exposes the explicit API
    (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
    so each `map[K]V` becomes a typed wrapper over it. Most of the 409 are
