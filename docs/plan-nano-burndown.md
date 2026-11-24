@@ -256,6 +256,15 @@ is the arena threading, then the gate.
   `plan-manual-arena-recursion.md` §1, not a scope switch, and it comes first
   because the fixpoint refuses a dirty tree. Size measured: ~280 call sites of
   the ten constructors, in 11 files under `pkg/types/` and `_mxc_stage4/`.
+  Counted again for the four core constructors alone (round 8):
+  `NewTCFunc` 44, `NewTypeName` 43, `NewNamed` 15, `NewScope` 10 = **112 sites**;
+  the other ~170 are the slice/string copies and the remaining constructors.
+  The destination arena differs by caller - root for `InitUniverse`, the
+  package's phase arena for compiler work - so each site passes its own, which
+  is why this is threading and not a default argument.
+  The runtime's own phase mechanism (`ManualArenaEnter`, used by the typecheck
+  and compile phases) is the thing being deleted, so "use it here too" is not
+  an option; it is the inventory, not a precedent (§1).
   Not started in this session; the stopgap is still the uncommitted change the
   compiler is built with.
 - [ ] commit the docs as their own commit.
@@ -464,6 +473,15 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, thirteenth stop (goal round 8), head `21329cc0`. Read the §3.2
+  entry in full and the precedent it names (`src/encoding/asn1/typeinfo.mx`),
+  then counted the threading surface exactly: the four core constructors carry
+  112 call sites (`NewTCFunc` 44, `NewTypeName` 43, `NewNamed` 15, `NewScope`
+  10); the plan's 280 includes the slice/string copies and the six other
+  constructors. Confirmed the runtime's `ManualArenaEnter` is the mechanism the
+  burndown is deleting (its own doc names the typecheck/compile phases as its
+  users), so the universe build is inventory, not an exemption. No code change:
+  the threading is the next round's work and needs the tree clean to start.
 - 2026-11-24, twelfth stop (goal round 7), head `c335e71c`. Tested whether the
   sovereign batch fix made the `ManualArenaEnter` stopgap unnecessary: reverted
   it, built (rc=0), ran the first self-build - it dies compiling `runtime` with
