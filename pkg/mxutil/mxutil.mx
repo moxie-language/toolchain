@@ -111,16 +111,34 @@ func (c *targetConfig) resetSegs() {
 // the borrowing methods - the caller's copies die with the caller's frame.
 type allocSiteTable struct {
 	pat   string
-	match map[string]bool  // memoised pattern verdict per function: the pattern is a regexp, so re-matching at every site would re-compile it
-	seq   map[string]int32 // allocation ordinal within one function, for the name
-	names []string         // id -> name, written to <output>.alloc_sites.json
+	fns   []string // one entry per function that has allocated, in first-seen order
+	match []int8   // memoised pattern verdict per function (-1 unset, 0 no, 1 yes): the pattern is a regexp, so re-matching at every site would re-compile it
+	seq   []int32  // allocation ordinal within one function, for the name
+	names []string // id -> name, written to <output>.alloc_sites.json
 }
 
 func (t *allocSiteTable) reset(pat string) {
 	t.pat = copyString(pat)
-	t.match = map[string]bool{}
-	t.seq = map[string]int32{}
+	t.fns = nil
+	t.match = nil
+	t.seq = nil
 	t.names = []string{:0}
+}
+
+// slot returns the index of fn in the per-function tables, appending one when
+// fn is new. A slice and a linear scan, not a map: nano has no maps, the table
+// holds one entry per allocating function, and this runs only when the
+// -print-allocs diagnostic is on.
+func (t *allocSiteTable) slot(fn string) (i int32) {
+	for i = 0; i < int32(len(t.fns)); i++ {
+		if t.fns[i] == fn {
+			return i
+		}
+	}
+	t.fns = push(t.fns, fn)
+	t.match = push(t.match, int8(-1))
+	t.seq = push(t.seq, int32(0))
+	return int32(len(t.fns)) - 1
 }
 
 // add records fn as an allocation site when the -print-allocs pattern
@@ -128,17 +146,20 @@ func (t *allocSiteTable) reset(pat string) {
 // The match verdict is memoised per function so a pattern is compiled once.
 func (t *allocSiteTable) add(fn string) (id int32) {
 	key := copyString(fn)
-	m, seen := t.match[key]
-	if !seen {
+	i := t.slot(key)
+	if t.match[i] < 0 {
 		r, _ := mxregexp.Match(t.pat, key)
-		t.match[key] = r
-		m = r
+		if r {
+			t.match[i] = 1
+		} else {
+			t.match[i] = 0
+		}
 	}
-	if !m {
+	if t.match[i] == 0 {
 		return -1
 	}
-	seq := t.seq[key]
-	t.seq[key] = seq + 1
+	seq := t.seq[i]
+	t.seq[i] = seq + 1
 	id = int32(len(t.names))
 	// A name is a package path, an identifier and an ordinal, none of which
 	// can carry a JSON metacharacter, so it goes into the file verbatim.
