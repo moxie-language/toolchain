@@ -223,18 +223,24 @@ Order, with the reason each step is where it is:
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
    4-byte tag - §8 records the measurement).
    THE NEXT ONE, `SSAValue` (measured 2026-11-24: 501 `.SSAType()` calls, 72
-   `.SSAName()`, 24 `.String()`, 141 assertions, 6 struct kinds plus the 36
-   instruction payloads that already share `ssaRegister`). The call sites are
-   the reason to declare it as a NAMED POINTER type with methods -
-   `type SSAValue *ssaNode` plus `func (v SSAValue) SSAType() ...` - because a
-   named pointer may carry methods and nil is still nil, so the 501 call sites
-   and every `== nil` stay as they are; only the tag, the accessors and the
-   constructions (`&SSAConst{...}` becoming an SSAValue) move. Dispatch inside
-   the methods switches on the tag in the `ssaNode` header, which is the
-   `ssaRegister` field every instruction payload already carries at offset 0.
-   Do NOT make it `*ssaNode` with a struct union: that costs the 501 methods
-   and the nil comparisons for no gain, and `CNode`'s copy trap is the same
-   risk the header design avoids.
+   `.SSAName()`, 24 `.String()`, 141 assertions, ~1000 constructions of the six
+   standalone kinds, and 36 instruction payloads that already share
+   `ssaRegister`). **The named-pointer-with-methods shape is IMPOSSIBLE and was
+   measured this round**: both compilers reject a method on a type whose
+   underlying is a pointer - legacy says "invalid receiver type V (pointer or
+   interface type)", stage4 rejects the same program - so neither
+   `type SSAValue *ssaNode` nor `type SSAValue unsafe.Pointer` can keep the 501
+   call sites. The real cost is therefore: (a) rewrite the 501 `.SSAType()`
+   calls and 72 `.SSAName()` calls to free functions (`ssaType(v)`,
+   `ssaName(v)`), (b) rewrite ~108 `== nil` to a kind test, (c) convert the
+   ~1000 construction sites to a `.val()` wrapper, (d) 141 assertions to
+   accessors returning unsafe.Pointer. That is a round of its own, expected to
+   touch 25 files; do it in ONE commit because the interface cannot exist
+   half-converted. The tag itself is settled: a small integer in the value's
+   first word for the six standalone kinds, 0/pointer for instruction payloads
+   (their first word is the 8-aligned `block` pointer, so it can never collide
+   with a small kind). Accessors MUST return unsafe.Pointer (plan-nano-moxie
+   §3 measured 96 bytes per typed-pointer accessor and a 2 GB OOM).
 2. **Maps** (409). The runtime already exposes the explicit API
    (`hashmapMake`, `hashmapSet`, `hashmapGet`, ... in `src/runtime/hashmap*.mx`),
    so each `map[K]V` becomes a typed wrapper over it. Most of the 409 are
