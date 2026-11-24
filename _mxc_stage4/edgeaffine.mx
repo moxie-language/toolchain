@@ -20,9 +20,21 @@ type edgeAffinityCtx struct {
 	// vars are the names this body declares as a pair: the lowered declaration
 	// is `var p Edge[In, Out]`, and Edge is a universe generic, so the shape is
 	// syntactic and needs no type information.
-	vars  map[string]bool
-	moved map[string]bool
+	vars  []string
+	moved []string
 	msg   string
+}
+
+// hasName reports whether name is in a name list. The lists here hold the
+// variables of ONE function body (tens), so a linear scan is the whole table:
+// nano has no maps, and this is cheaper than a table for these sizes.
+func hasName(xs []string, name string) (ok bool) {
+	for i := 0; i < len(xs); i++ {
+		if xs[i] == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *edgeAffinityCtx) fail(m string) {
@@ -44,7 +56,7 @@ func edgeAffinityFile(f *syntax.File, pkgName string) {
 		if !ok || fd == nil || fd.Body == nil {
 			continue
 		}
-		c := &edgeAffinityCtx{vars: map[string]bool{}, moved: map[string]bool{}}
+		c := &edgeAffinityCtx{}
 		c.collectFields(fd.Type.ParamList)
 		c.collectFields(fd.Type.ResultList)
 		c.collectStmts(fd.Body.List)
@@ -66,7 +78,9 @@ func (c *edgeAffinityCtx) collectFields(list []*syntax.Field) {
 			continue
 		}
 		if c.isEdgeTypeExpr(f.Type) {
-			c.vars[f.Name.Value] = true
+			if !hasName(c.vars, f.Name.Value) {
+				c.vars = push(c.vars, f.Name.Value)
+			}
 		}
 	}
 }
@@ -88,7 +102,9 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 					continue
 				}
 				for k := int32(0); k < int32(len(vd.NameList)); k++ {
-					c.vars[vd.NameList[k].Value] = true
+					if !hasName(c.vars, vd.NameList[k].Value) {
+						c.vars = push(c.vars, vd.NameList[k].Value)
+					}
 				}
 			}
 		case *syntax.IfStmt:
@@ -121,7 +137,7 @@ func (c *edgeAffinityCtx) isEdgeTypeExpr(e syntax.Expr) (ok bool) {
 }
 
 func (c *edgeAffinityCtx) isEdgeName(name string) (ok bool) {
-	return c.vars[name]
+	return hasName(c.vars, name)
 }
 
 func (c *edgeAffinityCtx) stmts(list []syntax.Stmt) {
@@ -289,11 +305,13 @@ func (c *edgeAffinityCtx) move(e syntax.Expr) {
 	if !ok || !c.isEdgeName(n.Value) {
 		return
 	}
-	if c.moved[n.Value] {
+	if hasName(c.moved, n.Value) {
 		c.fail("this Edge was already passed to spawn; a pair has one child")
 		return
 	}
-	c.moved[n.Value] = true
+	if !hasName(c.moved, n.Value) {
+		c.moved = push(c.moved, n.Value)
+	}
 }
 
 // isEdgeBuiltinCall reports whether the call invokes the named builtin. The
