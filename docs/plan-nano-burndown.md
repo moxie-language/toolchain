@@ -451,6 +451,37 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   borrowing function in a hello build (the runtime's own
   `codecSovereignEnter`), and a stage4-built compiler reports drains=1567
   drainMs=0. **s1 -> s2 132 s, s2 -> s3 123 s, s2 == s3.**
+- **NEW DEFECT, root-caused (round 14): `syscall.Getenv` segfaults, and it is
+  why 0a/abi_arrays_pipe_times dies.** Minimal reproducer (10 lines, crashes
+  under every compiler built this session, including the pre-change
+  `/tmp/mxc-dc2`):
+
+      import ("os"; "syscall")
+      func main() { os.Stdout.WriteString("a\n"); v, _ := syscall.Getenv("X"); _ = v }
+
+  printed "a" and died SIGSEGV. Cause, read from the source: `initCopyenv`
+  (`src/syscall/env_unix.mx:35`) is a LAZY initialiser called from `Getenv`,
+  and it stores freshly allocated state into package-scope variables from an
+  ordinary function frame:
+
+      envsHolder.env = map[string]int32{}     // map buckets in the CALLER'S frame
+      envsHolder.envs[i] = ""                 // same for the slice it was built in
+
+  Those allocations die when `initCopyenv` returns, and `Getenv` immediately
+  dereferences them - a dangling read, hence the SIGSEGV rather than a wrong
+  answer. This is the W10 class ("a callee that stores a pointer to its own
+  frame through a parameter hands the caller a dangling pointer"), here through
+  a PACKAGE variable.
+  It also exposes an enforcement gap: "package-scoped variables are immutable
+  outside init()" is a language rule, and this is exactly the write it forbids -
+  but the checker did not reject it because the write is to a FIELD of the
+  package variable, not to the variable itself.
+  Two fixes, and they are separable: (1) the source - run `initCopyenv` from an
+  `init()` so its allocations land in the root, which is what
+  "the initialiser ran with the root as its allocation target" is for; (2) the
+  rule - reject a store into a package-scope variable (including through a
+  field) outside initialiser code. (2) is the one that prevents the next
+  instance. Neither is applied yet.
 - 15/15 census, `a2107f25`: TWO of the six now pass end to end.
   `0a/arena_deep_nest` (pointer-to-slice GEP, `d5e81696`) and
   `0a/addr_of_composite_lit` (a binding-length array: `&[bucketSize]event{}`).
@@ -461,9 +492,13 @@ From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
   uses the literal. This is the fail-loud version of the guard the -1 fallback
   was, and the tree has no remaining var-length array: the compiler builds
   itself with the diagnostic active in 132 s.
-  Still failing: `0a/jpeg_progressive_cmyk` (runtime "progressive decode
-  error"), `0a/abi_arrays_pipe_times` (runtime SIGSEGV),
-  `0a/generic_aggregate_subst` (compiler SIGSEGV).
+  Still failing at the time of the a2107f25 measurement:
+  `0a/jpeg_progressive_cmyk` (runtime "progressive decode error"),
+  `0a/abi_arrays_pipe_times` (runtime SIGSEGV - ROOT-CAUSED in round 14:
+  `syscall.Getenv`'s lazy init stores frame allocations into package variables;
+  see the new defect entry), `0a/generic_aggregate_subst` (compiler SIGSEGV -
+  actually a stale fixture calling the deleted `mxutil.Ensure`, fixed in
+  `fd7e621a`, and it now PASSES: THREE of six).
 - 15/15 census, BUILD side now 1 failure, not 6. All four units that used to
   stop in the compiler now type-check, emit, compile, link and RUN - their
   failures are runtime ones (round 10):
@@ -553,6 +588,18 @@ unverified.
 - 2026-11-23, revision 3. Manual arenas stated as illegal in the invariants;
   the uncommitted `tc_universe.mx` change reclassified as a stopgap that must
   not be committed; its replacement is arena threading (§3.2). No build run.
+- 2026-11-24, nineteenth stop (goal round 14), head `fd7e621a`.
+  `0a/generic_aggregate_subst` PASSES after removing the deleted
+  `mxutil.Ensure` from the fixture (`fd7e621a`) - three of the six census units
+  now pass. Chased the fourth (`abi_arrays_pipe_times`, SIGSEGV) down to a
+  ten-line reproducer: `syscall.Getenv("X")` segfaults, and every compiler
+  built this session crashes on it, including the pre-change binary. The cause
+  is `initCopyenv`'s lazy initialisation writing frame-allocated map/slice
+  state into package variables (`src/syscall/env_unix.mx:35`), a W10-class
+  dangling write that also shows the package-variable immutability rule is not
+  enforced for stores through a field. Both the source fix (run it from
+  `init()`) and the enforcement fix are recorded as separate items; neither is
+  applied.
 - 2026-11-24, eighteenth stop (goal round 13), head `a2107f25`. Resolved the
   round-12 decision by MEASURING it instead of choosing: legacy rejects
   `[nn]byte` ("invalid array length nn") while stage4 accepted it and lowered
