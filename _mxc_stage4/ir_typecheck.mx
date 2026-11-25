@@ -495,7 +495,7 @@ func stripUnusedConsts(src []byte) (out []byte) {
 	// (web/wasm/app's orlyRelay), and locating the declared name by position is
 	// what makes "anywhere else" exact - the name itself is the only occurrence
 	// that does not count.
-	refs := map[string]bool{}
+	refs := mxutil.StrTab{}
 	i := int32(0)
 	for i < len(src) {
 		// The name a single-line "const NAME" declares is not a reference.
@@ -526,7 +526,7 @@ func stripUnusedConsts(src []byte) (out []byte) {
 					j++
 				}
 				if !(i == declStart && j == declEnd) {
-					refs[string(src[i:j])] = true
+					refs.Set(string(src[i:j]), 1)
 				}
 				i = j
 				continue
@@ -572,7 +572,7 @@ func stripUnusedConsts(src []byte) (out []byte) {
 			if ne > ns {
 				cname := string(src[ns:ne])
 				exported := cname[0] >= 'A' && cname[0] <= 'Z'
-				if !refs[cname] && !exported && constLineIsComplete(src, ls, ne) {
+				if !refs.Has(cname) && !exported && constLineIsComplete(src, ls, ne) {
 					// Blank the line rather than deleting it. The declaration
 					// is provably contained in this one line, and the
 					// diagnostic remapper maps concatenated line numbers back
@@ -887,13 +887,13 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	// (ConstVal = interface{ String() string }). Cross-package targets bind too;
 	// the mxh writer emits an `alias` line for them so importers get the same
 	// type object instead of a clone carrying the target's methods.
-	boundAlias := map[string]bool{}
+	boundAlias := mxutil.StrTab{}
 	for pass := int32(0); pass < 8; pass++ {
 		progress := false
 		memLine("     tyP3")
 		for _, d := range file.DeclList {
 			td, ok := syntax.AsTypeDecl(d)
-			if !ok || td.Name == nil || !td.Alias || td.Type == nil || boundAlias[td.Name.Value] {
+			if !ok || td.Name == nil || !td.Alias || td.Type == nil || boundAlias.Has(td.Name.Value) {
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
@@ -909,7 +909,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				continue
 			}
 			tn.Typ = target
-			boundAlias[td.Name.Value] = true
+			boundAlias.Set(td.Name.Value, 1)
 			progress = true
 		}
 		if !progress {
@@ -919,7 +919,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	memLine("     tyP4")
 	for _, d := range file.DeclList {
 		if td, ok := syntax.AsTypeDecl(d); ok {
-			if td.Alias && boundAlias[td.Name.Value] {
+			if td.Alias && boundAlias.Has(td.Name.Value) {
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
@@ -1032,7 +1032,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	memLine("     tyP6")
 	for _, d := range file.DeclList {
 		if td, ok := syntax.AsTypeDecl(d); ok {
-			if td.Alias && boundAlias[td.Name.Value] {
+			if td.Alias && boundAlias.Has(td.Name.Value) {
 				continue
 			}
 			// Generic type decls resolve in a child scope holding their type
@@ -1079,7 +1079,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	memLine("     tyP7")
 	for _, d := range file.DeclList {
 		if td, ok := syntax.AsTypeDecl(d); ok {
-			if td.Alias && boundAlias[td.Name.Value] {
+			if td.Alias && boundAlias.Has(td.Name.Value) {
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)

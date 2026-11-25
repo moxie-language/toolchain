@@ -6596,25 +6596,29 @@ func cmdDispIndex() {
 	// it. It reports the peak number of tier-2 packages live at once and their
 	// share of the closure's mxh bytes, which is the win the loader would buy.
 	peakLive := int32(0)
-	live := map[string]bool{}
-	lastUse := map[string]int32{}
+	live := mxutil.StrTab{}
+	lastUse := mxutil.StrTab{}
 	for i, pkg := range pkgs {
 		for _, imp := range pkg.imports {
-			lastUse[imp] = int32(i)
+			lastUse.Set(imp, int32(i))
 		}
 	}
 	for i, pkg := range pkgs {
 		key := dispPkgKey(pkg)
 		if !tier1(key, &ifaceMethods, &pkgMethods) {
-			live[key] = true
+			live.Set(key, 1)
 		}
-		if int32(len(live)) > peakLive {
-			peakLive = int32(len(live))
+		if live.Len() > peakLive {
+			peakLive = live.Len()
 		}
 		// release every live package whose last use is now
-		for k := range live {
+		for li := int32(0); li < live.Slots(); li++ {
+			k, kOK := live.KeyAt(li)
+			if !kOK {
+				continue
+			}
 			done := true
-			if l, ok := lastUse[k]; ok {
+			if l, ok := lastUse.Get(k); ok {
 				if l > int32(i) {
 					done = false
 				}
@@ -6622,7 +6626,7 @@ func cmdDispIndex() {
 				done = false
 			}
 			if done {
-				delete(live, k)
+				live.Del(k)
 			}
 		}
 	}
