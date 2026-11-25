@@ -74,8 +74,8 @@ type irEmitter struct {
 	globalDeclTypes map[string]string
 	loadToGlobal    map[string]*SSAGlobal
 	allocBlock      map[SSAValue]int32
-	storedTo        map[string]bool
-	usedAs          map[string]bool
+	storedTo        mxutil.StrTab // per-function: names stored through
+	usedAs          mxutil.StrTab // per-function: names read as operands
 	// Per-function indexes for emitAlloc's field-layout inference.
 	// inferAllocTypeFromFieldAddrs used to scan every instruction of the
 	// function for every field address of every alloc it was asked about -
@@ -139,14 +139,12 @@ type irEmitter struct {
 	sovereignGroupReg   string // LLVM register holding the receiver's sovGroup
 	parentArenaReg      string // LLVM register holding the caller's arena for restore
 	initArenaNum        int32  // register number holding an initialiser's saved arena (0 = none)
-	sovereignTypes map[string]bool // lazy-init: which named types are sovereign
 	typeCache     map[types.Type]string
 	pendTypeDescs     map[string]types.Type
 	emittedPkgpaths   map[string]bool
 	emittedTails      []string
 	compileArena      *runtime.Arena
 	tailRecursive    bool
-	tailReturnBlocks map[int32]*SSACall
 	tailCalls        map[*SSACall]bool
 }
 
@@ -209,7 +207,6 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.blockExitLabel = map[int32]string{}
 	e.nameUsed = mxutil.StrTab{}
 	e.compileArena = runtime.CurrentArena()
-	e.sovereignTypes = map[string]bool{}
 	e.typeCache = map[types.Type]string{}
 	e.spawnWrappers = mxutil.StrTab{}
 	e.wasmAttrID = 99
@@ -251,7 +248,7 @@ func (e *irEmitter) w(s string) {
 			top = top | " " | mxutil.SimpleItoa(bs) | ":" | mxutil.SimpleItoa(int32(bc))
 			lim = bc - 1
 		}
-		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(len(e.regTypes)))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(int32(len(e.storedTo)))|" ua="|mxutil.SimpleItoa(int32(len(e.usedAs)))|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(int32(len(e.hoisted)))|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
+		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(len(e.regTypes)))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(int32(len(e.hoisted)))|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
 	}
 }
 
@@ -942,8 +939,8 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.pendingPhiTruncs = nil
 	e.deferList = nil
 	e.allocBlock = nil
-	e.storedTo = nil
-	e.usedAs = nil
+	e.storedTo.Clear()
+	e.usedAs.Clear()
 	e.faByBase = nil
 	e.mulByBase = nil
 	e.devByAddr = nil
@@ -1144,12 +1141,10 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 				swK = 0
 			}
 			for k := swK; k < swN; k++ {
+				// No ArenaScopeOf here for the same reason as ssa_builder's
+				// DBEGIN dump: a ring slot can name a released arena.
 				so, sn, sd, sk := runtime.CurSwitchAt(k)
-				sc := int32(0)
-				if sn != 0 {
-					sc = runtime.ArenaScopeOf((*runtime.Arena)(unsafe.Pointer(sn)))
-				}
-				mxutil.WriteStr(2, "    ev#" | mxutil.SimpleItoa(k) | " k=" | mxutil.SimpleItoa(int32(sk)) | " d=" | mxutil.SimpleItoa(sd) | " old=" | mxutil.SimpleItoa64(int64(so-base)>>20) | "MB new=" | mxutil.SimpleItoa64(int64(sn-base)>>20) | "MB s=" | mxutil.SimpleItoa(sc) | "\n")
+				mxutil.WriteStr(2, "    ev#" | mxutil.SimpleItoa(k) | " k=" | mxutil.SimpleItoa(int32(sk)) | " d=" | mxutil.SimpleItoa(sd) | " old=" | mxutil.SimpleItoa64(int64(so-base)>>20) | "MB new=" | mxutil.SimpleItoa64(int64(sn-base)>>20) | "MB\n")
 			}
 		}
 		// The global-type scan is per body now: it refines the declared type of
@@ -2473,18 +2468,18 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			}
 		}
 	}
-	e.storedTo = map[string]bool{}
+	e.storedTo.Clear()
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if s := (*SSAStore)(asStore(instr)); s != nil && !ssaIsNil(s.Addr) {
 				if tr {
 					mxutil.WriteStr(2, "TRS " | (s.Addr).SSAName() | "\n")
 				}
-				e.storedTo[(s.Addr).SSAName()] = true
+				e.storedTo.Set((s.Addr).SSAName(), 1)
 			}
 		}
 	}
-	e.usedAs = map[string]bool{}
+	e.usedAs.Clear()
 	instrNo := int32(0)
 	e.faByBase = map[string][]*SSAFieldAddr{}
 	e.mulByBase = map[string][]string{}
@@ -2500,7 +2495,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					if tr {
 						mxutil.WriteStr(2, "TRU i=" | mxutil.SimpleItoa(instrNo) | " op=" | mxutil.SimpleItoa(j) | " k=" | ssaValTag(ref) | " n=" | (ref).SSAName() | "\n")
 					}
-					e.usedAs[(ref).SSAName()] = true
+					e.usedAs.Set((ref).SSAName(), 1)
 				}
 			}
 			instrNo++
@@ -2564,7 +2559,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			if alloc == nil {
 				continue
 			}
-			if !e.usedAs[(load.ssa()).SSAName()] && !e.storedTo[(alloc.ssa()).SSAName()] && hoistAllocs[alloc.ssa()] {
+			if !e.usedAs.Has((load.ssa()).SSAName()) && !e.storedTo.Has((alloc.ssa()).SSAName()) && hoistAllocs[alloc.ssa()] {
 				srcAlloc := (*SSAAlloc)(asSSAAlloc(load.X)); isSrcAlloc := srcAlloc != nil
 				if !isSrcAlloc {
 					continue
