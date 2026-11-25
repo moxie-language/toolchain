@@ -402,7 +402,7 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 			// need to parse a full expression. Notably, name <- x
 			// is not a concern because name <- x is a statement and
 			// not an expression.
-			var x Expr = p.name()
+			var x Expr = exprOf(unsafe.Pointer(p.name()), ExprName)
 			if p.Tok != token.Lbrack {
 				// To parse the expression starting with name, expand
 				// the call sequence we would get by passing in name
@@ -443,8 +443,8 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 		d.Type = p.typeOrNil()
 	}
 
-	if d.Type == nil {
-		d.Type = p.badExpr()
+	if d.Type.IsNil() {
+		d.Type = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 		p.syntaxError("in type declaration")
 		p.advance(token.Semi, token.Rparen)
 	}
@@ -458,31 +458,34 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 // If x is just a name, the result is (name, nil). If the split succeeds,
 // the result is (name, expr). Otherwise the result is (nil, x).
 func extractName(x Expr, force bool) (nm *Name, ex Expr) {
-	switch xn := x.(type) {
-	case *Name:
-		return xn, nil
-	case *Operation:
-		if xn.Y == nil {
+	switch x.KindOf() {
+	case ExprName:
+		xn, _ := AsName(x)
+		return xn, Expr{}
+	case ExprOperation:
+		xn, _ := AsOperation(x)
+		if xn.Y.IsNil() {
 			break // unary expr
 		}
 		switch xn.Op {
 		case token.Mul:
-			if name, _ := xn.X.(*Name); name != nil && (force || isTypeElem(xn.Y)) {
+			if name, _ := AsName(xn.X); name != nil && (force || isTypeElem(xn.Y)) {
 				// xn = name *xn.Y
 				op := *xn
-				op.X, op.Y = op.Y, nil // change op into unary *op.Y
-				return name, &op
+				op.X, op.Y = op.Y, Expr{} // change op into unary *op.Y
+				return name, exprOf(unsafe.Pointer(&op), ExprOperation)
 			}
 		case token.Or:
-			if name, lhs := extractName(xn.X, force || isTypeElem(xn.Y)); name != nil && lhs != nil {
+			if name, lhs := extractName(xn.X, force || isTypeElem(xn.Y)); name != nil && !lhs.IsNil() {
 				// xn = name lhs|xn.Y
 				op := *xn
 				op.X = lhs
-				return name, &op
+				return name, exprOf(unsafe.Pointer(&op), ExprOperation)
 			}
 		}
-	case *CallExpr:
-		if name, _ := xn.Fun.(*Name); name != nil {
+	case ExprCall:
+		xn, _ := AsCallExpr(x)
+		if name, _ := AsName(xn.Fun); name != nil {
 			if len(xn.ArgList) == 1 && !xn.HasDots && (force || isTypeElem(xn.ArgList[0])) {
 				// The parser doesn't keep unnecessary parentheses.
 				// Set the flag below to keep them, for testing
@@ -493,7 +496,7 @@ func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 					px := &ParenExpr{} // dead code (keep_parens = false)
 					px.pos = xn.pos // position of "(" in call
 					px.X = xn.ArgList[0]
-					return name, px
+					return name, exprOf(unsafe.Pointer(px), ExprParen)
 				} else {
 					// xn = name xn.ArgList[0]
 					return name, Unparen(xn.ArgList[0])
@@ -507,12 +510,14 @@ func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 // isTypeElem reports whether x is a (possibly parenthesized) type element expression.
 // The result is false if x could be a type element OR an ordinary (value) expression.
 func isTypeElem(x Expr) (ok bool) {
-	switch xn := x.(type) {
-	case *ArrayType, *StructType, *FuncType, *InterfaceType, *SliceType, *MapType, *ChanType:
+	switch x.KindOf() {
+	case ExprArrayType, ExprStructType, ExprFuncType, ExprInterfaceType, ExprSliceType, ExprMapType, ExprChanType:
 		return true
-	case *Operation:
-		return isTypeElem(xn.X) || (xn.Y != nil && isTypeElem(xn.Y)) || xn.Op == token.Tilde
-	case *ParenExpr:
+	case ExprOperation:
+		xn, _ := AsOperation(x)
+		return isTypeElem(xn.X) || (!xn.Y.IsNil() && isTypeElem(xn.Y)) || xn.Op == token.Tilde
+	case ExprParen:
+		xn, _ := AsParenExpr(x)
 		return isTypeElem(xn.X)
 	}
 	return false

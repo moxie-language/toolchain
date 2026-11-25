@@ -11,6 +11,13 @@ import (
 
 func asType(t types.Type) (tv types.Type) { return t }
 
+// exprName wraps a parsed *syntax.Name as a syntax.Expr. A declaration's
+// NameList and a range clause's Lhs hold concrete names; a callee that takes
+// the tagged expression (buildStore, tryConstArrayMemcpy) needs the wrapper.
+func exprName(n *syntax.Name) (e syntax.Expr) {
+	return syntax.NewExpr(unsafe.Pointer(n), syntax.ExprName)
+}
+
 // ynB is a temporary diagnostic helper (remove before merge).
 func ynB(b bool) (s string) {
 	if b {
@@ -1051,8 +1058,9 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 	if e == nil {
 		return nil
 	}
-	switch ev := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ev, _ := syntax.AsName(e)
 		if _, obj := types.Universe.LookupParent(ev.Value); obj != nil {
 			if tn := types.AsTypeName(obj); tn != nil {
 				return tn.Typ
@@ -1064,23 +1072,26 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 				return tn.Typ
 			}
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ev, _ := syntax.AsOperation(e)
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := pkgResolveTypeAST(pkg, ev.X)
 			if base != nil {
 				return types.NewPointer(base).Type()
 			}
 		}
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
+		ev, _ := syntax.AsArrayType(e)
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
 			n := int64(-1)
-			if lit, ok := ev.Len.(*syntax.BasicLit); ok {
+			if lit, ok := syntax.AsBasicLit(ev.Len); ok {
 				n = ssaParseInt64(lit.Value)
 			}
 			return types.NewArray(elem, n).Type()
 		}
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		ev, _ := syntax.AsSliceType(e)
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
 			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
@@ -1088,16 +1099,19 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 			}
 			return types.NewSlice(elem).Type()
 		}
-	case *syntax.MapType:
+	case syntax.ExprMapType:
+		ev, _ := syntax.AsMapType(e)
 		key := pkgResolveTypeAST(pkg, ev.Key)
 		val := pkgResolveTypeAST(pkg, ev.Value)
 		if key != nil && val != nil {
 			return types.NewTCMap(key, val).Type()
 		}
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
+		ev, _ := syntax.AsFuncType(e)
 		return pkgResolveSigAST(pkg, ev).Type()
-	case *syntax.SelectorExpr:
-		if x, ok := ev.X.(*syntax.Name); ok {
+	case syntax.ExprSelector:
+		ev, _ := syntax.AsSelectorExpr(e)
+		if x, ok := syntax.AsName(ev.X); ok {
 			pn := types.AsPkgName(pkg.Pkg.Scope.Lookup(x.Value))
 			if pn != nil && pn.Imported != nil {
 				sel := pn.Imported.Scope.Lookup(ev.Sel.Value)
@@ -1106,9 +1120,11 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 				}
 			}
 		}
-	case *syntax.InterfaceType:
+	case syntax.ExprInterfaceType:
+		ev, _ := syntax.AsInterfaceType(e)
 		return resolveInterfaceFromAST(ev).Type()
-	case *syntax.DotsType:
+	case syntax.ExprDots:
+		ev, _ := syntax.AsDotsType(e)
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
 			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
@@ -1149,7 +1165,7 @@ func pkgResolveSigAST(pkg *SSAPackage, ft *syntax.FuncType) (s *types.Signature)
 	}
 	variadic := false
 	if len(ft.ParamList) > 0 {
-		if _, ok := ft.ParamList[len(ft.ParamList)-1].Type.(*syntax.DotsType); ok {
+		if _, ok := syntax.AsDotsType(ft.ParamList[len(ft.ParamList)-1].Type); ok {
 			variadic = true
 		}
 	}
@@ -1312,8 +1328,8 @@ func checkInitExpr(x syntax.Expr) (s string) {
 	if x == nil {
 		return ""
 	}
-	if c, ok := x.(*syntax.CallExpr); ok {
-		if n, ok2 := c.Fun.(*syntax.Name); ok2 && n.Value == "spawn" {
+	if c, ok := syntax.AsCallExpr(x); ok {
+		if n, ok2 := syntax.AsName(c.Fun); ok2 && n.Value == "spawn" {
 			return "spawn() not allowed in init()"
 		}
 	}
@@ -1388,18 +1404,23 @@ func ssaRecvTypeName(recv *syntax.Field) (s string) {
 	if recv == nil {
 		return ""
 	}
-	switch t := recv.Type.(type) {
-	case *syntax.Name:
+	switch recv.Type.KindOf() {
+	case syntax.ExprName:
+		t, _ := syntax.AsName(recv.Type)
 		return t.Value
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		t, _ := syntax.AsIndexExpr(recv.Type)
 		// Generic receiver type: nistCurve[Point] -> nistCurve.
 		return ssaRecvTypeName(&syntax.Field{Type: t.X})
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		t, _ := syntax.AsOperation(recv.Type)
 		if t.Y == nil && t.Op == token.Mul {
-			switch x := t.X.(type) {
-			case *syntax.Name:
+			switch t.X.KindOf() {
+			case syntax.ExprName:
+				x, _ := syntax.AsName(t.X)
 				return x.Value
-			case *syntax.IndexExpr:
+			case syntax.ExprIndex:
+				x, _ := syntax.AsIndexExpr(t.X)
 				return ssaRecvTypeName(&syntax.Field{Type: x.X})
 			}
 		}
@@ -1415,10 +1436,10 @@ func ssaRecvIsGeneric(recv *syntax.Field) (ok bool) {
 		return false
 	}
 	t := recv.Type
-	if op, ok2 := t.(*syntax.Operation); ok2 && op.Y == nil && op.Op == token.Mul {
+	if op, ok2 := syntax.AsOperation(t); ok2 && op.Y == nil && op.Op == token.Mul {
 		t = op.X
 	}
-	_, isIdx := t.(*syntax.IndexExpr)
+	_, isIdx := syntax.AsIndexExpr(t)
 	return isIdx
 }
 
@@ -1426,7 +1447,7 @@ func ssaRecvIsPtr(recv *syntax.Field) (ok bool) {
 	if recv == nil {
 		return false
 	}
-	if op, ok2 := recv.Type.(*syntax.Operation); ok2 {
+	if op, ok2 := syntax.AsOperation(recv.Type); ok2 {
 		return op.Y == nil && op.Op == token.Mul
 	}
 	return false
@@ -1711,7 +1732,7 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 		// handed the last value to every name, so `var g1, g2 int32 = 3, 4`
 		// printed 4 4.
 		var multiVals []SSAValue
-		if vl, isList := d.Values.(*syntax.ListExpr); isList && len(d.NameList) > 1 && len(vl.ElemList) == len(d.NameList) {
+		if vl, isList := syntax.AsListExpr(d.Values); isList && len(d.NameList) > 1 && len(vl.ElemList) == len(d.NameList) {
 			multiVals = []SSAValue{:len(vl.ElemList)}
 			for mi := int32(0); mi < len(vl.ElemList); mi++ {
 				multiVals[mi] = fb.buildExpr(vl.ElemList[mi])
@@ -1721,14 +1742,14 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 			if name.Value == "_" {
 				continue
 			}
-			if fb.tryConstArrayMemcpy(name, d.Values) {
+			if fb.tryConstArrayMemcpy(exprName(name), d.Values) {
 				continue
 			}
 			if multiVals != nil && ni < len(multiVals) {
 				if ssaIsNil(multiVals[ni]) {
 					break
 				}
-				fb.buildStore(name, multiVals[ni])
+				fb.buildStore(exprName(name), multiVals[ni])
 				continue
 			}
 			if !rhsBuilt {
@@ -1738,7 +1759,7 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 			if ssaIsNil(rhs) {
 				break
 			}
-			fb.buildStore(name, rhs)
+			fb.buildStore(exprName(name), rhs)
 		}
 	}
 }
@@ -2362,7 +2383,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 		// nothing
 	case syntax.StmtExpr:
 		ss, _ := syntax.AsExprStmt(s)
-		if name, ok := ss.X.(*syntax.Name); ok && name.Value != "_" {
+		if name, ok := syntax.AsName(ss.X); ok && name.Value != "_" {
 			if fb.nameResolves(name) {
 				addCompileError("evaluated but not used: " | name.Value)
 			} else {
@@ -2373,8 +2394,8 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 		// push/resize mutate their first argument only as a statement: the
 		// store-back below is gated on this flag, matching legacy's
 		// ExprStmt-only rewrite.
-		if call, ok := ss.X.(*syntax.CallExpr); ok {
-			if n, ok2 := call.Fun.(*syntax.Name); ok2 && (n.Value == "push" || n.Value == "resize" || n.Value == "pop") {
+		if call, ok := syntax.AsCallExpr(ss.X); ok {
+			if n, ok2 := syntax.AsName(call.Fun); ok2 && (n.Value == "push" || n.Value == "resize" || n.Value == "pop") {
 				fb.pushStmt = true
 			}
 		}
@@ -2436,7 +2457,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 		}
 	case syntax.StmtCall:
 		ss, _ := syntax.AsCallStmt(s)
-		call, _ := ss.Call.(*syntax.CallExpr)
+		call, _ := syntax.AsCallExpr(ss.Call)
 		switch ss.Tok {
 		case token.Defer:
 			if call != nil {
@@ -2513,8 +2534,8 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		fb.buildStore(s.Lhs, bin.ssa())
 		return
 	}
-	lhsList, lhsIsList := s.Lhs.(*syntax.ListExpr)
-	rhsList, rhsIsList := s.Rhs.(*syntax.ListExpr)
+	lhsList, lhsIsList := syntax.AsListExpr(s.Lhs)
+	rhsList, rhsIsList := syntax.AsListExpr(s.Rhs)
 	if lhsIsList && rhsIsList && len(lhsList.ElemList) == len(rhsList.ElemList) {
 		vals := []SSAValue{:len(rhsList.ElemList)}
 		for i, re := range rhsList.ElemList {
@@ -2528,7 +2549,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 		return
 	}
 	if lhsIsList && len(lhsList.ElemList) == 2 {
-		if ae, ok := s.Rhs.(*syntax.AssertExpr); ok {
+		if ae, ok := syntax.AsAssertExpr(s.Rhs); ok {
 			x := fb.buildExpr(ae.X)
 			assertedType := fb.resolveType(ae.Type)
 			if !ssaIsNil(x) && assertedType != nil {
@@ -2542,7 +2563,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				{
 					var zzq1 *SSAExtract
 				for i, le := range lhsList.ElemList {
-					if n, isName := le.(*syntax.Name); isName && n.Value == "_" {
+					if n, isName := syntax.AsName(le); isName && n.Value == "_" {
 						continue
 					}
 					zzq1 = &SSAExtract{Tuple: ta.ssa(), Index: i}
@@ -2555,7 +2576,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				return
 			}
 		}
-		if ie, ok := s.Rhs.(*syntax.IndexExpr); ok {
+		if ie, ok := syntax.AsIndexExpr(s.Rhs); ok {
 			x := fb.buildExpr(ie.X)
 			idx := fb.buildExpr(ie.Index)
 			if !ssaIsNil(x) && !ssaIsNil(idx) {
@@ -2571,7 +2592,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 					{
 						var zzq2 *SSAExtract
 					for i, le := range lhsList.ElemList {
-						if n, isName := le.(*syntax.Name); isName && n.Value == "_" {
+						if n, isName := syntax.AsName(le); isName && n.Value == "_" {
 							continue
 						}
 						zzq2 = &SSAExtract{Tuple: l.ssa(), Index: i}
@@ -2585,7 +2606,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				}
 			}
 		}
-		if oe, ok := s.Rhs.(*syntax.Operation); ok && oe.Y == nil && oe.Op == token.Recv {
+		if oe, ok := syntax.AsOperation(s.Rhs); ok && oe.Y == nil && oe.Op == token.Recv {
 			x := fb.buildExpr(oe.X)
 			if !ssaIsNil(x) {
 				elemType := ssaChanElemType((x).SSAType())
@@ -2599,7 +2620,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 				{
 					var zzq3 *SSAExtract
 				for i, le := range lhsList.ElemList {
-					if n, isName := le.(*syntax.Name); isName && n.Value == "_" {
+					if n, isName := syntax.AsName(le); isName && n.Value == "_" {
 						continue
 					}
 					zzq3 = &SSAExtract{Tuple: u.ssa(), Index: i}
@@ -3454,8 +3475,9 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 	if lhs == nil {
 		panic("buildStore: nil lhs")
 	}
-	switch lv := lhs.(type) {
-	case *syntax.Name:
+	switch lhs.KindOf() {
+	case syntax.ExprName:
+		lv, _ := syntax.AsName(lhs)
 		if lv == nil {
 			panic("buildStore: nil *syntax.Name after type switch")
 		}
@@ -3507,7 +3529,8 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			}
 			fb.emitStore(g3.ssa(), val)
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		lv, _ := syntax.AsOperation(lhs)
 		if lv.Y == nil && lv.Op == token.Mul {
 			ptr := fb.buildExpr(lv.X)
 			if !ssaIsNil(ptr) {
@@ -3518,7 +3541,8 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 				fb.emitStore(ptr, val)
 			}
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		lv, _ := syntax.AsSelectorExpr(lhs)
 		addr := fb.buildSelectorAddr(lv)
 		if ssaIsNil(addr) {
 			fb.reportUndefinedField(lv, fb.operandType(lv.X))
@@ -3535,7 +3559,8 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			val = fb.coerceToInterface(val, p.Base)
 		}
 		fb.emitStore(addr, val)
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		lv, _ := syntax.AsIndexExpr(lhs)
 		base := fb.buildExpr(lv.X)
 		idx := fb.buildExpr(lv.Index)
 		if ssaIsNil(base) || ssaIsNil(idx) {
@@ -3551,7 +3576,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		// For array LHS assignment, resolve the address of the base directly
 		// so SSAIndexAddr GEPs into the original, not a stack copy.
 		var baseAddr SSAValue
-		if n, ok := lv.X.(*syntax.Name); ok {
+		if n, ok := syntax.AsName(lv.X); ok {
 			obj := fb.lookupObject(n.Value)
 			if obj != nil {
 				if alloc, ok2 := fb.vars[obj]; ok2 {
@@ -3560,7 +3585,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 					baseAddr = g4.ssa()
 				}
 			}
-		} else if sel, ok11 := lv.X.(*syntax.SelectorExpr); ok11 {
+		} else if sel, ok11 := syntax.AsSelectorExpr(lv.X); ok11 {
 			baseAddr = fb.buildSelectorAddr(sel)
 		}
 		if !ssaIsNil(baseAddr) {
@@ -3596,7 +3621,8 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			val = fb.coerceToInterface(val, p.Base)
 		}
 		fb.emitStore(ia.ssa(), val)
-	case *syntax.ListExpr:
+	case syntax.ExprList:
+		lv, _ := syntax.AsListExpr(lhs)
 		{
 			var zzq4 *SSAExtract
 		for i, e := range lv.ElemList {
@@ -3687,7 +3713,7 @@ func (fb *ssaFuncBuilder) shortVarStore(name *syntax.Name, val SSAValue, typ typ
 func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 	names := ssaExprNames(s.Lhs)
 	if len(names) == 2 {
-		if ae, ok := s.Rhs.(*syntax.AssertExpr); ok {
+		if ae, ok := syntax.AsAssertExpr(s.Rhs); ok {
 			x := fb.buildExpr(ae.X)
 			assertedType := fb.resolveType(ae.Type)
 			if !fb.checkAssertOperand(x) {
@@ -3720,7 +3746,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 				return
 			}
 		}
-		if ie, ok := s.Rhs.(*syntax.IndexExpr); ok {
+		if ie, ok := syntax.AsIndexExpr(s.Rhs); ok {
 			x := fb.buildExpr(ie.X)
 			idx := fb.buildExpr(ie.Index)
 			if !ssaIsNil(x) && !ssaIsNil(idx) {
@@ -3750,7 +3776,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 				}
 			}
 		}
-		if oe, ok := s.Rhs.(*syntax.Operation); ok && oe.Y == nil && oe.Op == token.Recv {
+		if oe, ok := syntax.AsOperation(s.Rhs); ok && oe.Y == nil && oe.Op == token.Recv {
 			x := fb.buildExpr(oe.X)
 			if !ssaIsNil(x) {
 				elemType := ssaChanElemType((x).SSAType())
@@ -3778,7 +3804,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 			}
 		}
 	}
-	if rhsList, ok := s.Rhs.(*syntax.ListExpr); ok && len(rhsList.ElemList) == len(names) {
+	if rhsList, ok := syntax.AsListExpr(s.Rhs); ok && len(rhsList.ElemList) == len(names) {
 		vals := []SSAValue{:len(rhsList.ElemList)}
 		for i, re := range rhsList.ElemList {
 			vals[i] = fb.buildExpr(re)
@@ -3886,7 +3912,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 		// that are present.
 		var initVal SSAValue
 		var multiVals []SSAValue
-		if vl, isList := dd.Values.(*syntax.ListExpr); isList && len(dd.NameList) > 1 && len(vl.ElemList) == len(dd.NameList) {
+		if vl, isList := syntax.AsListExpr(dd.Values); isList && len(dd.NameList) > 1 && len(vl.ElemList) == len(dd.NameList) {
 			multiVals = []SSAValue{:len(vl.ElemList)}
 			for mi := int32(0); mi < len(vl.ElemList); mi++ {
 				multiVals[mi] = fb.buildExpr(vl.ElemList[mi])
@@ -3983,7 +4009,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 		if dd.Values == nil && len(dd.NameList) == 1 {
 			fb.localConsts[dd.NameList[0].Value] = &SSAConst{kind: ValKindConst, typ: types.Typ[types.UntypedInt].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: fb.iotaVal}).Const()}
 		} else if dd.Values != nil {
-			if list, ok := dd.Values.(*syntax.ListExpr); ok {
+			if list, ok := syntax.AsListExpr(dd.Values); ok {
 				for i, name := range dd.NameList {
 					if i < len(list.ElemList) {
 						if cv := fb.evalLocalConstExpr(list.ElemList[i], fb.iotaVal); cv != nil {
@@ -4084,18 +4110,21 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 	if e == nil {
 		return nil
 	}
-	switch ev := e.(type) {
-	case *syntax.BasicLit:
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		ev, _ := syntax.AsBasicLit(e)
 		return types.EvalBasicLitLocal(ev)
-	case *syntax.Name:
+	case syntax.ExprName:
+		ev, _ := syntax.AsName(e)
 		if ev.Value == "iota" {
 			return (&types.ConstInt{Kind: types.ConstIntKind, V: iotaVal}).Const()
 		}
 		if lc, ok := fb.localConsts[ev.Value]; ok && lc != nil && lc.val != nil {
 			return lc.val
 		}
-		return tcEvalConstExpr(ev, fb.fn.Pkg.Pkg.Scope, iotaVal)
-	case *syntax.Operation:
+		return tcEvalConstExpr(e, fb.fn.Pkg.Pkg.Scope, iotaVal)
+	case syntax.ExprOperation:
+		ev, _ := syntax.AsOperation(e)
 		if ev.Y == nil {
 			xr2 := fb.evalLocalConstExpr(ev.X, iotaVal)
 			if xr2 == nil {
@@ -4123,12 +4152,14 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 			}
 		}
 		return types.EvalBinaryLocal(ev.Op, xr, yr)
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		ev, _ := syntax.AsParenExpr(e)
 		return fb.evalLocalConstExpr(ev.X, iotaVal)
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		ev, _ := syntax.AsSelectorExpr(e)
 		// Qualified constant: pkg.Const. Resolve the package through the
 		// builder's scopes (imports are file-scoped), then read the const.
-		if pkgName, ok := ev.X.(*syntax.Name); ok {
+		if pkgName, ok := syntax.AsName(ev.X); ok {
 			if pn := types.AsPkgName(fb.lookupObject(pkgName.Value)); pn != nil && (pn != nil && pn.Imported != nil && pn.Imported.Scope != nil) {
 				if obj := pn.Imported.Scope.Lookup(ev.Sel.Value); obj != nil {
 					if k := types.AsTCConst(obj); k != nil && (k != nil && k.Val != nil) {
@@ -4137,9 +4168,10 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 				}
 			}
 		}
-		return tcEvalConstExpr(ev, fb.fn.Pkg.Pkg.Scope, iotaVal)
-	case *syntax.CallExpr:
-		if name, ok := ev.Fun.(*syntax.Name); ok && name.Value == "len" && len(ev.ArgList) == 1 {
+		return tcEvalConstExpr(e, fb.fn.Pkg.Pkg.Scope, iotaVal)
+	case syntax.ExprCall:
+		ev, _ := syntax.AsCallExpr(e)
+		if name, ok := syntax.AsName(ev.Fun); ok && name.Value == "len" && len(ev.ArgList) == 1 {
 			lenArg := fb.evalLocalConstExpr(ev.ArgList[0], iotaVal)
 			if cs := types.AsConstStr(lenArg); cs != nil {
 				return (&types.ConstInt{Kind: types.ConstIntKind, V: int64(len(cs.S))}).Const()
@@ -4149,8 +4181,8 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 				return (&types.ConstInt{Kind: types.ConstIntKind, V: arr.Len}).Const()
 			}
 		}
-		if sel, ok := ev.Fun.(*syntax.SelectorExpr); ok {
-			if pg, ok2 := sel.X.(*syntax.Name); ok2 && pg.Value == "unsafe" && len(ev.ArgList) == 1 {
+		if sel, ok := syntax.AsSelectorExpr(ev.Fun); ok {
+			if pg, ok2 := syntax.AsName(sel.X); ok2 && pg.Value == "unsafe" && len(ev.ArgList) == 1 {
 				switch sel.Sel.Value {
 				case "Offsetof":
 					if off, ok3 := fb.evalOffsetofArg(ev.ArgList[0]); ok3 {
@@ -4222,14 +4254,17 @@ func (fb *ssaFuncBuilder) operandType(e syntax.Expr) (t types.Type) {
 // emitting IR. Used by unsafe.Sizeof/Alignof/Offsetof const folding, where
 // the operand is inspected, never evaluated.
 func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
-	switch ex := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
 		if obj := fb.lookupObject(ex.Value); obj != nil {
 			return types.ObjectType(obj)
 		}
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
 		return fb.exprStaticType(ex.X)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
 		if ex.Y == nil && ex.Op == token.And {
 			if bt := fb.exprStaticType(ex.X); bt != nil {
 				return types.NewPointer(bt).Type()
@@ -4241,15 +4276,18 @@ func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
 				return p.Base
 			}
 		}
-	case *syntax.CallExpr:
+	case syntax.ExprCall:
+		ex, _ := syntax.AsCallExpr(e)
 		if sig := types.AsSignature(types.SafeUnderlying(fb.exprStaticType(ex.Fun))); sig != nil && (sig != nil && sig.Results != nil && sig.Results.Len() > 0) {
 			return sig.Results.At(0).Typ
 		}
-	case *syntax.CompositeLit:
+	case syntax.ExprCompositeLit:
+		ex, _ := syntax.AsCompositeLit(e)
 		if ex.Type != nil {
 			return fb.resolveType(ex.Type)
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
 		bt := fb.exprStaticType(ex.X)
 		if bt == nil {
 			return nil
@@ -4270,7 +4308,8 @@ func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
 			cur = fb.fieldType(cur, idx)
 		}
 		return cur
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		ex, _ := syntax.AsIndexExpr(e)
 		if u := types.AsSlice(types.SafeUnderlying(fb.exprStaticType(ex.X))); u != nil {
 			return u.Elem
 		}
@@ -4286,7 +4325,7 @@ func (fb *ssaFuncBuilder) exprStaticType(e syntax.Expr) (t types.Type) {
 // accumulated along the embedded path; a path that hops through a pointer has no
 // constant offset and reports false.
 func (fb *ssaFuncBuilder) evalOffsetofArg(e syntax.Expr) (off int64, ok bool) {
-	sel, isSel := e.(*syntax.SelectorExpr)
+	sel, isSel := syntax.AsSelectorExpr(e)
 	if !isSel || sel == nil || sel.Sel == nil {
 		return 0, false
 	}
@@ -4476,15 +4515,17 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 	fb.currentBlock = condBlock
 	iterSSAType := (iterExpr).SSAType()
 	if iterSSAType == nil {
-		switch x := rc.X.(type) {
-		case *syntax.SelectorExpr:
+		switch rc.X.KindOf() {
+		case syntax.ExprSelector:
+			x, _ := syntax.AsSelectorExpr(rc.X)
 			if x != nil {
 				tv := x.GetTypeInfo()
 				if tv.Type != nil {
 					if tv.Type != nil { iterSSAType = tv.Type }
 				}
 			}
-		case *syntax.Name:
+		case syntax.ExprName:
+			x, _ := syntax.AsName(rc.X)
 			if x != nil {
 				tv := x.GetTypeInfo()
 				if tv.Type != nil {
@@ -4580,7 +4621,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 			zzq10.typ = ssaTupleElemType(nxt.typ, i+1)
 			zzq10.name = fb.nextName()
 			fb.emit(zzq10.toInstr())
-			fb.buildStore(name, zzq10.ssa())
+			fb.buildStore(exprName(name), zzq10.ssa())
 		}
 		}
 	}
@@ -4614,7 +4655,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 	fb.pendingLabel = ""
 
 	if s.Tag != nil {
-		if tsg, ok := s.Tag.(*syntax.TypeSwitchGuard); ok {
+		if tsg, ok := syntax.AsTypeSwitchGuard(s.Tag); ok {
 			fb.buildTypeSwitch(s, tsg, doneBlock)
 			fb.loops = savedLoops
 			fb.currentBlock = doneBlock
@@ -4658,7 +4699,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 		if clause.Cases != nil && !ssaIsNil(tag) {
 			var cond SSAValue
 			zzq11 = []syntax.Expr{clause.Cases}
-			if list, ok := clause.Cases.(*syntax.ListExpr); ok {
+			if list, ok := syntax.AsListExpr(clause.Cases); ok {
 				zzq11 = list.ElemList
 			}
 			{
@@ -4746,7 +4787,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 		} else if clause.Cases != nil && ssaIsNil(tag) {
 			// Tagless switch: comma-separated cases are OR'd.
 			zzq11 = []syntax.Expr{clause.Cases}
-			if list, ok := clause.Cases.(*syntax.ListExpr); ok {
+			if list, ok := syntax.AsListExpr(clause.Cases); ok {
 				zzq11 = list.ElemList
 			}
 			var cond SSAValue
@@ -4877,7 +4918,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 
 		if clause.Cases != nil {
 			zzq16 = []syntax.Expr{clause.Cases}
-			if list, ok := clause.Cases.(*syntax.ListExpr); ok {
+			if list, ok := syntax.AsListExpr(clause.Cases); ok {
 				zzq16 = list.ElemList
 			}
 
@@ -4895,7 +4936,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 				var zzq56 *SSATypeAssert
 				var zzq57 *SSAExtract
 			for _, ce := range zzq16 {
-				if n, isName := ce.(*syntax.Name); isName && n.Value == "nil" {
+				if n, isName := syntax.AsName(ce); isName && n.Value == "nil" {
 					nilType := (x).SSAType()
 					if nilType == nil {
 						nilType = types.NewTCInterface(nil, nil).Type()
@@ -4915,14 +4956,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					}
 					continue
 				}
-				var assertedType types.Type
-				if fb.info != nil {
-					tv := fb.info.Types[ce]
-					assertedType = tv.Type
-				}
-				if assertedType == nil {
-					assertedType = fb.resolveType(ce)
-				}
+				assertedType := fb.resolveType(ce)
 				if assertedType == nil {
 					assertedType = types.Typ[types.Invalid].Type()
 				}
@@ -5129,7 +5163,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 			case syntax.StmtAssign:
 				comm, _ := syntax.AsAssignStmt(clause.Comm)
 				var chanExpr syntax.Expr
-				if op, ok2 := comm.Rhs.(*syntax.Operation); ok2 && op.Y == nil && op.Op == token.Recv {
+				if op, ok2 := syntax.AsOperation(comm.Rhs); ok2 && op.Y == nil && op.Op == token.Recv {
 					chanExpr = op.X
 				}
 				if chanExpr != nil {
@@ -5139,7 +5173,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 				}
 			case syntax.StmtExpr:
 				comm, _ := syntax.AsExprStmt(clause.Comm)
-				if op, ok2 := comm.X.(*syntax.Operation); ok2 && op.Y == nil && op.Op == token.Recv {
+				if op, ok2 := syntax.AsOperation(comm.X); ok2 && op.Y == nil && op.Op == token.Recv {
 					state.Dir = SelectDirRecv
 					state.Chan = fb.buildExpr(op.X)
 					fb.checkRecvChan(state.Chan)
@@ -5316,7 +5350,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 						fb.vars[obj.Object()] = alloc.ssa()
 						fb.emitStore(alloc.ssa(), zzq25.ssa())
 					} else {
-						fb.buildStore(name, zzq25.ssa())
+						fb.buildStore(exprName(name), zzq25.ssa())
 					}
 				}
 				}
@@ -5343,11 +5377,11 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 }
 
 func (fb *ssaFuncBuilder) isSelfTailCall(e syntax.Expr) (ce *syntax.CallExpr, found bool) {
-	call, ok := e.(*syntax.CallExpr)
+	call, ok := syntax.AsCallExpr(e)
 	if !ok || fb.tailBlock == nil || fb.deferred > 0 {
 		return nil, false
 	}
-	name, ok := call.Fun.(*syntax.Name)
+	name, ok := syntax.AsName(call.Fun)
 	if !ok {
 		return nil, false
 	}
@@ -5384,7 +5418,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 	}
 	var vals []SSAValue
 	if s.Results != nil {
-		if list, ok := s.Results.(*syntax.ListExpr); ok {
+		if list, ok := syntax.AsListExpr(s.Results); ok {
 			for i, el := range list.ElemList {
 				v := fb.buildExpr(el)
 				if !ssaIsNil(v) {
@@ -5597,7 +5631,7 @@ func (fb *ssaFuncBuilder) buildBranch(s *syntax.BranchStmt) {
 // serve an interface receiver at all, because that call is an invoke, which is
 // an instruction rather than a value - `defer i.M()` was dropped in silence.
 func (fb *ssaFuncBuilder) buildDeferStmt(call *syntax.CallExpr) {
-	if sel, ok := call.Fun.(*syntax.SelectorExpr); ok {
+	if sel, ok := syntax.AsSelectorExpr(call.Fun); ok {
 		if target, allArgs := fb.buildDeferMethodTarget(sel, call.ArgList, call.HasDots); !ssaIsNil(target) {
 			deferred := &SSADefer{Call: SSACallCommon{Value: target, Args: allArgs}}
 			fb.emit(deferred.toInstr())
@@ -5622,7 +5656,7 @@ func (fb *ssaFuncBuilder) buildDeferStmt(call *syntax.CallExpr) {
 // receiver and argument instructions are rolled back first so the expression
 // is evaluated exactly once.
 func (fb *ssaFuncBuilder) buildDeferMethodTarget(sel *syntax.SelectorExpr, argExprs []syntax.Expr, hasDots bool) (target SSAValue, allArgs []SSAValue) {
-	if name, ok := sel.X.(*syntax.Name); ok {
+	if name, ok := syntax.AsName(sel.X); ok {
 		if types.AsPkgName(fb.lookupObject(name.Value)) != nil {
 			return SSAValue{}, nil
 		}
@@ -5800,20 +5834,20 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 // nodeKind names the syntax node kind for diagnostics. Moxie has no
 // reflection, so the switch is explicit.
 func nodeKind(e syntax.Expr) (k string) {
-	switch e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
 		return "name"
-	case *syntax.BasicLit:
+	case syntax.ExprBasicLit:
 		return "literal"
-	case *syntax.Operation:
+	case syntax.ExprOperation:
 		return "operation"
-	case *syntax.CallExpr:
+	case syntax.ExprCall:
 		return "call"
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
 		return "selector"
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
 		return "index"
-	case *syntax.SliceExpr:
+	case syntax.ExprSlice:
 		return "slice_expr"
 	case *syntax.AssertExpr:
 		return "type_assert"
@@ -5853,36 +5887,49 @@ func (fb *ssaFuncBuilder) buildExpr(e syntax.Expr) (s SSAValue) {
 	if e == nil || fb.currentBlock == nil {
 		return SSAValue{}
 	}
-	switch ev := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ev, _ := syntax.AsName(e)
 		return fb.buildIdent(ev)
-	case *syntax.BasicLit:
+	case syntax.ExprBasicLit:
+		ev, _ := syntax.AsBasicLit(e)
 		return fb.buildLit(ev)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ev, _ := syntax.AsOperation(e)
 		return fb.buildOperation(ev)
-	case *syntax.CallExpr:
+	case syntax.ExprCall:
+		ev, _ := syntax.AsCallExpr(e)
 		return fb.buildCall(ev)
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		ev, _ := syntax.AsSelectorExpr(e)
 		return fb.buildSelector(ev)
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		ev, _ := syntax.AsIndexExpr(e)
 		return fb.buildIndex(ev)
-	case *syntax.SliceExpr:
+	case syntax.ExprSlice:
+		ev, _ := syntax.AsSliceExpr(e)
 		return fb.buildSlice(ev)
-	case *syntax.AssertExpr:
+	case syntax.ExprAssert:
+		ev, _ := syntax.AsAssertExpr(e)
 		return fb.buildAssert(ev)
-	case *syntax.CompositeLit:
+	case syntax.ExprCompositeLit:
+		ev, _ := syntax.AsCompositeLit(e)
 		return fb.buildCompositeLit(ev)
-	case *syntax.FuncLit:
+	case syntax.ExprFuncLit:
+		ev, _ := syntax.AsFuncLit(e)
 		return fb.buildFuncLit(ev)
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		ev, _ := syntax.AsParenExpr(e)
 		return fb.buildExpr(ev.X)
-	case *syntax.ListExpr:
+	case syntax.ExprList:
+		ev, _ := syntax.AsListExpr(e)
 		var last SSAValue
 		for _, el := range ev.ElemList {
 			last = fb.buildExpr(el)
 		}
 		return last
-	case *syntax.KeyValueExpr:
+	case syntax.ExprKeyValue:
+		ev, _ := syntax.AsKeyValueExpr(e)
 		return fb.buildExpr(ev.Value)
 	}
 	// A type node arrives here legitimately - the type of a composite literal,
@@ -6077,10 +6124,12 @@ func (fb *ssaFuncBuilder) buildLit(e *syntax.BasicLit) (s SSAValue) {
 // validator rejects) and silently discards writes the method makes to its
 // receiver.
 func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
-	switch x := e.(type) {
-	case *syntax.ParenExpr:
+	switch e.KindOf() {
+	case syntax.ExprParen:
+		x, _ := syntax.AsParenExpr(e)
 		return fb.buildOperandAddr(x.X)
-	case *syntax.Name:
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
 		obj := fb.lookupObject(x.Value)
 		if obj != nil {
 			if addr, ok := fb.vars[obj]; ok {
@@ -6093,13 +6142,14 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 				return g.ssa()
 			}
 		}
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		x, _ := syntax.AsIndexExpr(e)
 		idx := fb.buildExpr(x.Index)
 		if ssaIsNil(idx) {
 			return SSAValue{}
 		}
 		var base SSAValue
-		if sel, ok := x.X.(*syntax.SelectorExpr); ok {
+		if sel, ok := syntax.AsSelectorExpr(x.X); ok {
 			base = fb.buildSelectorAddr(sel)
 		}
 		if ssaIsNil(base) {
@@ -6134,18 +6184,21 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		fb.emit(ia.toInstr())
 		fb.markAddrEscaping(ia.ssa())
 		return ia.ssa()
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
 		addr := fb.buildSelectorAddr(x)
 		if !ssaIsNil(addr) {
 			fb.markAddrEscaping(addr)
 			return addr
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		x, _ := syntax.AsOperation(e)
 		// &*p is p: the pointer is already the operand's address.
 		if x.Y == nil && x.Op == token.Mul {
 			return fb.buildExpr(x.X)
 		}
-	case *syntax.CompositeLit:
+	case syntax.ExprCompositeLit:
+		x, _ := syntax.AsCompositeLit(e)
 		// &T{...} builds the literal INTO the allocation the address denotes.
 		// Falling through to the value path below built the whole aggregate as
 		// an SSA VALUE and then copied it into a fresh arena allocation:
@@ -6666,12 +6719,12 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil {
 		checkParenCallTarget(e, fb.fn.Pkg.Pkg.Path)
 	}
-	if ie, ok := e.Fun.(*syntax.IndexExpr); ok {
+	if ie, ok := syntax.AsIndexExpr(e.Fun); ok {
 		if result, handled := fb.tryGenericCallFromIndex(ie, e.ArgList, e.HasDots, ie.Pos()); handled {
 			return result
 		}
 	}
-	if name, ok := e.Fun.(*syntax.Name); ok {
+	if name, ok := syntax.AsName(e.Fun); ok {
 		obj := fb.lookupObject(name.Value)
 		if tn := types.AsTypeName(obj); tn != nil {
 			if types.AsTypeParam(tn.Typ) == nil {
@@ -6733,8 +6786,8 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 		}
 		return SSAValue{}
 	}
-	if sel, ok := e.Fun.(*syntax.SelectorExpr); ok {
-		if name, ok2 := sel.X.(*syntax.Name); ok2 {
+	if sel, ok := syntax.AsSelectorExpr(e.Fun); ok {
+		if name, ok2 := syntax.AsName(sel.X); ok2 {
 			obj := fb.lookupObject(name.Value)
 			if obj == nil && fb.info != nil {
 				obj = fb.info.Uses[name]
@@ -7142,7 +7195,7 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			return SSAValue{}
 		}
 		var edges types.Type
-		if cl, ok := e.ArgList[2].(*syntax.CompositeLit); ok && cl.Type != nil {
+		if cl, ok := syntax.AsCompositeLit(e.ArgList[2]); ok && cl.Type != nil {
 			edges = fb.resolveType(cl.Type)
 		}
 		if edges == nil {
@@ -7569,7 +7622,7 @@ func (fb *ssaFuncBuilder) reportUndefinedField(sel *syntax.SelectorExpr, t types
 	// A field selected on a map value (m[k].f) is legal even though the map
 	// element is not addressable: the value path copies the element out. Only
 	// the operand kinds that must resolve to an address are reported.
-	if ie, ok := sel.X.(*syntax.IndexExpr); ok {
+	if ie, ok := syntax.AsIndexExpr(sel.X); ok {
 		if types.AsTCMap(types.SafeUnderlying(fb.operandType(ie.X))) != nil {
 			return
 		}
@@ -7623,7 +7676,7 @@ func (fb *ssaFuncBuilder) reportUndefinedField(sel *syntax.SelectorExpr, t types
 }
 
 func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
-	if name, ok := e.X.(*syntax.Name); ok {
+	if name, ok := syntax.AsName(e.X); ok {
 		obj := fb.lookupObject(name.Value)
 		if obj == nil && fb.info != nil {
 			obj = fb.info.Uses[name]
@@ -7649,9 +7702,9 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 	// SILENT: the expression evaluated to a nil function value, so flate's
 	// `d.step = (*compressor).store` stored nil and `d.step(d)` died with
 	// SIGSEGV. buildMethodValue covers only the bound form, x.M.
-	if pe, okp := e.X.(*syntax.ParenExpr); okp {
-		if op, oko := pe.X.(*syntax.Operation); oko && op.Op == token.Mul && op.Y == nil {
-			if nm, okn := op.X.(*syntax.Name); okn {
+	if pe, okp := syntax.AsParenExpr(e.X); okp {
+		if op, oko := syntax.AsOperation(pe.X); oko && op.Op == token.Mul && op.Y == nil {
+			if nm, okn := syntax.AsName(op.X); okn {
 				if obj := fb.lookupObject(nm.Value); obj != nil {
 					if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn.Typ != nil) {
 						mev := fb.buildMethodExprValue(e, types.NewPointer(tn.Typ).Type())
@@ -7819,8 +7872,9 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 // buildStore: Name -> var/global alloc, *p -> p, x.f -> field addr,
 // a[i] -> index addr.
 func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
-	switch lv := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		lv, _ := syntax.AsName(e)
 		obj := fb.lookupObject(lv.Value)
 		if obj == nil {
 			return SSAValue{}
@@ -7834,17 +7888,20 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		if g := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g != nil {
 			return g.ssa()
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		lv, _ := syntax.AsOperation(e)
 		if lv.Y == nil && lv.Op == token.Mul {
 			return fb.buildExpr(lv.X)
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		lv, _ := syntax.AsSelectorExpr(e)
 		s := fb.buildSelectorAddr(lv)
 		if ssaIsNil(s) {
 			fb.reportUndefinedField(lv, fb.operandType(lv.X))
 		}
 		return s
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		lv, _ := syntax.AsIndexExpr(e)
 		base := fb.buildExpr(lv.X)
 		idx := fb.buildExpr(lv.Index)
 		if ssaIsNil(base) || ssaIsNil(idx) {
@@ -8137,19 +8194,21 @@ func (fb *ssaFuncBuilder) ensureIfaceInstMethods(concrete types.Type, ifaceType 
 // extractRecvTParamNames extracts the type parameter names declared on a
 // generic receiver type expression (e.g. Array[K, V] -> [K, V]).
 func extractRecvTParamNames(t syntax.Expr) (names []string) {
-	switch tt := t.(type) {
-	case *syntax.Operation:
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
 		if tt.Y == nil {
 			return extractRecvTParamNames(tt.X)
 		}
-	case *syntax.IndexExpr:
-		if le, ok := tt.Index.(*syntax.ListExpr); ok {
+	case syntax.ExprIndex:
+		tt, _ := syntax.AsIndexExpr(t)
+		if le, ok := syntax.AsListExpr(tt.Index); ok {
 			for _, e := range le.ElemList {
-				if n, ok2 := e.(*syntax.Name); ok2 {
+				if n, ok2 := syntax.AsName(e); ok2 {
 					push(names, n.Value)
 				}
 			}
-		} else if n, ok2 := tt.Index.(*syntax.Name); ok2 {
+		} else if n, ok2 := syntax.AsName(tt.Index); ok2 {
 			push(names, n.Value)
 		}
 	}
@@ -8311,7 +8370,7 @@ func (fb *ssaFuncBuilder) markAddrEscaping(v SSAValue) {
 func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue) {
 	var addr SSAValue
 	var structType types.Type
-	if inner, ok := e.X.(*syntax.SelectorExpr); ok {
+	if inner, ok := syntax.AsSelectorExpr(e.X); ok {
 		addr = fb.buildSelectorAddr(inner)
 		if ssaIsNil(addr) {
 			return SSAValue{}
@@ -8328,7 +8387,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			addr = ld.ssa()
 			structType = p3.Base
 		}
-	} else if ie2, ok21 := e.X.(*syntax.IndexExpr); ok21 {
+	} else if ie2, ok21 := syntax.AsIndexExpr(e.X); ok21 {
 		x := fb.buildExpr(ie2.X)
 		idx := fb.buildExpr(ie2.Index)
 		if ssaIsNil(x) || ssaIsNil(idx) {
@@ -8396,7 +8455,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		// this function rather than by the caller.
 		var baseAddr SSAValue
 		lookName := ""
-		if name3, ok25 := e.X.(*syntax.Name); ok25 {
+		if name3, ok25 := syntax.AsName(e.X); ok25 {
 			lookName = name3.Value
 		}
 		if lookName != "" {
@@ -8441,7 +8500,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		} else {
 			x := fb.buildExpr(e.X)
 			if ssaIsNil(x) || (x).SSAType() == nil {
-				if name2, ok22 := e.X.(*syntax.Name); ok22 {
+				if name2, ok22 := syntax.AsName(e.X); ok22 {
 					obj := fb.lookupObject(name2.Value)
 					if pn2 := types.AsPkgName(obj); pn2 != nil {
 						return fb.buildPkgMemberAddr(pn2, e.Sel.Value)
@@ -8680,10 +8739,12 @@ func (fb *ssaFuncBuilder) buildSlice(e *syntax.SliceExpr) (s SSAValue) {
 // buildArrayAddr returns the address of an addressable array-typed
 // expression, or nil if the expression is not an addressable array.
 func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
-	switch ex := x.(type) {
-	case *syntax.ParenExpr:
+	switch x.KindOf() {
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(x)
 		return fb.buildArrayAddr(ex.X)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(x)
 		if ex.Y == nil && ex.Op == token.Mul {
 			// (*p)[low:high] - p already points at the array
 			p := fb.buildExpr(ex.X)
@@ -8695,7 +8756,8 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 				}
 			}
 		}
-	case *syntax.Name:
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(x)
 		obj := fb.lookupObject(ex.Value)
 		if obj == nil || types.ObjectType(obj) == nil {
 			return SSAValue{}
@@ -8714,9 +8776,10 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 				return g.ssa()
 			}
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(x)
 		// Skip package selectors: pkg.Name is not a field access.
-		if name, ok := ex.X.(*syntax.Name); ok {
+		if name, ok := syntax.AsName(ex.X); ok {
 			if types.AsPkgName(fb.lookupObject(name.Value)) != nil {
 				return SSAValue{}
 			}
@@ -8732,9 +8795,10 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		}
 		// Not an array field: the stray field-addr GEP is dead code.
 		return SSAValue{}
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		ex, _ := syntax.AsIndexExpr(x)
 		var base SSAValue
-		if sel, ok2 := ex.X.(*syntax.SelectorExpr); ok2 {
+		if sel, ok2 := syntax.AsSelectorExpr(ex.X); ok2 {
 			base = fb.buildSelectorAddr(sel)
 		}
 		if ssaIsNil(base) {
@@ -8858,7 +8922,7 @@ func (fb *ssaFuncBuilder) buildMapLit(e *syntax.CompositeLit, typ types.Type, mt
 	mm.name = fb.nextName()
 	fb.emit(mm.toInstr())
 	for _, el := range e.ElemList {
-		if kv, ok := el.(*syntax.KeyValueExpr); ok {
+		if kv, ok := syntax.AsKeyValueExpr(el); ok {
 			k := fb.mapLitElem(kv.Key, mt.Key)
 			v := fb.mapLitElem(kv.Value, mt.Elem)
 			if !ssaIsNil(k) && !ssaIsNil(v) {
@@ -8883,7 +8947,7 @@ func (fb *ssaFuncBuilder) buildMapLit(e *syntax.CompositeLit, typ types.Type, mt
 // mapLitElem builds one map literal key or value. A nested composite literal
 // written without its type is built against the context type.
 func (fb *ssaFuncBuilder) mapLitElem(e syntax.Expr, typ types.Type) (v SSAValue) {
-	if cl, ok := e.(*syntax.CompositeLit); ok && cl.Type == nil {
+	if cl, ok := syntax.AsCompositeLit(e); ok && cl.Type == nil {
 		return fb.buildCompositeLitWithType(cl, typ)
 	}
 	return fb.buildExpr(e)
@@ -8981,7 +9045,7 @@ func (fb *ssaFuncBuilder) constArrayLitText(e *syntax.CompositeLit, ar *types.Ar
 	for _, el := range e.ElemList {
 		idx := next
 		val := el
-		if kv, isKV := el.(*syntax.KeyValueExpr); isKV {
+		if kv, isKV := syntax.AsKeyValueExpr(el); isKV {
 			kvIdx, kok := fb.arrayLitKey(kv.Key)
 			if !kok || kvIdx < 0 || kvIdx >= n {
 				return "", 0, false
@@ -9039,8 +9103,9 @@ func (fb *ssaFuncBuilder) arrayLitKey(el syntax.Expr) (v int32, ok bool) {
 // arrayLitElemInt is the integer value of one constant element of an array
 // literal: a decimal literal, a rune, or the negation of either.
 func arrayLitElemInt(el syntax.Expr) (v int64, ok bool) {
-	switch ex := el.(type) {
-	case *syntax.BasicLit:
+	switch el.KindOf() {
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(el)
 		if ex.Kind != token.IntLit && ex.Kind != token.RuneLit {
 			return 0, false
 		}
@@ -9050,11 +9115,12 @@ func arrayLitElemInt(el syntax.Expr) (v int64, ok bool) {
 			return 0, false
 		}
 		return ci.V, true
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(el)
 		if ex.Op != token.Sub || ex.Y != nil {
 			return 0, false
 		}
-		inner, iok := ex.X.(*syntax.BasicLit)
+		inner, iok := syntax.AsBasicLit(ex.X)
 		if !iok || inner.Kind != token.IntLit {
 			return 0, false
 		}
@@ -9102,7 +9168,7 @@ func appendStrBytes(b []byte, s string) (r []byte) {
 // qualifies (see constArrayLitText). Returns false when not applicable
 // and the caller falls back to the normal value path.
 func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled bool) {
-	cl, ok := rhs.(*syntax.CompositeLit)
+	cl, ok := syntax.AsCompositeLit(rhs)
 	if !ok || cl.Type == nil {
 		return false
 	}
@@ -9119,8 +9185,9 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 		return false
 	}
 	var dst SSAValue
-	switch lv := lhs.(type) {
-	case *syntax.Name:
+	switch lhs.KindOf() {
+	case syntax.ExprName:
+		lv, _ := syntax.AsName(lhs)
 		if lv.Value == "_" {
 			return false
 		}
@@ -9144,9 +9211,11 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			}
 			dst = g3.ssa()
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		lv, _ := syntax.AsSelectorExpr(lhs)
 		dst = fb.buildSelectorAddr(lv)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		lv, _ := syntax.AsOperation(lhs)
 		if lv.Y == nil && lv.Op == token.Mul {
 			dst = fb.buildExpr(lv.X)
 		}
@@ -9187,7 +9256,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 		for _, el := range e.ElemList {
 			expr := syntax.Expr(el)
 			idx := posIdx
-			if kv, ok := el.(*syntax.KeyValueExpr); ok {
+			if kv, ok := syntax.AsKeyValueExpr(el); ok {
 				expr = kv.Value
 				if k, kok := fb.arrayLitKey(kv.Key); kok {
 					idx = k
@@ -9213,9 +9282,9 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 		for _, el := range e.ElemList {
 			expr := syntax.Expr(el)
 			idx := posIdx
-			if kv, ok := el.(*syntax.KeyValueExpr); ok {
+			if kv, ok := syntax.AsKeyValueExpr(el); ok {
 				expr = kv.Value
-				if nm, ok2 := kv.Key.(*syntax.Name); ok2 {
+				if nm, ok2 := syntax.AsName(kv.Key); ok2 {
 					// An unexported field may only be named by the package
 					// that declares the type. `lib.Holder{tag: 7}` from main
 					// used to compile and write the field.
@@ -9293,7 +9362,7 @@ func (fb *ssaFuncBuilder) buildCompositeLitInto(dst SSAValue, e *syntax.Composit
 // storeLitElem stores one composite-literal element at dst. An untyped nested
 // literal is written directly into dst so no temporary aggregate is created.
 func (fb *ssaFuncBuilder) storeLitElem(dst SSAValue, expr syntax.Expr, elemTyp types.Type, what string) {
-	if cl, ok := expr.(*syntax.CompositeLit); ok && cl.Type == nil {
+	if cl, ok := syntax.AsCompositeLit(expr); ok && cl.Type == nil {
 		fb.buildCompositeLitInto(dst, cl, elemTyp)
 		return
 	}
@@ -9318,7 +9387,7 @@ func litFullyCovers(e *syntax.CompositeLit, typ types.Type) (ok bool) {
 			return false
 		}
 		for _, el := range e.ElemList {
-			if _, isKV := el.(*syntax.KeyValueExpr); isKV {
+			if _, isKV := syntax.AsKeyValueExpr(el); isKV {
 				return false
 			}
 		}
@@ -9329,7 +9398,7 @@ func litFullyCovers(e *syntax.CompositeLit, typ types.Type) (ok bool) {
 			return false
 		}
 		for _, el := range e.ElemList {
-			if _, isKV := el.(*syntax.KeyValueExpr); isKV {
+			if _, isKV := syntax.AsKeyValueExpr(el); isKV {
 				return false
 			}
 		}
@@ -9375,7 +9444,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 	for _, el := range e.ElemList {
 		idx := next
 		var expr syntax.Expr
-		if kv, ok := el.(*syntax.KeyValueExpr); ok {
+		if kv, ok := syntax.AsKeyValueExpr(el); ok {
 			if k, kok := fb.arrayLitKey(kv.Key); kok && k >= 0 {
 				idx = k
 			}
@@ -9385,7 +9454,7 @@ func (fb *ssaFuncBuilder) buildSliceLit(e *syntax.CompositeLit, typ types.Type, 
 		}
 		next = idx + 1
 		var v SSAValue
-		if cl, ok := expr.(*syntax.CompositeLit); ok && cl.Type == nil {
+		if cl, ok := syntax.AsCompositeLit(expr); ok && cl.Type == nil {
 			v = fb.buildCompositeLitWithType(cl, elemTyp)
 		} else {
 			v = fb.buildExpr(expr)
@@ -9416,7 +9485,7 @@ func (fb *ssaFuncBuilder) sliceLitLen(e *syntax.CompositeLit) (n int32) {
 	next := int32(0)
 	for _, el := range e.ElemList {
 		idx := next
-		if kv, ok := el.(*syntax.KeyValueExpr); ok {
+		if kv, ok := syntax.AsKeyValueExpr(el); ok {
 			if k, kok := fb.arrayLitKey(kv.Key); kok && k >= 0 {
 				idx = k
 			}
@@ -9455,11 +9524,6 @@ func sigHasNilSlot(sig *types.Signature) (ok bool) {
 
 func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	var sig *types.Signature
-	if fb.info != nil {
-		if tv, ok := fb.info.Types[e]; ok {
-			sig = types.AsSignature(tv.Type)
-		}
-	}
 	// A literal's signature may name a type declared LOCALLY in the enclosing
 	// body. fb.resolveTypeAST consults fb.localTypes for expression types, but
 	// this signature resolution went straight to the package scope, so
@@ -10378,7 +10442,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			recvParam := fn.Signature.Recv
 			recvIsPtr := types.AsPointer(types.SafeUnderlying(recvParam.Typ)) != nil
 		if recvIsPtr && !isPtr {
-			if nameExpr, ok41 := sel.X.(*syntax.Name); ok41 {
+			if nameExpr, ok41 := syntax.AsName(sel.X); ok41 {
 				obj := fb.lookupObject(nameExpr.Value)
 				if obj != nil {
 					if addr, ok3 := fb.vars[obj]; ok3 {
@@ -10398,7 +10462,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 						recv = ig.ssa()
 					}
 				}
-			} else if innerSel, ok42 := sel.X.(*syntax.SelectorExpr); ok42 {
+			} else if innerSel, ok42 := syntax.AsSelectorExpr(sel.X); ok42 {
 					addr := fb.buildSelectorAddr(innerSel)
 					if !ssaIsNil(addr) {
 						fb.markAddrEscaping(addr)
@@ -10415,7 +10479,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	}
 	if !isPtr {
 		fixed := false
-		if innerSel, ok3 := sel.X.(*syntax.SelectorExpr); ok3 {
+		if innerSel, ok3 := syntax.AsSelectorExpr(sel.X); ok3 {
 			addr := fb.buildSelectorAddr(innerSel)
 			if !ssaIsNil(addr) {
 				fb.markAddrEscaping(addr)
@@ -10424,7 +10488,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 		}
 		if !fixed {
-			if nameExpr, ok3 := sel.X.(*syntax.Name); ok3 {
+			if nameExpr, ok3 := syntax.AsName(sel.X); ok3 {
 				obj := fb.lookupObject(nameExpr.Value)
 				if obj != nil {
 					if addr, ok4 := fb.vars[obj]; ok4 {
@@ -10820,8 +10884,9 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 	if e == nil {
 		return nil
 	}
-	switch ev := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ev, _ := syntax.AsName(e)
 		if fb.typeSubst != nil {
 			if t2, ok44 := fb.typeSubst[ev.Value]; ok44 {
 				return t2
@@ -10847,14 +10912,16 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			}
 		}
 		return nil
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ev, _ := syntax.AsOperation(e)
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := fb.resolveTypeAST(ev.X)
 			if base != nil {
 				return types.NewPointer(base).Type()
 			}
 		}
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		ev, _ := syntax.AsSliceType(e)
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
 			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
@@ -10862,11 +10929,12 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			}
 			return types.NewSlice(elem).Type()
 		}
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
+		ev, _ := syntax.AsArrayType(e)
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
 			n := int64(-1)
-			if lit, ok := ev.Len.(*syntax.BasicLit); ok {
+			if lit, ok := syntax.AsBasicLit(ev.Len); ok {
 				n = ssaParseInt64(lit.Value)
 			} else if ev.Len != nil {
 				cv := tcEvalConstExpr(ev.Len, fb.fn.Pkg.Pkg.Scope, -1)
@@ -10879,15 +10947,18 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			}
 			return types.NewArray(elem, n).Type()
 		}
-	case *syntax.MapType:
+	case syntax.ExprMapType:
+		ev, _ := syntax.AsMapType(e)
 		key := fb.resolveTypeAST(ev.Key)
 		val := fb.resolveTypeAST(ev.Value)
 		if key != nil && val != nil {
 			return types.NewTCMap(key, val).Type()
 		}
-	case *syntax.StructType:
+	case syntax.ExprStructType:
+		ev, _ := syntax.AsStructType(e)
 		return fb.resolveStructTypeAST(ev).Type()
-	case *syntax.ChanType:
+	case syntax.ExprChanType:
+		ev, _ := syntax.AsChanType(e)
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
 			dir := types.TCSendRecv
@@ -10898,12 +10969,15 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			}
 			return types.NewTCChan(dir, elem).Type()
 		}
-	case *syntax.InterfaceType:
+	case syntax.ExprInterfaceType:
+		ev, _ := syntax.AsInterfaceType(e)
 		return fb.resolveInterfaceTypeAST(ev).Type()
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
+		ev, _ := syntax.AsFuncType(e)
 		return fb.resolveFuncTypeAST(ev).Type()
-	case *syntax.SelectorExpr:
-		if x, ok := ev.X.(*syntax.Name); ok {
+	case syntax.ExprSelector:
+		ev, _ := syntax.AsSelectorExpr(e)
+		if x, ok := syntax.AsName(ev.X); ok {
 			obj := fb.lookupObject(x.Value)
 			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				sel := pn.Imported.Scope.Lookup(ev.Sel.Value)
@@ -10925,14 +10999,15 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 				}
 			}
 		}
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		ev, _ := syntax.AsIndexExpr(e)
 		// Generic instantiation Curve[int32]: carry the instantiation args
 		// on a shallow Named copy so method resolution and layout
 		// substitution see them. Mirrors resolveTypeExprWithSubst.
 		base := fb.resolveTypeAST(ev.X)
 		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && ev.Index != nil) {
 			args := []types.Type{}
-			if le, ok2 := ev.Index.(*syntax.ListExpr); ok2 {
+			if le, ok2 := syntax.AsListExpr(ev.Index); ok2 {
 				for _, te := range le.ElemList {
 					ta := fb.resolveTypeAST(te)
 					if ta == nil {
@@ -10966,7 +11041,8 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			}
 		}
 		return base
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		ev, _ := syntax.AsParenExpr(e)
 		return fb.resolveTypeAST(ev.X)
 	}
 	return nil
@@ -10978,7 +11054,7 @@ func (fb *ssaFuncBuilder) resolveInterfaceTypeAST(e *syntax.InterfaceType) (t *t
 		if f.Name == nil {
 			continue
 		}
-		ft, ok := f.Type.(*syntax.FuncType)
+		ft, ok := syntax.AsFuncType(f.Type)
 		if !ok {
 			continue
 		}
@@ -11393,14 +11469,14 @@ func ssaExprNames(e syntax.Expr) (ns []*syntax.Name) {
 	if e == nil {
 		return nil
 	}
-	if n, ok := e.(*syntax.Name); ok {
+	if n, ok := syntax.AsName(e); ok {
 		return []*syntax.Name{n}
 	}
-	if l, ok := e.(*syntax.ListExpr); ok {
+	if l, ok := syntax.AsListExpr(e); ok {
 		var names []*syntax.Name
 		names = []*syntax.Name{:0:len(l.ElemList)}
 		for _, el := range l.ElemList {
-			if n2, ok50 := el.(*syntax.Name); ok50 {
+			if n2, ok50 := syntax.AsName(el); ok50 {
 				push(names, n2)
 			}
 		}
@@ -11460,8 +11536,9 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 	if e == nil {
 		return nil
 	}
-	switch ev := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ev, _ := syntax.AsName(e)
 		if t5, ok51 := typeSubst[ev.Value]; ok51 {
 			return t5
 		}
@@ -11493,7 +11570,8 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			}
 		}
 		return nil
-	case *syntax.DotsType:
+	case syntax.ExprDots:
+		ev, _ := syntax.AsDotsType(e)
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
 			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
@@ -11505,7 +11583,8 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 		// parameter `void` while the variadic flag stays true.
 		addCompileError("undefined: " | typeExprName(ev.Elem))
 		return nil
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		ev, _ := syntax.AsSliceType(e)
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
 			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
@@ -11513,11 +11592,12 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			}
 			return types.NewSlice(elem).Type()
 		}
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
+		ev, _ := syntax.AsArrayType(e)
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
 			n := int64(-1)
-			if lit, ok := ev.Len.(*syntax.BasicLit); ok {
+			if lit, ok := syntax.AsBasicLit(ev.Len); ok {
 				n = ssaParseInt64(lit.Value)
 			} else if ev.Len != nil && pkgScope != nil {
 				cv := tcEvalConstExpr(ev.Len, pkgScope, -1)
@@ -11527,20 +11607,23 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			}
 			return types.NewArray(elem, n).Type()
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		ev, _ := syntax.AsOperation(e)
 		if ev.Y == nil && ev.Op == token.Mul {
 			base := resolveTypeExprWithSubst(ev.X, typeSubst, pkgScope)
 			if base != nil {
 				return types.NewPointer(base).Type()
 			}
 		}
-	case *syntax.MapType:
+	case syntax.ExprMapType:
+		ev, _ := syntax.AsMapType(e)
 		key := resolveTypeExprWithSubst(ev.Key, typeSubst, pkgScope)
 		val := resolveTypeExprWithSubst(ev.Value, typeSubst, pkgScope)
 		if key != nil && val != nil {
 			return types.NewTCMap(key, val).Type()
 		}
-	case *syntax.ChanType:
+	case syntax.ExprChanType:
+		ev, _ := syntax.AsChanType(e)
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
 			dir := types.TCSendRecv
@@ -11551,11 +11634,14 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			}
 			return types.NewTCChan(dir, elem).Type()
 		}
-	case *syntax.InterfaceType:
+	case syntax.ExprInterfaceType:
+		ev, _ := syntax.AsInterfaceType(e)
 		return resolveInterfaceFromAST(ev).Type()
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
+		ev, _ := syntax.AsFuncType(e)
 		return resolveSignatureWithSubst(ev, typeSubst, pkgScope).Type()
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		ev, _ := syntax.AsIndexExpr(e)
 		// Generic instantiation Curve[P]: erase to the base named type for
 		// layout, but carry the instantiation args on a shallow Named copy
 		// so method resolution can substitute the type params. Fields typed
@@ -11577,8 +11663,9 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 			return inst.Type()
 		}
 		return base
-	case *syntax.SelectorExpr:
-		if pkgName, ok := ev.X.(*syntax.Name); ok {
+	case syntax.ExprSelector:
+		ev, _ := syntax.AsSelectorExpr(e)
+		if pkgName, ok := syntax.AsName(ev.X); ok {
 			for _, im := range cctx.sigDeclPkgImports {
 				if im != nil && im.Name == pkgName.Value && im.Scope != nil {
 					if tn := types.AsTypeName(im.Scope.Lookup(ev.Sel.Value)); tn != nil {
@@ -11623,7 +11710,7 @@ func resolveTypeArgsExpr(indexExpr syntax.Expr, typeSubst map[string]types.Type,
 	if indexExpr == nil {
 		return nil
 	}
-	if le, ok := indexExpr.(*syntax.ListExpr); ok {
+	if le, ok := syntax.AsListExpr(indexExpr); ok {
 		for _, te := range le.ElemList {
 			push(ts, resolveTypeExprWithSubst(te, typeSubst, pkgScope))
 		}
@@ -11649,7 +11736,7 @@ func resolveSignatureWithSubst(ft *syntax.FuncType, typeSubst map[string]types.T
 	}
 	if len(ft.ParamList) > 0 {
 		last := ft.ParamList[len(ft.ParamList)-1]
-		if _, ok := last.Type.(*syntax.DotsType); ok {
+		if _, ok := syntax.AsDotsType(last.Type); ok {
 			variadic = true
 		}
 	}
@@ -11661,7 +11748,7 @@ func resolveSignatureWithSubst(ft *syntax.FuncType, typeSubst map[string]types.T
 			name = r.Name.Value
 		}
 		if typ == nil && r.Name != nil {
-			if _, ok := r.Type.(*syntax.Name); ok {
+			if _, ok := syntax.AsName(r.Type); ok {
 			}
 		}
 		push(results, types.NewTCVar(nil, name, typ))
@@ -11681,24 +11768,28 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 	if paramType == nil || argType == nil {
 		return
 	}
-	switch pt := paramType.(type) {
-	case *syntax.Name:
+	switch paramType.KindOf() {
+	case syntax.ExprName:
+		pt, _ := syntax.AsName(paramType)
 		for _, tp := range tparams {
 			if tp.Name != nil && tp.Name.Value == pt.Value {
 				typeMap[pt.Value] = argType
 				return
 			}
 		}
-	case *syntax.DotsType:
+	case syntax.ExprDots:
+		pt, _ := syntax.AsDotsType(paramType)
 		matchTypeParam(pt.Elem, argType, tparams, typeMap)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		pt, _ := syntax.AsOperation(paramType)
 		// pointer param AST: *T is Operation{Op: Mul, Y: nil}
 		if pt.Y == nil && pt.Op == token.Mul {
 			if p := types.AsPointer(types.SafeUnderlying(argType)); p != nil {
 				matchTypeParam(pt.X, p.Base, tparams, typeMap)
 			}
 		}
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		pt, _ := syntax.AsSliceType(paramType)
 		u := types.SafeUnderlying(argType)
 		// In Moxie, string and []byte are the same type. Treat string as
 		// []byte when matching against a slice type parameter.
@@ -11708,7 +11799,8 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 		if sl := types.AsSlice(u); sl != nil {
 			matchTypeParam(pt.Elem, sl.Elem, tparams, typeMap)
 		}
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
+		pt, _ := syntax.AsFuncType(paramType)
 		sig := types.AsSignature(types.SafeUnderlying(argType)); ok := sig != nil
 		if !ok {
 			return
@@ -11723,7 +11815,8 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 				matchTypeParam(r.Type, sig.Results.At(int32(i)).Typ, tparams, typeMap)
 			}
 		}
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		pt, _ := syntax.AsIndexExpr(paramType)
 		// Generic instantiation Curve[T] in the parameter: bind the type
 		// args from the argument's instantiation args (a shallow Named
 		// with TArgs). E.g. Curve[T] vs Curve[int32] binds T=int32.
@@ -11734,7 +11827,7 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 			}
 		}
 		if ok && argNamed.TArgs != nil {
-			if le, ok2 := pt.Index.(*syntax.ListExpr); ok2 {
+			if le, ok2 := syntax.AsListExpr(pt.Index); ok2 {
 				for i, te := range le.ElemList {
 					if i < int32(len(argNamed.TArgs)) {
 						matchTypeParam(te, argNamed.TArgs[i], tparams, typeMap)
@@ -11764,12 +11857,14 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 	if constraint == nil || concreteType == nil {
 		return
 	}
-	switch c := constraint.(type) {
-	case *syntax.Operation:
+	switch constraint.KindOf() {
+	case syntax.ExprOperation:
+		c, _ := syntax.AsOperation(constraint)
 		if c.Op == token.Tilde && c.Y == nil {
 			extractConstraintTypeParams(c.X, concreteType, tparams, typeMap)
 		}
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		c, _ := syntax.AsSliceType(constraint)
 		// In Moxie, string and []byte are the same type. When the concrete
 		// type is string (Basic), treat it as []byte for constraint matching.
 		ct := concreteType
@@ -11779,7 +11874,7 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 			u = ct
 		}
 		if sl := types.AsSlice(u); sl != nil {
-			if name, ok2 := c.Elem.(*syntax.Name); ok2 {
+			if name, ok2 := syntax.AsName(c.Elem); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
 						if _, already := typeMap[name.Value]; !already {
@@ -11789,11 +11884,12 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 				}
 			}
 		}
-	case *syntax.MapType:
+	case syntax.ExprMapType:
+		c, _ := syntax.AsMapType(constraint)
 		// ~map[K]V constraints (e.g. maps.All[Map ~map[K]V, K, V]): bind
 		// the key and value type params from the concrete map type.
 		if m := types.AsTCMap(types.SafeUnderlying(concreteType)); m != nil {
-			if name, ok2 := c.Key.(*syntax.Name); ok2 {
+			if name, ok2 := syntax.AsName(c.Key); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
 						if _, already := typeMap[name.Value]; !already {
@@ -11802,7 +11898,7 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 					}
 				}
 			}
-			if name, ok2 := c.Value.(*syntax.Name); ok2 {
+			if name, ok2 := syntax.AsName(c.Value); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
 						if _, already := typeMap[name.Value]; !already {
@@ -11887,19 +11983,22 @@ func (fb *ssaFuncBuilder) inferTypeArgsFromArgASTs(fd *syntax.FuncDecl, argList 
 // recorded (its result type AST carries the un-erased generic instantiation),
 // and a bare name referring to a parameter of the enclosing function.
 func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map[string]types.Type, sc *types.Scope) {
-	switch a := arg.(type) {
-	case *syntax.CallExpr:
+	switch arg.KindOf() {
+	case syntax.ExprCall:
+		a, _ := syntax.AsCallExpr(arg)
 		path := ""
 		fname := ""
-		switch fun := a.Fun.(type) {
-		case *syntax.SelectorExpr:
-			if pkgName, ok53 := fun.X.(*syntax.Name); ok53 {
+		switch a.Fun.KindOf() {
+		case syntax.ExprSelector:
+			fun, _ := syntax.AsSelectorExpr(a.Fun)
+			if pkgName, ok53 := syntax.AsName(fun.X); ok53 {
 				if pn := types.AsPkgName(fb.lookupObject(pkgName.Value)); pn != nil && (pn != nil && pn.Imported != nil) {
 					path = pn.Imported.Path
 					fname = fun.Sel.Value
 				}
 			}
-		case *syntax.Name:
+		case syntax.ExprName:
+			fun, _ := syntax.AsName(a.Fun)
 			path = fb.fn.Pkg.Pkg.Path
 			fname = fun.Value
 			if fb.srcScope != nil {
@@ -11926,7 +12025,8 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 			scope = cctx.genericPkgScopes[path]
 		}
 		return callee.Type.ResultList[0].Type, map[string]types.Type{}, scope
-	case *syntax.Name:
+	case syntax.ExprName:
+		a, _ := syntax.AsName(arg)
 		// Walk the closure parent chain: a free variable captured by a
 		// closure inside a monomorphized body is declared as a param of an
 		// enclosing function, not of the closure itself.
@@ -11951,8 +12051,9 @@ func (fb *ssaFuncBuilder) unifyParamAST(paramAST syntax.Expr, argAST syntax.Expr
 	if paramAST == nil || argAST == nil {
 		return
 	}
-	switch pt := paramAST.(type) {
-	case *syntax.Name:
+	switch paramAST.KindOf() {
+	case syntax.ExprName:
+		pt, _ := syntax.AsName(paramAST)
 		for _, tp := range tparams {
 			if tp.Name != nil && tp.Name.Value == pt.Value {
 				if _, already := typeMap[pt.Value]; already {
@@ -11965,29 +12066,34 @@ func (fb *ssaFuncBuilder) unifyParamAST(paramAST syntax.Expr, argAST syntax.Expr
 				return
 			}
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		pt, _ := syntax.AsOperation(paramAST)
 		if pt.Y == nil && pt.Op == token.Mul {
-			if at, ok := argAST.(*syntax.Operation); ok && at.Y == nil && at.Op == token.Mul {
+			if at, ok := syntax.AsOperation(argAST); ok && at.Y == nil && at.Op == token.Mul {
 				fb.unifyParamAST(pt.X, at.X, tparams, typeMap, argSubst, argScope)
 			}
 		}
-	case *syntax.IndexExpr:
-		if at, ok := argAST.(*syntax.IndexExpr); ok {
+	case syntax.ExprIndex:
+		pt, _ := syntax.AsIndexExpr(paramAST)
+		if at, ok := syntax.AsIndexExpr(argAST); ok {
 			fb.unifyParamAST(pt.Index, at.Index, tparams, typeMap, argSubst, argScope)
 		}
-	case *syntax.ListExpr:
-		if at, ok := argAST.(*syntax.ListExpr); ok {
+	case syntax.ExprList:
+		pt, _ := syntax.AsListExpr(paramAST)
+		if at, ok := syntax.AsListExpr(argAST); ok {
 			for i, el := range pt.ElemList {
 				if i < len(at.ElemList) {
 					fb.unifyParamAST(el, at.ElemList[i], tparams, typeMap, argSubst, argScope)
 				}
 			}
 		}
-	case *syntax.SliceType:
-		if at, ok := argAST.(*syntax.SliceType); ok {
+	case syntax.ExprSliceType:
+		pt, _ := syntax.AsSliceType(paramAST)
+		if at, ok := syntax.AsSliceType(argAST); ok {
 			fb.unifyParamAST(pt.Elem, at.Elem, tparams, typeMap, argSubst, argScope)
 		}
-	case *syntax.DotsType:
+	case syntax.ExprDots:
+		pt, _ := syntax.AsDotsType(paramAST)
 		fb.unifyParamAST(pt.Elem, argAST, tparams, typeMap, argSubst, argScope)
 	}
 }
@@ -12206,8 +12312,9 @@ func (fb *ssaFuncBuilder) tryGenericPkgCall(pn *types.PkgName, funcName string, 
 }
 
 func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList []syntax.Expr, hasDots bool, site token.Pos) (s SSAValue, handled bool) {
-	switch x := ie.X.(type) {
-	case *syntax.Name:
+	switch ie.X.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(ie.X)
 		pkgPath := fb.fn.Pkg.Pkg.Path
 		key := pkgPath | "." | x.Value
 		fd, ok := cctx.genericFuncDecls[key]
@@ -12229,8 +12336,9 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 		typeArgs := fb.resolveExplicitTypeArgs(ie.Index, fd)
 		args := fb.buildArgs(argList)
 		return fb.monomorphizeAndCall(fd, x.Value, typeArgs, args, fb.fn.Pkg, pkgPath, hasDots, site)
-	case *syntax.SelectorExpr:
-		if pkgName, ok2 := x.X.(*syntax.Name); ok2 {
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(ie.X)
+		if pkgName, ok2 := syntax.AsName(x.X); ok2 {
 			obj := fb.lookupObject(pkgName.Value)
 			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				key := pn.Imported.Path | "." | x.Sel.Value
@@ -12250,7 +12358,7 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 
 func (fb *ssaFuncBuilder) resolveExplicitTypeArgs(indexExpr syntax.Expr, fd *syntax.FuncDecl) (ts []types.Type) {
 	var typeExprs []syntax.Expr
-	if le, ok := indexExpr.(*syntax.ListExpr); ok {
+	if le, ok := syntax.AsListExpr(indexExpr); ok {
 		typeExprs = le.ElemList
 	} else {
 		typeExprs = []syntax.Expr{indexExpr}

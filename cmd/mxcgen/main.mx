@@ -668,40 +668,51 @@ func addEdit(ins *instance, fr *fileRec, start, end int32, text string) {
 
 // walkType substitutes declared type parameters in a type expression.
 func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr) {
-	switch x := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
 		if v, ok := subst[x.Value]; ok {
 			s := offset(fr, x.Pos())
 			addEdit(ins, fr, s, s+int32(len(x.Value)), v)
 		}
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		x, _ := syntax.AsOperation(e)
 		if x.Y == nil && x.Op == token.Mul {
 			walkType(ins, fr, subst, x.X)
 		}
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
+		x, _ := syntax.AsSliceType(e)
 		walkType(ins, fr, subst, x.Elem)
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
 		fail(fr.state, "array type: Moxie has no arrays")
-	case *syntax.MapType:
+	case syntax.ExprMapType:
+		x, _ := syntax.AsMapType(e)
 		walkType(ins, fr, subst, x.Key)
 		walkType(ins, fr, subst, x.Value)
-	case *syntax.ChanType:
+	case syntax.ExprChanType:
+		x, _ := syntax.AsChanType(e)
 		walkType(ins, fr, subst, x.Elem)
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		x, _ := syntax.AsParenExpr(e)
 		walkType(ins, fr, subst, x.X)
-	case *syntax.DotsType:
+	case syntax.ExprDots:
+		x, _ := syntax.AsDotsType(e)
 		walkType(ins, fr, subst, x.Elem)
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
+		x, _ := syntax.AsFuncType(e)
 		walkFields(ins, fr, subst, x.ParamList)
 		walkFields(ins, fr, subst, x.ResultList)
-	case *syntax.StructType:
+	case syntax.ExprStructType:
+		x, _ := syntax.AsStructType(e)
 		walkFields(ins, fr, subst, x.FieldList)
-	case *syntax.InterfaceType:
+	case syntax.ExprInterfaceType:
+		x, _ := syntax.AsInterfaceType(e)
 		walkFields(ins, fr, subst, x.MethodList)
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		x, _ := syntax.AsIndexExpr(e)
 		gt, qual := genericTypeUse(fr.state, fr, x.X)
 		if gt == nil {
-			if _, isSel := x.X.(*syntax.SelectorExpr); isSel {
+			if _, isSel := syntax.AsSelectorExpr(x.X); isSel {
 				fail(fr.state, "cross-package generic type use: unsupported")
 			} else {
 				fail(fr.state, "unsupported type expression")
@@ -721,13 +732,13 @@ func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 		if ti != nil {
 			start := offset(fr, x.X.Pos())
 			repl := qual | ti.name
-			if sel, isSel := x.X.(*syntax.SelectorExpr); isSel {
+			if sel, isSel := syntax.AsSelectorExpr(x.X); isSel {
 				start = offset(fr, sel.Sel.Pos())
 				repl = ti.name
 			}
 			addEdit(ins, fr, start, end, repl)
 		}
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
 		// package-qualified type; no local substitution
 	}
 }
@@ -803,11 +814,13 @@ func importPath(fr *fileRec, alias string) (p string) {
 
 // genericUse returns the generic function named by a call/index base.
 func genericUse(g *state, fr *fileRec, e syntax.Expr) (gf *gfunc, qual string) {
-	switch x := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
 		return genericByName(g, fr.pkgPath, x.Value), ""
-	case *syntax.SelectorExpr:
-		base, isName := x.X.(*syntax.Name)
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
+		base, isName := syntax.AsName(x.X)
 		if !isName {
 			return nil, ""
 		}
@@ -1094,7 +1107,7 @@ func handleGenericIndex(ins *instance, fr *fileRec, subst map[string]string, ie 
 	}
 	start := offset(fr, ie.X.Pos())
 	repl := qual | nested.name
-	if sel, isSel := ie.X.(*syntax.SelectorExpr); isSel {
+	if sel, isSel := syntax.AsSelectorExpr(ie.X); isSel {
 		start = offset(fr, sel.Sel.Pos())
 		repl = nested.name
 	}
@@ -1105,26 +1118,31 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 	if e == nil {
 		return
 	}
-	switch x := e.(type) {
+	switch e.KindOf() {
 	case *syntax.Name, *syntax.BasicLit:
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		x, _ := syntax.AsParenExpr(e)
 		walkExpr(ins, fr, subst, x.X)
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
 		walkExpr(ins, fr, subst, x.X)
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		x, _ := syntax.AsIndexExpr(e)
 		if gf, _ := genericUse(fr.state, fr, x.X); gf != nil {
 			handleGenericIndex(ins, fr, subst, x, true)
 			return
 		}
 		walkExpr(ins, fr, subst, x.X)
 		walkExpr(ins, fr, subst, x.Index)
-	case *syntax.SliceExpr:
+	case syntax.ExprSlice:
+		x, _ := syntax.AsSliceExpr(e)
 		walkExpr(ins, fr, subst, x.X)
 		for i := 0; i < len(x.Index); i++ {
 			walkExpr(ins, fr, subst, x.Index[i])
 		}
-	case *syntax.CallExpr:
-		if n, isName := x.Fun.(*syntax.Name); isName && (n.Value == "__slicealloc" || n.Value == "__ptralloc") {
+	case syntax.ExprCall:
+		x, _ := syntax.AsCallExpr(e)
+		if n, isName := syntax.AsName(x.Fun); isName && (n.Value == "__slicealloc" || n.Value == "__ptralloc") {
 			if len(x.ArgList) > 0 {
 				walkType(ins, fr, subst, x.ArgList[0])
 			}
@@ -1148,9 +1166,9 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 			}
 			s := offset(fr, x.Fun.Pos())
 			addEdit(ins, fr, s, s+int32(len(gf.name)), qual | nested.name)
-		} else if ie, isIdx := x.Fun.(*syntax.IndexExpr); isIdx {
+		} else if ie, isIdx := syntax.AsIndexExpr(x.Fun); isIdx {
 			handleGenericIndex(ins, fr, subst, ie, true)
-		} else if n, isName := x.Fun.(*syntax.Name); isName {
+		} else if n, isName := syntax.AsName(x.Fun); isName {
 			if v, isParam := subst[n.Value]; isParam {
 				s := offset(fr, n.Pos())
 				addEdit(ins, fr, s, s+int32(len(n.Value)), v)
@@ -1163,32 +1181,39 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 		for i := 0; i < len(x.ArgList); i++ {
 			walkExpr(ins, fr, subst, x.ArgList[i])
 		}
-	case *syntax.CompositeLit:
+	case syntax.ExprCompositeLit:
+		x, _ := syntax.AsCompositeLit(e)
 		if x.Type != nil {
 			walkType(ins, fr, subst, x.Type)
 		}
 		for i := 0; i < len(x.ElemList); i++ {
 			walkExpr(ins, fr, subst, x.ElemList[i])
 		}
-	case *syntax.KeyValueExpr:
+	case syntax.ExprKeyValue:
+		x, _ := syntax.AsKeyValueExpr(e)
 		walkExpr(ins, fr, subst, x.Key)
 		walkExpr(ins, fr, subst, x.Value)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		x, _ := syntax.AsOperation(e)
 		walkExpr(ins, fr, subst, x.X)
 		walkExpr(ins, fr, subst, x.Y)
-	case *syntax.AssertExpr:
+	case syntax.ExprAssert:
+		x, _ := syntax.AsAssertExpr(e)
 		walkType(ins, fr, subst, x.Type)
 		walkExpr(ins, fr, subst, x.X)
-	case *syntax.FuncLit:
+	case syntax.ExprFuncLit:
+		x, _ := syntax.AsFuncLit(e)
 		if x.Type != nil {
 			walkType(ins, fr, subst, x.Type)
 		}
 		walkBlock(ins, fr, subst, x.Body)
-	case *syntax.ListExpr:
+	case syntax.ExprList:
+		x, _ := syntax.AsListExpr(e)
 		for i := 0; i < len(x.ElemList); i++ {
 			walkExpr(ins, fr, subst, x.ElemList[i])
 		}
-	case *syntax.TypeSwitchGuard:
+	case syntax.ExprTypeSwitchGuard:
+		x, _ := syntax.AsTypeSwitchGuard(e)
 		walkExpr(ins, fr, subst, x.X)
 	}
 }
@@ -1497,11 +1522,13 @@ func typeDeclEnd(fr *fileRec, td *syntax.TypeDecl) (end int32) {
 }
 
 func genericTypeUse(g *state, fr *fileRec, e syntax.Expr) (gt *gtype, qual string) {
-	switch x := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
 		return g.gtypes[genKey(fr.pkgPath, x.Value)], ""
-	case *syntax.SelectorExpr:
-		base, isName := x.X.(*syntax.Name)
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
+		base, isName := syntax.AsName(x.X)
 		if !isName {
 			return nil, ""
 		}
@@ -1568,14 +1595,14 @@ func genericRecvType(g *state, fr *fileRec, recv *syntax.Field) (gt *gtype) {
 		return nil
 	}
 	t := recv.Type
-	if op, isOp := t.(*syntax.Operation); isOp && op.Y == nil && op.Op == token.Mul {
+	if op, isOp := syntax.AsOperation(t); isOp && op.Y == nil && op.Op == token.Mul {
 		t = op.X
 	}
-	ie, isIdx := t.(*syntax.IndexExpr)
+	ie, isIdx := syntax.AsIndexExpr(t)
 	if !isIdx {
 		return nil
 	}
-	n, isName := ie.X.(*syntax.Name)
+	n, isName := syntax.AsName(ie.X)
 	if !isName {
 		return nil
 	}

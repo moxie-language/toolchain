@@ -10,14 +10,14 @@ func (p *Parser) expr() (ex Expr) {
 		defer p.traceEnd(p.trace("expr"))
 	}
 
-	return p.binaryExpr(nil, 0)
+	return p.binaryExpr(Expr{}, 0)
 }
 
 // Expression = UnaryExpr | Expression binary_op Expression .
 func (p *Parser) binaryExpr(x Expr, prec int32) (ex Expr) {
 	// don't trace binaryExpr - only leads to overly nested trace output
 
-	if x == nil {
+	if x.IsNil() {
 		x = p.unaryExpr()
 	}
 	for (p.Tok == token.OperatorType || p.Tok == token.Star) && p.Prec > prec {
@@ -27,8 +27,8 @@ func (p *Parser) binaryExpr(x Expr, prec int32) (ex Expr) {
 		tprec := p.Prec
 		p.Next()
 		t.X = x
-		t.Y = p.binaryExpr(nil, tprec)
-		x = t
+		t.Y = p.binaryExpr(Expr{}, tprec)
+		x = exprOf(unsafe.Pointer(t), ExprOperation)
 	}
 	return x
 }
@@ -48,7 +48,7 @@ func (p *Parser) unaryExpr() (ex Expr) {
 			x.Op = p.Op
 			p.Next()
 			x.X = p.unaryExpr()
-			return x
+			return exprOf(unsafe.Pointer(x), ExprOperation)
 
 		case token.And:
 			x := (*Operation)(p.nodeAlloc(unsafe.Sizeof(Operation{})))
@@ -58,7 +58,7 @@ func (p *Parser) unaryExpr() (ex Expr) {
 			// unaryExpr may have returned a parenthesized composite literal
 			// (see comment in operand) - remove parentheses if any
 			x.X = Unparen(p.unaryExpr())
-			return x
+			return exprOf(unsafe.Pointer(x), ExprOperation)
 		}
 
 	case token.Arrow:
@@ -83,12 +83,12 @@ func (p *Parser) unaryExpr() (ex Expr) {
 		//   <-(chan E)   =>  (<-chan E)
 		//   <-(chan<-E)  =>  (<-chan (<-E))
 
-		if _, ok := x.(*ChanType); ok {
+		if _, ok := AsChanType(x); ok {
 			// x is a channel type => re-associate <-
 			dir := SendOnly
 			t := x
 			for dir == SendOnly {
-				c, ok2 := t.(*ChanType)
+				c, ok2 := AsChanType(t)
 				if !ok2 {
 					break
 				}
@@ -105,7 +105,7 @@ func (p *Parser) unaryExpr() (ex Expr) {
 			if dir == SendOnly {
 				// channel dir is <- but channel element E is not a channel
 				// (report same error as for "type _ <-chan<-E")
-				p.syntaxError("unexpected " | String(t) | ", expected chan")
+				p.syntaxError("unexpected " | ExprKindName(t.KindOf()) | ", expected chan")
 				// already progressed, no need to advance
 			}
 			return x
@@ -116,7 +116,7 @@ func (p *Parser) unaryExpr() (ex Expr) {
 		o.pos = pos
 		o.Op = token.Recv
 		o.X = x
-		return o
+		return exprOf(unsafe.Pointer(o), ExprOperation)
 	}
 
 	// TODO(mdempsky): We need parens here so we can report an
@@ -136,7 +136,7 @@ func (p *Parser) callStmt() (c *CallStmt) {
 	s.Tok = p.Tok // _Defer or _Go
 	p.Next()
 
-	x := p.pexpr(nil, p.Tok == token.Lparen) // keep_parens so we can report error below
+	x := p.pexpr(Expr{}, p.Tok == token.Lparen) // keep_parens so we can report error below
 	if t := Unparen(x); t != x {
 		p.errorAt(x.Pos(), "expression in " | s.Tok.String() | " must not be parenthesized")
 		// already progressed, no need to advance
@@ -158,7 +158,7 @@ func (p *Parser) operand(keep_parens bool) (ex Expr) {
 
 	switch p.Tok {
 	case token.NameType:
-		return p.name()
+		return exprOf(unsafe.Pointer(p.name()), ExprName)
 
 	case token.Iota:
 		// iota is a reserved word, not an identifier: it names the position in
@@ -169,10 +169,10 @@ func (p *Parser) operand(keep_parens bool) (ex Expr) {
 		}
 		n := p.NewName(p.pos(), "iota")
 		p.Next()
-		return n
+		return exprOf(unsafe.Pointer(n), ExprName)
 
 	case token.Literal:
-		return p.oliteral()
+		return exprOf(unsafe.Pointer(p.oliteral()), ExprBasicLit)
 
 	case token.Lparen:
 		pos := p.pos()
@@ -201,7 +201,7 @@ func (p *Parser) operand(keep_parens bool) (ex Expr) {
 			px := (*ParenExpr)(p.nodeAlloc(unsafe.Sizeof(ParenExpr{})))
 			px.pos = pos
 			px.X = x
-			x = px
+			x = exprOf(unsafe.Pointer(px), ExprParen)
 		}
 		return x
 
@@ -218,9 +218,9 @@ func (p *Parser) operand(keep_parens bool) (ex Expr) {
 			f.Body = p.funcBody()
 
 			p.Xnest--
-			return f
+			return exprOf(unsafe.Pointer(f), ExprFuncLit)
 		}
-		return ftyp
+		return exprOf(unsafe.Pointer(ftyp), ExprFuncType)
 
 	case token.Lbrack, token.Chan, token.Map, token.Struct, token.Interface:
 		return p.type_() // othertype
@@ -229,7 +229,7 @@ func (p *Parser) operand(keep_parens bool) (ex Expr) {
 		x := p.badExpr()
 		p.syntaxError("expected expression")
 		p.advance(token.Rparen, token.Rbrack, token.Rbrace)
-		return x
+		return exprOf(unsafe.Pointer(x), ExprBad)
 	}
 
 	// Syntactically, composite literals are operands. Because a complit
@@ -261,7 +261,7 @@ func (p *Parser) pexpr(x Expr, keep_parens bool) (ex Expr) {
 		defer p.traceEnd(p.trace("pexpr"))
 	}
 
-	if x == nil {
+	if x.IsNil() {
 		x = p.operand(keep_parens)
 	}
 
@@ -278,7 +278,7 @@ loop:
 				t.pos = x.Pos()
 				t.X = x
 				t.Sel = p.name()
-				x = t
+				x = exprOf(unsafe.Pointer(t), ExprSelector)
 
 			case token.Lparen:
 				p.Next()
@@ -287,13 +287,13 @@ loop:
 					// t.Lhs is filled in by parser.simpleStmt
 					t.pos = x.Pos()
 					t.X = x
-					x = t
+					x = exprOf(unsafe.Pointer(t), ExprTypeSwitchGuard)
 				} else {
 					t := (*AssertExpr)(p.nodeAlloc(unsafe.Sizeof(AssertExpr{})))
 					t.pos = x.Pos()
 					t.X = x
 					t.Type = p.type_()
-					x = t
+					x = exprOf(unsafe.Pointer(t), ExprAssert)
 				}
 				p.want(token.Rparen)
 
@@ -311,7 +311,7 @@ loop:
 				if p.Tok == token.Rbrack {
 					// invalid empty instance, slice or index expression; accept but complain
 					p.syntaxError("expected operand")
-					i = p.badExpr()
+					i = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 				} else {
 					i, comma = p.typeList(false)
 				}
@@ -322,7 +322,7 @@ loop:
 					ie.pos = x.Pos()
 					ie.X = x
 					ie.Index = i
-					x = ie
+					x = exprOf(unsafe.Pointer(ie), ExprIndex)
 					break
 				}
 			}
@@ -349,9 +349,9 @@ loop:
 			if p.Tok == token.Colon {
 				t.Full = true
 				// x[i:j:...]
-				if t.Index[1] == nil {
+				if t.Index[1].IsNil() {
 					p.error("middle index required in 3-index slice")
-					t.Index[1] = p.badExpr()
+					t.Index[1] = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 				}
 				p.Next()
 				if p.Tok != token.Rbrack {
@@ -359,12 +359,12 @@ loop:
 					t.Index[2] = p.expr()
 				} else {
 					p.error("final index required in 3-index slice")
-					t.Index[2] = p.badExpr()
+					t.Index[2] = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 				}
 			}
 			p.Xnest--
 			p.want(token.Rbrack)
-			x = t
+			x = exprOf(unsafe.Pointer(t), ExprSlice)
 
 		case token.Lparen:
 			t := (*CallExpr)(p.nodeAlloc(unsafe.Sizeof(CallExpr{})))
@@ -372,7 +372,7 @@ loop:
 			p.Next()
 			t.Fun = x
 			t.ArgList, t.HasDots = p.argList()
-			x = t
+			x = exprOf(unsafe.Pointer(t), ExprCall)
 
 		case token.Lbrace:
 			// operand may have returned a parenthesized complit
@@ -380,18 +380,18 @@ loop:
 			t := Unparen(x)
 			// determine if '{' belongs to a composite literal or a block statement
 			complit_ok := false
-			switch t.(type) {
-			case *Name, *SelectorExpr:
+			switch t.KindOf() {
+			case ExprName, ExprSelector:
 				if p.Xnest >= 0 {
 					// x is possibly a composite literal type
 					complit_ok = true
 				}
-			case *IndexExpr:
+			case ExprIndex:
 				if p.Xnest >= 0 && !isValue(t) {
 					// x is possibly a composite literal type
 					complit_ok = true
 				}
-			case *ArrayType, *SliceType, *StructType, *MapType:
+			case ExprArrayType, ExprSliceType, ExprStructType, ExprMapType:
 				// x is a comptype
 				complit_ok = true
 			}
@@ -403,13 +403,13 @@ loop:
 			// values: Moxie's return protocol can hand back a copy of the
 			// pointee, and then the two words are not equal and every
 			// composite literal of an unparenthesised type was rejected.
-			if _, parenthesized := x.(*ParenExpr); parenthesized {
+			if _, parenthesized := AsParenExpr(x); parenthesized {
 				p.syntaxError("cannot parenthesize type in composite literal")
 				// already progressed, no need to advance
 			}
 			n := p.complitexpr()
 			n.Type = x
-			x = n
+			x = exprOf(unsafe.Pointer(n), ExprCompositeLit)
 
 		default:
 			break loop
@@ -421,14 +421,17 @@ loop:
 
 // isValue reports whether x syntactically must be a value (and not a type) expression.
 func isValue(x Expr) (ok bool) {
-	switch v := x.(type) {
-	case *BasicLit, *CompositeLit, *FuncLit, *SliceExpr, *AssertExpr, *TypeSwitchGuard, *CallExpr:
+	switch x.KindOf() {
+	case ExprBasicLit, ExprCompositeLit, ExprFuncLit, ExprSlice, ExprAssert, ExprTypeSwitchGuard, ExprCall:
 		return true
-	case *Operation:
-		return v.Op != token.Mul || v.Y != nil // *T may be a type
-	case *ParenExpr:
+	case ExprOperation:
+		v, _ := AsOperation(x)
+		return v.Op != token.Mul || !v.Y.IsNil() // *T may be a type
+	case ExprParen:
+		v, _ := AsParenExpr(x)
 		return isValue(v.X)
-	case *IndexExpr:
+	case ExprIndex:
+		v, _ := AsIndexExpr(x)
 		return isValue(v.X) || isValue(v.Index)
 	}
 	return false
@@ -442,7 +445,7 @@ func (p *Parser) bare_complitexpr() (ex Expr) {
 
 	if p.Tok == token.Lbrace {
 		// '{' start_complit braced_keyval_list '}'
-		return p.complitexpr()
+		return exprOf(unsafe.Pointer(p.complitexpr()), ExprCompositeLit)
 	}
 
 	return p.expr()
@@ -470,7 +473,7 @@ func (p *Parser) complitexpr() (c *CompositeLit) {
 			p.Next()
 			l.Key = e
 			l.Value = p.bare_complitexpr()
-			e = l
+			e = exprOf(unsafe.Pointer(l), ExprKeyValue)
 			x.NKeys++
 		}
 		x.ElemList = push(x.ElemList, e)
@@ -567,11 +570,11 @@ func (p *Parser) qualifiedName(name *Name) (ex Expr) {
 	var x Expr
 	switch {
 	case name != nil:
-		x = name
+		x = exprOf(unsafe.Pointer(name), ExprName)
 	case p.Tok == token.NameType:
-		x = p.name()
+		x = exprOf(unsafe.Pointer(p.name()), ExprName)
 	default:
-		x = p.NewName(p.pos(), "_")
+		x = exprOf(unsafe.Pointer(p.NewName(p.pos(), "_")), ExprName)
 		p.syntaxError("expected name")
 		p.advance(token.Dot, token.Semi, token.Rbrace)
 	}
@@ -582,7 +585,7 @@ func (p *Parser) qualifiedName(name *Name) (ex Expr) {
 		p.Next()
 		s.X = x
 		s.Sel = p.name()
-		x = s
+		x = exprOf(unsafe.Pointer(s), ExprSelector)
 	}
 
 	if p.Tok == token.Lbrack {
@@ -607,7 +610,7 @@ func (p *Parser) exprList() (ex Expr) {
 		t := (*ListExpr)(p.nodeAlloc(unsafe.Sizeof(ListExpr{})))
 		t.pos = x.Pos()
 		t.ElemList = list
-		x = t
+		x = exprOf(unsafe.Pointer(t), ExprList)
 	}
 	return x
 }
@@ -633,10 +636,10 @@ func (p *Parser) typeList(strict bool) (x Expr, comma bool) {
 	}
 	if p.got(token.Comma) {
 		comma = true
-		if t := p.typeOrNil(); t != nil {
+		if t := p.typeOrNil(); !t.IsNil() {
 			list := []Expr{x, t}
 			for p.got(token.Comma) {
-				if t = p.typeOrNil(); t == nil {
+				if t = p.typeOrNil(); t.IsNil() {
 					break
 				}
 				list = push(list, t)
@@ -644,7 +647,7 @@ func (p *Parser) typeList(strict bool) (x Expr, comma bool) {
 			l := (*ListExpr)(p.nodeAlloc(unsafe.Sizeof(ListExpr{})))
 			l.pos = x.Pos() // == list[0].Pos()
 			l.ElemList = list
-			x = l
+			x = exprOf(unsafe.Pointer(l), ExprList)
 		}
 	}
 	p.Xnest--
@@ -654,7 +657,7 @@ func (p *Parser) typeList(strict bool) (x Expr, comma bool) {
 // Unparen returns e with any enclosing parentheses stripped.
 func Unparen(x Expr) (ex Expr) {
 	for {
-		p, ok := x.(*ParenExpr)
+		p, ok := AsParenExpr(x)
 		if !ok {
 			break
 		}
@@ -665,10 +668,11 @@ func Unparen(x Expr) (ex Expr) {
 
 // UnpackListExpr unpacks a *ListExpr into a []Expr.
 func UnpackListExpr(x Expr) (es []Expr) {
-	switch v := x.(type) {
-	case nil:
+	switch x.KindOf() {
+	case ExprNone:
 		return nil
-	case *ListExpr:
+	case ExprList:
+		v, _ := AsListExpr(x)
 		return v.ElemList
 	default:
 		return []Expr{x}

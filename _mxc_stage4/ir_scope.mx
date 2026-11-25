@@ -138,7 +138,7 @@ func checkParenCallTarget(e *syntax.CallExpr, pkgPath string) {
 	if e == nil {
 		return
 	}
-	pe, ok := e.Fun.(*syntax.ParenExpr)
+	pe, ok := syntax.AsParenExpr(e.Fun)
 	if !ok || syntaxIsTypeExpr(pe.X) {
 		return
 	}
@@ -156,12 +156,15 @@ func declErr(msg string) {
 // stringLiteralExpr reports whether an expression is a string literal, possibly
 // joined with + or | and parenthesized. Mirrors legacy's isStringLiteralExpr.
 func stringLiteralExpr(e syntax.Expr) (ok bool) {
-	switch t := e.(type) {
-	case *syntax.BasicLit:
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		t, _ := syntax.AsBasicLit(e)
 		return t.Kind == token.StringLit
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		t, _ := syntax.AsOperation(e)
 		return (t.Op == token.Add || t.Op == token.Or) && stringLiteralExpr(t.X) && stringLiteralExpr(t.Y)
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		t, _ := syntax.AsParenExpr(e)
 		return stringLiteralExpr(t.X)
 	}
 	return false
@@ -171,22 +174,23 @@ func stringLiteralExpr(e syntax.Expr) (ok bool) {
 // forms legacy restrict.go isTypeExpr accepts. stage4 splits Go's ArrayType
 // into ArrayType and SliceType, so both appear here.
 func syntaxIsTypeExpr(e syntax.Expr) (ok bool) {
-	switch t := e.(type) {
-	case *syntax.Operation:
+	switch e.KindOf() {
+	case syntax.ExprOperation:
+		t, _ := syntax.AsOperation(e)
 		return t.Y == nil && t.Op == token.Mul
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
 		return true
-	case *syntax.SliceType:
+	case syntax.ExprSliceType:
 		return true
-	case *syntax.MapType:
+	case syntax.ExprMapType:
 		return true
-	case *syntax.ChanType:
+	case syntax.ExprChanType:
 		return true
-	case *syntax.FuncType:
+	case syntax.ExprFuncType:
 		return true
-	case *syntax.StructType:
+	case syntax.ExprStructType:
 		return true
-	case *syntax.InterfaceType:
+	case syntax.ExprInterfaceType:
 		return true
 	}
 	return false
@@ -556,10 +560,10 @@ func sovLoopAllocates(p *SSAPackage, f *syntax.File, e syntax.Expr) (what string
 
 // sovLoopLiteralKind names the composite literal an expression builds.
 func sovLoopLiteralKind(e syntax.Expr) (what string, ok bool) {
-	lit, isLit := e.(*syntax.CompositeLit)
+	lit, isLit := syntax.AsCompositeLit(e)
 	if !isLit {
-		if op, isOp := e.(*syntax.Operation); isOp && op.Y == nil && op.Op == token.And {
-			lit, isLit = op.X.(*syntax.CompositeLit)
+		if op, isOp := syntax.AsOperation(e); isOp && op.Y == nil && op.Op == token.And {
+			lit, isLit = syntax.AsCompositeLit(op.X)
 		}
 	}
 	if !isLit {
@@ -573,12 +577,12 @@ func sovLoopLiteralKind(e syntax.Expr) (what string, ok bool) {
 
 // sovAggregateKind names the aggregate a literal's type expression constructs.
 func sovAggregateKind(t syntax.Expr) (what string) {
-	switch ty := t.(type) {
-	case *syntax.SliceType:
+	switch t.KindOf() {
+	case syntax.ExprSliceType:
 		return "slice literal"
-	case *syntax.ArrayType:
+	case syntax.ExprArrayType:
 		return "array literal"
-	case *syntax.MapType:
+	case syntax.ExprMapType:
 		return "map literal"
 	}
 	return "struct literal"
@@ -738,13 +742,13 @@ func shLHS(w *shadowWalker, e syntax.Expr) {
 	if e == nil {
 		return
 	}
-	if le, ok := e.(*syntax.ListExpr); ok {
+	if le, ok := syntax.AsListExpr(e); ok {
 		for _, x := range le.ElemList {
 			shLHS(w, x)
 		}
 		return
 	}
-	if n, ok := e.(*syntax.Name); ok {
+	if n, ok := syntax.AsName(e); ok {
 		shDeclare(w, n.Value)
 	}
 }
@@ -829,7 +833,7 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 		// A type switch's binding lives in the guard, not in an assignment, so
 		// nothing above declares it. `switch x := x.(type)` shadows the outer x
 		// and legacy rejects it; without this the two compilers disagree.
-		if g, ok := t.Tag.(*syntax.TypeSwitchGuard); ok && g.Lhs != nil {
+		if g, ok := syntax.AsTypeSwitchGuard(t.Tag); ok && g.Lhs != nil {
 			shDeclare(w, g.Lhs.Value)
 		}
 		for _, c := range t.Body {
@@ -1182,22 +1186,24 @@ func subsliceCopyExpr(e syntax.Expr) {
 	if e == nil {
 		return
 	}
-	switch t := e.(type) {
-	case *syntax.ListExpr:
+	switch e.KindOf() {
+	case syntax.ExprList:
+		t, _ := syntax.AsListExpr(e)
 		for _, x := range t.ElemList {
 			subsliceCopyExpr(x)
 		}
-	case *syntax.CallExpr:
-		if id, ok := t.Fun.(*syntax.Name); ok && id.Value == "copy" && t.ArgList != nil && len(t.ArgList) > 0 {
+	case syntax.ExprCall:
+		t, _ := syntax.AsCallExpr(e)
+		if id, ok := syntax.AsName(t.Fun); ok && id.Value == "copy" && t.ArgList != nil && len(t.ArgList) > 0 {
 			dst := t.ArgList[0]
 			for {
-				if paren, ok2 := dst.(*syntax.ParenExpr); ok2 {
+				if paren, ok2 := syntax.AsParenExpr(dst); ok2 {
 					dst = paren.X
 					continue
 				}
 				break
 			}
-			if _, isSlice := dst.(*syntax.SliceExpr); isSlice {
+			if _, isSlice := syntax.AsSliceExpr(dst); isSlice {
 				addCompileError("a subslice is a copy, so copying into it is not allowed: write the elements or resize the slice")
 			}
 		}
@@ -1281,7 +1287,7 @@ func subsliceTargets(e syntax.Expr) {
 	if e == nil {
 		return
 	}
-	if le, ok := e.(*syntax.ListExpr); ok {
+	if le, ok := syntax.AsListExpr(e); ok {
 		for _, x := range le.ElemList {
 			subsliceTargets(x)
 		}
@@ -1295,14 +1301,16 @@ func subsliceTargets(e syntax.Expr) {
 // subsliceTarget reports whether e is a store target whose base is a subslice:
 // x[a:b][i], x[a:b].F, and any chain ending in one.
 func subsliceTarget(e syntax.Expr) (ok bool) {
-	switch t := e.(type) {
-	case *syntax.IndexExpr:
-		if _, isSlice := t.X.(*syntax.SliceExpr); isSlice {
+	switch e.KindOf() {
+	case syntax.ExprIndex:
+		t, _ := syntax.AsIndexExpr(e)
+		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice {
 			return true
 		}
 		return subsliceTarget(t.X)
-	case *syntax.SelectorExpr:
-		if _, isSlice := t.X.(*syntax.SliceExpr); isSlice {
+	case syntax.ExprSelector:
+		t, _ := syntax.AsSelectorExpr(e)
+		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice {
 			return true
 		}
 		return subsliceTarget(t.X)
@@ -1656,7 +1664,7 @@ func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
 			continue
 		}
 		var exprs []syntax.Expr
-		if l, ok := cc.Cases.(*syntax.ListExpr); ok {
+		if l, ok := syntax.AsListExpr(cc.Cases); ok {
 			exprs = l.ElemList
 		} else if cc.Cases != nil {
 			exprs = []syntax.Expr{cc.Cases}
@@ -1756,11 +1764,11 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 		return stmtTerminates(st.Stmt, inner)
 	case syntax.StmtExpr:
 		st, _ := syntax.AsExprStmt(s)
-		call, isCall := st.X.(*syntax.CallExpr)
+		call, isCall := syntax.AsCallExpr(st.X)
 		if !isCall || call == nil {
 			return false
 		}
-		name, isName := call.Fun.(*syntax.Name)
+		name, isName := syntax.AsName(call.Fun)
 		return isName && name.Value == "panic"
 	case syntax.StmtReturn:
 		return true

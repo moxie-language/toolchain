@@ -12,8 +12,8 @@ func (p *Parser) type_() (e Expr) {
 	}
 
 	typ := p.typeOrNil()
-	if typ == nil {
-		typ = p.badExpr()
+	if typ.IsNil() {
+		typ = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 		p.syntaxError("expected type")
 		p.advance(token.Comma, token.Colon, token.Semi, token.Rparen, token.Rbrack, token.Rbrace)
 	}
@@ -26,7 +26,7 @@ func (p *Parser) newIndirect(pos token.Pos, typ Expr) (e Expr) {
 	oc.pos = pos
 	oc.Op = token.Mul
 	oc.X = typ
-	return oc
+	return exprOf(unsafe.Pointer(oc), ExprOperation)
 }
 
 // typeOrNil is like type_ but it returns nil if there was no type
@@ -56,13 +56,13 @@ func (p *Parser) typeOrNil() (e Expr) {
 		t.pos = pos
 		t.Dir = RecvOnly
 		t.Elem = p.chanElem()
-		return t
+		return exprOf(unsafe.Pointer(t), ExprChanType)
 
 	case token.Func:
 		// fntype
 		p.Next()
 		_, t := p.funcType("function type")
-		return t
+		return exprOf(unsafe.Pointer(t), ExprFuncType)
 
 	case token.Lbrack:
 		// '[' oexpr ']' ntype
@@ -83,7 +83,7 @@ func (p *Parser) typeOrNil() (e Expr) {
 			t.Dir = SendOnly
 		}
 		t.Elem = p.chanElem()
-		return t
+		return exprOf(unsafe.Pointer(t), ExprChanType)
 
 	case token.Map:
 		// _Map '[' ntype ']' ntype
@@ -94,13 +94,13 @@ func (p *Parser) typeOrNil() (e Expr) {
 		t.Key = p.type_()
 		p.want(token.Rbrack)
 		t.Value = p.type_()
-		return t
+		return exprOf(unsafe.Pointer(t), ExprMapType)
 
 	case token.Struct:
-		return p.structType()
+		return exprOf(unsafe.Pointer(p.structType()), ExprStructType)
 
 	case token.Interface:
-		return p.interfaceType()
+		return exprOf(unsafe.Pointer(p.interfaceType()), ExprInterfaceType)
 
 	case token.NameType:
 		return p.qualifiedName(nil)
@@ -117,12 +117,12 @@ func (p *Parser) typeOrNil() (e Expr) {
 			px := (*ParenExpr)(p.nodeAlloc(unsafe.Sizeof(ParenExpr{})))
 			px.pos = pos
 			px.X = t
-			t = px
+			t = exprOf(unsafe.Pointer(px), ExprParen)
 		}
 		return t
 	}
 
-	return nil
+	return Expr{}
 }
 
 func (p *Parser) typeInstance(typ Expr) (e Expr) {
@@ -137,12 +137,12 @@ func (p *Parser) typeInstance(typ Expr) (e Expr) {
 	x.X = typ
 	if p.Tok == token.Rbrack {
 		p.syntaxError("expected type argument list")
-		x.Index = p.badExpr()
+		x.Index = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 	} else {
 		x.Index, _ = p.typeList(true)
 	}
 	p.want(token.Rbrack)
-	return x
+	return exprOf(unsafe.Pointer(x), ExprIndex)
 }
 
 // If context != "", type parameters are not permitted.
@@ -181,7 +181,7 @@ func (p *Parser) arrayType(pos token.Pos, arrLen Expr) (e Expr) {
 		defer p.traceEnd(p.trace("arrayType"))
 	}
 
-	if arrLen == nil && !p.got(token.DotDotDot) {
+	if arrLen.IsNil() && !p.got(token.DotDotDot) {
 		p.Xnest++
 		arrLen = p.expr()
 		p.Xnest--
@@ -198,7 +198,7 @@ func (p *Parser) arrayType(pos token.Pos, arrLen Expr) (e Expr) {
 	at.pos = pos
 	at.Len = arrLen
 	at.Elem = p.type_()
-	return at
+	return exprOf(unsafe.Pointer(at), ExprArrayType)
 }
 
 // "[" and "]" have already been consumed, and pos is the position of "[".
@@ -206,7 +206,7 @@ func (p *Parser) sliceType(pos token.Pos) (e Expr) {
 	tc := (*SliceType)(p.nodeAlloc(unsafe.Sizeof(SliceType{})))
 	tc.pos = pos
 	tc.Elem = p.type_()
-	return tc
+	return exprOf(unsafe.Pointer(tc), ExprSliceType)
 }
 
 func (p *Parser) chanElem() (e Expr) {
@@ -215,8 +215,8 @@ func (p *Parser) chanElem() (e Expr) {
 	}
 
 	typ := p.typeOrNil()
-	if typ == nil {
-		typ = p.badExpr()
+	if typ.IsNil() {
+		typ = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 		p.syntaxError("missing channel element type")
 		// assume element type is simply absent - don't advance
 	}
@@ -296,7 +296,7 @@ func (p *Parser) funcResult() (fs []*Field) {
 	}
 
 	pos := p.pos()
-	if typ := p.typeOrNil(); typ != nil {
+	if typ := p.typeOrNil(); !typ.IsNil() {
 		f := (*Field)(p.nodeAlloc(unsafe.Sizeof(Field{})))
 		f.pos = pos
 		f.Type = typ
@@ -370,11 +370,11 @@ func (p *Parser) fieldDecl(styp *StructType) {
 		// type T[P1, P2, ...] or a field T of array/slice type [P]E or []E.
 		if len(names) == 1 && p.Tok == token.Lbrack {
 			typ = p.arrayOrTArgs()
-			if idxTyp, ok := typ.(*IndexExpr); ok {
+			if idxTyp, ok := AsIndexExpr(typ); ok {
 				// embedded type T[P1, P2, ...]
-				idxTyp.X = name // name == names[0]
+				idxTyp.X = exprOf(unsafe.Pointer(name), ExprName) // name == names[0]
 				idxTag := p.oliteral()
-				p.addField(styp, pos, nil, idxTyp, idxTag)
+				p.addField(styp, pos, nil, exprOf(unsafe.Pointer(idxTyp), ExprIndex), idxTag)
 				break
 			}
 		} else {
@@ -442,13 +442,13 @@ func (p *Parser) arrayOrTArgs() (e Expr) {
 	n, comma := p.typeList(false)
 	p.want(token.Rbrack)
 	if !comma {
-		if elem := p.typeOrNil(); elem != nil {
+		if elem := p.typeOrNil(); !elem.IsNil() {
 			// x [n]E
 			arrT := (*ArrayType)(p.nodeAlloc(unsafe.Sizeof(ArrayType{})))
 			arrT.pos = pos
 			arrT.Len = n
 			arrT.Elem = elem
-			return arrT
+			return exprOf(unsafe.Pointer(arrT), ExprArrayType)
 		}
 	}
 
@@ -457,7 +457,7 @@ func (p *Parser) arrayOrTArgs() (e Expr) {
 	idxT.pos = pos
 	// idxT.X will be filled in by caller
 	idxT.Index = n
-	return idxT
+	return exprOf(unsafe.Pointer(idxT), ExprIndex)
 }
 
 func (p *Parser) oliteral() (b *BasicLit) {
@@ -494,7 +494,8 @@ func (p *Parser) methodDecl() (f *Field) {
 	case token.Lparen:
 		// method
 		f.Name = name
-		_, f.Type = p.funcType(context)
+		_, ft := p.funcType(context)
+		f.Type = exprOf(unsafe.Pointer(ft), ExprFuncType)
 
 	case token.Lbrack:
 		// Careful dance: We don't know if we have a generic method m[T C](x T)
@@ -513,10 +514,11 @@ func (p *Parser) methodDecl() (f *Field) {
 				// name[](
 				p.errorAt(rbPos, "empty type parameter list")
 				f.Name = name
-				_, f.Type = p.funcType(context)
+				_, ft := p.funcType(context)
+				f.Type = exprOf(unsafe.Pointer(ft), ExprFuncType)
 			} else {
 				p.errorAt(rbPos, "empty type argument list")
-				f.Type = name
+				f.Type = exprOf(unsafe.Pointer(name), ExprName)
 			}
 			break
 		}
@@ -530,9 +532,10 @@ func (p *Parser) methodDecl() (f *Field) {
 			// as if [] were absent.
 			if p.Tok == token.Lparen {
 				f.Name = name
-				_, f.Type = p.funcType(context)
+				_, ft := p.funcType(context)
+				f.Type = exprOf(unsafe.Pointer(ft), ExprFuncType)
 			} else {
-				f.Type = name
+				f.Type = exprOf(unsafe.Pointer(name), ExprName)
 			}
 			break
 		}
@@ -541,7 +544,8 @@ func (p *Parser) methodDecl() (f *Field) {
 		if list[0].Name != nil {
 			// generic method
 			f.Name = name
-			_, f.Type = p.funcType(context)
+			_, ft := p.funcType(context)
+			f.Type = exprOf(unsafe.Pointer(ft), ExprFuncType)
 			p.errorAt(pos, "interface method must have no type parameters")
 			break
 		}
@@ -549,7 +553,7 @@ func (p *Parser) methodDecl() (f *Field) {
 		// embedded instantiated type
 		t := (*IndexExpr)(p.nodeAlloc(unsafe.Sizeof(IndexExpr{})))
 		t.pos = pos
-		t.X = name
+		t.X = exprOf(unsafe.Pointer(name), ExprName)
 		if len(list) == 1 {
 			t.Index = list[0].Type
 		} else {
@@ -560,9 +564,9 @@ func (p *Parser) methodDecl() (f *Field) {
 			for i := range list {
 				l.ElemList[i] = list[i].Type
 			}
-			t.Index = l
+			t.Index = exprOf(unsafe.Pointer(l), ExprList)
 		}
-		f.Type = t
+		f.Type = exprOf(unsafe.Pointer(t), ExprIndex)
 
 	default:
 		// embedded type
@@ -591,7 +595,7 @@ func (p *Parser) embeddedElem(f *Field) (fv *Field) {
 		p.Next()
 		t.X = f.Type
 		t.Y = p.embeddedTerm()
-		f.Type = t
+		f.Type = exprOf(unsafe.Pointer(t), ExprOperation)
 	}
 
 	return f
@@ -609,12 +613,12 @@ func (p *Parser) embeddedTerm() (e Expr) {
 		op.Op = token.Tilde
 		p.Next()
 		op.X = p.type_()
-		return op
+		return exprOf(unsafe.Pointer(op), ExprOperation)
 	}
 
 	et := p.typeOrNil()
-	if et == nil {
-		et = p.badExpr()
+	if et.IsNil() {
+		et = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 		p.syntaxError("expected ~ term or type")
 		p.advance(token.OperatorType, token.Semi, token.Rparen, token.Rbrack, token.Rbrace)
 	}
@@ -651,9 +655,9 @@ func (p *Parser) paramDeclOrNil(name *Name, follow token.Token) (f *Field) {
 		if p.Tok == token.Lbrack {
 			// name "[" ...
 			f.Type = p.arrayOrTArgs()
-			if typ, ok := f.Type.(*IndexExpr); ok {
+			if typ, ok := AsIndexExpr(f.Type); ok {
 				// name "[" ... "]"
-				typ.X = name
+				typ.X = exprOf(unsafe.Pointer(name), ExprName)
 			} else {
 				// name "[" n "]" E
 				f.Name = name
@@ -678,7 +682,7 @@ func (p *Parser) paramDeclOrNil(name *Name, follow token.Token) (f *Field) {
 
 		if typeSetsOk && p.Tok == token.OperatorType && p.Op == token.Or {
 			// name "|" ...
-			f.Type = name
+			f.Type = exprOf(unsafe.Pointer(name), ExprName)
 			return p.embeddedElem(f)
 		}
 
@@ -691,11 +695,11 @@ func (p *Parser) paramDeclOrNil(name *Name, follow token.Token) (f *Field) {
 		t.pos = p.pos()
 		p.Next()
 		t.Elem = p.typeOrNil()
-		if t.Elem == nil {
-			f.Type = p.badExpr()
+		if t.Elem.IsNil() {
+			f.Type = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 			p.syntaxError("... is missing type")
 		} else {
-			f.Type = t
+			f.Type = exprOf(unsafe.Pointer(t), ExprDots)
 		}
 		return f
 	}
@@ -707,11 +711,11 @@ func (p *Parser) paramDeclOrNil(name *Name, follow token.Token) (f *Field) {
 	}
 
 	f.Type = p.typeOrNil()
-	if typeSetsOk && p.Tok == token.OperatorType && p.Op == token.Or && f.Type != nil {
+	if typeSetsOk && p.Tok == token.OperatorType && p.Op == token.Or && !f.Type.IsNil() {
 		// [name] type "|"
 		f = p.embeddedElem(f)
 	}
-	if f.Name != nil || f.Type != nil {
+	if f.Name != nil || !f.Type.IsNil() {
 		return f
 	}
 
@@ -733,7 +737,7 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 
 	// p.list won't invoke its function argument if we're at the end of the
 	// parameter list. If we have a complete field, handle this case here.
-	if name != nil && typ != nil && p.Tok == closeTok {
+	if name != nil && !typ.IsNil() && p.Tok == closeTok {
 		p.Next()
 		par := (*Field)(p.nodeAlloc(unsafe.Sizeof(Field{})))
 		par.pos = name.pos
@@ -753,7 +757,7 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 	failed := false
 	for p.Tok != token.EOF && p.Tok != closeTok {
 		var par *Field
-		if typ != nil {
+		if !typ.IsNil() {
 			if debug && name == nil {
 				panic("initial type provided without name")
 			}
@@ -767,13 +771,13 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 		name = nil // 1st name was consumed if present
 		typ = nil  // 1st type was consumed if present
 		if par != nil {
-			if debug && par.Name == nil && par.Type == nil {
+			if debug && par.Name == nil && par.Type.IsNil() {
 				panic("parameter without name or type")
 			}
-			if par.Name != nil && par.Type != nil {
+			if par.Name != nil && !par.Type.IsNil() {
 				named++
 			}
-			if par.Type != nil {
+			if !par.Type.IsNil() {
 				typed++
 			}
 			list = push(list, par)
@@ -801,7 +805,7 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 		// all unnamed and we're not in a type parameter list => found names are named types
 		for _, par := range list {
 			if parTyp := par.Name; parTyp != nil {
-				par.Type = parTyp
+				par.Type = exprOf(unsafe.Pointer(parTyp), ExprName)
 				par.Name = nil
 			}
 		}
@@ -811,20 +815,20 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 		var curTyp Expr   // current type (from right to left)
 		for i := len(list) - 1; i >= 0; i-- {
 			par := list[i]
-			if par.Type != nil {
+			if !par.Type.IsNil() {
 				curTyp = par.Type
 				if par.Name == nil {
-					errPos = StartPos(curTyp)
+					errPos = curTyp.Pos()
 					par.Name = p.NewName(errPos, "_")
 				}
-			} else if curTyp != nil {
+			} else if !curTyp.IsNil() {
 				par.Type = curTyp
 			} else {
 				// par.Type == nil && typ == nil => we only have a par.Name
 				errPos = par.Name.Pos()
 				t := p.badExpr()
 				t.pos = errPos // correct position
-				par.Type = t
+				par.Type = exprOf(unsafe.Pointer(t), ExprBad)
 			}
 		}
 		if errPos.IsKnown() {

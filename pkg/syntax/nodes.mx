@@ -188,122 +188,115 @@ func (p *Parser) NewName(pos token.Pos, value string) (n *Name) {
 }
 
 type (
-	Expr interface {
-		Node
-		SetTypeInfo(TypeAndValue)
-		GetTypeInfo() TypeAndValue
-		aExpr()
-	}
-
 	BadExpr struct {
 		expr
 	}
 
 	Name struct {
-		Value string
 		expr
+		Value string
 	}
 
 	BasicLit struct {
+		expr
 		Value string
 		Kind  token.LitKind
 		Bad   bool
-		expr
 	}
 
 	CompositeLit struct {
+		expr
 		Type     Expr
 		ElemList []Expr
 		NKeys    int32
 		Rbrace   token.Pos
-		expr
 	}
 
 	KeyValueExpr struct {
-		Key, Value Expr
 		expr
+		Key, Value Expr
 	}
 
 	FuncLit struct {
+		expr
 		Type *FuncType
 		Body *BlockStmt
-		expr
 	}
 
 	ParenExpr struct {
-		X Expr
 		expr
+		X Expr
 	}
 
 	SelectorExpr struct {
+		expr
 		X   Expr
 		Sel *Name
-		expr
 	}
 
 	IndexExpr struct {
+		expr
 		X     Expr
 		Index Expr
-		expr
 	}
 
 	SliceExpr struct {
+		expr
 		X     Expr
 		Index []Expr
 		Full  bool
-		expr
 	}
 
 	AssertExpr struct {
+		expr
 		X    Expr
 		Type Expr
-		expr
 	}
 
 	TypeSwitchGuard struct {
+		expr
 		Lhs *Name
 		X   Expr
-		expr
 	}
 
 	Operation struct {
+		expr
 		Op   token.Operator
 		X, Y Expr
-		expr
 	}
 
 	CallExpr struct {
+		expr
 		Fun     Expr
 		ArgList []Expr
 		HasDots bool
-		expr
 	}
 
 	ListExpr struct {
-		ElemList []Expr
 		expr
+		ElemList []Expr
 	}
 
 	ArrayType struct {
+		expr
 		Len  Expr
 		Elem Expr
-		expr
 	}
 
 	SliceType struct {
-		Elem Expr
 		expr
+		Elem Expr
 	}
 
 	DotsType struct {
-		Elem Expr
 		expr
+		Elem Expr
 	}
 
 	StructType struct {
+		expr
 		FieldList []*Field
 		TagList   []*BasicLit
-		expr
 	}
 
 	Field struct {
@@ -313,25 +306,25 @@ type (
 	}
 
 	InterfaceType struct {
-		MethodList []*Field
 		expr
+		MethodList []*Field
 	}
 
 	FuncType struct {
+		expr
 		ParamList  []*Field
 		ResultList []*Field
-		expr
 	}
 
 	MapType struct {
-		Key, Value Expr
 		expr
+		Key, Value Expr
 	}
 
 	ChanType struct {
+		expr
 		Dir  ChanDir
 		Elem Expr
-		expr
 	}
 )
 
@@ -374,11 +367,314 @@ func (x *typeAndValue) GetTypeInfo() (t TypeAndValue) {
 }
 
 type expr struct {
+	kind ExprKind
 	node
 	typeAndValue
 }
 
 func (*expr) aExpr() {}
+
+// ExprKind tags an expression with the concrete struct it points at. Every
+// expression struct puts `expr` FIRST, so the tag is at offset zero and the
+// one-word wrapper can read it without knowing the concrete type.
+type ExprKind uint8
+
+enum (
+	ExprNone ExprKind = iota
+	ExprBad
+	ExprName
+	ExprBasicLit
+	ExprCompositeLit
+	ExprKeyValue
+	ExprFuncLit
+	ExprParen
+	ExprSelector
+	ExprIndex
+	ExprSlice
+	ExprAssert
+	ExprTypeSwitchGuard
+	ExprOperation
+	ExprCall
+	ExprList
+	ExprArrayType
+	ExprSliceType
+	ExprDots
+	ExprStructType
+	ExprInterfaceType
+	ExprFuncType
+	ExprMapType
+	ExprChanType
+)
+
+// ExprKindName names an expression kind for diagnostics. It replaces the type
+// assertion's type name now that the expression is a tag, not an interface.
+func ExprKindName(k ExprKind) (s string) {
+	switch k {
+	case ExprBad:
+		return "BadExpr"
+	case ExprName:
+		return "Name"
+	case ExprBasicLit:
+		return "BasicLit"
+	case ExprCompositeLit:
+		return "CompositeLit"
+	case ExprKeyValue:
+		return "KeyValueExpr"
+	case ExprFuncLit:
+		return "FuncLit"
+	case ExprParen:
+		return "ParenExpr"
+	case ExprSelector:
+		return "SelectorExpr"
+	case ExprIndex:
+		return "IndexExpr"
+	case ExprSlice:
+		return "SliceExpr"
+	case ExprAssert:
+		return "AssertExpr"
+	case ExprTypeSwitchGuard:
+		return "TypeSwitchGuard"
+	case ExprOperation:
+		return "Operation"
+	case ExprCall:
+		return "CallExpr"
+	case ExprList:
+		return "ListExpr"
+	case ExprArrayType:
+		return "ArrayType"
+	case ExprSliceType:
+		return "SliceType"
+	case ExprDots:
+		return "DotsType"
+	case ExprStructType:
+		return "StructType"
+	case ExprInterfaceType:
+		return "InterfaceType"
+	case ExprFuncType:
+		return "FuncType"
+	case ExprMapType:
+		return "MapType"
+	case ExprChanType:
+		return "ChanType"
+	}
+	return "Expr"
+}
+
+// Expr is a tagged expression, the same shape as Decl and Stmt: one word, the
+// kind in the base, and As* checks the tag rather than trusting the caller.
+// Unlike a declaration or a statement, an expression carries its type info in
+// the base, so SetTypeInfo/GetTypeInfo are wrapper methods over the same word.
+type Expr struct {
+	p unsafe.Pointer
+}
+
+// NewExpr wraps a concrete expression node for a caller outside this package.
+func NewExpr(ptr unsafe.Pointer, k ExprKind) (e Expr) { return exprOf(ptr, k) }
+
+func exprOf(ptr unsafe.Pointer, k ExprKind) (e Expr) {
+	e.p = ptr
+	(*expr)(e.p).kind = k
+	return e
+}
+
+func (e *Expr) Pos() (p token.Pos) {
+	if e.p == nil {
+		return token.Pos{}
+	}
+	return (*expr)(e.p).pos
+}
+
+func (e *Expr) SetPos(pos token.Pos) {
+	if e.p == nil {
+		return
+	}
+	(*expr)(e.p).pos = pos
+}
+
+func (e *Expr) IsNil() (ok bool) { return e.p == nil }
+
+func (e *Expr) KindOf() (k ExprKind) {
+	if e.p == nil {
+		return ExprNone
+	}
+	return (*expr)(e.p).kind
+}
+
+func (e *Expr) SetTypeInfo(tv TypeAndValue) {
+	if e.p == nil {
+		return
+	}
+	(*expr)(e.p).typeAndValue.tv = tv
+}
+
+func (e *Expr) GetTypeInfo() (tv TypeAndValue) {
+	if e.p == nil {
+		return TypeAndValue{}
+	}
+	return (*expr)(e.p).typeAndValue.tv
+}
+
+func AsBadExpr(e Expr) (x *BadExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprBad {
+		return nil, false
+	}
+	return (*BadExpr)(e.p), true
+}
+
+func AsName(e Expr) (x *Name, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprName {
+		return nil, false
+	}
+	return (*Name)(e.p), true
+}
+
+func AsBasicLit(e Expr) (x *BasicLit, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprBasicLit {
+		return nil, false
+	}
+	return (*BasicLit)(e.p), true
+}
+
+func AsCompositeLit(e Expr) (x *CompositeLit, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprCompositeLit {
+		return nil, false
+	}
+	return (*CompositeLit)(e.p), true
+}
+
+func AsKeyValueExpr(e Expr) (x *KeyValueExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprKeyValue {
+		return nil, false
+	}
+	return (*KeyValueExpr)(e.p), true
+}
+
+func AsFuncLit(e Expr) (x *FuncLit, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprFuncLit {
+		return nil, false
+	}
+	return (*FuncLit)(e.p), true
+}
+
+func AsParenExpr(e Expr) (x *ParenExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprParen {
+		return nil, false
+	}
+	return (*ParenExpr)(e.p), true
+}
+
+func AsSelectorExpr(e Expr) (x *SelectorExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprSelector {
+		return nil, false
+	}
+	return (*SelectorExpr)(e.p), true
+}
+
+func AsIndexExpr(e Expr) (x *IndexExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprIndex {
+		return nil, false
+	}
+	return (*IndexExpr)(e.p), true
+}
+
+func AsSliceExpr(e Expr) (x *SliceExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprSlice {
+		return nil, false
+	}
+	return (*SliceExpr)(e.p), true
+}
+
+func AsAssertExpr(e Expr) (x *AssertExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprAssert {
+		return nil, false
+	}
+	return (*AssertExpr)(e.p), true
+}
+
+func AsTypeSwitchGuard(e Expr) (x *TypeSwitchGuard, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprTypeSwitchGuard {
+		return nil, false
+	}
+	return (*TypeSwitchGuard)(e.p), true
+}
+
+func AsOperation(e Expr) (x *Operation, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprOperation {
+		return nil, false
+	}
+	return (*Operation)(e.p), true
+}
+
+func AsCallExpr(e Expr) (x *CallExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprCall {
+		return nil, false
+	}
+	return (*CallExpr)(e.p), true
+}
+
+func AsListExpr(e Expr) (x *ListExpr, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprList {
+		return nil, false
+	}
+	return (*ListExpr)(e.p), true
+}
+
+func AsArrayType(e Expr) (x *ArrayType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprArrayType {
+		return nil, false
+	}
+	return (*ArrayType)(e.p), true
+}
+
+func AsSliceType(e Expr) (x *SliceType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprSliceType {
+		return nil, false
+	}
+	return (*SliceType)(e.p), true
+}
+
+func AsDotsType(e Expr) (x *DotsType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprDots {
+		return nil, false
+	}
+	return (*DotsType)(e.p), true
+}
+
+func AsStructType(e Expr) (x *StructType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprStructType {
+		return nil, false
+	}
+	return (*StructType)(e.p), true
+}
+
+func AsInterfaceType(e Expr) (x *InterfaceType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprInterfaceType {
+		return nil, false
+	}
+	return (*InterfaceType)(e.p), true
+}
+
+func AsFuncType(e Expr) (x *FuncType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprFuncType {
+		return nil, false
+	}
+	return (*FuncType)(e.p), true
+}
+
+func AsMapType(e Expr) (x *MapType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprMapType {
+		return nil, false
+	}
+	return (*MapType)(e.p), true
+}
+
+func AsChanType(e Expr) (x *ChanType, ok bool) {
+	if e.p == nil || (*expr)(e.p).kind != ExprChanType {
+		return nil, false
+	}
+	return (*ChanType)(e.p), true
+}
+
 
 type ChanDir uint32
 

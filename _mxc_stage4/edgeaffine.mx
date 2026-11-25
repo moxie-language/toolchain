@@ -123,11 +123,11 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 
 // isEdgeTypeExpr reports whether e is the syntactic Edge[...] instantiation.
 func (c *edgeAffinityCtx) isEdgeTypeExpr(e syntax.Expr) (ok bool) {
-	ix, isIndex := e.(*syntax.IndexExpr)
+	ix, isIndex := syntax.AsIndexExpr(e)
 	if !isIndex {
 		return false
 	}
-	n, isName := ix.X.(*syntax.Name)
+	n, isName := syntax.AsName(ix.X)
 	return isName && n.Value == "Edge"
 }
 
@@ -209,7 +209,7 @@ func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
 
 // blankTarget reports whether the assignment target is the blank identifier.
 func (c *edgeAffinityCtx) blankTarget(e syntax.Expr) (ok bool) {
-	n, isName := e.(*syntax.Name)
+	n, isName := syntax.AsName(e)
 	return isName && n.Value == "_"
 }
 
@@ -241,18 +241,22 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 	if e == nil {
 		return
 	}
-	switch x := e.(type) {
-	case *syntax.Name:
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
 		if !c.isEdgeName(x.Value) || allow {
 			return
 		}
 		c.fail("an Edge cannot be copied; pass it to one spawn or return it")
-	case *syntax.ParenExpr:
+	case syntax.ExprParen:
+		x, _ := syntax.AsParenExpr(e)
 		c.expr(x.X, allow)
-	case *syntax.SelectorExpr:
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
 		// e.Send / e.Recv: the pair is read, not copied.
 		c.expr(x.X, true)
-	case *syntax.Operation:
+	case syntax.ExprOperation:
+		x, _ := syntax.AsOperation(e)
 		if x.Y == nil && x.Op == token.And {
 			// &p in the declaration's __edgealloc call.
 			c.expr(x.X, true)
@@ -260,7 +264,8 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 		}
 		c.expr(x.X, false)
 		c.expr(x.Y, false)
-	case *syntax.CallExpr:
+	case syntax.ExprCall:
+		x, _ := syntax.AsCallExpr(e)
 		if isEdgeBuiltinCall(x, "spawn") {
 			for i := int32(0); i < int32(len(x.ArgList)); i++ {
 				if i == 0 {
@@ -283,27 +288,33 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 		for i := int32(0); i < int32(len(x.ArgList)); i++ {
 			c.expr(x.ArgList[i], false)
 		}
-	case *syntax.CompositeLit:
+	case syntax.ExprCompositeLit:
+		x, _ := syntax.AsCompositeLit(e)
 
 		for i := int32(0); i < int32(len(x.ElemList)); i++ {
 			c.expr(x.ElemList[i], false)
 		}
-	case *syntax.KeyValueExpr:
+	case syntax.ExprKeyValue:
+		x, _ := syntax.AsKeyValueExpr(e)
 		c.expr(x.Key, false)
 		c.expr(x.Value, false)
-	case *syntax.ListExpr:
+	case syntax.ExprList:
+		x, _ := syntax.AsListExpr(e)
 		for i := int32(0); i < int32(len(x.ElemList)); i++ {
 			c.expr(x.ElemList[i], allow)
 		}
-	case *syntax.IndexExpr:
+	case syntax.ExprIndex:
+		x, _ := syntax.AsIndexExpr(e)
 		c.expr(x.X, false)
 		c.expr(x.Index, false)
-	case *syntax.SliceExpr:
+	case syntax.ExprSlice:
+		x, _ := syntax.AsSliceExpr(e)
 		c.expr(x.X, false)
 		for i := int32(0); i < int32(len(x.Index)); i++ {
 			c.expr(x.Index[i], false)
 		}
-	case *syntax.AssertExpr:
+	case syntax.ExprAssert:
+		x, _ := syntax.AsAssertExpr(e)
 		c.expr(x.X, false)
 	}
 }
@@ -312,7 +323,7 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 // is the name: the pair is a local `var` in this function, and two spawns of one
 // pair is the fault the doc names.
 func (c *edgeAffinityCtx) move(e syntax.Expr) {
-	n, ok := e.(*syntax.Name)
+	n, ok := syntax.AsName(e)
 	if !ok || !c.isEdgeName(n.Value) {
 		return
 	}
@@ -328,6 +339,6 @@ func (c *edgeAffinityCtx) move(e syntax.Expr) {
 // isEdgeBuiltinCall reports whether the call invokes the named builtin. The
 // name alone is enough: `spawn` and `__edgealloc` are universe entries.
 func isEdgeBuiltinCall(c *syntax.CallExpr, name string) (ok bool) {
-	n, isName := c.Fun.(*syntax.Name)
+	n, isName := syntax.AsName(c.Fun)
 	return isName && n.Value == name
 }

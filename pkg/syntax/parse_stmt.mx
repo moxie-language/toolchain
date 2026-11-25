@@ -23,7 +23,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 		lhs = p.exprList()
 	}
 
-	if _, ok := lhs.(*ListExpr); !ok && p.Tok != token.Assign && p.Tok != token.Define {
+	if _, ok := AsListExpr(lhs); !ok && p.Tok != token.Assign && p.Tok != token.Define {
 		// expr
 		pos := p.pos()
 		switch p.Tok {
@@ -75,13 +75,13 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 		// expr_list op= expr_list
 		rhs := p.exprList()
 
-		if x, ok := rhs.(*TypeSwitchGuard); ok && keyword == token.Switch && op == token.Def {
-			if lhsName, ok2 := lhs.(*Name); ok2 {
+		if x, ok := AsTypeSwitchGuard(rhs); ok && keyword == token.Switch && op == token.Def {
+			if lhsName, ok2 := AsName(lhs); ok2 {
 				// switch ... lhs := rhs.(type)
 				x.Lhs = lhsName
 				sc := (*ExprStmt)(p.nodeAlloc(unsafe.Sizeof(ExprStmt{})))
 				sc.pos = x.Pos()
-				sc.X = x
+				sc.X = exprOf(unsafe.Pointer(x), ExprTypeSwitchGuard)
 				return stmtOf(unsafe.Pointer(sc), StmtExpr)
 			}
 		}
@@ -95,7 +95,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 		p.syntaxError("expected := or = or comma")
 		p.advance(token.Semi, token.Rbrace)
 		// make the best of what we have
-		if x, ok := lhs.(*ListExpr); ok {
+		if x, ok := AsListExpr(lhs); ok {
 			lhs = x.ElemList[0]
 		}
 		sc := (*ExprStmt)(p.nodeAlloc(unsafe.Sizeof(ExprStmt{})))
@@ -112,7 +112,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 // diagnostic. The parser has no source-text slicer, so the offending expression
 // is named by its node kind (IndexExpr, SelectorExpr, ...) rather than printed.
 func (p *Parser) checkShortVarDeclLhs(lhs Expr) {
-	if list, isList := lhs.(*ListExpr); isList {
+	if list, isList := AsListExpr(lhs); isList {
 		for _, x := range list.ElemList {
 			p.checkShortVarDeclName(x)
 		}
@@ -125,10 +125,10 @@ func (p *Parser) checkShortVarDeclName(x Expr) {
 	if x == nil {
 		return
 	}
-	if _, isName := x.(*Name); isName {
+	if _, isName := AsName(x); isName {
 		return
 	}
-	p.errorAt(x.Pos(), "non-name "|String(x)|" on left side of :=")
+	p.errorAt(x.Pos(), "non-name "|ExprKindName(x.KindOf())|" on left side of :=")
 }
 
 func (p *Parser) newRangeClause(lhs Expr, def bool) (r *RangeClause) {
@@ -242,7 +242,7 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 	if p.Tok == token.Lbrace {
 		if keyword == token.If {
 			p.syntaxError("missing condition in if statement")
-			cond = p.badExpr()
+			cond = exprOf(unsafe.Pointer(p.badExpr()), ExprBad)
 		}
 		return
 	}
@@ -316,7 +316,7 @@ done:
 			}
 			b := (*BadExpr)(p.nodeAlloc(unsafe.Sizeof(BadExpr{})))
 			b.pos = semi.pos
-			cond = b
+			cond = exprOf(unsafe.Pointer(b), ExprBad)
 		}
 	case StmtExpr:
 		s, _ := AsExprStmt(condStmt)
@@ -343,8 +343,8 @@ done:
 // emphasize returns a string representation of x, with (top-level)
 // binary expressions emphasized by enclosing them in parentheses.
 func emphasize(x Expr) (s string) {
-	s = String(x)
-	if op, _ := x.(*Operation); op != nil && op.Y != nil {
+	s = ExprKindName(x.KindOf())
+	if op, _ := AsOperation(x); op != nil && op.Y != nil {
 		// binary expression
 		return "(" | s | ")"
 	}
@@ -505,7 +505,7 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 	if p.Tok == token.NameType {
 		p.clearPragma()
 		lhs := p.exprList()
-		if label, ok := lhs.(*Name); ok && p.Tok == token.Colon {
+		if label, ok := AsName(lhs); ok && p.Tok == token.Colon {
 			return p.labeledStmtOrNil(label)
 		}
 		return p.simpleStmt(lhs, 0)
