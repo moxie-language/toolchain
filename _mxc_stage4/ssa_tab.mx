@@ -1,0 +1,194 @@
+package main
+
+// ssaTab is the nano replacement for the map[SSAValue]X tables: the emitter's
+// value names, allocation types, hoist sets and per-base instruction lists, and
+// the scope passes' parameter/derivation sets.
+//
+// There are no generics, so the VALUE does not live in the table. The table
+// maps an SSAValue to an int32 slot, and the caller keeps the value in a
+// parallel slice it owns; one implementation therefore serves a set (no slice),
+// a word ([]int32, []SSAValue) and a list ([]*SSAFieldAddr, []string, ...).
+// `Slot` reports whether the key was new so the caller can append exactly once.
+//
+// Hashing the word: an SSAValue is one pointer, so the hash is a mix of the
+// address. Values are struct pointers and therefore at least pointer-aligned;
+// the low three bits are shifted out before multiplying.
+//
+// Lifetime, like mxutil.StrTab: the slices are allocated in whatever arena is
+// current when the table grows, so a table that must outlive the frame that
+// fills it has to `Reserve` its backing first (the caller owns the frame).
+type ssaTab struct {
+	keys  []SSAValue
+	slots []int32
+	used  []uint8 // 0 empty, 1 used, 2 dead (a Del tombstone)
+	mask  int32
+	count int32
+}
+
+func ssaHash(v SSAValue) (h uint32) {
+	w := uintptr(v.p)
+	h = uint32(w>>3) * 2654435761
+	h = h ^ (h >> 13)
+	return h
+}
+
+// grow doubles the table (or makes the first one) and rehashes the live
+// entries. Tombstones are dropped here, which is why a table that churns keys
+// does not fill up with them.
+func (t *ssaTab) grow() {
+	if len(t.keys) == 0 {
+		t.keys = []SSAValue{:8}
+		t.slots = []int32{:8}
+		t.used = []uint8{:8}
+		t.mask = 7
+		return
+	}
+	oldKeys := t.keys
+	oldSlots := t.slots
+	oldUsed := t.used
+	n := int32(len(oldKeys)) * 2
+	t.keys = []SSAValue{:n}
+	t.slots = []int32{:n}
+	t.used = []uint8{:n}
+	t.mask = n - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 {
+			t.Slot(oldKeys[i], oldSlots[i])
+		}
+	}
+}
+
+// Reserve makes room for n entries in the arena that is current NOW, so the
+// caller can own the backing and hand the table to a callee that fills it. The
+// bound is part of the contract: exceeding it grows the table in the next
+// Slot's frame, which is the dangling-backing failure this exists to prevent.
+func (t *ssaTab) Reserve(n int32) {
+	want := int32(8)
+	for want*3 < n*4 {
+		want = want * 2
+	}
+	if int32(len(t.keys)) >= want {
+		return
+	}
+	oldKeys := t.keys
+	oldSlots := t.slots
+	oldUsed := t.used
+	t.keys = []SSAValue{:want}
+	t.slots = []int32{:want}
+	t.used = []uint8{:want}
+	t.mask = want - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 {
+			t.Slot(oldKeys[i], oldSlots[i])
+		}
+	}
+}
+
+// Slot returns k's slot. When k is new the table records `next` - the slot the
+// caller will use, which is the length of its value slice - and reports isNew
+// so the caller appends its value exactly once.
+func (t *ssaTab) Slot(k SSAValue, next int32) (slot int32, isNew bool) {
+	if len(t.keys) == 0 || (t.count+1)*4 > int32(len(t.keys))*3 {
+		t.grow()
+	}
+	i := int32(ssaHash(k) & uint32(t.mask))
+	dead := int32(-1)
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			if dead >= 0 {
+				i = dead
+			}
+			t.keys[i] = k
+			t.slots[i] = next
+			t.used[i] = 1
+			t.count = t.count + 1
+			return next, true
+		}
+		if u == 2 {
+			if dead < 0 {
+				dead = i
+			}
+		} else if t.keys[i] == k {
+			return t.slots[i], false
+		}
+		i = (i + 1) & t.mask
+	}
+	// Every slot is a tombstone; grow() drops them and the retry finds room.
+	t.grow()
+	return t.Slot(k, next)
+}
+
+// Add records k and ignores the slot: a set.
+func (t *ssaTab) Add(k SSAValue) {
+	t.Slot(k, t.count)
+}
+
+// Get returns the slot stored for k.
+func (t *ssaTab) Get(k SSAValue) (slot int32, ok bool) {
+	if len(t.keys) == 0 {
+		return 0, false
+	}
+	i := int32(ssaHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			return 0, false
+		}
+		if u == 1 && t.keys[i] == k {
+			return t.slots[i], true
+		}
+		i = (i + 1) & t.mask
+	}
+	return 0, false
+}
+
+func (t *ssaTab) Has(k SSAValue) (ok bool) {
+	_, ok = t.Get(k)
+	return ok
+}
+
+// Del marks the key dead. The slot is reused by a later Slot call.
+func (t *ssaTab) Del(k SSAValue) {
+	if len(t.keys) == 0 {
+		return
+	}
+	i := int32(ssaHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			return
+		}
+		if u == 1 && t.keys[i] == k {
+			t.used[i] = 2
+			t.count = t.count - 1
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+// Clear empties the table. The slices are dropped rather than zeroed, so the
+// next Slot allocates fresh ones in whatever arena is current then.
+func (t *ssaTab) Clear() {
+	t.keys = nil
+	t.slots = nil
+	t.used = nil
+	t.mask = 0
+	t.count = 0
+}
+
+func (t *ssaTab) Len() (n int32) { return t.count }
+
+// Slots is the table's slot count. Iteration walks the slots and keeps the keys
+// KeyAt reports: `for i := int32(0); i < t.Slots(); i++ { if k, ok := t.KeyAt(i); ok { ... } }`.
+func (t *ssaTab) Slots() (n int32) { return int32(len(t.keys)) }
+
+func (t *ssaTab) KeyAt(i int32) (k SSAValue, ok bool) {
+	if i < 0 || i >= int32(len(t.keys)) || t.used[i] != 1 {
+		return SSAValue{}, false
+	}
+	return t.keys[i], true
+}

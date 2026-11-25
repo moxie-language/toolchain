@@ -6649,11 +6649,13 @@ func cmdDispIndex() {
 	}
 	peakPerCompile := int32(0)
 	for _, pkg := range pkgs {
-		seen := map[string]bool{}
-		out := map[string]bool{}
-		dispTier2Closure(pkg, byPath, &ifaceMethods, &pkgMethods, seen, out)
-		if int32(len(out)) > peakPerCompile {
-			peakPerCompile = int32(len(out))
+		seen := mxutil.StrTab{}
+		out := mxutil.StrTab{}
+		seen.Reserve(int32(len(byPath)) + 1)
+		out.Reserve(int32(len(byPath)) + 1)
+		dispTier2Closure(pkg, byPath, &ifaceMethods, &pkgMethods, &seen, &out)
+		if out.Len() > peakPerCompile {
+			peakPerCompile = out.Len()
 		}
 	}
 	mxutil.WriteStr(1, "dispindex-plan2: peakPerCompileTier2=" | simpleItoa(peakPerCompile) | "\n")
@@ -6662,19 +6664,19 @@ func cmdDispIndex() {
 // dispTier2Closure collects the tier-2 packages in pkg's transitive import
 // closure. Free function with explicit parameters: moxie closures do not capture
 // outer scope, so recursion needs its state passed in.
-func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab, seen map[string]bool, out map[string]bool) {
+func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab, seen *mxutil.StrTab, out *mxutil.StrTab) {
 	for _, imp := range pkg.imports {
 		p := byPath[imp]
 		if p == nil {
 			continue
 		}
 		key := dispPkgKey(p)
-		if seen[key] {
+		if seen.Has(key) {
 			continue
 		}
-		seen[key] = true
+		seen.Set(key, 1)
 		if !tier1(key, ifaceMethods, pkgMethods) {
-			out[key] = true
+			out.Set(key, 1)
 		}
 		dispTier2Closure(p, byPath, ifaceMethods, pkgMethods, seen, out)
 	}
@@ -7717,12 +7719,15 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 	runtime.ManualArenaExit(runtime.RootArena())
 }
 
-// pkgClosure adds key and its transitive imports to out.
-func pkgClosure(key string, byPath map[string]*pkgInfo, out map[string]bool) {
-	if key == "" || out[key] {
+// pkgClosure adds key and its transitive imports to out. out is a POINTER: the
+// walk fills it from its own frames, so the caller must Reserve its backing
+// before the call (a table passed by value keeps the caller's count at zero,
+// and a table that grew here would leave a dangling backing behind).
+func pkgClosure(key string, byPath map[string]*pkgInfo, out *mxutil.StrTab) {
+	if key == "" || out.Has(key) {
 		return
 	}
-	out[key] = true
+	out.Set(key, 1)
 	p := byPath[key]
 	if p == nil {
 		return
@@ -7741,10 +7746,15 @@ func ensurePkgClosure(key string) {
 	if key == "" || cctx.pkgByPath == nil {
 		return
 	}
-	set := map[string]bool{}
-	pkgClosure(key, cctx.pkgByPath, set)
+	set := mxutil.StrTab{}
+	set.Reserve(int32(len(cctx.pkgByPath)) + 1)
+	pkgClosure(key, cctx.pkgByPath, &set)
 	ks := []string{:0}
-	for k := range set {
+	for si := int32(0); si < set.Slots(); si++ {
+		k, ok := set.KeyAt(si)
+		if !ok {
+			continue
+		}
 		ks = push(ks, k)
 	}
 	sortByPkgOrder(ks)
@@ -7812,10 +7822,15 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 		// materialised at the call site (ensurePkgClosure), so a package that
 		// merely mentions String does not pin every String impl for its whole
 		// compile.
-		set := map[string]bool{}
-		pkgClosure(key, byPath, set)
+		set := mxutil.StrTab{}
+		set.Reserve(int32(len(byPath)) + 1)
+		pkgClosure(key, byPath, &set)
 		ks := []string{:0}
-		for k := range set {
+		for si := int32(0); si < set.Slots(); si++ {
+			k, ok := set.KeyAt(si)
+			if !ok {
+				continue
+			}
 			ks = push(ks, k)
 		}
 		sortByPkgOrder(ks)

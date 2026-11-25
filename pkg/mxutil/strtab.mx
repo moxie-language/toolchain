@@ -146,6 +146,37 @@ func (t *StrTab) Clear() {
 	t.count = 0
 }
 
+// Reserve makes room for n entries in the arena that is current NOW, so a
+// caller can own the backing and hand the table to a callee that fills it.
+// Without it the growth - and so the allocation - happens in the callee's
+// frame and dies with it, which is the corruption the string table replaced
+// maps to avoid (a map allocated buckets in its OWNER arena; a StrTab grows in
+// whatever frame calls Set). The caller states a bound it can justify:
+// exceeding it grows the table in the next Set's frame, which is exactly the
+// failure this exists to prevent, so the bound is part of the contract.
+func (t *StrTab) Reserve(n int32) {
+	want := int32(8)
+	for want*3 < n*4 {
+		want = want * 2
+	}
+	if int32(len(t.keys)) >= want {
+		return
+	}
+	oldKeys := t.keys
+	oldVals := t.vals
+	oldUsed := t.used
+	t.keys = []string{:want}
+	t.vals = []int32{:want}
+	t.used = []uint8{:want}
+	t.mask = want - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 {
+			t.Set(oldKeys[i], oldVals[i])
+		}
+	}
+}
+
 func (t *StrTab) Len() (n int32) { return t.count }
 
 // Slots is the table's slot count. Iteration walks the slots and keeps the

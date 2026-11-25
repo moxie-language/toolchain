@@ -31,20 +31,24 @@ echo "${dirty:-  (clean)}"
 echo "  ssa_types.mx $(md5sum _mxc_stage4/ssa_types.mx | cut -d' ' -f1)"
 
 C=${1:-./moxie}
+# Work dir for the generations: /tmp holds root-owned artefacts from when the
+# gate ran on the build host over ssh, so a run as a normal user cannot even
+# overwrite them. NG_TMP puts them somewhere the caller owns.
+W=${NG_TMP:-/tmp}
 echo "== compiler $C ($(./scripts/moxbox.sh "$C" version 2>&1 | head -1))"
-rm -f /tmp/ng-s1 /tmp/ng-s2 /tmp/ng-s3
+rm -f "$W/ng-s1" "$W/ng-s2" "$W/ng-s3"
 ./scripts/moxbox.sh "$C" clean || exit 10
-./scripts/moxbox.sh "$C" build -a -no-main-arena -o /tmp/ng-s1 ./_mxc_stage4 > /tmp/ng-s1.log 2>&1
+./scripts/moxbox.sh "$C" build -a -no-main-arena -o "$W/ng-s1" ./_mxc_stage4 > "$W/ng-s1.log" 2>&1
 rc=$?; echo "== s1 rc=$rc"
-[ "$rc" -eq 0 ] || { echo S1-BUILD-FAILED; tail -40 /tmp/ng-s1.log; exit 11; }
-./scripts/moxbox.sh /tmp/ng-s1 build -a -no-main-arena -o /tmp/ng-s2 ./_mxc_stage4 > /tmp/ng-s2.log 2>&1
+[ "$rc" -eq 0 ] || { echo S1-BUILD-FAILED; tail -40 "$W/ng-s1.log"; exit 11; }
+./scripts/moxbox.sh "$W/ng-s1" build -a -no-main-arena -o "$W/ng-s2" ./_mxc_stage4 > "$W/ng-s2.log" 2>&1
 rc=$?; echo "== s2 rc=$rc"
-[ "$rc" -eq 0 ] || { echo S2-BUILD-FAILED; tail -40 /tmp/ng-s2.log; exit 12; }
-./scripts/moxbox.sh /tmp/ng-s2 build -a -no-main-arena -o /tmp/ng-s3 ./_mxc_stage4 > /tmp/ng-s3.log 2>&1
+[ "$rc" -eq 0 ] || { echo S2-BUILD-FAILED; tail -40 "$W/ng-s2.log"; exit 12; }
+./scripts/moxbox.sh "$W/ng-s2" build -a -no-main-arena -o "$W/ng-s3" ./_mxc_stage4 > "$W/ng-s3.log" 2>&1
 rc=$?; echo "== s3 rc=$rc"
-[ "$rc" -eq 0 ] || { echo S3-BUILD-FAILED; tail -40 /tmp/ng-s3.log; exit 13; }
-if cmp /tmp/ng-s2 /tmp/ng-s3; then
-	echo "== FIXPOINT-OK $(wc -c < /tmp/ng-s2) bytes"
+[ "$rc" -eq 0 ] || { echo S3-BUILD-FAILED; tail -40 "$W/ng-s3.log"; exit 13; }
+if cmp "$W/ng-s2" "$W/ng-s3"; then
+	echo "== FIXPOINT-OK $(wc -c < "$W/ng-s2") bytes"
 else
 	echo "== FIXPOINT-BROKEN"
 	exit 14

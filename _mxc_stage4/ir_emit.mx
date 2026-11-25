@@ -863,9 +863,9 @@ func (e *irEmitter) resolveAllNamedTypes() {
 // A free function, for the same reason emitAllFunctions is: it runs between two
 // body builds, and a method frame would keep the emitter's sovereign group live
 // across the boundary where it is compacted.
-func emitNextMemberName(e *irEmitter, emitted map[string]bool) (name string) {
+func emitNextMemberName(e *irEmitter, emitted *mxutil.StrTab) (name string) {
 	for k, m := range e.pkg.Members {
-		if emitted[k] {
+		if emitted.Has(k) {
 			continue
 		}
 		if memberFunc(m) == nil {
@@ -1029,7 +1029,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 	runtime.SetArenaScope(prevFnScope)
 	mxutil.WriteStr(2, "    EAF0 arena ok\n")
 	nf := int32(0)
-	emitted := map[string]bool{}
+	emitted := mxutil.StrTab{}
 	uP3Prev := uint64(0)
 	// The loop covers every function member, not only the ones with a declared
 	// body: a bodyless member still needs its `declare`. A member whose body is
@@ -1046,7 +1046,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		// it climbing to 155MB, none of it from the member's own build, checks
 		// or emit.
 		runtime.ManualArenaEnter(fnArena)
-		name := emitNextMemberName(e, emitted)
+		name := emitNextMemberName(e, &emitted)
 		runtime.ManualArenaExit(fnArena)
 		uI := uint64(0)
 		if cctx.compileArena != nil {
@@ -1055,7 +1055,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		if name == "" {
 			break
 		}
-		emitted[name] = true
+		emitted.Set(name, 1)
 		uJ := uint64(0)
 		if cctx.compileArena != nil {
 			uJ = runtime.ArenaUsed(cctx.compileArena)
@@ -1170,7 +1170,6 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 			scanWasmSpawnTarget(e.pkg, fn)
 		}
 		checkUseAfterFree(fn)
-		checkParamMutation(fn)
 		// The deferred interface-assignment verdict belongs to this body: its
 		// recorded values and types were built in this member's arena and do not
 		// outlive it. The method sets it needs are complete because
@@ -1226,7 +1225,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		for {
 			built := ""
 			for k, m := range e.pkg.Members {
-				if emitted[k] {
+				if emitted.Has(k) {
 					continue
 				}
 				f := memberFunc(m)
@@ -1247,7 +1246,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 			if built == "" {
 				break
 			}
-			emitted[built] = true
+			emitted.Set(built, 1)
 			bf := e.pkg.Func(built)
 			nf++
 			emitBuiltMember(e, bf)

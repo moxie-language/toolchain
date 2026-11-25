@@ -1333,149 +1333,30 @@ func packageImportNames(files []*syntax.File) (names []string) {
 	return names
 }
 
-// checkParamMutation rejects stores through function parameters.
-// Parameters are borrowed references into the caller's arena. Writing
-// through them places callee-arena data in caller-owned storage,
-// which dangles when the callee's arena dies. Return values are the
-// only way to pass data out.
-func checkParamMutation(f *SSAFunction) {
-	if true { return }
-	if f == nil || f.Blocks == nil {
-		return
-	}
-	// Skip runtime - it manages arenas directly.
-	if f.Pkg != nil && f.Pkg.Pkg != nil {
-		path := f.Pkg.Pkg.Path
-		if path == "runtime" || path == "unsafe" {
-			return
-		}
-	}
-	// Pass 1: find allocs that hold parameter values.
-	// The SSA builder stores each param into an alloc:
-	//   %alloc = alloca T
-	//   store T %param, ptr %alloc
-	paramAllocs := map[SSAValue]bool{}
-	for _, p := range f.Params {
-		paramAllocs[p.ssa()] = true
-	}
-	paramHolders := map[SSAValue]bool{}
-	for _, b := range f.Blocks {
-		for _, instr := range b.Instrs {
-			s := (*SSAStore)(asStore(instr))
-			if s == nil {
-				continue
-			}
-			if paramAllocs[s.Val] {
-				paramHolders[s.Addr] = true
-			}
-		}
-	}
-	// Pass 2: check all stores.
-	for _, b := range f.Blocks {
-		for _, instr := range b.Instrs {
-			s := (*SSAStore)(asStore(instr))
-			if s == nil {
-				continue
-			}
-			if paramAllocs[s.Val] {
-				continue
-			}
-			if isParamDerivedEx(s.Addr, paramHolders, 0) {
-				name := paramRootName(s.Addr, paramHolders, 0)
-				addCompileError(f.name | ": store through borrowed parameter '" | name | "'")
-			}
-		}
-	}
-}
-
-func isParamDerivedEx(v SSAValue, holders map[SSAValue]bool, depth int32) (ok bool) {
-	if ssaIsNil(v) || depth > 20 {
-		return false
-	}
-	if (*SSAParameter)(asSSAParameter(v)) != nil {
-		return true
-	}
-	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
-		return isParamDerivedEx(x.X, holders, depth+1)
-	}
-	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
-		return isParamDerivedEx(x.X, holders, depth+1)
-	}
-	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
-		if x.Op == OpMul {
-			if holders[x.X] {
-				return true
-			}
-			return isParamDerivedEx(x.X, holders, depth+1)
-		}
-	}
-	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
-		return isParamDerivedEx(x.X, holders, depth+1)
-	}
-	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
-		return isParamDerivedEx(x.X, holders, depth+1)
-	}
-	if x := (*SSAPhi)(asSSAPhi(v)); x != nil {
-		for _, edge := range x.Edges {
-			if isParamDerivedEx(edge, holders, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func paramRootName(v SSAValue, holders map[SSAValue]bool, depth int32) (name string) {
-	if ssaIsNil(v) || depth > 20 {
-		return "?"
-	}
-	if x := (*SSAParameter)(asSSAParameter(v)); x != nil {
-		return (x.ssa()).SSAName()
-	}
-	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
-		return paramRootName(x.X, holders, depth+1)
-	}
-	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
-		return paramRootName(x.X, holders, depth+1)
-	}
-	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
-		if x.Op == OpMul {
-			return paramRootName(x.X, holders, depth+1)
-		}
-	}
-	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
-		return paramRootName(x.X, holders, depth+1)
-	}
-	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
-		return paramRootName(x.X, holders, depth+1)
-	}
-	if x := (*SSAPhi)(asSSAPhi(v)); x != nil {
-		for _, edge := range x.Edges {
-			n := paramRootName(edge, holders, depth+1)
-			if n != "?" {
-				return n
-			}
-		}
-	}
-	return "?"
-}
-
 // markReturnEscapes promotes stack allocas to heap when their address can
 // reach a return value.
-// mergeAllocs adds to m[key] every alloc in srcs it does not already hold, and
-// reports whether anything was added.
 //
-// It writes the map instead of returning the slice. Returning it made the
-// RETURN PROTOCOL deep-copy a slice of graph nodes (`[]*SSAAlloc` reaches the
-// block, the function, the package) on every instruction examined, and the copy
-// was thrown away: measured as 3.2 GB inside `mxregexp`'s markReturnEscapes,
-// 200 frames deep in codecDecodeValue. Called through a closure, which Moxie
-// cannot capture, the same call also had to pass the map by pointer.
-// The key is SSAValue for both maps: a *SSAAlloc converts to it and compares by
-// identity, so one function serves the derived and the stored map without a type
-// parameter (nano-Moxie has no generics, plan M2).
-func mergeAllocs(m map[SSAValue][]*SSAAlloc, key SSAValue, srcs []*SSAAlloc) (changed bool) {
-	cur := m[key]
+// mergeAllocs adds to the table's entry for key every alloc in srcs it does not
+// already hold, and reports whether anything was added.
+//
+// The value lives in the caller's slice, not in the table: there are no
+// generics, so ssaTab maps an SSAValue to a slot and ONE table serves both
+// `derived` and `stored` with the slot indexing the slice that belongs to that
+// table. The slice is passed by POINTER and written through it, because
+// returning it made the RETURN PROTOCOL deep-copy a slice of graph nodes
+// (`[]*SSAAlloc` reaches block, function and package) on every instruction
+// examined: measured as 3.2 GB inside `mxregexp`'s markReturnEscapes, 200
+// frames deep in codecDecodeValue.
+func mergeAllocs(tab *ssaTab, vals *[][]*SSAAlloc, key SSAValue, srcs []*SSAAlloc) (changed bool) {
+	slot, isNew := tab.Slot(key, int32(len(*vals)))
+	var cur []*SSAAlloc
+	if isNew {
+		// The caller's slice is the table's value storage, so a new slot needs
+		// a place to point at even when srcs turns out to be all nil.
+		*vals = push(*vals, nil)
+	} else {
+		cur = (*vals)[slot]
+	}
 	for _, s := range srcs {
 		if s == nil {
 			continue
@@ -1488,25 +1369,34 @@ func mergeAllocs(m map[SSAValue][]*SSAAlloc, key SSAValue, srcs []*SSAAlloc) (ch
 			}
 		}
 		if !found {
-			// push grows by itself. A helper that reserved the space and
-			// returned the slice was not just redundant, it was quadratic: a
-			// returned []*SSAAlloc is deep-copied by the return protocol
-			// (block -> function -> package) on every element added.
+			// push grows by itself, and it is a statement here so the grown
+			// slice is not a return value the codec would deep-copy.
 			push(cur, s)
 			changed = true
 		}
 	}
-	m[key] = cur
+	if isNew || changed {
+		(*vals)[slot] = cur
+	}
 	return changed
 }
 
 func markReturnEscapes(f *SSAFunction) {
-	derived := map[SSAValue][]*SSAAlloc{}
-	stored := map[SSAValue][]*SSAAlloc{}
+	// derivedTab/derivedVals and storedTab/storedVals are the two maps: a key's
+	// slot indexes that table's value slice.
+	derivedTab := ssaTab{}
+	derivedVals := [][]*SSAAlloc{}
+	storedTab := ssaTab{}
+	storedVals := [][]*SSAAlloc{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
-				derived[a.ssa()] = []*SSAAlloc{a}
+				slot, isNew := derivedTab.Slot(a.ssa(), int32(len(derivedVals)))
+				if isNew {
+					derivedVals = push(derivedVals, []*SSAAlloc{a})
+				} else {
+					derivedVals[slot] = []*SSAAlloc{a}
+				}
 			}
 		}
 	}
@@ -1521,53 +1411,74 @@ func markReturnEscapes(f *SSAFunction) {
 				case instrSlice:
 					i := (*SSASlice)(asSlice(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrFieldAddr:
 					i := (*SSAFieldAddr)(asFieldAddr(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrIndexAddr:
 					i := (*SSAIndexAddr)(asIndexAddr(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrChangeType:
 					i := (*SSAChangeType)(asChangeType(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrConvert:
 					i := (*SSAConvert)(asConvert(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrMakeInterface:
 					i := (*SSAMakeInterface)(asMakeInterface(instr))
 					dst = i.ssa()
-					srcs = derived[i.X]
+					if sl, ok := derivedTab.Get(i.X); ok {
+						srcs = derivedVals[sl]
+					}
 				case instrPhi:
 					i := (*SSAPhi)(asPhi(instr))
 					dst = i.ssa()
 					for _, edge := range i.Edges {
-						srcs = srcs | derived[edge]
+						if sl, ok := derivedTab.Get(edge); ok {
+							srcs = srcs | derivedVals[sl]
+						}
 					}
 				case instrUnOp:
 					i := (*SSAUnOp)(asUnOp(instr))
 					if i.Op == OpMul {
 						dst = i.ssa()
-						for _, a := range derived[i.X] {
-							srcs = srcs | stored[a.ssa()]
+						if sl, ok := derivedTab.Get(i.X); ok {
+							for _, a := range derivedVals[sl] {
+								if sl2, ok2 := storedTab.Get(a.ssa()); ok2 {
+									srcs = srcs | storedVals[sl2]
+								}
+							}
 						}
 					}
 				case instrStore:
 					i := (*SSAStore)(asStore(instr))
-					if d := derived[i.Val]; len(d) > 0 {
-						for _, a := range derived[i.Addr] {
-							if mergeAllocs(stored, a.ssa(), d) {
-								changed = true
+					if sl, ok := derivedTab.Get(i.Val); ok && len(derivedVals[sl]) > 0 {
+						d := derivedVals[sl]
+						if sl2, ok2 := derivedTab.Get(i.Addr); ok2 {
+							for _, a := range derivedVals[sl2] {
+								if mergeAllocs(&storedTab, &storedVals, a.ssa(), d) {
+									changed = true
+								}
 							}
 						}
 					}
 				}
 				if !ssaIsNil(dst) && len(srcs) > 0 {
-					if mergeAllocs(derived, dst, srcs) {
+					if mergeAllocs(&derivedTab, &derivedVals, dst, srcs) {
 						changed = true
 					}
 				}
@@ -1581,7 +1492,10 @@ func markReturnEscapes(f *SSAFunction) {
 				continue
 			}
 			for _, res := range r.Results {
-				work := derived[res]
+				var work []*SSAAlloc
+				if sl, ok := derivedTab.Get(res); ok {
+					work = derivedVals[sl]
+				}
 				seen := map[*SSAAlloc]bool{}
 				for wi := 0; wi < len(work); wi++ {
 					a := work[wi]
@@ -1593,13 +1507,14 @@ func markReturnEscapes(f *SSAFunction) {
 					}
 					seen[a] = true
 					a.Heap = true
-					work = work | stored[a.ssa()]
+					if sl, ok := storedTab.Get(a.ssa()); ok {
+						work = work | storedVals[sl]
+					}
 				}
 			}
 		}
 	}
 }
-
 
 // checkDuplicateCases reports two case clauses of one switch with the same
 // constant value. go/types rejects that on the legacy side; stage4 compiled the
