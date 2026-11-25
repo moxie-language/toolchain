@@ -16,19 +16,29 @@ file is kept as the change-set detail and archived. This file is the state.
 > step AFTER it is writing fixtures to debug the code the bootstrap no longer
 > runs (§3.7). Do not spend nano time on standard-library debugging.
 >
-> **BUILDS RUN ON `root@workhorse`, NOT ON THIS MACHINE** (owner's rule,
-> 2026-11-24). Every `moxie build`, every gate generation, every fixture run is
-> executed over `ssh root@workhorse`, in the tree there, inside
-> `scripts/moxbox.sh` (1 GB, two CPUs) exactly as the rules say. The local
-> checkout is the editing surface only; a build started here is a mistake -
-> kill it. The remote tree lives at `/root/nano-work` and is the same git
-> repository: commit locally, `git -C /root/nano-work pull` (or rsync) there,
-> then build. Workhorse has 4 CPUs and 15 GB, so it does NOT need the 1 GB
-> ceiling relaxed - the box is a diagnostic, not a budget, and
-> `MXBOX_CPUS` stays at the default.
+> **THE BUILD HOST IS NOW THIS MACHINE** (changed 2026-11-25). The checkout at
+> `/home/mleku/moxie/git.smesh.lol/moxie` and the build host are the same
+> machine: there is no `root@workhorse` ssh hop, no `/root/nano-work` copy, and
+> no rsync step. Every `moxie build`, every gate generation and every fixture
+> run happens here, inside `scripts/moxbox.sh` (1 GB), as the rules say.
+> `scripts/nano_gate.sh` takes the tree from `REPO` (default the current
+> directory) and the builder binary as `$1`; it needs a user systemd session for
+> the box, so run it with
+>
+> ```
+> XDG_RUNTIME_DIR=/run/user/$(id -u) NG_TMP=$HOME/ngwork \
+>   MXBOX_CPUS=0-3 scripts/nano_gate.sh <builder-binary>
+> ```
+>
+> `NG_TMP` exists because `/tmp` still holds root-owned gate artefacts from the
+> ssh era, which a run as `mleku` cannot overwrite. Workhorse has 4 CPUs and
+> 15 GB, so it does NOT need the 1 GB ceiling relaxed - the box is a diagnostic,
+> not a budget - and `MXBOX_CPUS=0-3` is set only to let the OBJECT phase use
+> three clangs; the compile/emit phases ignore it (see the serial-build note
+> below).
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `58e5947d` on branch `nano-moxie` (nano steps 1-5, fourteen maps
+> - Code HEAD `f156f297` on branch `nano-moxie` (nano steps 1-5, fifteen maps
 >   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
 >   `Node` deleted, so the closure declares no interface at all; plus `Type`,
 >   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
@@ -37,27 +47,38 @@ file is kept as the change-set detail and archived. This file is the state.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
 >   arguments in call`. §3.2 owns that work.
-> - **Gate re-measured on root@workhorse, 1G box, for maps step 14**: s1 -> s2
->   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,221,496 bytes**
->   (`sha256 bb1bfde5...`), and s1 == s2 == s3. Timings: s1 11:11->11:21, s2
->   ->11:42, s3 ->12:14. The same shape has taken 6, 25 and 90 minutes on this
->   host, so read a single timing as noise and the `cmp` as the verdict. The
->   step-13 fixpoint was 5,219,816 (`1371e1b5...`). Install the new s2 as the
->   build host's `./moxie` before the next gate.
-> - Steps 1-5, maps steps 1-14 and ALL FOUR AST marker interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 296 by the
+> - **The gate is SERIAL by the compiler's own sizing, not by the host.**
+>   `adaptiveJobs()` is `min(nproc-1, (MemAvailable/2) / workerMemBudget)` with
+>   `workerMemBudget = 4 GiB`, and `mxc_free_mem()` reads the HOST's
+>   `/proc/meminfo`; on a 15 GB host that is `7.5/4 = 1` job whatever the cpuset
+>   says. `mxc_nproc()` is `sysconf(_SC_NPROCESSORS_ONLN)`, so it reads the host's
+>   4 cores and not the box's cpuset either. `MXBOX_CPUS` reaches only
+>   `objectJobs()` - the clang tail - which is where the parallelism can be seen
+>   (`objects: 47 files, 3 parallel`). The compile/emit phases, which dominate,
+>   stay at one job: a full chain is ~8-10 h, not the 6-25 min a step-14 note in
+>   this file once read as host variance. That note was wrong and is replaced by
+>   this paragraph.
+> - **Gate re-measured for maps step 15** (now on this host, as `mleku`):
+>   s1 -> s2 (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at
+>   **5,226,456 bytes** (`sha256 97be0e21...`); s1 18:58->19:27, s2 ->20:56,
+>   s3 ->21:44. The step-14 fixpoint was 5,221,496 (`bb1bfde5...`). Install the
+>   new s2 as `./moxie` (or as the gate's `$C`) before the next gate.
+> - Steps 1-5, maps steps 1-15 and ALL FOUR AST marker interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 280 by the
 >   code-only method). The interface step is CLOSED: the closure declares no
->   interface. What remains is the maps bulk (296), the fixed arrays (587) and
->   `push` (691); generics are already zero. The remaining shapes are
->   `map[string]X` (222) and `map[SSAValue]X` (27). The next group is the
->   callee-filled string tables (`pkgClosure`'s set, the resolver's `visited`,
->   `emittedPkgpaths`, `emitNextMemberName`, `collectAllTypeDescs`,
->   `dispTier2Closure`'s two params): they cannot be converted until the table
->   can reserve its backing in the CALLER's arena, and `pkg/mxutil` cannot name
->   `runtime.Arena` (the runtime's codec imports mxutil, so that field is an
->   import cycle) - so the design is a `Reserve(n)` that allocates while the
->   caller's frame is current, called by the owner before it hands the table
->   down, plus a stated upper bound per call site.
+>   interface. What remains is the maps bulk (280), the fixed arrays (587) and
+>   `push` (693); generics are already zero.
+> - TWO table primitives now exist and the next maps steps use them rather than
+>   inventing a shape per site: `mxutil.StrTab` (string keys) with `Reserve(n)`
+>   for backing the CALLER owns, and `ssaTab` (SSAValue keys, value kept in the
+>   caller's slice because there are no generics). Remaining shapes:
+>   `map[string]X` and `map[SSAValue]X`, the biggest single cluster being the
+>   emitter's `valName`/`allocTypes`/`hoistAllocs`/`hoisted`/`allocBlock` fields
+>   (step 16's natural group).
+> - `pkg/mxutil` still cannot name `runtime.Arena` (the runtime's codec imports
+>   mxutil, so that field would close an import cycle). A table that needs to
+>   survive its own frame therefore states its arena through `Reserve` at the
+>   owner, not through a field.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -257,11 +278,11 @@ Measured inventory (2026-11-25, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-25 with `scripts/nano_audit.sh` (code only) after steps 1-5,
-maps steps 1-12, and all four AST marker interfaces:
+maps steps 1-15, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 268 | 0 | 571 | 494 | 0 |
+| `_mxc_stage4` | 252 | 0 | 573 | 494 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -269,7 +290,7 @@ maps steps 1-12, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **296** | **0** | **691** | **587** | **0** |
+| **total** | **280** | **0** | **693** | **587** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -283,12 +304,13 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 0 and maps 409 -> 296 (mostly this recount; one table
+interfaces 19 -> 0 and maps 409 -> 280 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs; after that come the dead `Info.Types`
 (Expr step), the two dead Node-keyed `Info` maps (Node step), maps step 13's
-two emitter sets and three dead tables, and maps step 14's eight
-function-local name sets).
+two emitter sets and three dead tables, maps step 14's eight function-local name
+sets, and maps step 15's five caller-owned tables plus the dead
+`checkParamMutation` pass).
 
 
 Order, with the reason each step is where it is:
@@ -376,10 +398,10 @@ instantiates a generic type of its own.
 
 Gate at EVERY commit, not at the end: the compiler still builds itself and the
 fixpoint still holds (`s2 == s3`). A step that cannot keep both is reverted,
-not fixed forward. The gate is `scripts/nano_gate.sh`, run ON THE BUILD HOST
-(it verifies the tree, sets MOXIEROOT, runs s1 -> s2 -> s3 and `cmp`);
-`ssh root@workhorse 'cd /root/nano-work && scripts/nano_gate.sh'`. The count
-in the table must fall with each commit; paste the new row into §8 as it does.
+not fixed forward. The gate is `scripts/nano_gate.sh`, run here, in this tree
+(it verifies the tree, sets MOXIEROOT, runs s1 -> s2 -> s3 and `cmp`); see the
+Resume block for the exact invocation. The count in the table must fall with
+each commit; paste the new row into §8 as it does.
 
 ### 3.1 Close the gaps in what landed
 
@@ -608,9 +630,9 @@ feature the bootstrap does not use, so the feature has a witness:
 - Any directory listing that feeds the build must be SORTED: `mxutil.ListFiles`
   sorts since `a3d357eb`, and a new listing path that does not is a defect
   waiting for a host with a different directory hash order.
-- Builds run on root@workhorse (see the rule in the Resume block). The tree
-  there is `/root/nano-work`; the gate script is `/root/nano-gate.sh`; the
-  cache is `/root/moxie/cache`. A MANUAL build must `export MOXIEROOT` to the
+- Builds run on this machine (see the rule in the Resume block). The tree is
+  this checkout; the gate is `scripts/nano_gate.sh`; the cache is the
+  compiler's own `cache/` beside the binary. A MANUAL build must `export MOXIEROOT` to the
   tree it builds: without it the compiler resolves the stdlib from
   `$HOME/moxie` (the unrelated old checkout) and reports nonsense like
   `"moxielang.dev/pkg/mxutil" imported as  and not used` against
@@ -859,6 +881,41 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, fifty-first stop (goal round 3), code head `f156f297`. MAPS STEP
+  15: caller-owned backing for the tables a CALLEE fills. This is the half of the
+  maps burndown step 14 could not touch, and the reason is a lifetime: a `StrTab`
+  grows in whatever frame calls `Set`, so a callee that fills the caller's table
+  allocates the backing in a frame that dies before the read - the exact dangling
+  backing a map avoided by putting its buckets in the OWNER's arena. Two
+  primitives fix that: `StrTab.Reserve(n)` allocates the backing in the arena
+  current NOW so the owner reserves before handing the table down (and the stated
+  bound is part of the contract, because exceeding it grows the table in the next
+  `Set`'s frame), and `ssaTab` is the same table for `SSAValue` keys, mapping a
+  key to an int32 slot because with no generics the VALUE has to live in a slice
+  the caller owns - `Slot` reports whether the key was new so the caller appends
+  exactly once, and one table then serves a set, a word and a list. Converted:
+  `pkgClosure`'s set (a pointer parameter now), `dispTier2Closure`'s seen/out,
+  `emitNextMemberName`'s `emitted`, and `markReturnEscapes`' `derived`/`stored`
+  through `ssaTab`, with `mergeAllocs` taking `*[][]*SSAAlloc` and writing
+  through it because returning that slice is what made the return protocol
+  deep-copy a graph of `*SSAAlloc` (the 3.2 GB the function's own comment
+  records). Deleted as dead: `checkParamMutation` and its two helpers - the body
+  opens with `if true { return }`, so the pass has not run since it was disabled,
+  and its two `map[SSAValue]bool` sets and its call site go with it. Maps
+  296 -> 280; push 691 -> 693 (two statements, no returned slices). Gate:
+  s1 -> s2 -> s3, cmp identical at 5,226,456 bytes, sha256 97be0e21.
+- MEASURED, and it corrects an earlier note: the gate is serial because of the
+  compiler's own job sizing, not the host. `adaptiveJobs()` =
+  `min(nproc-1, (MemAvailable/2)/4GiB)` reading the HOST's `/proc/meminfo`, so a
+  15 GB host gives 1 package job regardless of the cpuset; `mxc_nproc()` is
+  `sysconf(ONLN)`, not the cpuset; `MXBOX_CPUS` only reaches `objectJobs()`, the
+  clang tail, where `objects: 47 files, 3 parallel` is visible. A full chain is
+  ~8-10 h. The step-14 note in this file that read the spread as host variance
+  was wrong.
+- The gate script gained `NG_TMP`. `/tmp` still holds root-owned gate artefacts
+  from when the gate ran on the build host over ssh, so a run as `mleku` could
+  not even overwrite them (`rm: Operation not permitted` on `/tmp/ng-s1`).
 
 - 2026-11-25, fiftieth stop (goal round 2), code head `58e5947d`. MAPS STEP 14:
   eight function-local string sets are `mxutil.StrTab`s - `refs` and
