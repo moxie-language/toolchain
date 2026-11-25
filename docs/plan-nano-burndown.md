@@ -28,27 +28,28 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `d116b096` on branch `nano-moxie` (nano steps 1-5, twelve maps
->   conversions, and `syntax.Decl`, `syntax.Stmt` and `syntax.Expr` - three of
->   the AST's four marker interfaces - plus `Type`, `Object`, `ConstVal`,
->   `SSAValue`, mxutil's alloc-site memo and the directory-order fix), one
+> - Code HEAD `8980a7b1` on branch `nano-moxie` (nano steps 1-5, twelve maps
+>   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
+>   `Node` deleted, so the closure declares no interface at all; plus `Type`,
+>   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
+>   directory-order fix), one
 >   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
 >   arguments in call`. §3.2 owns that work.
-> - **Gate re-measured on root@workhorse, 1G box, for the Expr step**: s1 -> s2
->   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,224,552 bytes**
->   (`sha256 6d43595e...`); the chain took s1 07:35->07:46, s2 ->07:52, s3
->   ->07:59. The previous fixpoint was 5,256,696. Install the new s2 as the
+> - **Gate re-measured on root@workhorse, 1G box, for the Node step**: s1 -> s2
+>   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,223,208 bytes**
+>   (`sha256 4bc5d769...`); s1 finished 08:12, s2 08:37, s3 08:45. The Expr
+>   step's fixpoint was 5,224,552 (`6d43595e...`). Install the new s2 as the
 >   build host's `./moxie` before the next gate, and keep both facts holding at
 >   every nano commit.
-> - Steps 1-5, maps steps 1-12 and the Decl, Stmt and Expr interfaces have
->   landed; their counts are in §3.0 (interfaces 19 -> 1, maps 409 -> 315 by
->   the code-only method). What is left in the interface step is `Node`, and it
->   is DEAD: nothing embeds it, `syntax.String`/`syntax.StartPos` have no
->   caller, and the two `Info` maps keyed by it are never written - so it is
->   deleted, not converted, and the count goes to zero. Then the rest of the
->   maps, the fixed arrays, and `push` (generics are already zero).
+> - Steps 1-5, maps steps 1-12 and ALL FOUR AST marker interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 313 by the
+>   code-only method). The interface step is CLOSED: the closure declares no
+>   interface. What remains is the maps bulk (313), the fixed arrays (587) and
+>   `push` (691); generics are already zero. Next is one coherent group of
+>   map fields per commit - the remaining shapes are `map[string]X` (189) and
+>   `map[SSAValue]X` (26) - then arrays, then `push`.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -234,42 +235,41 @@ Measured inventory (2026-11-25, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
 Measured 2026-11-25 with `scripts/nano_audit.sh` (code only) after steps 1-5,
-maps steps 1-12, and the Decl, Stmt and Expr interfaces:
+maps steps 1-12, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 284 | 0 | 571 | 494 | 0 |
-| `pkg/types` | 24 | 0 | 40 | 34 | 0 |
-| `pkg/syntax` | 0 | 1 | 17 | 28 | 0 |
+| `pkg/types` | 22 | 0 | 40 | 34 | 0 |
+| `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **315** | **1** | **691** | **587** | **0** |
+| **total** | **313** | **0** | **691** | **587** | **0** |
 
-The ONE remaining interface declaration is `Node` in `pkg/syntax/nodes.mx`.
-`Decl` (`f5c0f510`), `Stmt` (`ee950333`) and `Expr` (`d116b096`) are one-word
-tagged pointers with the kind in the base, and nothing embeds `Node` any more:
-its only consumers, `syntax.String` and `syntax.StartPos` in `scanner.mx`, have
-no caller, and the two `Info` maps keyed by it (`Implicits`, `Scopes`) are never
-written. So the Node step is a DELETION, not a fourth conversion - one commit,
-and the interface count goes to zero. The four still did not have to land
-together; each was its own gated commit.
+NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
+(`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
+in the base, and `Node` (`8980a7b1`) was deleted rather than converted: after
+the first three, nothing embedded it, its only consumers (`syntax.String`,
+`syntax.StartPos`) had no caller, and the two `Info` maps keyed by it
+(`Implicits`, `Scopes`) were never written. The four did not land together;
+each was its own gated commit, and the last was the smallest.
 
 METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 1 and maps 409 -> 315 (mostly this recount; one table
+interfaces 19 -> 0 and maps 409 -> 313 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
-`mxutil.StrTab` and slices of pairs; the last map is the dead Expr-keyed
-`Info.Types`, deleted with the Expr step).
+`mxutil.StrTab` and slices of pairs; the two maps after that are the dead
+`Info.Types` (Expr step) and the two dead Node-keyed `Info` maps (Node step)).
 
 
 Order, with the reason each step is where it is:
 
-1. **Interfaces** (1 declaration left, `Node`, and it is dead). They dictate the
+1. **Interfaces** (DONE: no declaration remains). They dictated the
    shapes every map
    and slice holds, so converting them last would mean converting everything
    twice. The designs are already measured in `plan-nano-moxie.md` §3:
@@ -283,8 +283,9 @@ Order, with the reason each step is where it is:
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
    4-byte tag - §8 records the measurement). The AST's markers followed the
    same shape: `Decl` (`f5c0f510`), `Stmt` (`ee950333`) and `Expr`
-   (`d116b096`) are one-word tagged structs whose base sits first; see §8 for
-   the traps each cost. Only `Node` is left, and it has no consumer.
+   (`d116b096`) are one-word tagged structs whose base sits first, and `Node`
+   followed by deletion (`8980a7b1`) once its three embedders carried their own
+   base; see §8 for the traps each cost.
    `SSAValue` LANDED (`27724c3a`) as a struct with pointer-receiver methods -
    see the traps below, which are what the two failed attempts bought. First
    attempt: the rebuilt compiler hung building
@@ -834,6 +835,20 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, forty-eighth stop (goal round 1), code head `8980a7b1`. INTERFACE
+  STEP, fourth of four, and it is a DELETION: `syntax.Node` is gone. After
+  `Decl`, `Stmt` and `Expr` became one-word tagged structs, nothing embedded the
+  interface and nothing consumed one - `scanner.String` (a 46-arm type switch
+  over every node kind, the last `switch n.(type)` in the closure) and
+  `scanner.StartPos` (one call to `Pos()`) have no caller in the tree, and the
+  two `Info` maps keyed by it, `Implicits` and `Scopes`, were never read or
+  written. Removed with it: the `aNode()` marker on `node` (the position struct
+  stays, it is where every node's Pos lives), 100 lines of dead switch, and the
+  two dead fields plus their `Release` lines. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,223,208 bytes (previous fixpoint 5,224,552). Interfaces
+  1 -> 0; maps 315 -> 313. The interface step is CLOSED: the compiler's import
+  closure declares no interface at all, and §3.0's next work is the maps bulk.
 
 - 2026-11-25, forty-seventh stop (goal round 1), code head `d116b096`. INTERFACE
   STEP, third of four: `syntax.Expr` is a one-word tagged pointer, not an
