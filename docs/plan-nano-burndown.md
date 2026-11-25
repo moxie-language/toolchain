@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `8980a7b1` on branch `nano-moxie` (nano steps 1-5, twelve maps
+> - Code HEAD `a178a7f1` on branch `nano-moxie` (nano steps 1-5, thirteen maps
 >   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
 >   `Node` deleted, so the closure declares no interface at all; plus `Type`,
 >   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
@@ -37,19 +37,22 @@ file is kept as the change-set detail and archived. This file is the state.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
 >   arguments in call`. §3.2 owns that work.
-> - **Gate re-measured on root@workhorse, 1G box, for the Node step**: s1 -> s2
->   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,223,208 bytes**
->   (`sha256 4bc5d769...`); s1 finished 08:12, s2 08:37, s3 08:45. The Expr
->   step's fixpoint was 5,224,552 (`6d43595e...`). Install the new s2 as the
->   build host's `./moxie` before the next gate, and keep both facts holding at
->   every nano commit.
-> - Steps 1-5, maps steps 1-12 and ALL FOUR AST marker interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 313 by the
+> - **Gate re-measured on root@workhorse, 1G box, for maps step 13**: s1 -> s2
+>   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,219,816 bytes**
+>   (`sha256 1371e1b5...`), and in fact s1 == s2 == s3. Timings this round:
+>   s1 08:47->09:52, s2 09:52->10:55, s3 10:55->11:06; the same shape has taken
+>   6, 25 and 90 minutes on this host, so read a single timing as noise and the
+>   `cmp` as the verdict. The Node fixpoint was 5,223,208 (`4bc5d769...`).
+>   Install the new s2 as the build host's `./moxie` before the next gate.
+> - Steps 1-5, maps steps 1-13 and ALL FOUR AST marker interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 304 by the
 >   code-only method). The interface step is CLOSED: the closure declares no
->   interface. What remains is the maps bulk (313), the fixed arrays (587) and
+>   interface. What remains is the maps bulk (304), the fixed arrays (587) and
 >   `push` (691); generics are already zero. Next is one coherent group of
->   map fields per commit - the remaining shapes are `map[string]X` (189) and
->   `map[SSAValue]X` (26) - then arrays, then `push`.
+>   map fields per commit - the remaining shapes are `map[string]X` (230) and
+>   `map[SSAValue]X` (27). The `emitPkgpath` set is the one this step left
+>   behind on purpose: it must survive the frames that fill it, so it needs an
+>   arena-threaded table, not a `StrTab` grown in a callee.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -209,6 +212,20 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    (§8, `f5c0f510`): an operand the checker does not type emits invalid IR
    instead of a compile error. It cost no gate here because the dead
    `Info.Types` was the closure's only struct-keyed map.
+10. **The switch-ring dumps crashed on the state they exist to report** (fixed
+   in the maps step 13 commit). `runtime.CurSwitchAt` returns a slot from a
+   fixed 65536-entry array of raw addresses; a slot may still name an arena that
+   has since been released, and both `durableBegin`'s DBEGIN dump
+   (ssa_builder.mx) and the emitter's `evs` dump (ir_emit.mx) called
+   `ArenaScopeOf` on those addresses to print the arena's scope tag. On a stale
+   slot that is a dereference of unmapped memory: gate s3 died with SIGSEGV in
+   `runtime.ArenaScopeOf` (`mov 0x68(%rdi),%eax`), while the same binary built
+   the same tree cleanly under gdb - the diagnostic had become a function of
+   where the heap landed, and it fired ~270 times per build either way. Both
+   dumps now print the pointer deltas and the event kind only. The underlying
+   condition the probe reports - `durableBegin` opening on an arena that is
+   neither the member's nor the compile arena - is pre-existing and still
+   fires; it belongs to §3.2's arena threading, not to this fix.
 
 ## 3. Work, in order
 
@@ -239,7 +256,7 @@ maps steps 1-12, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 284 | 0 | 571 | 494 | 0 |
+| `_mxc_stage4` | 275 | 0 | 571 | 494 | 0 |
 | `pkg/types` | 22 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -247,7 +264,7 @@ maps steps 1-12, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **313** | **0** | **691** | **587** | **0** |
+| **total** | **304** | **0** | **691** | **587** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -261,10 +278,11 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 0 and maps 409 -> 313 (mostly this recount; one table
+interfaces 19 -> 0 and maps 409 -> 304 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
-`mxutil.StrTab` and slices of pairs; the two maps after that are the dead
-`Info.Types` (Expr step) and the two dead Node-keyed `Info` maps (Node step)).
+`mxutil.StrTab` and slices of pairs; after that come the dead `Info.Types`
+(Expr step), the two dead Node-keyed `Info` maps (Node step), and maps step
+13's two emitter sets plus three dead tables).
 
 
 Order, with the reason each step is where it is:
@@ -835,6 +853,26 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, forty-ninth stop (goal round 1), code head `a178a7f1`. MAPS STEP
+  13: the emitter's per-function operand sets are StrTabs and three dead tables
+  are gone. `storedTo`/`usedAs` are created, filled and read inside
+  `emitFunctionOf` only (the trace line in `w()` reads `Len()`), so the map to
+  table conversion keeps the arena lifetime: growth lands in the same frame the
+  map's buckets did. Deleted as dead: `sovereignTypes` (assigned in the
+  constructor, never read), `tailReturnBlocks` (declared only), and
+  `compileCtx.wasmRtPkgs` - a 24-entry literal assigned under a
+  `SovereignSetArena(RootArena())` / `SovereignRestoreArena` pair and never
+  read, so the whole block goes and one manual-mode use goes with it. THE GATE
+  FAILED ONCE, and the cause was the probe, not the step: s3 died with SIGSEGV
+  in `runtime.ArenaScopeOf` while the same binary built the same tree cleanly
+  under gdb. `runtime.CurSwitchAt` returns a slot of a fixed 65536-entry array
+  of raw addresses and a slot may name a released arena, so the DBEGIN and
+  `evs` dumps dereferenced freed memory to print a scope tag - on a condition
+  that fires ~270 times in every build. Both dumps print the pointer deltas and
+  the event kind now; the odd-save condition itself is §2.2 item 10 and §3.2's.
+  Maps 313 -> 304. Gate: s1 -> s2 -> s3, cmp identical at 5,219,816 bytes
+  (s1 == s2 == s3), sha256 1371e1b5.
 
 - 2026-11-25, forty-eighth stop (goal round 1), code head `8980a7b1`. INTERFACE
   STEP, fourth of four, and it is a DELETION: `syntax.Node` is gone. After
