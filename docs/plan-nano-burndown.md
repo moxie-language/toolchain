@@ -28,31 +28,27 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `ee950333` on branch `nano-moxie` (nano steps 1-5, twelve maps
->   conversions, and `syntax.Decl` and `syntax.Stmt` - the first two of the AST's
->   four interfaces - and the string table:
->   `Type`, `Object`, `ConstVal`,
->   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
->   memo, plus the directory-order fix), one
+> - Code HEAD `d116b096` on branch `nano-moxie` (nano steps 1-5, twelve maps
+>   conversions, and `syntax.Decl`, `syntax.Stmt` and `syntax.Expr` - three of
+>   the AST's four marker interfaces - plus `Type`, `Object`, `ConstVal`,
+>   `SSAValue`, mxutil's alloc-site memo and the directory-order fix), one
 >   dirty file: the `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx`.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
 >   arguments in call`. §3.2 owns that work.
-> - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
->   (the installed binary predates `a3d357eb` and cannot build on that host -
->   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,256,696 bytes**. After the fix, the new
->   fixpoint binary is the one to install as `./moxie`; keep both facts
->   holding at every nano commit.
-> - Steps 1-5, maps steps 1-12 and the Decl and Stmt interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 2, maps 409 -> 316 by the
->   code-only method). What is left in the interface step is the AST's other
->   two - `Node` and `Expr`. They do NOT have to convert together: only `Node`
->   is embedded by the others, so `Expr`, then `Node` can land as separate
->   gated steps, and `Decl` and `Stmt` proved the pattern (`decl`/`stmt` base
->   moved FIRST, kind in the base, one-word wrapper, two-value `As*`
->   accessors, kind-switch with one accessor line per arm). Then the rest of
->   the maps, the fixed arrays, and `push` (generics are already zero).
+> - **Gate re-measured on root@workhorse, 1G box, for the Expr step**: s1 -> s2
+>   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,224,552 bytes**
+>   (`sha256 6d43595e...`); the chain took s1 07:35->07:46, s2 ->07:52, s3
+>   ->07:59. The previous fixpoint was 5,256,696. Install the new s2 as the
+>   build host's `./moxie` before the next gate, and keep both facts holding at
+>   every nano commit.
+> - Steps 1-5, maps steps 1-12 and the Decl, Stmt and Expr interfaces have
+>   landed; their counts are in §3.0 (interfaces 19 -> 1, maps 409 -> 315 by
+>   the code-only method). What is left in the interface step is `Node`, and it
+>   is DEAD: nothing embeds it, `syntax.String`/`syntax.StartPos` have no
+>   caller, and the two `Info` maps keyed by it are never written - so it is
+>   deleted, not converted, and the count goes to zero. Then the rest of the
+>   maps, the fixed arrays, and `push` (generics are already zero).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -202,6 +198,16 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    self-build, try it again before committing to ~280 call sites of threading:
    a root-resident universe via the return codec would make the threading
    unnecessary for this graph.
+9. **A map index key is an operand the typechecker does not check** (open,
+   found by the Expr step, `d116b096`). `m[k]` was given a `*syntax.FuncLit`
+   where the key type is the one-word `syntax.Expr` struct; the checker accepted
+   it and codegen emitted `store {ptr} %t14` where `%t14` is `ptr`, which clang
+   refused ("'%t14' defined with type 'ptr' but expected '{ ptr }'"). The
+   source site was in dead code and is deleted, so nothing is broken today, but
+   the class is the same as the `token.Pos(0)` trap the Decl step recorded
+   (§8, `f5c0f510`): an operand the checker does not type emits invalid IR
+   instead of a compile error. It cost no gate here because the dead
+   `Info.Types` was the closure's only struct-keyed map.
 
 ## 3. Work, in order
 
@@ -224,44 +230,46 @@ everything else in the tree, so wood law is untouched. The only thing that moves
 is what the compiler's own source is allowed to use, and the proof that it still
 works is the compiler building itself.
 
-Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
+Measured inventory (2026-11-25, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
-Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5,
-maps steps 1-12, and the Decl and Stmt interfaces:
+Measured 2026-11-25 with `scripts/nano_audit.sh` (code only) after steps 1-5,
+maps steps 1-12, and the Decl, Stmt and Expr interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 284 | 0 | 571 | 494 | 0 |
-| `pkg/types` | 25 | 0 | 40 | 34 | 0 |
-| `pkg/syntax` | 0 | 2 | 17 | 28 | 0 |
+| `pkg/types` | 24 | 0 | 40 | 34 | 0 |
+| `pkg/syntax` | 0 | 1 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **316** | **2** | **691** | **587** | **0** |
+| **total** | **315** | **1** | **691** | **587** | **0** |
 
-The TWO remaining interface declarations, both in the parser - `Node` and
-`Expr` in `pkg/syntax/nodes.mx`. `Decl` and `Stmt` are converted (one-word
-tagged pointers, kind in the base). The four do NOT have to convert together:
-`Node` is the only one the others embed, so `Decl`, `Stmt`, `Expr` and `Node`
-are four independent gated steps. The `pkg/syntax` row above read 4 while the
-total read 3 for one commit - the Decl step updated the total but not the row;
-both are 2 now.
+The ONE remaining interface declaration is `Node` in `pkg/syntax/nodes.mx`.
+`Decl` (`f5c0f510`), `Stmt` (`ee950333`) and `Expr` (`d116b096`) are one-word
+tagged pointers with the kind in the base, and nothing embeds `Node` any more:
+its only consumers, `syntax.String` and `syntax.StartPos` in `scanner.mx`, have
+no caller, and the two `Info` maps keyed by it (`Implicits`, `Scopes`) are never
+written. So the Node step is a DELETION, not a fourth conversion - one commit,
+and the interface count goes to zero. The four still did not have to land
+together; each was its own gated commit.
 
 METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 2 and maps 409 -> 316 (mostly this recount; one table
+interfaces 19 -> 1 and maps 409 -> 315 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
-`mxutil.StrTab` and slices of pairs).
+`mxutil.StrTab` and slices of pairs; the last map is the dead Expr-keyed
+`Info.Types`, deleted with the Expr step).
 
 
 Order, with the reason each step is where it is:
 
-1. **Interfaces** (2 declarations left, both the AST's). They dictate the
+1. **Interfaces** (1 declaration left, `Node`, and it is dead). They dictate the
    shapes every map
    and slice holds, so converting them last would mean converting everything
    twice. The designs are already measured in `plan-nano-moxie.md` §3:
@@ -273,7 +281,10 @@ Order, with the reason each step is where it is:
    header (and TCVar's own tag). DONE, `81471312`: `ConstVal` is a tag over
    unsafe.Pointer (NOT over `*CNode`: the return protocol deep-copies a typed
    pointer's pointee at the STATIC type, so a `*CNode` result copied only the
-   4-byte tag - §8 records the measurement).
+   4-byte tag - §8 records the measurement). The AST's markers followed the
+   same shape: `Decl` (`f5c0f510`), `Stmt` (`ee950333`) and `Expr`
+   (`d116b096`) are one-word tagged structs whose base sits first; see §8 for
+   the traps each cost. Only `Node` is left, and it has no consumer.
    `SSAValue` LANDED (`27724c3a`) as a struct with pointer-receiver methods -
    see the traps below, which are what the two failed attempts bought. First
    attempt: the rebuilt compiler hung building
@@ -823,6 +834,33 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, forty-seventh stop (goal round 1), code head `d116b096`. INTERFACE
+  STEP, third of four: `syntax.Expr` is a one-word tagged pointer, not an
+  interface. The twenty-three expression structs put `expr` FIRST, and `expr`
+  now carries `kind` ahead of `node`/`typeAndValue`; the wrapper carries the old
+  interface's `SetTypeInfo`/`GetTypeInfo` over the same word, because an
+  expression's type info has to travel with it. The consumer side is 23 kind
+  switches plus the accessor calls they own, in seven files; the parser's 55
+  construction sites call `exprOf` with an explicit kind. THREE TRAPS, all found
+  before the gate: (a) `sliceType` tagged a `*SliceType` as `ExprSlice` - the
+  `a[i:j]` kind - which no build can see, because every arm discards the
+  accessor's `ok`, so every `[]T` would have dispatched to `AsSliceExpr`,
+  returned false and been dereferenced nil; (b) the kind constants need the
+  `syntax.` prefix in the consumer packages - the half-converted tree had 234
+  bare `ExprName`-style labels in `_mxc_stage4` and `pkg/types`; (c)
+  `map[syntax.Expr]TCTypeAndValue` in `pkg/types.Info` was the closure's only
+  struct-keyed map, and the new key made codegen emit `store {ptr} %t14` where
+  `%t14` is `ptr`: INVALID IR rather than a compile error, because a map index
+  key is an operand the typechecker does not check (§2.2 item 9). That map was
+  dead (never written, `Info` never constructed, `TypeOf` uncalled), so it and
+  its three readers are deleted: maps 316 -> 315. Also fixed on the way:
+  `tc_stmt.mx`'s `exprNames` still type-asserted on `Expr`, and 13 call sites
+  passed an unwrapped concrete pointer where an `Expr` was expected. Gate:
+  s1 -> s2 -> s3, cmp identical at 5,224,552 bytes (previous fixpoint
+  5,256,696). Interfaces 2 -> 1. The survivor is `Node`, and it is dead: no
+  caller for `String`/`StartPos`, no writer for the `Implicits`/`Scopes` maps,
+  so the next step deletes it.
 
 - 2026-11-25, forty-sixth stop (goal round 18), code head `ee950333`. INTERFACE
   STEP, second of four: `syntax.Stmt` is a one-word tagged pointer, not an
