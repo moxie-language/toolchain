@@ -28,9 +28,9 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `f5c0f510` on branch `nano-moxie` (nano steps 1-5, twelve maps
->   conversions, and `syntax.Decl` - the first of the AST's four interfaces - and the
->   string table:
+> - Code HEAD `ee950333` on branch `nano-moxie` (nano steps 1-5, twelve maps
+>   conversions, and `syntax.Decl` and `syntax.Stmt` - the first two of the AST's
+>   four interfaces - and the string table:
 >   `Type`, `Object`, `ConstVal`,
 >   `SSAValue`, and the two AST marker interfaces, and mxutil's alloc-site
 >   memo, plus the directory-order fix), one
@@ -41,18 +41,18 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured on root@workhorse, 1G box**: `legacy/moxie` builds s1
 >   (the installed binary predates `a3d357eb` and cannot build on that host -
 >   §2.2 item 8), then s1 -> s2 (rc 0) and s2 -> s3 (rc 0) with
->   `cmp s2 s3` byte-identical, **5,250,608 bytes**. After the fix, the new
+>   `cmp s2 s3` byte-identical, **5,256,696 bytes**. After the fix, the new
 >   fixpoint binary is the one to install as `./moxie`; keep both facts
 >   holding at every nano commit.
-> - Steps 1-5, maps steps 1-12 and the Decl interface have landed; their
->   counts are in §3.0 (interfaces 19 -> 3, maps 409 -> 316 by the code-only
->   method). What is left in the interface step is the AST's other three -
->   `Node`, `Expr`, `Stmt`. They do NOT have to convert together: only `Node`
->   is embedded by the others, so `Stmt`, then `Expr`, then `Node` can land as
->   separate gated steps, and `Decl` proved the pattern (`decl` base moved
->   FIRST, kind in the base, one-word wrapper, two-value `As*` accessors,
->   kind-switch with one accessor line per arm). Then the rest of the maps, the fixed
->   arrays, and `push` (generics are already zero).
+> - Steps 1-5, maps steps 1-12 and the Decl and Stmt interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 2, maps 409 -> 316 by the
+>   code-only method). What is left in the interface step is the AST's other
+>   two - `Node` and `Expr`. They do NOT have to convert together: only `Node`
+>   is embedded by the others, so `Expr`, then `Node` can land as separate
+>   gated steps, and `Decl` and `Stmt` proved the pattern (`decl`/`stmt` base
+>   moved FIRST, kind in the base, one-word wrapper, two-value `As*`
+>   accessors, kind-switch with one accessor line per arm). Then the rest of
+>   the maps, the fixed arrays, and `push` (generics are already zero).
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -227,38 +227,41 @@ works is the compiler building itself.
 Measured inventory (2026-11-24, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
-Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5
-and maps steps 1-12:
+Measured 2026-11-24 with `scripts/nano_audit.sh` (code only) after steps 1-5,
+maps steps 1-12, and the Decl and Stmt interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
 | `_mxc_stage4` | 284 | 0 | 571 | 494 | 0 |
 | `pkg/types` | 25 | 0 | 40 | 34 | 0 |
-| `pkg/syntax` | 0 | 4 | 17 | 28 | 0 |
+| `pkg/syntax` | 0 | 2 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **316** | **3** | **691** | **587** | **0** |
+| **total** | **316** | **2** | **691** | **587** | **0** |
 
-The FOUR remaining interface declarations, all in the parser - `Node`,
-`Decl`, `Expr`, `Stmt` in `pkg/syntax/nodes.mx`. They carry the parser's
-dispatch, every AST field is one of them, and they embed each other, so they
-convert together or not at all.
+The TWO remaining interface declarations, both in the parser - `Node` and
+`Expr` in `pkg/syntax/nodes.mx`. `Decl` and `Stmt` are converted (one-word
+tagged pointers, kind in the base). The four do NOT have to convert together:
+`Node` is the only one the others embed, so `Decl`, `Stmt`, `Expr` and `Node`
+are four independent gated steps. The `pkg/syntax` row above read 4 while the
+total read 3 for one commit - the Decl step updated the total but not the row;
+both are 2 now.
 
 METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 3 and maps 409 -> 316 (mostly this recount; one table
+interfaces 19 -> 2 and maps 409 -> 316 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs).
 
 
 Order, with the reason each step is where it is:
 
-1. **Interfaces** (4 declarations left, all the AST's). They dictate the
+1. **Interfaces** (2 declarations left, both the AST's). They dictate the
    shapes every map
    and slice holds, so converting them last would mean converting everything
    twice. The designs are already measured in `plan-nano-moxie.md` §3:
@@ -820,6 +823,33 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, forty-sixth stop (goal round 18), code head `ee950333`. INTERFACE
+  STEP, second of four: `syntax.Stmt` is a one-word tagged pointer, not an
+  interface. `Decl` proved the pattern, so the only new work was what is
+  different about statements: `simpleStmt` embeds `stmt`, so five of the
+  thirteen types reach the tag through an intermediate embed, and `stmt` must
+  therefore sit FIRST in every statement struct (a Go ast puts the base last;
+  nothing here reads a field offset, so the order is ours). The consumer side
+  is 19 kind switches and 130 accessor calls over four files, plus 30 nil
+  tests: `switch x.KindOf()` with one `x, _ := AsX(x)` per arm, every body
+  untouched; `st == nil` became `st.IsNil()`, `nil` statement assignments
+  became `Stmt{}`. ONE call site needed a name instead of a value - the
+  parser's "not a value" diagnostic called `syntax.String`, which takes a
+  `Node`, so it now calls `StmtKindName(s.KindOf())`. A DEAD ARM the enum
+  tempted and the layout refuted: `CommClause` is NOT a statement (it embeds
+  `node`, not `stmt`), so there is no `StmtComm` kind and no `AsCommClause`;
+  reading a kind out of a CommClause would read the first byte of its `Case`
+  pointer. Only `RangeClause` is both a clause and a statement. Gate: s1 ->
+  s2 -> s3, cmp identical at 5,256,696 bytes. Interfaces 3 -> 2. Maps 316,
+  push 691, arrays 587, generics 0 (unchanged - this step moved no
+  collection). The §3.0 `pkg/syntax` row had read 4 while the total read 3
+  for one commit; both are 2 now.
+- KNOWN GAP, recorded so it is not lost: `cmd/mxcgen` (a separate tool, not in
+  the §3.0 closure and not built by the gate) still type-switches on `Decl`
+  and `Stmt`, so it no longer compiles against the converted AST. That is a
+  consequence of the Decl step, not this one. It is out of §3.0's scope and
+  needs its own decision: either convert it the same way or retire it.
 
 - 2026-11-25, forty-fifth stop (goal round 17), code head `f5c0f510`. INTERFACE
   STEP, first of four: `syntax.Decl` is a one-word tagged pointer, not an
