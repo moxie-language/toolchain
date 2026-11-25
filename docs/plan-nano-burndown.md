@@ -28,7 +28,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > `MXBOX_CPUS` stays at the default.
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `a178a7f1` on branch `nano-moxie` (nano steps 1-5, thirteen maps
+> - Code HEAD `58e5947d` on branch `nano-moxie` (nano steps 1-5, fourteen maps
 >   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
 >   `Node` deleted, so the closure declares no interface at all; plus `Type`,
 >   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
@@ -37,22 +37,27 @@ file is kept as the change-set detail and archived. This file is the state.
 >   Illegal manual mode (§1): do not commit it, and do not lose it - without it
 >   the first self-build dies in `runtime` with `undefined: n` / `not enough
 >   arguments in call`. §3.2 owns that work.
-> - **Gate re-measured on root@workhorse, 1G box, for maps step 13**: s1 -> s2
->   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,219,816 bytes**
->   (`sha256 1371e1b5...`), and in fact s1 == s2 == s3. Timings this round:
->   s1 08:47->09:52, s2 09:52->10:55, s3 10:55->11:06; the same shape has taken
->   6, 25 and 90 minutes on this host, so read a single timing as noise and the
->   `cmp` as the verdict. The Node fixpoint was 5,223,208 (`4bc5d769...`).
->   Install the new s2 as the build host's `./moxie` before the next gate.
-> - Steps 1-5, maps steps 1-13 and ALL FOUR AST marker interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 304 by the
+> - **Gate re-measured on root@workhorse, 1G box, for maps step 14**: s1 -> s2
+>   (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at **5,221,496 bytes**
+>   (`sha256 bb1bfde5...`), and s1 == s2 == s3. Timings: s1 11:11->11:21, s2
+>   ->11:42, s3 ->12:14. The same shape has taken 6, 25 and 90 minutes on this
+>   host, so read a single timing as noise and the `cmp` as the verdict. The
+>   step-13 fixpoint was 5,219,816 (`1371e1b5...`). Install the new s2 as the
+>   build host's `./moxie` before the next gate.
+> - Steps 1-5, maps steps 1-14 and ALL FOUR AST marker interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 296 by the
 >   code-only method). The interface step is CLOSED: the closure declares no
->   interface. What remains is the maps bulk (304), the fixed arrays (587) and
->   `push` (691); generics are already zero. Next is one coherent group of
->   map fields per commit - the remaining shapes are `map[string]X` (230) and
->   `map[SSAValue]X` (27). The `emitPkgpath` set is the one this step left
->   behind on purpose: it must survive the frames that fill it, so it needs an
->   arena-threaded table, not a `StrTab` grown in a callee.
+>   interface. What remains is the maps bulk (296), the fixed arrays (587) and
+>   `push` (691); generics are already zero. The remaining shapes are
+>   `map[string]X` (222) and `map[SSAValue]X` (27). The next group is the
+>   callee-filled string tables (`pkgClosure`'s set, the resolver's `visited`,
+>   `emittedPkgpaths`, `emitNextMemberName`, `collectAllTypeDescs`,
+>   `dispTier2Closure`'s two params): they cannot be converted until the table
+>   can reserve its backing in the CALLER's arena, and `pkg/mxutil` cannot name
+>   `runtime.Arena` (the runtime's codec imports mxutil, so that field is an
+>   import cycle) - so the design is a `Reserve(n)` that allocates while the
+>   caller's frame is current, called by the owner before it hands the table
+>   down, plus a stated upper bound per call site.
 > - The five census units that were failing all pass: `arena_deep_nest`,
 >   `addr_of_composite_lit`, `generic_aggregate_subst`, `abi_arrays_pipe_times`,
 >   `jpeg_progressive_cmyk`.
@@ -256,15 +261,15 @@ maps steps 1-12, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 275 | 0 | 571 | 494 | 0 |
-| `pkg/types` | 22 | 0 | 40 | 34 | 0 |
+| `_mxc_stage4` | 268 | 0 | 571 | 494 | 0 |
+| `pkg/types` | 21 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
 | `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **304** | **0** | **691** | **587** | **0** |
+| **total** | **296** | **0** | **691** | **587** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -278,11 +283,12 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 0 and maps 409 -> 304 (mostly this recount; one table
+interfaces 19 -> 0 and maps 409 -> 296 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs; after that come the dead `Info.Types`
-(Expr step), the two dead Node-keyed `Info` maps (Node step), and maps step
-13's two emitter sets plus three dead tables).
+(Expr step), the two dead Node-keyed `Info` maps (Node step), maps step 13's
+two emitter sets and three dead tables, and maps step 14's eight
+function-local name sets).
 
 
 Order, with the reason each step is where it is:
@@ -853,6 +859,21 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-25, fiftieth stop (goal round 2), code head `58e5947d`. MAPS STEP 14:
+  eight function-local string sets are `mxutil.StrTab`s - `refs` and
+  `boundAlias` in the typecheck pass, `seen` in the duplicate-case check and in
+  `typeDBMethodCount` and `TCInterface.Complete`, the emitter's `usedNames`
+  counter, and `cmdDispIndex`'s `lastUse`/`live`. The rule that made them safe
+  is the one this file keeps re-learning: the table's whole life is one
+  function, so no callee can grow the backing in a frame that dies before the
+  read. Two shapes needed more than a swap: `usedNames` has no `++` (Get, then
+  Set) and keeps its quirk of keying the original name when the emitted name
+  was suffixed; `live` was walked with `range` and pruned with `delete`, and a
+  slot walk with `Del` is equivalent because `Slots` does not shrink on a
+  delete. `pkg/types/tc_types.mx` gains the `mxutil` import. Maps 304 -> 296.
+  Gate: s1 -> s2 -> s3, cmp identical at 5,221,496 bytes (all three the same),
+  sha256 bb1bfde5.
 
 - 2026-11-25, forty-ninth stop (goal round 1), code head `a178a7f1`. MAPS STEP
   13: the emitter's per-function operand sets are StrTabs and three dead tables
