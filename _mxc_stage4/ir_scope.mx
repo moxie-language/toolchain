@@ -472,11 +472,12 @@ func shadowErr(fnName, ident string) {
 
 func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax.Stmt, inLoop bool) {
 	for _, s := range stmts {
-		if s == nil {
+		if s.IsNil() {
 			continue
 		}
-		switch st := s.(type) {
-		case *syntax.DeclStmt:
+		switch s.KindOf() {
+		case syntax.StmtDecl:
+			st, _ := syntax.AsDeclStmt(s)
 			if inLoop {
 				for _, d := range st.DeclList {
 					vd, ok := syntax.AsVarDecl(d)
@@ -488,7 +489,8 @@ func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax
 					}
 				}
 			}
-		case *syntax.AssignStmt:
+		case syntax.StmtAssign:
+			st, _ := syntax.AsAssignStmt(s)
 			// lhs := rhs: the initialiser is the only expression that can
 			// allocate here; the names bind stack slots.
 			if inLoop && st.Op == token.Def {
@@ -496,33 +498,39 @@ func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax
 					sovLoopErr(name, "':=' of " | what | " inside a loop in a self-mutating method allocates in the receiver's sovereign arena on every iteration: move the loop scratch into a helper function")
 				}
 			}
-		case *syntax.ForStmt:
+		case syntax.StmtFor:
+			st, _ := syntax.AsForStmt(s)
 			if st.Body != nil {
 				scanSovLoopDecls(p, name, f, st.Body.List, true)
 			}
-		case *syntax.BlockStmt:
+		case syntax.StmtBlock:
+			st, _ := syntax.AsBlockStmt(s)
 			scanSovLoopDecls(p, name, f, st.List, inLoop)
-		case *syntax.IfStmt:
+		case syntax.StmtIf:
+			st, _ := syntax.AsIfStmt(s)
 			if st.Then != nil {
 				scanSovLoopDecls(p, name, f, st.Then.List, inLoop)
 			}
-			if st.Else != nil {
+			if !st.Else.IsNil() {
 				scanSovLoopDecls(p, name, f, []syntax.Stmt{st.Else}, inLoop)
 			}
-		case *syntax.SwitchStmt:
+		case syntax.StmtSwitch:
+			st, _ := syntax.AsSwitchStmt(s)
 			for _, c := range st.Body {
 				if c != nil {
 					scanSovLoopDecls(p, name, f, c.Body, inLoop)
 				}
 			}
-		case *syntax.SelectStmt:
+		case syntax.StmtSelect:
+			st, _ := syntax.AsSelectStmt(s)
 			for _, c := range st.Body {
 				if c != nil {
 					scanSovLoopDecls(p, name, f, c.Body, inLoop)
 				}
 			}
-		case *syntax.LabeledStmt:
-			if st.Stmt != nil {
+		case syntax.StmtLabeled:
+			st, _ := syntax.AsLabeledStmt(s)
+			if !st.Stmt.IsNil() {
 				scanSovLoopDecls(p, name, f, []syntax.Stmt{st.Stmt}, inLoop)
 			}
 		}
@@ -742,15 +750,17 @@ func shLHS(w *shadowWalker, e syntax.Expr) {
 }
 
 func shSimple(w *shadowWalker, sx syntax.Stmt) {
-	if sx == nil {
+	if sx.IsNil() {
 		return
 	}
-	switch t := sx.(type) {
-	case *syntax.AssignStmt:
+	switch sx.KindOf() {
+	case syntax.StmtAssign:
+		t, _ := syntax.AsAssignStmt(sx)
 		if t.Op == token.Def {
 			shLHS(w, t.Lhs)
 		}
-	case *syntax.RangeClause:
+	case syntax.StmtRange:
+		t, _ := syntax.AsRangeClause(sx)
 		if t.Def {
 			shLHS(w, t.Lhs)
 		}
@@ -760,33 +770,39 @@ func shSimple(w *shadowWalker, sx syntax.Stmt) {
 // shDeclStmt declares the bindings a single statement introduces directly into
 // the current block, without entering nested blocks.
 func shDeclStmt(w *shadowWalker, st syntax.Stmt) {
-	if st == nil {
+	if st.IsNil() {
 		return
 	}
-	switch t := st.(type) {
-	case *syntax.DeclStmt:
+	switch st.KindOf() {
+	case syntax.StmtDecl:
+		t, _ := syntax.AsDeclStmt(st)
 		shDecls(w, t.DeclList)
-	case *syntax.AssignStmt:
+	case syntax.StmtAssign:
+		t, _ := syntax.AsAssignStmt(st)
 		if t.Op == token.Def {
 			shLHS(w, t.Lhs)
 		}
-	case *syntax.LabeledStmt:
+	case syntax.StmtLabeled:
+		t, _ := syntax.AsLabeledStmt(st)
 		shDeclStmt(w, t.Stmt)
 	}
 }
 
 func shStmt(w *shadowWalker, st syntax.Stmt) {
-	if st == nil {
+	if st.IsNil() {
 		return
 	}
-	switch t := st.(type) {
-	case *syntax.LabeledStmt:
+	switch st.KindOf() {
+	case syntax.StmtLabeled:
+		t, _ := syntax.AsLabeledStmt(st)
 		shStmt(w, t.Stmt)
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		t, _ := syntax.AsBlockStmt(st)
 		shPush(w)
 		shStmts(w, t.List)
 		shPop(w)
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		t, _ := syntax.AsIfStmt(st)
 		shPush(w)
 		shSimple(w, t.Init)
 		if t.Then != nil {
@@ -796,7 +812,8 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 		}
 		shStmt(w, t.Else)
 		shPop(w)
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		t, _ := syntax.AsForStmt(st)
 		shPush(w)
 		shSimple(w, t.Init)
 		if t.Body != nil {
@@ -805,7 +822,8 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 			shPop(w)
 		}
 		shPop(w)
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		t, _ := syntax.AsSwitchStmt(st)
 		shPush(w)
 		shSimple(w, t.Init)
 		// A type switch's binding lives in the guard, not in an assignment, so
@@ -823,7 +841,8 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 			shPop(w)
 		}
 		shPop(w)
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		t, _ := syntax.AsSelectStmt(st)
 		shPush(w)
 		for _, c := range t.Body {
 			if c == nil {
@@ -1113,35 +1132,43 @@ func subsliceCopyStmtList(ss []syntax.Stmt) {
 }
 
 func subsliceCopyStmt(st syntax.Stmt) {
-	if st == nil {
+	if st.IsNil() {
 		return
 	}
-	switch t := st.(type) {
-	case *syntax.AssignStmt:
+	switch st.KindOf() {
+	case syntax.StmtAssign:
+		t, _ := syntax.AsAssignStmt(st)
 		subsliceCopyExpr(t.Lhs)
 		subsliceCopyExpr(t.Rhs)
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		t, _ := syntax.AsExprStmt(st)
 		subsliceCopyExpr(t.X)
-	case *syntax.LabeledStmt:
+	case syntax.StmtLabeled:
+		t, _ := syntax.AsLabeledStmt(st)
 		subsliceCopyStmt(t.Stmt)
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		t, _ := syntax.AsBlockStmt(st)
 		subsliceCopyStmtList(t.List)
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		t, _ := syntax.AsIfStmt(st)
 		if t.Then != nil {
 			subsliceCopyStmtList(t.Then.List)
 		}
 		subsliceCopyStmt(t.Else)
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		t, _ := syntax.AsForStmt(st)
 		if t.Body != nil {
 			subsliceCopyStmtList(t.Body.List)
 		}
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		t, _ := syntax.AsSwitchStmt(st)
 		for _, c := range t.Body {
 			if c != nil {
 				subsliceCopyStmtList(c.Body)
 			}
 		}
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		t, _ := syntax.AsSelectStmt(st)
 		for _, c := range t.Body {
 			if c != nil {
 				subsliceCopyStmtList(c.Body)
@@ -1209,32 +1236,39 @@ func subsliceStmtList(ss []syntax.Stmt) {
 }
 
 func subsliceStmt(st syntax.Stmt) {
-	if st == nil {
+	if st.IsNil() {
 		return
 	}
-	switch t := st.(type) {
-	case *syntax.AssignStmt:
+	switch st.KindOf() {
+	case syntax.StmtAssign:
+		t, _ := syntax.AsAssignStmt(st)
 		subsliceTargets(t.Lhs)
-	case *syntax.LabeledStmt:
+	case syntax.StmtLabeled:
+		t, _ := syntax.AsLabeledStmt(st)
 		subsliceStmt(t.Stmt)
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		t, _ := syntax.AsBlockStmt(st)
 		subsliceStmtList(t.List)
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		t, _ := syntax.AsIfStmt(st)
 		if t.Then != nil {
 			subsliceStmtList(t.Then.List)
 		}
 		subsliceStmt(t.Else)
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		t, _ := syntax.AsForStmt(st)
 		if t.Body != nil {
 			subsliceStmtList(t.Body.List)
 		}
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		t, _ := syntax.AsSwitchStmt(st)
 		for _, c := range t.Body {
 			if c != nil {
 				subsliceStmtList(c.Body)
 			}
 		}
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		t, _ := syntax.AsSelectStmt(st)
 		for _, c := range t.Body {
 			if c != nil {
 				subsliceStmtList(c.Body)
@@ -1579,28 +1613,33 @@ func checkDuplicateCasesOf(p *SSAPackage, f *SSAFunction) {
 
 func dupCaseStmts(list []syntax.Stmt, scope *types.Scope) {
 	for _, s := range list {
-		switch st := s.(type) {
-		case *syntax.BlockStmt:
+		switch s.KindOf() {
+		case syntax.StmtBlock:
+			st, _ := syntax.AsBlockStmt(s)
 			dupCaseStmts(st.List, scope)
-		case *syntax.IfStmt:
+		case syntax.StmtIf:
+			st, _ := syntax.AsIfStmt(s)
 			if st.Then != nil {
 				dupCaseStmts(st.Then.List, scope)
 			}
-			if st.Else != nil {
+			if !st.Else.IsNil() {
 				dupCaseStmts([]syntax.Stmt{st.Else}, scope)
 			}
-		case *syntax.ForStmt:
+		case syntax.StmtFor:
+			st, _ := syntax.AsForStmt(s)
 			if st.Body != nil {
 				dupCaseStmts(st.Body.List, scope)
 			}
-		case *syntax.SwitchStmt:
+		case syntax.StmtSwitch:
+			st, _ := syntax.AsSwitchStmt(s)
 			dupCaseClauses(st.Body, scope)
 			for _, cc := range st.Body {
 				if cc != nil {
 					dupCaseStmts(cc.Body, scope)
 				}
 			}
-		case *syntax.SelectStmt:
+		case syntax.StmtSelect:
+			st, _ := syntax.AsSelectStmt(s)
 			for _, cc := range st.Body {
 				if cc != nil {
 					dupCaseStmts(cc.Body, scope)
@@ -1695,7 +1734,7 @@ func checkMissingReturn(files []*syntax.File) {
 // statement. Trailing empty statements are permitted, as in go/types.
 func stmtsTerminate(list []syntax.Stmt, label string) (ok bool) {
 	for i := int32(len(list)) - 1; i >= 0; i-- {
-		if _, isEmpty := list[i].(*syntax.EmptyStmt); isEmpty {
+		if _, isEmpty := syntax.AsEmptyStmt(list[i]); isEmpty {
 			continue
 		}
 		return stmtTerminates(list[i], label)
@@ -1704,39 +1743,46 @@ func stmtsTerminate(list []syntax.Stmt, label string) (ok bool) {
 }
 
 func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
-	switch st := s.(type) {
-	case *syntax.LabeledStmt:
+	switch s.KindOf() {
+	case syntax.StmtLabeled:
+		st, _ := syntax.AsLabeledStmt(s)
 		inner := ""
 		if st.Label != nil {
 			inner = st.Label.Value
 		}
-		if st.Stmt == nil {
+		if st.Stmt.IsNil() {
 			return false
 		}
 		return stmtTerminates(st.Stmt, inner)
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		st, _ := syntax.AsExprStmt(s)
 		call, isCall := st.X.(*syntax.CallExpr)
 		if !isCall || call == nil {
 			return false
 		}
 		name, isName := call.Fun.(*syntax.Name)
 		return isName && name.Value == "panic"
-	case *syntax.ReturnStmt:
+	case syntax.StmtReturn:
 		return true
-	case *syntax.BranchStmt:
+	case syntax.StmtBranch:
+		st, _ := syntax.AsBranchStmt(s)
 		// Moxie has no fallthrough token, so goto is the only branch that
 		// ends a statement list.
 		return st.Tok == token.Goto
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		st, _ := syntax.AsBlockStmt(s)
 		return stmtsTerminate(st.List, "")
-	case *syntax.IfStmt:
-		if st.Then == nil || st.Else == nil {
+	case syntax.StmtIf:
+		st, _ := syntax.AsIfStmt(s)
+		if st.Then == nil || st.Else.IsNil() {
 			return false
 		}
 		return stmtsTerminate(st.Then.List, "") && stmtTerminates(st.Else, "")
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		st, _ := syntax.AsSwitchStmt(s)
 		return switchTerminates(st.Body, label)
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		st, _ := syntax.AsSelectStmt(s)
 		for _, cc := range st.Body {
 			if cc == nil {
 				return false
@@ -1746,10 +1792,11 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 			}
 		}
 		return true
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		st, _ := syntax.AsForStmt(s)
 		// A range clause is carried as the loop's init, and a range loop
 		// always ends, so it is never terminating.
-		if _, isRange := st.Init.(*syntax.RangeClause); isRange {
+		if _, isRange := syntax.AsRangeClause(st.Init); isRange {
 			return false
 		}
 		if st.Cond != nil || st.Body == nil {
@@ -1791,13 +1838,15 @@ func hasBreakList(list []syntax.Stmt, label string, implicit bool) (ok bool) {
 }
 
 func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
-	switch st := s.(type) {
-	case *syntax.LabeledStmt:
-		if st.Stmt == nil {
+	switch s.KindOf() {
+	case syntax.StmtLabeled:
+		st, _ := syntax.AsLabeledStmt(s)
+		if st.Stmt.IsNil() {
 			return false
 		}
 		return hasBreakIn(st.Stmt, label, implicit)
-	case *syntax.BranchStmt:
+	case syntax.StmtBranch:
+		st, _ := syntax.AsBranchStmt(s)
 		if st.Tok != token.Break {
 			return false
 		}
@@ -1805,17 +1854,20 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 			return implicit
 		}
 		return st.Label.Value == label
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		st, _ := syntax.AsBlockStmt(s)
 		return hasBreakList(st.List, label, implicit)
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		st, _ := syntax.AsIfStmt(s)
 		if st.Then != nil && hasBreakList(st.Then.List, label, implicit) {
 			return true
 		}
-		if st.Else != nil && hasBreakIn(st.Else, label, implicit) {
+		if !st.Else.IsNil() && hasBreakIn(st.Else, label, implicit) {
 			return true
 		}
 		return false
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		st, _ := syntax.AsSwitchStmt(s)
 		// An unlabelled break inside a nested switch belongs to that switch,
 		// so it only counts against label when one is being matched.
 		if label == "" {
@@ -1827,7 +1879,8 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 			}
 		}
 		return false
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		st, _ := syntax.AsSelectStmt(s)
 		if label == "" {
 			return false
 		}
@@ -1837,7 +1890,8 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 			}
 		}
 		return false
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		st, _ := syntax.AsForStmt(s)
 		if label == "" || st.Body == nil {
 			return false
 		}

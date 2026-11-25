@@ -75,12 +75,15 @@ func (c *edgeAffinityCtx) collectFields(list []*syntax.Field) {
 
 func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 	for i := int32(0); i < int32(len(list)); i++ {
-		switch s := list[i].(type) {
-		case *syntax.BlockStmt:
+		switch list[i].KindOf() {
+		case syntax.StmtBlock:
+			s, _ := syntax.AsBlockStmt(list[i])
 			c.collectStmts(s.List)
-		case *syntax.LabeledStmt:
+		case syntax.StmtLabeled:
+			s, _ := syntax.AsLabeledStmt(list[i])
 			c.collectStmts([]syntax.Stmt{s.Stmt})
-		case *syntax.DeclStmt:
+		case syntax.StmtDecl:
+			s, _ := syntax.AsDeclStmt(list[i])
 			for j := int32(0); j < int32(len(s.DeclList)); j++ {
 				vd, ok := syntax.AsVarDecl(s.DeclList[j])
 				if !ok || vd.Type == nil {
@@ -95,18 +98,22 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 					}
 				}
 			}
-		case *syntax.IfStmt:
-			c.collectStmts([]syntax.Stmt{s.Then})
-			if s.Else != nil {
+		case syntax.StmtIf:
+			s, _ := syntax.AsIfStmt(list[i])
+			c.collectStmts([]syntax.Stmt{s.Then.AsStmt()})
+			if !s.Else.IsNil() {
 				c.collectStmts([]syntax.Stmt{s.Else})
 			}
-		case *syntax.ForStmt:
-			c.collectStmts([]syntax.Stmt{s.Body})
-		case *syntax.SwitchStmt:
+		case syntax.StmtFor:
+			s, _ := syntax.AsForStmt(list[i])
+			c.collectStmts([]syntax.Stmt{s.Body.AsStmt()})
+		case syntax.StmtSwitch:
+			s, _ := syntax.AsSwitchStmt(list[i])
 			for j := int32(0); j < int32(len(s.Body)); j++ {
 				c.collectStmts(s.Body[j].Body)
 			}
-		case *syntax.SelectStmt:
+		case syntax.StmtSelect:
+			s, _ := syntax.AsSelectStmt(list[i])
 			for j := int32(0); j < int32(len(s.Body)); j++ {
 				c.collectStmts(s.Body[j].Body)
 			}
@@ -135,12 +142,15 @@ func (c *edgeAffinityCtx) stmts(list []syntax.Stmt) {
 }
 
 func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
-	switch s := st.(type) {
-	case *syntax.BlockStmt:
+	switch st.KindOf() {
+	case syntax.StmtBlock:
+		s, _ := syntax.AsBlockStmt(st)
 		c.stmts(s.List)
-	case *syntax.LabeledStmt:
+	case syntax.StmtLabeled:
+		s, _ := syntax.AsLabeledStmt(st)
 		c.stmt(s.Stmt)
-	case *syntax.DeclStmt:
+	case syntax.StmtDecl:
+		s, _ := syntax.AsDeclStmt(st)
 		for i := int32(0); i < int32(len(s.DeclList)); i++ {
 			vd, ok := syntax.AsVarDecl(s.DeclList[i])
 			if !ok || vd.Values == nil {
@@ -148,42 +158,51 @@ func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
 			}
 			c.expr(vd.Values, false)
 		}
-	case *syntax.AssignStmt:
+	case syntax.StmtAssign:
+		s, _ := syntax.AsAssignStmt(st)
 		c.expr(s.Lhs, true)
 		// `_ = e` discards the value: no second owner is created.
 		c.expr(s.Rhs, c.blankTarget(s.Lhs))
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		s, _ := syntax.AsExprStmt(st)
 		c.expr(s.X, false)
-	case *syntax.SendStmt:
+	case syntax.StmtSend:
+		s, _ := syntax.AsSendStmt(st)
 		c.expr(s.Chan, true)
 		c.expr(s.Value, false)
-	case *syntax.ReturnStmt:
+	case syntax.StmtReturn:
+		s, _ := syntax.AsReturnStmt(st)
 		c.expr(s.Results, true)
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		s, _ := syntax.AsIfStmt(st)
 		c.simple(s.Init)
 		c.expr(s.Cond, false)
-		c.stmt(s.Then)
-		if s.Else != nil {
+		c.stmt(s.Then.AsStmt())
+		if !s.Else.IsNil() {
 			c.stmt(s.Else)
 		}
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		s, _ := syntax.AsForStmt(st)
 		c.simple(s.Init)
 		c.expr(s.Cond, false)
 		c.simple(s.Post)
-		c.stmt(s.Body)
-	case *syntax.SwitchStmt:
+		c.stmt(s.Body.AsStmt())
+	case syntax.StmtSwitch:
+		s, _ := syntax.AsSwitchStmt(st)
 		c.simple(s.Init)
 		c.expr(s.Tag, false)
 		for i := int32(0); i < int32(len(s.Body)); i++ {
 			c.expr(s.Body[i].Cases, false)
 			c.stmts(s.Body[i].Body)
 		}
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		s, _ := syntax.AsSelectStmt(st)
 		for i := int32(0); i < int32(len(s.Body)); i++ {
 			c.simple(s.Body[i].Comm)
 			c.stmts(s.Body[i].Body)
 		}
-	case *syntax.CallStmt:
+	case syntax.StmtCall:
+		s, _ := syntax.AsCallStmt(st)
 		c.expr(s.Call, false)
 	}
 }
@@ -195,19 +214,23 @@ func (c *edgeAffinityCtx) blankTarget(e syntax.Expr) (ok bool) {
 }
 
 func (c *edgeAffinityCtx) simple(st syntax.Stmt) {
-	if st == nil {
+	if st.IsNil() {
 		return
 	}
-	switch s := st.(type) {
-	case *syntax.AssignStmt:
+	switch st.KindOf() {
+	case syntax.StmtAssign:
+		s, _ := syntax.AsAssignStmt(st)
 		c.expr(s.Lhs, true)
 		c.expr(s.Rhs, false)
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		s, _ := syntax.AsExprStmt(st)
 		c.expr(s.X, false)
-	case *syntax.SendStmt:
+	case syntax.StmtSend:
+		s, _ := syntax.AsSendStmt(st)
 		c.expr(s.Chan, true)
 		c.expr(s.Value, false)
-	case *syntax.RangeClause:
+	case syntax.StmtRange:
+		s, _ := syntax.AsRangeClause(st)
 		c.expr(s.X, false)
 	}
 }

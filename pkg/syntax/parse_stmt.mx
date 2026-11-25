@@ -16,7 +16,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 		if debug && lhs != nil {
 			panic("invalid call of simpleStmt")
 		}
-		return p.newRangeClause(nil, false)
+		return stmtOf(unsafe.Pointer(p.newRangeClause(nil, false)), StmtRange)
 	}
 
 	if lhs == nil {
@@ -31,13 +31,13 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 			// lhs op= rhs
 			op := p.Op
 			p.Next()
-			return p.newAssignStmt(pos, op, lhs, p.expr())
+			return stmtOf(unsafe.Pointer(p.newAssignStmt(pos, op, lhs, p.expr())), StmtAssign)
 
 		case token.IncOp:
 			// lhs++ or lhs--
 			op := p.Op
 			p.Next()
-			return p.newAssignStmt(pos, op, lhs, nil)
+			return stmtOf(unsafe.Pointer(p.newAssignStmt(pos, op, lhs, nil)), StmtAssign)
 
 		case token.Arrow:
 			// lhs <- rhs
@@ -46,14 +46,14 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 			p.Next()
 			sc.Chan = lhs
 			sc.Value = p.expr()
-			return sc
+			return stmtOf(unsafe.Pointer(sc), StmtSend)
 
 		default:
 			// expr
 			sc := (*ExprStmt)(p.nodeAlloc(unsafe.Sizeof(ExprStmt{})))
 			sc.pos = lhs.Pos()
 			sc.X = lhs
-			return sc
+			return stmtOf(unsafe.Pointer(sc), StmtExpr)
 		}
 	}
 
@@ -69,7 +69,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 
 		if keyword == token.For && p.Tok == token.Range {
 			// expr_list op= _Range expr
-			return p.newRangeClause(lhs, op == token.Def)
+			return stmtOf(unsafe.Pointer(p.newRangeClause(lhs, op == token.Def)), StmtRange)
 		}
 
 		// expr_list op= expr_list
@@ -82,14 +82,14 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 				sc := (*ExprStmt)(p.nodeAlloc(unsafe.Sizeof(ExprStmt{})))
 				sc.pos = x.Pos()
 				sc.X = x
-				return sc
+				return stmtOf(unsafe.Pointer(sc), StmtExpr)
 			}
 		}
 
 		if op == token.Def {
 			p.checkShortVarDeclLhs(lhs)
 		}
-		return p.newAssignStmt(pos, op, lhs, rhs)
+		return stmtOf(unsafe.Pointer(p.newAssignStmt(pos, op, lhs, rhs)), StmtAssign)
 
 	default:
 		p.syntaxError("expected := or = or comma")
@@ -101,7 +101,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 		sc := (*ExprStmt)(p.nodeAlloc(unsafe.Sizeof(ExprStmt{})))
 		sc.pos = lhs.Pos()
 		sc.X = lhs
-		return sc
+		return stmtOf(unsafe.Pointer(sc), StmtExpr)
 	}
 }
 
@@ -167,19 +167,19 @@ func (p *Parser) labeledStmtOrNil(label *Name) (st Stmt) {
 		// an _Rbrace, seeing an _Rbrace implies an empty statement.
 		e := (*EmptyStmt)(p.nodeAlloc(unsafe.Sizeof(EmptyStmt{})))
 		e.pos = p.pos()
-		s.Stmt = e
-		return s
+		s.Stmt = stmtOf(unsafe.Pointer(e), StmtEmpty)
+		return stmtOf(unsafe.Pointer(s), StmtLabeled)
 	}
 
 	s.Stmt = p.stmtOrNil()
-	if s.Stmt != nil {
-		return s
+	if !s.Stmt.IsNil() {
+		return stmtOf(unsafe.Pointer(s), StmtLabeled)
 	}
 
 	// report error at line of ':' token
 	p.syntaxErrorAt(s.pos, "missing statement after label")
 	// we are already at the end of the labeled statement - no need to advance
-	return nil // avoids follow-on errors (see e.g., fixedbugs/bug274.go)
+	return Stmt{} // avoids follow-on errors (see e.g., fixedbugs/bug274.go)
 }
 
 // context must be a non-empty string unless we know that p.tok == _Lbrace.
@@ -233,7 +233,7 @@ func (p *Parser) forStmt() (st Stmt) {
 	s.Init, s.Cond, s.Post = p.header(token.For)
 	s.Body = p.blockStmt("for clause")
 
-	return s
+	return stmtOf(unsafe.Pointer(s), StmtFor)
 }
 
 func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
@@ -258,7 +258,7 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 		}
 		init = p.simpleStmt(nil, keyword)
 		// If we have a range clause, we are done (can only happen for keyword == _For).
-		if _, ok := init.(*RangeClause); ok {
+		if _, ok := AsRangeClause(init); ok {
 			p.Xnest = outer
 			return
 		}
@@ -292,7 +292,7 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 			p.want(token.Semi)
 			if p.Tok != token.Lbrace {
 				post = p.simpleStmt(nil, 0 /* range not permitted */)
-				if a, _ := post.(*AssignStmt); a != nil && a.Op == token.Def {
+				if a, ok := AsAssignStmt(post); ok && a.Op == token.Def {
 					p.syntaxErrorAt(a.pos, "cannot declare in post statement of for loop")
 				}
 			}
@@ -301,13 +301,13 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 		}
 	} else {
 		condStmt = init
-		init = nil
+		init = Stmt{}
 	}
 
 done:
 	// unpack condStmt
-	switch s := condStmt.(type) {
-	case nil:
+	switch condStmt.KindOf() {
+	case StmtNone:
 		if keyword == token.If && semi.pos.IsKnown() {
 			if semi.lit != "semicolon" {
 				p.syntaxErrorAt(semi.pos, "unexpected " | semi.lit | ", expected { after if clause")
@@ -318,7 +318,8 @@ done:
 			b.pos = semi.pos
 			cond = b
 		}
-	case *ExprStmt:
+	case StmtExpr:
+		s, _ := AsExprStmt(condStmt)
 		cond = s.X
 	default:
 		// A common syntax error is to write '=' instead of '==',
@@ -326,13 +327,13 @@ done:
 		// a more explicit error message in that case to prevent
 		// further confusion.
 		var str string
-		if as, ok := s.(*AssignStmt); ok && as.Op == 0 {
+		if as, ok := AsAssignStmt(condStmt); ok && as.Op == 0 {
 			// Emphasize complex Lhs and Rhs of assignment with parentheses to highlight '='.
 			str = "assignment " | emphasize(as.Lhs) | " = " | emphasize(as.Rhs)
 		} else {
-			str = String(s)
+			str = StmtKindName(condStmt.KindOf())
 		}
-		p.syntaxErrorAt(s.Pos(), "cannot use " | str | " as value")
+		p.syntaxErrorAt(condStmt.Pos(), "cannot use " | str | " as value")
 	}
 
 	p.Xnest = outer
@@ -364,9 +365,9 @@ func (p *Parser) ifStmt() (i *IfStmt) {
 	if p.got(token.Else) {
 		switch p.Tok {
 		case token.If:
-			s.Else = p.ifStmt()
+			s.Else = stmtOf(unsafe.Pointer(p.ifStmt()), StmtIf)
 		case token.Lbrace:
-			s.Else = p.blockStmt("")
+			s.Else = stmtOf(unsafe.Pointer(p.blockStmt("")), StmtBlock)
 		default:
 			p.syntaxError("else must be followed by if or statement block")
 			p.advance(token.NameType, token.Rbrace)
@@ -512,26 +513,26 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 
 	switch p.Tok {
 	case token.Var:
-		return p.declStmt(declVar)
+		return stmtOf(unsafe.Pointer(p.declStmt(declVar)), StmtDecl)
 
 	case token.Enum:
-		return p.enumStmt()
+		return stmtOf(unsafe.Pointer(p.enumStmt()), StmtDecl)
 
 	case token.Const:
 		// R2: const is not a declaration anywhere. The positional form is enum,
 		// and a single spec has no block to be positional in.
 		p.errorAt(p.pos(), "const is not a declaration: a positional constant block is enum ( ... ), and a value is a binding")
-		return p.declStmt(declConst)
+		return stmtOf(unsafe.Pointer(p.declStmt(declConst)), StmtDecl)
 
 	case token.TypeType:
-		return p.declStmt(declType)
+		return stmtOf(unsafe.Pointer(p.declStmt(declType)), StmtDecl)
 	}
 
 	p.clearPragma()
 
 	switch p.Tok {
 	case token.Lbrace:
-		return p.blockStmt("")
+		return stmtOf(unsafe.Pointer(p.blockStmt("")), StmtBlock)
 
 	case token.OperatorType, token.Star:
 		switch p.Op {
@@ -548,13 +549,13 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 		return p.forStmt()
 
 	case token.Switch:
-		return p.switchStmt()
+		return stmtOf(unsafe.Pointer(p.switchStmt()), StmtSwitch)
 
 	case token.Select:
-		return p.selectStmt()
+		return stmtOf(unsafe.Pointer(p.selectStmt()), StmtSelect)
 
 	case token.If:
-		return p.ifStmt()
+		return stmtOf(unsafe.Pointer(p.ifStmt()), StmtIf)
 
 	case token.Break, token.Continue:
 		sc := (*BranchStmt)(p.nodeAlloc(unsafe.Sizeof(BranchStmt{})))
@@ -564,10 +565,10 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 		if p.Tok == token.NameType {
 			sc.Label = p.name()
 		}
-		return sc
+		return stmtOf(unsafe.Pointer(sc), StmtBranch)
 
 	case token.Defer:
-		return p.callStmt()
+		return stmtOf(unsafe.Pointer(p.callStmt()), StmtCall)
 
 	case token.Goto:
 		sc := (*BranchStmt)(p.nodeAlloc(unsafe.Sizeof(BranchStmt{})))
@@ -575,7 +576,7 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 		sc.Tok = token.Goto
 		p.Next()
 		sc.Label = p.name()
-		return sc
+		return stmtOf(unsafe.Pointer(sc), StmtBranch)
 
 	case token.Return:
 		sc := (*ReturnStmt)(p.nodeAlloc(unsafe.Sizeof(ReturnStmt{})))
@@ -584,15 +585,15 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 		if p.Tok != token.Semi && p.Tok != token.Rbrace {
 			sc.Results = p.exprList()
 		}
-		return sc
+		return stmtOf(unsafe.Pointer(sc), StmtReturn)
 
 	case token.Semi:
 		sc := (*EmptyStmt)(p.nodeAlloc(unsafe.Sizeof(EmptyStmt{})))
 		sc.pos = p.pos()
-		return sc
+		return stmtOf(unsafe.Pointer(sc), StmtEmpty)
 	}
 
-	return nil
+	return Stmt{}
 }
 
 // pushStmt appends a statement; push grows the accumulator.
@@ -609,7 +610,7 @@ func (p *Parser) stmtList() (l []Stmt) {
 	for p.Tok != token.EOF && p.Tok != token.Rbrace && p.Tok != token.Case && p.Tok != token.Default {
 		s := p.stmtOrNil()
 		p.clearPragma()
-		if s == nil {
+		if s.IsNil() {
 			break
 		}
 		l = pushStmt(l, s)

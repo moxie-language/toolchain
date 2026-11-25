@@ -389,104 +389,99 @@ enum (
 )
 
 type (
-	Stmt interface {
-		Node
-		aStmt()
-	}
-
 	EmptyStmt struct {
 		simpleStmt
 	}
 
 	LabeledStmt struct {
+		stmt
 		Label *Name
 		Stmt  Stmt
-		stmt
 	}
 
 	BlockStmt struct {
+		stmt
 		List   []Stmt
 		Rbrace token.Pos
-		stmt
 	}
 
 	ExprStmt struct {
-		X Expr
 		simpleStmt
+		X Expr
 	}
 
 	SendStmt struct {
-		Chan, Value Expr
 		simpleStmt
+		Chan, Value Expr
 	}
 
 	DeclStmt struct {
-		DeclList []Decl
 		stmt
+		DeclList []Decl
 	}
 
 	AssignStmt struct {
+		simpleStmt
 		Op       token.Operator
 		Lhs, Rhs Expr
-		simpleStmt
 	}
 
 	BranchStmt struct {
+		stmt
 		Tok    token.Token
 		Label  *Name
 		Target Stmt
-		stmt
 	}
 
 	CallStmt struct {
+		stmt
 		Tok     token.Token
 		Call    Expr
 		DeferAt Expr
-		stmt
 	}
 
 	ReturnStmt struct {
-		Results Expr
 		stmt
+		Results Expr
 	}
 
 	IfStmt struct {
+		stmt
 		Init Stmt
 		Cond Expr
 		Then *BlockStmt
 		Else Stmt
-		stmt
 	}
 
 	ForStmt struct {
+		stmt
 		Init Stmt
 		Cond Expr
 		Post Stmt
 		Body *BlockStmt
-		stmt
 	}
 
 	SwitchStmt struct {
+		stmt
 		Init   Stmt
 		Tag    Expr
 		Body   []*CaseClause
 		Rbrace token.Pos
-		stmt
 	}
 
 	SelectStmt struct {
+		stmt
 		Body   []*CommClause
 		Rbrace token.Pos
-		stmt
 	}
 )
 
 type (
 	RangeClause struct {
+		simpleStmt
 		Lhs Expr
 		Def bool
 		X   Expr
-		simpleStmt
 	}
 
 	CaseClause struct {
@@ -504,12 +499,228 @@ type (
 	}
 )
 
-type stmt struct{ node }
-
-func (*stmt) aStmt() {}
+type stmt struct {
+	kind StmtKind
+	node
+}
 
 type simpleStmt struct {
 	stmt
+}
+
+// StmtKind tags a statement with the concrete struct it points at.
+type StmtKind uint8
+
+enum (
+	StmtNone StmtKind = iota
+	StmtEmpty
+	StmtLabeled
+	StmtBlock
+	StmtExpr
+	StmtSend
+	StmtDecl
+	StmtAssign
+	StmtBranch
+	StmtCall
+	StmtReturn
+	StmtIf
+	StmtFor
+	StmtSwitch
+	StmtSelect
+	StmtRange
+)
+
+// StmtKindName names a statement kind for diagnostics. It replaces the type
+// assertion's type name now that the statement is a tag, not an interface.
+func StmtKindName(k StmtKind) (s string) {
+	switch k {
+	case StmtEmpty:
+		return "EmptyStmt"
+	case StmtLabeled:
+		return "LabeledStmt"
+	case StmtBlock:
+		return "BlockStmt"
+	case StmtExpr:
+		return "ExprStmt"
+	case StmtSend:
+		return "SendStmt"
+	case StmtDecl:
+		return "DeclStmt"
+	case StmtAssign:
+		return "AssignStmt"
+	case StmtBranch:
+		return "BranchStmt"
+	case StmtCall:
+		return "CallStmt"
+	case StmtReturn:
+		return "ReturnStmt"
+	case StmtIf:
+		return "IfStmt"
+	case StmtFor:
+		return "ForStmt"
+	case StmtSwitch:
+		return "SwitchStmt"
+	case StmtSelect:
+		return "SelectStmt"
+	case StmtRange:
+		return "RangeClause"
+	}
+	return "Stmt"
+}
+
+// Stmt is a tagged statement, the same shape as Decl: one word, the kind in the
+// node (every statement struct puts `stmt` - or `simpleStmt` over it - FIRST so
+// the base is at offset zero), and As* checks the tag rather than trusting the
+// caller.
+type Stmt struct {
+	p unsafe.Pointer
+}
+
+// NewStmt wraps a concrete statement node for a caller outside this package.
+func NewStmt(ptr unsafe.Pointer, k StmtKind) (st Stmt) { return stmtOf(ptr, k) }
+
+func stmtOf(ptr unsafe.Pointer, k StmtKind) (st Stmt) {
+	st.p = ptr
+	(*stmt)(st.p).kind = k
+	return st
+}
+
+// AsStmt reinterprets a block as the Stmt that carries it. The parser wraps a
+// statement when it builds one; a block reached through a field (IfStmt.Then,
+// ForStmt.Body) is wrapped on demand, and its tag is set here.
+func (b *BlockStmt) AsStmt() (st Stmt) {
+	if b == nil {
+		return st
+	}
+	return stmtOf(unsafe.Pointer(b), StmtBlock)
+}
+
+func (st *Stmt) Pos() (p token.Pos) {
+	if st.p == nil {
+		return token.Pos{}
+	}
+	return (*stmt)(st.p).pos
+}
+
+func (st *Stmt) SetPos(pos token.Pos) {
+	if st.p == nil {
+		return
+	}
+	(*stmt)(st.p).pos = pos
+}
+
+func (st *Stmt) IsNil() (ok bool) { return st.p == nil }
+
+func (st *Stmt) KindOf() (k StmtKind) {
+	if st.p == nil {
+		return StmtNone
+	}
+	return (*stmt)(st.p).kind
+}
+
+func AsEmptyStmt(st Stmt) (x *EmptyStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtEmpty {
+		return nil, false
+	}
+	return (*EmptyStmt)(st.p), true
+}
+
+func AsLabeledStmt(st Stmt) (x *LabeledStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtLabeled {
+		return nil, false
+	}
+	return (*LabeledStmt)(st.p), true
+}
+
+func AsBlockStmt(st Stmt) (x *BlockStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtBlock {
+		return nil, false
+	}
+	return (*BlockStmt)(st.p), true
+}
+
+func AsExprStmt(st Stmt) (x *ExprStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtExpr {
+		return nil, false
+	}
+	return (*ExprStmt)(st.p), true
+}
+
+func AsSendStmt(st Stmt) (x *SendStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtSend {
+		return nil, false
+	}
+	return (*SendStmt)(st.p), true
+}
+
+func AsDeclStmt(st Stmt) (x *DeclStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtDecl {
+		return nil, false
+	}
+	return (*DeclStmt)(st.p), true
+}
+
+func AsAssignStmt(st Stmt) (x *AssignStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtAssign {
+		return nil, false
+	}
+	return (*AssignStmt)(st.p), true
+}
+
+func AsBranchStmt(st Stmt) (x *BranchStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtBranch {
+		return nil, false
+	}
+	return (*BranchStmt)(st.p), true
+}
+
+func AsCallStmt(st Stmt) (x *CallStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtCall {
+		return nil, false
+	}
+	return (*CallStmt)(st.p), true
+}
+
+func AsReturnStmt(st Stmt) (x *ReturnStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtReturn {
+		return nil, false
+	}
+	return (*ReturnStmt)(st.p), true
+}
+
+func AsIfStmt(st Stmt) (x *IfStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtIf {
+		return nil, false
+	}
+	return (*IfStmt)(st.p), true
+}
+
+func AsForStmt(st Stmt) (x *ForStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtFor {
+		return nil, false
+	}
+	return (*ForStmt)(st.p), true
+}
+
+func AsSwitchStmt(st Stmt) (x *SwitchStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtSwitch {
+		return nil, false
+	}
+	return (*SwitchStmt)(st.p), true
+}
+
+func AsRangeClause(st Stmt) (x *RangeClause, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtRange {
+		return nil, false
+	}
+	return (*RangeClause)(st.p), true
+}
+
+func AsSelectStmt(st Stmt) (x *SelectStmt, ok bool) {
+	if st.p == nil || (*stmt)(st.p).kind != StmtSelect {
+		return nil, false
+	}
+	return (*SelectStmt)(st.p), true
 }
 
 

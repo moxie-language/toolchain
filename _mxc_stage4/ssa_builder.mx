@@ -1259,34 +1259,39 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 
 
 func checkInitStmt(s syntax.Stmt) (sv string) {
-	switch ss := s.(type) {
-	case *syntax.SelectStmt:
+	switch s.KindOf() {
+	case syntax.StmtSelect:
+		ss, _ := syntax.AsSelectStmt(s)
 		_ = ss
 		return "select{} not allowed in init()"
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		ss, _ := syntax.AsBlockStmt(s)
 		for _, sub := range ss.List {
 			if err := checkInitStmt(sub); err != "" {
 				return err
 			}
 		}
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		ss, _ := syntax.AsIfStmt(s)
 		if ss.Then != nil {
-			if err := checkInitStmt(ss.Then); err != "" {
+			if err := checkInitStmt(ss.Then.AsStmt()); err != "" {
 				return err
 			}
 		}
-		if ss.Else != nil {
+		if !ss.Else.IsNil() {
 			if err := checkInitStmt(ss.Else); err != "" {
 				return err
 			}
 		}
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		ss, _ := syntax.AsForStmt(s)
 		if ss.Body != nil {
-			if err := checkInitStmt(ss.Body); err != "" {
+			if err := checkInitStmt(ss.Body.AsStmt()); err != "" {
 				return err
 			}
 		}
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		ss, _ := syntax.AsSwitchStmt(s)
 		for _, cc := range ss.Body {
 			for _, sub := range cc.Body {
 				if err := checkInitStmt(sub); err != "" {
@@ -1294,7 +1299,8 @@ func checkInitStmt(s syntax.Stmt) (sv string) {
 				}
 			}
 		}
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		ss, _ := syntax.AsExprStmt(s)
 		if err := checkInitExpr(ss.X); err != "" {
 			return err
 		}
@@ -2315,7 +2321,7 @@ func (fb *ssaFuncBuilder) buildBlock(b *syntax.BlockStmt) {
 }
 
 func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
-	if s == nil {
+	if s.IsNil() {
 		return
 	}
 	// Positions are 1-based concatenated-source lines, the same lines the
@@ -2323,7 +2329,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 	// carry its line.
 	sp := s.Pos()
 	fb.curLine = int32(sp.Line())
-	if ls, ok := s.(*syntax.LabeledStmt); ok {
+	if ls, ok := syntax.AsLabeledStmt(s); ok {
 		if ls.Label != nil {
 			fb.pendingLabel = ls.Label.Value
 			lblBlock := fb.labelBlock(ls.Label.Value)
@@ -2349,11 +2355,13 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 		ch.Line = fb.curLine
 		fb.emit(ch.toInstr())
 	}
-	switch ss := s.(type) {
-	case *syntax.EmptyStmt:
+	switch s.KindOf() {
+	case syntax.StmtEmpty:
+		ss, _ := syntax.AsEmptyStmt(s)
 		_ = ss
 		// nothing
-	case *syntax.ExprStmt:
+	case syntax.StmtExpr:
+		ss, _ := syntax.AsExprStmt(s)
 		if name, ok := ss.X.(*syntax.Name); ok && name.Value != "_" {
 			if fb.nameResolves(name) {
 				addCompileError("evaluated but not used: " | name.Value)
@@ -2372,31 +2380,41 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 		}
 		fb.buildExpr(ss.X)
 		fb.pushStmt = false
-	case *syntax.AssignStmt:
+	case syntax.StmtAssign:
+		ss, _ := syntax.AsAssignStmt(s)
 		fb.buildAssign(ss)
-	case *syntax.BlockStmt:
+	case syntax.StmtBlock:
+		ss, _ := syntax.AsBlockStmt(s)
 		// A bare block is its own scope: bindings inside it do not outlive it,
 		// and a later sibling block may reuse their names.
 		blockScope := fb.enterBlock()
 		fb.buildBlock(ss)
 		fb.exitBlock(blockScope)
-	case *syntax.DeclStmt:
+	case syntax.StmtDecl:
+		ss, _ := syntax.AsDeclStmt(s)
 		for _, d := range ss.DeclList {
 			fb.buildLocalDecl(d)
 		}
-	case *syntax.IfStmt:
+	case syntax.StmtIf:
+		ss, _ := syntax.AsIfStmt(s)
 		fb.buildIf(ss)
-	case *syntax.ForStmt:
+	case syntax.StmtFor:
+		ss, _ := syntax.AsForStmt(s)
 		fb.buildFor(ss)
-	case *syntax.SwitchStmt:
+	case syntax.StmtSwitch:
+		ss, _ := syntax.AsSwitchStmt(s)
 		fb.buildSwitch(ss)
-	case *syntax.SelectStmt:
+	case syntax.StmtSelect:
+		ss, _ := syntax.AsSelectStmt(s)
 		fb.buildSelect(ss)
-	case *syntax.ReturnStmt:
+	case syntax.StmtReturn:
+		ss, _ := syntax.AsReturnStmt(s)
 		fb.buildReturn(ss)
-	case *syntax.BranchStmt:
+	case syntax.StmtBranch:
+		ss, _ := syntax.AsBranchStmt(s)
 		fb.buildBranch(ss)
-	case *syntax.SendStmt:
+	case syntax.StmtSend:
+		ss, _ := syntax.AsSendStmt(s)
 		ch := fb.buildExpr(ss.Chan)
 		val := fb.buildExpr(ss.Value)
 		if !ssaIsNil(ch) && !ssaIsNil(val) {
@@ -2416,7 +2434,8 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 			}
 			fb.emit((&SSASend{Chan: ch, X: val}).toInstr())
 		}
-	case *syntax.CallStmt:
+	case syntax.StmtCall:
+		ss, _ := syntax.AsCallStmt(s)
 		call, _ := ss.Call.(*syntax.CallExpr)
 		switch ss.Tok {
 		case token.Defer:
@@ -4310,7 +4329,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 	// so `if w, ok := w.(io.ReaderFrom); ok { w.ReadFrom(...) }` failed to
 	// resolve ReadFrom against the outer io.Writer.
 	ifScope := fb.enterBlock()
-	if s.Init != nil {
+	if !s.Init.IsNil() {
 		fb.buildStmt(s.Init)
 	}
 	if fb.currentBlock == nil {
@@ -4328,7 +4347,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 	var elseBlock *SSABasicBlock
 	doneBlock := fb.newBlock("if.done")
 
-	if s.Else != nil {
+	if !s.Else.IsNil() {
 		elseBlock = fb.newBlock("if.else")
 	} else {
 		elseBlock = doneBlock
@@ -4350,7 +4369,7 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 	}
 	fb.exitBlock(thenScope)
 
-	if s.Else != nil {
+	if !s.Else.IsNil() {
 		elseScope := fb.enterBlock()
 		fb.currentBlock = elseBlock
 		fb.buildStmt(s.Else)
@@ -4370,8 +4389,8 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 	// A for statement is its own implicit block, so its init ':=' shadows an
 	// outer name of the same name rather than assigning to it.
 	forScope := fb.enterBlock()
-	if s.Init != nil {
-		if rc, ok := s.Init.(*syntax.RangeClause); ok {
+	if !s.Init.IsNil() {
+		if rc, ok := syntax.AsRangeClause(s.Init); ok {
 			fb.buildRangeLoop(s, rc)
 			fb.exitBlock(forScope)
 			return
@@ -4417,7 +4436,7 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 	}
 
 	fb.currentBlock = postBlock
-	if s.Post != nil {
+	if !s.Post.IsNil() {
 		fb.buildStmt(s.Post)
 	}
 	if fb.currentBlock != nil {
@@ -4581,7 +4600,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 	// A switch statement is its own implicit block, so its init ':=' shadows
 	// an outer name of the same name rather than assigning to it.
 	switchScope := fb.enterBlock()
-	if s.Init != nil {
+	if !s.Init.IsNil() {
 		fb.buildStmt(s.Init)
 	}
 	if fb.currentBlock == nil {
@@ -5087,9 +5106,10 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		// (`state := &SSASelectState{}` inline) put a fresh aggregate in
 		// this method's sovereign arena on every pass.
 		state := states[i]
-		if clause.Comm != nil {
-			switch comm := clause.Comm.(type) {
-			case *syntax.SendStmt:
+		if !clause.Comm.IsNil() {
+			switch clause.Comm.KindOf() {
+			case syntax.StmtSend:
+				comm, _ := syntax.AsSendStmt(clause.Comm)
 				state.Dir = SelectDirSend
 				state.Chan = fb.buildExpr(comm.Chan)
 				state.Send = fb.buildExpr(comm.Value)
@@ -5106,7 +5126,8 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 						state.Send = fb.coerceSendValue(state.Send, ce.Elem)
 					}
 				}
-			case *syntax.AssignStmt:
+			case syntax.StmtAssign:
+				comm, _ := syntax.AsAssignStmt(clause.Comm)
 				var chanExpr syntax.Expr
 				if op, ok2 := comm.Rhs.(*syntax.Operation); ok2 && op.Y == nil && op.Op == token.Recv {
 					chanExpr = op.X
@@ -5116,7 +5137,8 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 					state.Chan = fb.buildExpr(chanExpr)
 					fb.checkRecvChan(state.Chan)
 				}
-			case *syntax.ExprStmt:
+			case syntax.StmtExpr:
+				comm, _ := syntax.AsExprStmt(clause.Comm)
 				if op, ok2 := comm.X.(*syntax.Operation); ok2 && op.Y == nil && op.Op == token.Recv {
 					state.Dir = SelectDirRecv
 					state.Chan = fb.buildExpr(op.X)
@@ -5140,7 +5162,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	}
 	hasDefault := false
 	for _, clause := range s.Body {
-		if clause.Comm == nil {
+		if clause.Comm.IsNil() {
 			hasDefault = true
 			break
 		}
@@ -5253,9 +5275,10 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 
 		// For recv cases, extract the received value from the select tuple
 		// and bind it to the variable (don't re-do chanRecv).
-		if clause.Comm != nil && states[i].Dir == SelectDirRecv {
-			switch comm := clause.Comm.(type) {
-			case *syntax.AssignStmt:
+		if !clause.Comm.IsNil() && states[i].Dir == SelectDirRecv {
+			switch clause.Comm.KindOf() {
+			case syntax.StmtAssign:
+				comm, _ := syntax.AsAssignStmt(clause.Comm)
 				// v := <-ch, v = <-ch, or the comma-ok pair `ev, ok := <-ch`.
 				// The pair takes the value from this case's receive slot and ok
 				// from the select tuple's recvOk slot (index 1). Binding both
