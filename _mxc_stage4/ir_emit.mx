@@ -64,16 +64,18 @@ type irEmitter struct {
 	typeIDNext   int32
 	allocTypes  map[SSAValue]string
 	regTypes    map[string]string
-	hoisted     map[SSAValue]bool
+	hoisted     ssaTab // set: allocas safe to hoist to the entry block
 	wasmAttrID  int32
 	wasmAttrs   [][]string
 	blockExitLabel map[int32]string
 	nameUsed   mxutil.StrTab
-	missingStores map[SSAValue]SSAValue
+	missingStores ssaTab       // set: a load whose ArrayAlloc store was lost
+	missingVals   []SSAValue    // the slot's destination alloc
 	globalTypes     map[string]string
 	globalDeclTypes map[string]string
 	loadToGlobal    map[string]*SSAGlobal
-	allocBlock      map[SSAValue]int32
+	allocBlock      ssaTab    // which block declares each alloc
+	allocBlocks     []int32  // the slot's block index
 	storedTo        mxutil.StrTab // per-function: names stored through
 	usedAs          mxutil.StrTab // per-function: names read as operands
 	// Per-function indexes for emitAlloc's field-layout inference.
@@ -248,7 +250,7 @@ func (e *irEmitter) w(s string) {
 			top = top | " " | mxutil.SimpleItoa(bs) | ":" | mxutil.SimpleItoa(int32(bc))
 			lim = bc - 1
 		}
-		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(len(e.regTypes)))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(int32(len(e.hoisted)))|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
+		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(len(e.regTypes)))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
 	}
 }
 
@@ -935,10 +937,10 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.regTypes = nil
 	e.blockExitLabel = nil
 	e.typeCache = nil
-	e.hoisted = nil
+	e.hoisted.Clear()
 	e.pendingPhiTruncs = nil
 	e.deferList = nil
-	e.allocBlock = nil
+	e.allocBlock.Clear()
 	e.storedTo.Clear()
 	e.usedAs.Clear()
 	e.faByBase = nil
@@ -948,7 +950,8 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.retLoadIdx = nil
 	e.calls = nil
 	e.dispCache = nil
-	e.missingStores = nil
+	e.missingStores.Clear()
+	e.missingVals = nil
 	fn.Blocks = nil
 	fn.Locals = nil
 	fn.Params = nil
@@ -2397,7 +2400,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	}
 
 	// Pre-scan: set allocTypes, detect cross-block alloca references
-	e.allocBlock = map[SSAValue]int32{}
+	e.allocBlock.Clear()
+	e.allocBlocks = nil
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if n := (*SSANext)(asNext(instr)); n != nil {
@@ -2417,17 +2421,24 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				}
 			}
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
-				e.allocBlock[a.ssa()] = b.Index
+				slot, isNew := e.allocBlock.Slot(a.ssa(), int32(len(e.allocBlocks)))
+				if isNew {
+					e.allocBlocks = push(e.allocBlocks, b.Index)
+				} else {
+					e.allocBlocks[slot] = b.Index
+				}
 			}
 		}
 	}
-	hoistAllocs := map[SSAValue]bool{}
+	hoistAllocs := ssaTab{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			e.instrOperands(instr)
 			for _, ref := range e.operandBuf {
-				if ab, ok := e.allocBlock[ref]; ok && ab != 0 && ab != b.Index {
-					hoistAllocs[ref] = true
+				if sl, ok := e.allocBlock.Get(ref); ok {
+					if ab := e.allocBlocks[sl]; ab != 0 && ab != b.Index {
+						hoistAllocs.Add(ref)
+					}
 				}
 			}
 		}
@@ -2439,16 +2450,17 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	// takes the address of its rlimit buffer, and hoisting that allocation
 	// ran it before initDomain ("alloc: domainRoot not initialized"). The
 	// legacy compiler emits the same allocation at its declaration point.
-	hoisted := map[SSAValue]bool{}
+	hoisted := ssaTab{}
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs[a.ssa()] && !a.Heap {
-				hoisted[a.ssa()] = true
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs.Has(a.ssa()) && !a.Heap {
+				hoisted.Add(a.ssa())
 			}
 		}
 	}
 	e.hoisted = hoisted
-	e.missingStores = nil
+	e.missingStores.Clear()
+	e.missingVals = nil
 	// MX_EMIT_TRACE=<member>: name every operand of one body as it is visited,
 	// before it is hashed. A dangling SSA name crashes the hash below, and the
 	// last line printed is the operand that carried it.
@@ -2560,7 +2572,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			if alloc == nil {
 				continue
 			}
-			if !e.usedAs.Has((load.ssa()).SSAName()) && !e.storedTo.Has((alloc.ssa()).SSAName()) && hoistAllocs[alloc.ssa()] {
+			if !e.usedAs.Has((load.ssa()).SSAName()) && !e.storedTo.Has((alloc.ssa()).SSAName()) && hoistAllocs.Has(alloc.ssa()) {
 				srcAlloc := (*SSAAlloc)(asSSAAlloc(load.X)); isSrcAlloc := srcAlloc != nil
 				if !isSrcAlloc {
 					continue
@@ -2570,10 +2582,12 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					srcType = e.llvmType(p.Base)
 				}
 				if len(srcType) > 0 && srcType[0] == '[' {
-					if e.missingStores == nil {
-						e.missingStores = map[SSAValue]SSAValue{}
+					slot, isNew := e.missingStores.Slot(load.ssa(), int32(len(e.missingVals)))
+					if isNew {
+						e.missingVals = push(e.missingVals, alloc.ssa())
+					} else {
+						e.missingVals[slot] = alloc.ssa()
 					}
-					e.missingStores[load.ssa()] = alloc.ssa()
 					e.allocTypes[alloc.ssa()] = srcType
 				}
 			}
@@ -2588,7 +2602,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoistN := int32(0)
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a.ssa()] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(a.ssa()) {
 				hoistN++
 			}
 		}
@@ -2599,7 +2613,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	// (both are slices). Using hoisted map only as a set membership check.
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted[a.ssa()] {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(a.ssa()) {
 				hoistList[hoistI] = a
 				hoistI++
 			}
@@ -2685,7 +2699,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			mxutil.WriteStr(2, "    DR el="|mxutil.SimpleItoa64((runtime.NowNano()-cctx.blkDiagT0)/1000000)|"ms blk="|mxutil.SimpleItoa(b.Index)|" of="|mxutil.SimpleItoa(int32(len(f.Blocks)))|" fn="|f.name|" drains="|mxutil.SimpleItoa(cctx.blkDiagN)|" drainMs="|mxutil.SimpleItoa64(cctx.blkDiagNano/1000000)|" nilX="|mxutil.SimpleItoa(cctx.binopNilX)|" recMs="|mxutil.SimpleItoa64(cctx.binopRecNano/1000000)|" instr"|top|"\n")
 		}
 	}
-	e.hoisted = nil
+	e.hoisted.Clear()
 	e.hoistAllocaText(fnBodyStart)
 
 	if e.deferFrame != "" && e.curFunc.Recover != nil {
@@ -2935,11 +2949,12 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 			}
 		}
 		e.emitInstr(instr)
-		if e.missingStores != nil {
+		if e.missingStores.Len() > 0 {
 			// The only instruction ever stored in missingStores is the load
 			// (emitBlock's hoist pass), so that is the kind to look up by.
 			if v := (*SSAUnOp)(asUnOp(instr)); v != nil {
-				if dst, ok3 := e.missingStores[v.ssa()]; ok3 {
+				if sl3, ok3 := e.missingStores.Get(v.ssa()); ok3 {
+					dst := e.missingVals[sl3]
 					loadReg := e.regName(v.ssa())
 					dstReg := e.regName(dst)
 					arrType := e.allocTypes[dst]
@@ -2991,7 +3006,7 @@ func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 	switch instr.kind {
 	case instrAlloc:
 		i := (*SSAAlloc)(asAlloc(instr))
-		if e.hoisted != nil && e.hoisted[i.ssa()] {
+		if e.hoisted.Has(i.ssa()) {
 			break
 		}
 		e.emitAlloc(i)
