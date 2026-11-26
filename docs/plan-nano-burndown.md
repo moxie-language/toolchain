@@ -949,6 +949,26 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-26, fifty-fourth stop (goal round 6), code head `9dde0d88`. MAPS STEP
+  16c: the second attempt at `valName`/`allocTypes`, in the shape §2.2 item 11
+  prescribed (write the value slice inline at the call site, no method taking
+  text), was built and measured and ALSO REVERTED. Cold `tests/slice`, 1 GB box:
+  `classFrag` `net=234MB` against 16a's `net=123MB`, rc=137 (OOM). The remaining
+  copy is `push(e.valVals, v)` - `push` takes the element by value into the
+  runtime builtin, so a string element is copied there, once per value. The
+  three numbers now bracket the rule: map (header only) 123MB, inline slice with
+  push 234MB, method plus push 1406MB. A table whose VALUE is text cannot leave
+  a map on this path by any shape that stores the text in a slice; the store is
+  the copy. Do not retry it. What remains possible is a two-word handle written
+  without a string assignment, or leaving these two tables as maps.
+  NEXT GROUP SELECTED, and it is safe by the same rule: the package tables
+  (`map[string]*pkgInfo` - `bst.pkgByPath`, `compileCtx.pkgByPath`, and the four
+  `byPath` locals in main.mx) have POINTER values, so a `StrTab` key->slot plus
+  a caller-owned `[]*pkgInfo` copies no text per element, and their keys are
+  package paths (~40 distinct, one copy per insert, the shape steps 13-15
+  already validated). It is 7 declarations and ~40 call sites: not started this
+  round, because the round's budget went to the two measurements above.
+
 - 2026-11-26, fifty-third stop (goal round 5), code head `e1831a25`. MAPS STEP
   16b WAS ATTEMPTED AND REVERTED, and the measurement is the deliverable. The
   conversion of `valName` and `allocTypes` to `ssaTab` + `[]string` compiles,
