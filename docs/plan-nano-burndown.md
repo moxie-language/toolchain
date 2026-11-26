@@ -268,6 +268,38 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    neither the member's nor the compile arena - is pre-existing and still
    fires; it belongs to §3.2's arena threading, not to this fix.
 
+11. **A MUTATING METHOD THAT TAKES TEXT COPIES IT INTO THE SOVEREIGN ARENA**
+   (measured 2026-11-26, maps step 16b, reverted). The 16b attempt converted
+   `valName` and `allocTypes` (`map[SSAValue]string`) to `ssaTab` + `[]string`
+   through two setter methods, `setValName(k, v string)` and
+   `setAllocType(k, v string)`. It compiles, links, and builds the compiler -
+   and it is a memory regression of 11x on the one input this file already
+   watches. Cold build of `tests/slice`, 1 GB box, same host, same input:
+   16a compiler `classFrag` `net=123MB acap=80MB`, rc=0; 16b compiler
+   `net=1406MB acap=1362MB`, rc=137 (cgroup OOM). The receipt for reading the
+   numbers: a WARM 16a build reports 77MB for the same function, so only cold
+   against cold compares.
+   The mechanism, stated as the hypothesis it is (the decisive split was not
+   run): passing the text IN as a method parameter is the difference, not
+   storing it. `e.valName[k] = v` wrote a map entry and kept the string header;
+   `e.setValName(k, v)` hands the callee a copy of the text, and because
+   `irEmitter` is a sovereign type and the setter writes its receiver, the copy
+   lands in the receiver's SOVEREIGN arena, which is not released during the
+   member - so every value in a big member adds its text again. That is the
+   same arena rule the compiler prints as "method ... is mutating: its
+   allocations land in the receiver's sovereign arena (they persist until
+   compaction; put scratch in a free helper function)", and the plan's own
+   warning about a helper RETURNING a string applies equally to one that takes
+   it.
+   WHAT TO DO INSTEAD, if this table is converted: write the value slice AT THE
+   CALL SITE, inline, with no call in between -
+   `slot, isNew := e.valName.Slot(k, int32(len(e.valVals))); if isNew { e.valVals = push(e.valVals, v) } else { e.valVals[slot] = v }` -
+   because storing an existing local's string into a slice element copies the
+   header, not the bytes. It is 46 sites of six lines and it is the only shape
+   that keeps the map's memory behaviour. `mxutil.StrTab.Set(k, v string)` does
+   NOT show this cost because its keys are short names set rarely, not one long
+   operand text per value.
+
 ## 3. Work, in order
 
 **§3.0 is the current work.** §3.1-§3.6 are recorded history and the gate that
