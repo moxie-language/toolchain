@@ -320,6 +320,36 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    under the previous compiler - 123MB against 1406MB is what a regression looks
    like.
 
+12. **THE REASON 273 MAPS RESIST: A MAP CARRIES AN OWNER ARENA, A TABLE DOES NOT**
+   (measured 2026-11-26, maps step 17, reverted). The third conversion attempt was
+   the package tables (`map[string]*pkgInfo`), chosen because their values are
+   POINTERS and so the text-copy rule of item 11 does not apply. It compiles and
+   s1 builds it cleanly; the s1 compiler then SEGFAULTS building the tree
+   (`caught signal SIGSEGV`, symbolised to `mxutil.(*StrTab).Get`). The table's
+   backing had been freed.
+   The mechanism is the one thing a map has that the replacement lacks: a map
+   records the arena it was CREATED in and allocates its buckets there for its
+   whole life (the `ed83d882` hashmap-arena-ownership fix). `bst.pkgByPath` is
+   created under `rootPkgMap` and filled inside `parser.walk`; the map put its
+   buckets in the ROOT arena no matter where the inserts happened, so a table
+   read for the rest of the build was valid. A `StrTab` plus a value slice
+   allocates wherever the insert runs, and `walk`'s frame dies - so `Get` read
+   unmapped memory.
+   `rootPkgMap` cannot fix it by wrapping the reserve in the sovereign borrow it
+   used before: that borrow only redirects the slots pushed while it is on top,
+   and every callee pushes its own fn arena over it - the note the
+   `ManualArenaEnter` stopgap in `pkg/types/tc_universe.mx` already carries. The
+   only mechanism that survives a callee is `ManualArenaEnter`, which §1 makes
+   illegal and which this burndown exists to delete.
+   SO: a table that OUTLIVES THE FRAME IT IS FILLED IN cannot be converted until
+   it can name its arena, and the two ways to name one today are manual mode
+   (forbidden) or the arena threading that §3.2 owns. This is why the maps phase
+   is not mechanical and why the count has stalled at 273. The steps that DO
+   work are the ones already taken: tables whose whole life is one function
+   (steps 14, 16a), and tables whose owner is the caller and which are read
+   before that frame dies (step 15's `pkgClosure` params). Anything else waits
+   for §3.2, or must keep the map.
+
 ## 3. Work, in order
 
 **§3.0 is the current work.** §3.1-§3.6 are recorded history and the gate that
