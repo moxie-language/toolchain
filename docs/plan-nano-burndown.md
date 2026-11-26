@@ -38,7 +38,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > below).
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `f156f297` on branch `nano-moxie` (nano steps 1-5, fifteen maps
+> - Code HEAD `94698fa0` on branch `nano-moxie` (nano steps 1-5, sixteen maps
 >   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
 >   `Node` deleted, so the closure declares no interface at all; plus `Type`,
 >   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
@@ -58,23 +58,29 @@ file is kept as the change-set detail and archived. This file is the state.
 >   stay at one job: a full chain is ~8-10 h, not the 6-25 min a step-14 note in
 >   this file once read as host variance. That note was wrong and is replaced by
 >   this paragraph.
-> - **Gate re-measured for maps step 15** (now on this host, as `mleku`):
+> - **Gate re-measured for maps step 16a** (on this host, as `mleku`):
 >   s1 -> s2 (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at
->   **5,226,456 bytes** (`sha256 97be0e21...`); s1 18:58->19:27, s2 ->20:56,
->   s3 ->21:44. The step-14 fixpoint was 5,221,496 (`bb1bfde5...`). Install the
->   new s2 as `./moxie` (or as the gate's `$C`) before the next gate.
-> - Steps 1-5, maps steps 1-15 and ALL FOUR AST marker interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 280 by the
+>   **5,227,104 bytes** (`sha256 0fda064e...`); s1 01:27, s2 ->01:59, s3 ->02:47.
+>   The step-15 fixpoint was 5,226,456 (`97be0e21...`). Install the new s2 as
+>   `./moxie` before the next gate.
+> - CHEAP ERROR FILTER, measured: a build WITHOUT `-a` reuses the dependency
+>   `.bc` a failed gate left behind, so it reaches `main`'s emission in ~20 min
+>   and reproduces a type error there instead of costing a full 9 h chain - it
+>   caught nothing on 16a's second attempt, which is the point, and its `rc=0`
+>   is NOT the gate verdict. Only `scripts/nano_gate.sh` (with `-a`) is.
+> - Steps 1-5, maps steps 1-16a and ALL FOUR AST marker interfaces have landed;
+>   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 273 by the
 >   code-only method). The interface step is CLOSED: the closure declares no
->   interface. What remains is the maps bulk (280), the fixed arrays (587) and
->   `push` (693); generics are already zero.
+>   interface. What remains is the maps bulk (273), the fixed arrays (587) and
+>   `push` (695); generics are already zero.
 > - TWO table primitives now exist and the next maps steps use them rather than
 >   inventing a shape per site: `mxutil.StrTab` (string keys) with `Reserve(n)`
 >   for backing the CALLER owns, and `ssaTab` (SSAValue keys, value kept in the
 >   caller's slice because there are no generics). Remaining shapes:
->   `map[string]X` and `map[SSAValue]X`, the biggest single cluster being the
->   emitter's `valName`/`allocTypes`/`hoistAllocs`/`hoisted`/`allocBlock` fields
->   (step 16's natural group).
+>   `map[string]X` and `map[SSAValue]X`. Step 16a took the emitter's per-function
+>   hoist/alloc/repair tables; the next group is `valName` and `allocTypes`
+>   (21 and 70 sites, and the only two read on the operand path), then the
+>   remaining `map[string]X` bulk.
 > - `pkg/mxutil` still cannot name `runtime.Arena` (the runtime's codec imports
 >   mxutil, so that field would close an import cycle). A table that needs to
 >   survive its own frame therefore states its arena through `Reserve` at the
@@ -277,12 +283,12 @@ works is the compiler building itself.
 Measured inventory (2026-11-25, `_mxc_stage4` + the nine `pkg/*`; counts are
 `map[`, `interface {`, `push(`, literal `[N]`, generic parameter lists):
 
-Measured 2026-11-25 with `scripts/nano_audit.sh` (code only) after steps 1-5,
-maps steps 1-15, and all four AST marker interfaces:
+Measured 2026-11-26 with `scripts/nano_audit.sh` (code only) after steps 1-5,
+maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 252 | 0 | 573 | 494 | 0 |
+| `_mxc_stage4` | 245 | 0 | 575 | 494 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 34 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
@@ -290,7 +296,7 @@ maps steps 1-15, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **280** | **0** | **693** | **587** | **0** |
+| **total** | **273** | **0** | **695** | **587** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -304,13 +310,13 @@ METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is
 not usage. The earlier rows (409/19/699/618) counted comments, so they are
 not comparable; the rows from here on are. The real burndown so far is
-interfaces 19 -> 0 and maps 409 -> 280 (mostly this recount; one table
+interfaces 19 -> 0 and maps 409 -> 273 (mostly this recount; one table
 converted in `08f347d0`, then twelve steps of sets/tables against
 `mxutil.StrTab` and slices of pairs; after that come the dead `Info.Types`
 (Expr step), the two dead Node-keyed `Info` maps (Node step), maps step 13's
 two emitter sets and three dead tables, maps step 14's eight function-local name
-sets, and maps step 15's five caller-owned tables plus the dead
-`checkParamMutation` pass).
+sets, maps step 15's five caller-owned tables plus the dead `checkParamMutation`
+pass, and maps step 16a's four emitter tables).
 
 
 Order, with the reason each step is where it is:
@@ -881,6 +887,26 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-26, fifty-second stop (goal round 4), code head `94698fa0`. MAPS STEP
+  16a: the emitter's four per-function `map[SSAValue]X` tables are ssaTabs -
+  `allocBlock` (+ `allocBlocks []int32`), `hoistAllocs`, `hoisted` (no value
+  slice, membership only) and `missingStores` (+ `missingVals []SSAValue`). All
+  four are built inside `emitFunctionOf` and die with the member, so the
+  conversion is the slot-plus-caller-slice shape and each table is cleared where
+  the map was re-made. One lifetime detail the maps hid: a table whose slots
+  start at `len(vals)` walks the value slice upward once per function unless the
+  slice is truncated at the same point, so `missingVals` is reset wherever
+  `missingStores` is cleared. THE FIRST GATE FAILED ON ONE LINE:
+  `cannot index main.ssaTab` - the `hoistAllocs[alloc.ssa()]` membership test in
+  the alloc-hoist scan was missed by the sweep, because it sits in a different
+  block from the other hoist sites. Maps 280 -> 273. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,227,104 bytes, sha256 0fda064e.
+- MEASURED, and it saves a cycle per typo: a build WITHOUT `-a` reuses the
+  dependency `.bc` the failed gate left behind, reaches `main`'s emission in
+  ~20 min, and reproduces a type error there - 16a's missed site was found that
+  way on the second attempt, at the same `nf=1482` where the gate had failed.
+  It is a FILTER, not a verdict: only the gate's `-a` chain and `cmp` decide.
 
 - 2026-11-25, fifty-first stop (goal round 3), code head `f156f297`. MAPS STEP
   15: caller-owned backing for the tables a CALLEE fills. This is the half of the
