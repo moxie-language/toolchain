@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 245 | 0 | 557 | 0 | 0 |
+| `_mxc_stage4` | 234 | 0 | 557 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **273** | **0** | **677** | **0** | **0** |
+| **total** | **262** | **0** | **677** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1098,6 +1098,26 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-26, fifty-ninth stop (goal round 24), code head `11e1489e`. MAPS STEP 18
+  LANDED, and it is the first map replacement that is correct by construction.
+  `pkgTab` is a sorted `[]pkgEnt` with binary search: capacity declared where the
+  rows are allocated, one owner, no growth path, so nothing about placement is
+  decided at run time and no arena needs naming. maps 273 -> 262.
+  THE TRAP THAT MADE IT WORK, and it is the same one that killed step 17: the
+  rows must be allocated at the OWNER's site, never in a method, because a
+  method's frame is released at its return. Four tables are function-local and
+  allocate inline; `bst.pkgByPath` outlives its frame and takes its rows from
+  `ArenaAlloc(RootArena(), ...)` by name. Two failed gate cycles were spent
+  before that was right: one `undefined: pkgs` (a site where the list is not yet
+  in scope - the bound is the declared `pkgTabCap` there), and the isolation test
+  that crashed the compiler on a `[]*pkgInfo{{...}}` literal, which is an
+  artefact of writing an artificial test, not of the code.
+  Gate: s1 -> s2 -> s3, cmp identical at 5,231,144 bytes, sha256 c97c357a.
+- The legacy compiler cannot check this tree any more: `legacy/moxie` (built
+  2026-11-23) rejects `nil` as an `Expr` at `pkg/syntax/parse_type.mx:295,528,772`,
+  which stage4 accepts. That is a wood-law divergence to close, and it means the
+  only reliable type-check is the gate.
 
 - 2026-11-26, fifty-eighth stop (goal round 23), code head `7a304a6f`. PUSH STEP
   1 LANDED: `ir_util.mx`'s byte and string builders are named slice types with an
