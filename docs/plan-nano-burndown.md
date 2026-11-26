@@ -989,6 +989,26 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-26, fifty-fifth stop (goal round 7), code head `de899b85`. MAPS STEP 17
+  ATTEMPTED AND REVERTED, and it produced the reason the maps phase is stuck. The
+  package tables (`map[string]*pkgInfo`, pointer values so item 11's text rule
+  does not apply) were converted to a `pkgTab` - a `StrTab` keyed to a slot plus
+  the owner's `[]*pkgInfo` - with `reserve()` sizing both. It COMPILED, and s1
+  built it (5,229,152 bytes, zero errors); then the s1 compiler SEGFAULTED
+  building the tree, symbolised to `mxutil.(*StrTab).Get`. The backing was
+  already freed: a map records the arena it was CREATED in and keeps its buckets
+  there for life (`ed83d882`), so `bst.pkgByPath` was root-resident while being
+  filled inside `parser.walk`; the replacement allocated in `walk`'s frame, which
+  dies. `rootPkgMap` cannot patch it with the sovereign borrow it already uses -
+  a borrow only redirects the slots pushed while it is on top, and every callee
+  pushes its own fn arena over it, the note the `tc_universe` stopgap carries.
+  §2.2 item 12 states the rule (a table that outlives the frame it is filled in
+  must be able to name its arena) and the unlock (§1's own prescription: take
+  `*runtime.Arena` as a parameter and allocate through `runtime.ArenaAlloc`,
+  which only a package importing `runtime` can do - so the table lives in
+  `_mxc_stage4`, not `pkg/mxutil`, with its own arrays instead of a `StrTab`).
+  The tree is back at the 16a state: 273 maps, only the stopgap modified.
+
 - 2026-11-26, fifty-fourth stop (goal round 6), code head `9dde0d88`. MAPS STEP
   16c: the second attempt at `valName`/`allocTypes`, in the shape §2.2 item 11
   prescribed (write the value slice inline at the call site, no method taking
