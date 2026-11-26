@@ -342,13 +342,23 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    only mechanism that survives a callee is `ManualArenaEnter`, which §1 makes
    illegal and which this burndown exists to delete.
    SO: a table that OUTLIVES THE FRAME IT IS FILLED IN cannot be converted until
-   it can name its arena, and the two ways to name one today are manual mode
-   (forbidden) or the arena threading that §3.2 owns. This is why the maps phase
-   is not mechanical and why the count has stalled at 273. The steps that DO
-   work are the ones already taken: tables whose whole life is one function
-   (steps 14, 16a), and tables whose owner is the caller and which are read
-   before that frame dies (step 15's `pkgClosure` params). Anything else waits
-   for §3.2, or must keep the map.
+   it can name its arena. This is why the maps phase is not mechanical and why
+   the count has stalled at 273. The steps that DO work are the ones already
+   taken: tables whose whole life is one function (steps 14, 16a), and tables
+   whose owner is the caller and which are read before that frame dies (step 15's
+   `pkgClosure` params). Anything else waits for the mechanism below, or must
+   keep the map.
+   THE UNLOCK, and it is §1's own prescription rather than manual mode: a table
+   that takes its arena AS A PARAMETER and allocates through
+   `runtime.ArenaAlloc(a, size)`. Only a package that imports `runtime` can do
+   that, which rules out `pkg/mxutil` (the runtime's codec imports it, so an
+   `*runtime.Arena` field there is an import cycle) - so the table has to live in
+   the consuming package (`_mxc_stage4` for the package tables), with its own
+   open-addressing arrays rather than a `StrTab` inside, and `grow` allocating
+   the larger array from the same `a`. That is the next step for the maps phase:
+   write `pkgTab` with `reserve(a *runtime.Arena)` and `grow` via `ArenaAlloc`,
+   pass the root arena in from `resolver.walk`'s caller, and it is the template
+   for every remaining lifetime-bearing table.
 
 ## 3. Work, in order
 
