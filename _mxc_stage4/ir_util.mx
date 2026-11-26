@@ -46,16 +46,62 @@ func safeSSAName(v SSAValue) (s string) {
 }
 
 
+// ibuf and strlist are the named slice types this file builds with. A named
+// slice type with a VALUE receiver is the shape a `push` becomes: the receiver
+// IS the caller's header, so `s = ns` after a grow writes the caller's variable,
+// and `resize` (which binds a slice VARIABLE) is usable inside the method - a
+// helper taking *[]T could not use it, and one RETURNING a slice would be
+// deep-copied by the return protocol.
+type ibuf []byte
+
+func (s ibuf) add(v byte) {
+	if len(s) == cap(s) {
+		n := len(s) * 2
+		if n < 4 {
+			n = 4
+		}
+		// []T{:0:n} is CAPACITY n with length 0, and the resize is what makes
+		// it writable: []T{:n} would start full and overflow on the next resize.
+		ns := []byte{:0:n}
+		resize(ns, len(s))
+		for i := int32(0); i < len(s); i++ {
+			ns[i] = s[i]
+		}
+		s = ns
+	}
+	resize(s, len(s)+1)
+	s[len(s)-1] = v
+}
+
+type strlist []string
+
+func (s strlist) add(v string) {
+	if len(s) == cap(s) {
+		n := len(s) * 2
+		if n < 4 {
+			n = 4
+		}
+		ns := []string{:0:n}
+		resize(ns, len(s))
+		for i := int32(0); i < len(s); i++ {
+			ns[i] = s[i]
+		}
+		s = ns
+	}
+	resize(s, len(s)+1)
+	s[len(s)-1] = v
+}
+
 func irEscapeString(s string) (sv string) {
-	var buf []byte
+	var buf ibuf
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c >= 32 && c < 127 && c != '\\' && c != '"' {
-			push(buf, c)
+			buf.add(c)
 		} else {
-			push(buf, '\\')
-			push(buf, "0123456789ABCDEF"[c>>4])
-			push(buf, "0123456789ABCDEF"[c&0xf])
+			buf.add('\\')
+			buf.add("0123456789ABCDEF"[c>>4])
+			buf.add("0123456789ABCDEF"[c&0xf])
 		}
 	}
 	return string(buf)
@@ -122,7 +168,7 @@ func parseStructFields(s string) (ss []string) {
 		return nil
 	}
 	inner := s[1 : len(s)-1]
-	var fields []string
+	var fields strlist
 	depth := 0
 	start := int32(0)
 	inTag := false
@@ -143,15 +189,15 @@ func parseStructFields(s string) (ss []string) {
 			depth--
 		} else if ch == ',' && depth == 0 {
 			fv := llvmTrimSpace(string(inner[start:i]))
-			push(fields, fv)
+			fields.add(fv)
 			start = i + 1
 		}
 	}
 	f := llvmTrimSpace(string(inner[start:]))
 	if f != "" {
-		push(fields, f)
+		fields.add(f)
 	}
-	return fields
+	return []string(fields)
 }
 
 func llvmTrimSpace(s string) (sv string) {
@@ -431,13 +477,13 @@ func irItoa(n int32) (s string) {
 	if neg {
 		n = -n
 	}
-	buf := []byte{:0:20}
+	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		push(buf, byte('0'+n%10))
+		buf.add(byte('0' + n%10))
 		n /= 10
 	}
 	if neg {
-		push(buf, '-')
+		buf.add('-')
 	}
 	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
 		buf[i], buf[j] = buf[j], buf[i]
@@ -456,13 +502,13 @@ func irItoa64(n int64) (s string) {
 	if n < 0 {
 		return "-9223372036854775808"
 	}
-	buf := []byte{:0:20}
+	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		push(buf, byte('0'+n%10))
+		buf.add(byte('0' + n%10))
 		n /= 10
 	}
 	if neg {
-		push(buf, '-')
+		buf.add('-')
 	}
 	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
 		buf[i], buf[j] = buf[j], buf[i]
@@ -496,15 +542,21 @@ func runeToUTF8(r rune) (s string) {
 	if r < 0 || r > 0x10FFFF {
 		r = 0xFFFD
 	}
-	var out []byte
+	var out ibuf
 	if r <= 0x7F {
-		push(out, byte(r))
+		out.add(byte(r))
 	} else if r <= 0x7FF {
-		push(out, byte(0xC0|(r>>6)), byte(0x80|(r&0x3F)))
+		out.add(byte(0xC0 | (r >> 6)))
+		out.add(byte(0x80 | (r & 0x3F)))
 	} else if r <= 0xFFFF {
-		push(out, byte(0xE0|(r>>12)), byte(0x80|((r>>6)&0x3F)), byte(0x80|(r&0x3F)))
+		out.add(byte(0xE0 | (r >> 12)))
+		out.add(byte(0x80 | ((r >> 6) & 0x3F)))
+		out.add(byte(0x80 | (r & 0x3F)))
 	} else {
-		push(out, byte(0xF0|(r>>18)), byte(0x80|((r>>12)&0x3F)), byte(0x80|((r>>6)&0x3F)), byte(0x80|(r&0x3F)))
+		out.add(byte(0xF0 | (r >> 18)))
+		out.add(byte(0x80 | ((r >> 12) & 0x3F)))
+		out.add(byte(0x80 | ((r >> 6) & 0x3F)))
+		out.add(byte(0x80 | (r & 0x3F)))
 	}
 	return string(out)
 }
@@ -518,13 +570,13 @@ func simpleItoa(n int32) (s string) {
 	if neg {
 		n = -n
 	}
-	buf := []byte{:0:20}
+	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		push(buf, byte('0'+n%10))
+		buf.add(byte('0' + n%10))
 		n /= 10
 	}
 	if neg {
-		push(buf, '-')
+		buf.add('-')
 	}
 	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
 		buf[i], buf[j] = buf[j], buf[i]
@@ -540,13 +592,13 @@ func simpleItoa64(n int64) (s string) {
 	if neg {
 		n = -n
 	}
-	buf := []byte{:0:20}
+	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		push(buf, byte('0'+n%10))
+		buf.add(byte('0' + n%10))
 		n /= 10
 	}
 	if neg {
-		push(buf, '-')
+		buf.add('-')
 	}
 	for i, j := int32(0), len(buf)-1; i < j; i, j = i+1, j-1 {
 		buf[i], buf[j] = buf[j], buf[i]
