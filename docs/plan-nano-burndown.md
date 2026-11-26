@@ -78,9 +78,18 @@ file is kept as the change-set detail and archived. This file is the state.
 >   for backing the CALLER owns, and `ssaTab` (SSAValue keys, value kept in the
 >   caller's slice because there are no generics). Remaining shapes:
 >   `map[string]X` and `map[SSAValue]X`. Step 16a took the emitter's per-function
->   hoist/alloc/repair tables; the next group is `valName` and `allocTypes`
->   (21 and 70 sites, and the only two read on the operand path), then the
->   remaining `map[string]X` bulk.
+>   hoist/alloc/repair tables; the next group is `valName` and `allocTypes`,
+>   then the remaining `map[string]X` bulk.
+> - STEP 16b IS MEASURED, ready to write: `valName` is 21 sites (3 reads) and
+>   `allocTypes` is 33 writes and 32 reads. Every read has the same shape,
+>   `if at, ok := e.allocTypes[K]; ok && COND {`, which becomes
+>   `if sl, ok := e.allocTypes.Get(K); ok { if at := e.allocVals[sl]; COND {`
+>   or the flat three-line equivalent. IT MUST BE INLINED, NOT A HELPER: a
+>   helper returning `string` copies the backing bytes into the caller's arena
+>   at every call (text is one mutable type, and the return protocol deep-copies
+>   it), and these reads sit on the operand path - the same class of cost as the
+>   returned `[]*SSAAlloc` that cost 3.2 GB. Writes can use a `setVal`/`setAlloc`
+>   helper that returns nothing.
 > - `pkg/mxutil` still cannot name `runtime.Arena` (the runtime's codec imports
 >   mxutil, so that field would close an import cycle). A table that needs to
 >   survive its own frame therefore states its arena through `Reserve` at the
