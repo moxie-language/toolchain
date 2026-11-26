@@ -212,6 +212,19 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    sound and the incremental path is not. This is the universe-lifetime bug the
    stopgap papers over, and it is why no gate verdict is trustworthy until §3.2
    lands.
+4b. **MINIMAL REPRODUCER for item 4's `NUL character is not allowed in names`**
+   (found 2026-11-26 while testing a slice shape). A 20-line program under
+   `tests/<any>/main.mx` that imports ONLY `moxielang.dev/pkg/mxutil` and calls
+   `mxutil.WriteStr` builds as far as clang and dies on
+   `@"reflect/types.type:interface:{EncodeTo:func:{named:io.\00\00\00\00\00\00}...`
+   - the `named:io.` tail carries raw NUL bytes where the package name should be,
+   and the same descriptor's `moxie.Codec` entry is malformed too. The same shape
+   built and RAN a minute earlier with the same compiler, so the trigger is not
+   the source text: it is the descriptor's name construction, and it is
+   order-dependent. Consequence for the method: SMALL-PROGRAM BUILDS ARE NOT A
+   RELIABLE CHECK - the compiler's own self-build (the gate) is - and the defect
+   now has a reproducer that needs two files and no stdlib.
+
 5. **`reject_generic_assign_mismatch` is red** (open). stage4 identifies an
    instantiated generic by its origin only, so `Box[int32]` assigns to
    `Box[uint32]`; legacy (go/types) rejects it. A type-identity defect, after
