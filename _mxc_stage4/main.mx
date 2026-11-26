@@ -61,11 +61,89 @@ func rootNestedFlagMap(out *map[string]map[string]bool) {
 	runtime.SovereignRestoreArena(prev)
 }
 
-func rootPkgMap(out *map[string]*pkgInfo) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]*pkgInfo{}
-	runtime.SovereignRestoreArena(prev)
+// pkgTabCap is the declared capacity of the root package table. A build has
+// tens to a few hundred packages; the table is allocated ONCE at this capacity
+// and never grows, so its rows belong to whatever arena the allocation named.
+pkgTabCap = int32(2048)
+
+// pkgEnt is one row of a pkgTab: an import path and the package it resolves to.
+type pkgEnt struct {
+	key string
+	pkg *pkgInfo
+}
+
+// pkgTab resolves an import path to its package as a SORTED slice of pairs with
+// binary search. It replaces map[string]*pkgInfo, and it is the shape that
+// satisfies A1, A2 and A3 without qualification: the capacity is declared where
+// the rows are allocated (A1), the rows have exactly one owner (A2), and there
+// is no growth path, so placement is never decided at run time and the bound
+// cannot be exceeded silently (A3 - set past capacity panics).
+//
+// ents has len == the DECLARED CAPACITY and `n` is the number of used rows,
+// because a slice cannot be made len 0 with a capacity without a growth step.
+// Rows stay in sorted position, so inserts are O(n) and lookups O(log n); n is
+// the package count, so that beats the hashing it replaces.
+//
+// ALLOCATION IS ALWAYS AT THE CALL SITE, never in a method: a method's frame is
+// released at its return, so `t.ents = []pkgEnt{:n}` inside a reserve helper
+// would hand back rows that die with the helper.
+type pkgTab struct {
+	ents []pkgEnt
+	n    int32
+}
+
+func (t *pkgTab) set(k string, p *pkgInfo) {
+	lo := int32(0)
+	hi := t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		t.ents[lo].pkg = p
+		return
+	}
+	// The bound is the declaration. Past it, the declaration does not describe
+	// the data, so it is refused by name instead of writing past the rows.
+	if t.n >= int32(len(t.ents)) {
+		panic("pkgTab: declared capacity exceeded")
+	}
+	for i := t.n; i > lo; i-- {
+		t.ents[i] = t.ents[i-1]
+	}
+	t.ents[lo] = pkgEnt{k, p}
+	t.n++
+}
+
+func (t *pkgTab) find(k string) (p *pkgInfo) {
+	lo := int32(0)
+	hi := t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		return t.ents[lo].pkg
+	}
+	return nil
+}
+
+func (t *pkgTab) len() (n int32) { return t.n }
+
+// rootPkgMap allocates the rows in the ROOT arena by name. This table outlives
+// the frame that fills it, so the one allocation it needs names where it lives;
+// it never grows, so no other allocation can escape that frame.
+func rootPkgMap(out *pkgTab, n int32) {
+	out.ents = unsafe.Slice((*pkgEnt)(runtime.ArenaAlloc(runtime.RootArena(), uintptr(n)*unsafe.Sizeof(pkgEnt{}))), n)
+	out.n = 0
 }
 
 // keepStrs copies a string slice into the ROOT arena, for the same reason.
@@ -136,7 +214,7 @@ type buildState struct {
 	pkgKeyMemo      map[string]string
 	// pkgByPath resolves an import path to its package, so a cache key can
 	// hash a dependency that the memo does not hold yet (pkgHash).
-	pkgByPath   map[string]*pkgInfo
+	pkgByPath   pkgTab
 	pkgHashBusy map[string]bool
 	// pkgExportKeyMemo caches the EXPORT key (pkgExportHash): sources plus
 	// imports' export keys, with no dispatch fingerprint and no link-set
@@ -2680,7 +2758,8 @@ func pkgHash(p *pkgInfo) (s string) {
 		// resolver order, but six of this function's call sites hash a
 		// dependency to compare or report it, which leaves the memo filled in
 		// whatever order those reached; the key must not depend on that.
-		if dp, found := bst.pkgByPath[imp]; found && dp != nil && dp != p {
+		dp := bst.pkgByPath.find(imp)
+		if dp != nil && dp != p {
 			if bst.pkgHashBusy == nil {
 				rootFlagMap(&bst.pkgHashBusy)
 			}
@@ -2774,7 +2853,8 @@ func pkgExportHash(p *pkgInfo) (s string) {
 			acc = acc | []byte("|") | dh
 			continue
 		}
-		if dp, found := bst.pkgByPath[imp]; found && dp != nil && dp != p {
+		dp := bst.pkgByPath.find(imp)
+		if dp != nil && dp != p {
 			if bst.pkgExportBusy == nil {
 				rootFlagMap(&bst.pkgExportBusy)
 			}
@@ -4274,11 +4354,11 @@ func (r *resolver) walk(path, importer string) {
 		r.walk(imp, path)
 	}
 	push(r.order, pkg)
-	if bst.pkgByPath == nil {
-		rootPkgMap(&bst.pkgByPath)
+	if bst.pkgByPath.len() == 0 {
+		rootPkgMap(&bst.pkgByPath, pkgTabCap)
 	}
-	bst.pkgByPath[path] = pkg
-	bst.pkgByPath[pkg.path] = pkg
+	bst.pkgByPath.set(path, pkg)
+	bst.pkgByPath.set(pkg.path, pkg)
 }
 
 func resolveAll(rootPkg string, root string) (ss []*pkgInfo) {
@@ -5240,7 +5320,7 @@ func graphArenaFor(key string, hint int32) (a uintptr) {
 }
 
 // ensurePkgLoaded materialises one package graph if it is not in the registry.
-func ensurePkgLoaded(key string, byPath map[string]*pkgInfo, cacheBase string) {
+func ensurePkgLoaded(key string, byPath *pkgTab, cacheBase string) {
 	if key == "" || cctx.universe == nil || cctx.universe.Registry == nil {
 		return
 	}
@@ -5249,7 +5329,7 @@ func ensurePkgLoaded(key string, byPath map[string]*pkgInfo, cacheBase string) {
 	if existing := cctx.universe.Registry[key]; existing != nil && !existing.Synthetic {
 		return
 	}
-	pi := byPath[key]
+	pi := byPath.find(key)
 	if pi == nil {
 		return
 	}
@@ -6642,18 +6722,19 @@ func cmdDispIndex() {
 	// The simpler loader shape: before compiling Q, load Q's transitive tier-2
 	// closure and release it after Q. Its peak is max over Q of |closure(Q)|,
 	// which decides whether the last-use rule is needed at all.
-	byPath := map[string]*pkgInfo{}
+	byPath := pkgTab{}
+	byPath.ents = []pkgEnt{:int32(len(pkgs))*2 + 8}
 	for _, pkg := range pkgs {
-		byPath[pkg.path] = pkg
-		byPath[dispPkgKey(pkg)] = pkg
+		byPath.set(pkg.path, pkg)
+		byPath.set(dispPkgKey(pkg), pkg)
 	}
 	peakPerCompile := int32(0)
 	for _, pkg := range pkgs {
 		seen := mxutil.StrTab{}
 		out := mxutil.StrTab{}
-		seen.Reserve(int32(len(byPath)) + 1)
-		out.Reserve(int32(len(byPath)) + 1)
-		dispTier2Closure(pkg, byPath, &ifaceMethods, &pkgMethods, &seen, &out)
+		seen.Reserve(byPath.len() + 1)
+		out.Reserve(byPath.len() + 1)
+		dispTier2Closure(pkg, &byPath, &ifaceMethods, &pkgMethods, &seen, &out)
 		if out.Len() > peakPerCompile {
 			peakPerCompile = out.Len()
 		}
@@ -6664,9 +6745,9 @@ func cmdDispIndex() {
 // dispTier2Closure collects the tier-2 packages in pkg's transitive import
 // closure. Free function with explicit parameters: moxie closures do not capture
 // outer scope, so recursion needs its state passed in.
-func dispTier2Closure(pkg *pkgInfo, byPath map[string]*pkgInfo, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab, seen *mxutil.StrTab, out *mxutil.StrTab) {
+func dispTier2Closure(pkg *pkgInfo, byPath *pkgTab, ifaceMethods *mxutil.StrTab, pkgMethods *mxutil.StrTab, seen *mxutil.StrTab, out *mxutil.StrTab) {
 	for _, imp := range pkg.imports {
-		p := byPath[imp]
+		p := byPath.find(imp)
 		if p == nil {
 			continue
 		}
@@ -7657,7 +7738,7 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		resetParseScope()
 		before := int32(len(cctx.universe.Registry))
 		for _, nk := range needs {
-			ensurePkgLoaded(nk, cctx.pkgByPath, cacheBase)
+			ensurePkgLoaded(nk, &cctx.pkgByPath, cacheBase)
 		}
 		mxutil.WriteStr(2, "  pre "|pkg.path|" needs="|simpleItoa(int32(len(needs)))|" reg "|simpleItoa(before)|"->"|simpleItoa(int32(len(cctx.universe.Registry)))|"\n")
 		typeCheckPkgSource(cacheBase, pkg.dir, pkg.files, pkg.path, compilePath, cachedMxh)
@@ -7723,12 +7804,12 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 // walk fills it from its own frames, so the caller must Reserve its backing
 // before the call (a table passed by value keeps the caller's count at zero,
 // and a table that grew here would leave a dangling backing behind).
-func pkgClosure(key string, byPath map[string]*pkgInfo, out *mxutil.StrTab) {
+func pkgClosure(key string, byPath *pkgTab, out *mxutil.StrTab) {
 	if key == "" || out.Has(key) {
 		return
 	}
 	out.Set(key, 1)
-	p := byPath[key]
+	p := byPath.find(key)
 	if p == nil {
 		return
 	}
@@ -7743,12 +7824,12 @@ func pkgClosure(key string, byPath map[string]*pkgInfo, out *mxutil.StrTab) {
 // so a provider needed again is reloaded by the next package that dispatches
 // to it.
 func ensurePkgClosure(key string) {
-	if key == "" || cctx.pkgByPath == nil {
+	if key == "" || cctx.pkgByPath.len() == 0 {
 		return
 	}
 	set := mxutil.StrTab{}
-	set.Reserve(int32(len(cctx.pkgByPath)) + 1)
-	pkgClosure(key, cctx.pkgByPath, &set)
+	set.Reserve(cctx.pkgByPath.len() + 1)
+	pkgClosure(key, &cctx.pkgByPath, &set)
 	ks := []string{:0}
 	for si := int32(0); si < set.Slots(); si++ {
 		k, ok := set.KeyAt(si)
@@ -7759,7 +7840,7 @@ func ensurePkgClosure(key string) {
 	}
 	sortByPkgOrder(ks)
 	for _, k := range ks {
-		ensurePkgLoaded(k, cctx.pkgByPath, cctx.graphCacheBase)
+		ensurePkgLoaded(k, &cctx.pkgByPath, cctx.graphCacheBase)
 		if l, ok := cctx.dispLastUse.Get(k); !ok || l < cctx.curPkgIdx {
 			dispLastUseSet(k, cctx.curPkgIdx)
 		}
@@ -7800,12 +7881,15 @@ func sortByPkgOrder(ks []string) {
 // types). Needs are in dependency order so an mxh resolves its imports' names
 // while it parses.
 func computeGraphNeeds(pkgs []*pkgInfo) {
-	byPath := map[string]*pkgInfo{}
+	byPath := pkgTab{}
 	order := mxutil.StrTab{}
 	runtime.ManualArenaEnter(runtime.RootArena())
+	// allocated HERE: this table becomes cctx.pkgByPath and outlives the frame,
+	// which is why the map it replaced had its buckets created in this scope.
+	byPath.ents = []pkgEnt{:int32(len(pkgs))*2 + 8}
 	for i, p := range pkgs {
-		byPath[p.path] = p
-		byPath[dispPkgKey(p)] = p
+		byPath.set(p.path, p)
+		byPath.set(dispPkgKey(p), p)
 		order.Set(p.path, int32(i))
 		order.Set(dispPkgKey(p), int32(i))
 	}
@@ -7823,8 +7907,8 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 		// merely mentions String does not pin every String impl for its whole
 		// compile.
 		set := mxutil.StrTab{}
-		set.Reserve(int32(len(byPath)) + 1)
-		pkgClosure(key, byPath, &set)
+		set.Reserve(byPath.len() + 1)
+		pkgClosure(key, &byPath, &set)
 		ks := []string{:0}
 		for si := int32(0); si < set.Slots(); si++ {
 			k, ok := set.KeyAt(si)
@@ -9049,10 +9133,11 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 	// The base is after the one-time build maps (needs, last-use, path index);
 	// only per-package growth from here is a leak.
 	cctx.arenaCheckBase = runtime.ArenaUsed(cctx.buildArena)
-	byPathT2 := map[string]*pkgInfo{}
+	byPathT2 := pkgTab{}
+	byPathT2.ents = []pkgEnt{:int32(len(pkgs))*2 + 8}
 	for _, tp := range pkgs {
-		byPathT2[tp.path] = tp
-		byPathT2[dispPkgKey(tp)] = tp
+		byPathT2.set(tp.path, tp)
+		byPathT2.set(dispPkgKey(tp), tp)
 	}
 	for pi, pkg := range pkgs {
 		// One checkpoint per package: the stop point, and the place the
@@ -9100,7 +9185,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		// working set is rebuilt from scratch for each package.
 		if needs != nil {
 			for _, nk := range needs {
-				ensurePkgLoaded(nk, byPathT2, cacheBase)
+				ensurePkgLoaded(nk, &byPathT2, cacheBase)
 			}
 		}
 		if getenv("MOXIE_GRAPH_LOG") != "" {
@@ -9118,7 +9203,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		// is tier 2. Released below once their last user has been emitted.
 		if !pkg.baked {
 			for _, imp := range pkg.imports {
-				ip := byPathT2[imp]
+				ip := byPathT2.find(imp)
 				if ip == nil || ip.baked {
 					continue
 				}
@@ -9654,14 +9739,14 @@ func workerEntryExport(arg unsafe.Pointer) {
 	// whose spelling differs from it, which is the same class of divergence as
 	// the export/object key split: the worker then reads a file the parent
 	// never wrote.
-	rootPkgMap(&bst.pkgByPath)
+	rootPkgMap(&bst.pkgByPath, pkgTabCap)
 	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
-		bst.pkgByPath[meta.pkgs[i].path] = meta.pkgs[i]
+		bst.pkgByPath.set(meta.pkgs[i].path, meta.pkgs[i])
 	}
 	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
 		for _, imp := range meta.pkgs[i].imports {
 			if di, ok := idxByPath[imp]; ok {
-				bst.pkgByPath[imp] = meta.pkgs[di]
+				bst.pkgByPath.set(imp, meta.pkgs[di])
 			}
 		}
 	}
@@ -10190,7 +10275,9 @@ func cmdBuildRuntime() {
 	// with twelve `undefined: bytealg`: the closure had been typed but never
 	// written out, and nothing put a sibling's names in the registry.
 	cacheBase := pkgCacheDir()
-	byPath := map[string]*pkgInfo{}
+	byPath := pkgTab{}
+	// the closure is resolved below, so the bound is the declared table size
+	byPath.ents = []pkgEnt{:pkgTabCap}
 	var rtClosure []*pkgInfo
 	{
 		var all []*pkgInfo
@@ -10217,7 +10304,7 @@ func cmdBuildRuntime() {
 			src := concatSources(dp.dir, dp.files)
 			mkdirAll(mxutil.JoinPath(cacheBase, safeName(dp.path)), 0755)
 			TypeCheckOnly(src, compilePath, cachedMxhPath(cacheBase, dp), dp.dir)
-			byPath[dp.path] = dp
+			byPath.set(dp.path, dp)
 			push(rtClosure, dp)
 		}
 	}
@@ -10228,7 +10315,7 @@ func cmdBuildRuntime() {
 			compilePath = dp.name
 		}
 		for _, imp := range dp.imports {
-			ensurePkgLoaded(imp, byPath, cacheBase)
+			ensurePkgLoaded(imp, &byPath, cacheBase)
 		}
 		src := concatSources(dp.dir, dp.files)
 		ir := compileSource(src, compilePath, triple, dp.dir)
