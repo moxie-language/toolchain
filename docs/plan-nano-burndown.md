@@ -929,6 +929,24 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-26, fifty-third stop (goal round 5), code head `e1831a25`. MAPS STEP
+  16b WAS ATTEMPTED AND REVERTED, and the measurement is the deliverable. The
+  conversion of `valName` and `allocTypes` to `ssaTab` + `[]string` compiles,
+  links and builds the compiler, and then needs 11x the memory on the one
+  function this file watches: cold `tests/slice`, 1 GB box, `classFrag`
+  `net=123MB` under the 16a compiler (rc=0) against `net=1406MB` under the 16b
+  compiler (rc=137, cgroup OOM). §2.2 item 11 carries the mechanism (a mutating
+  method that takes the text as a PARAMETER copies it into the receiver's
+  sovereign arena, once per value) and the shape to use instead (write the
+  value slice inline at the call site, so only the string header is stored).
+  TWO PROCESS FACTS paid for on the way: a WARM build of the same input reports
+  77MB, so only cold-against-cold compares; and `scripts/moxbox.sh` STOPS
+  `mxbuild.scope` when it starts, so starting a second build while one runs
+  kills the first - that killed a self-build midway and is why it reported
+  rc=130.
+- The tree was restored to `0ecf0689` with `git checkout --` on the eight
+  touched files; `scripts/nano_audit.sh` reads 273 maps again.
+
 - 2026-11-26, fifty-second stop (goal round 4), code head `94698fa0`. MAPS STEP
   16a: the emitter's four per-function `map[SSAValue]X` tables are ssaTabs -
   `allocBlock` (+ `allocBlocks []int32`), `hoistAllocs`, `hoisted` (no value
