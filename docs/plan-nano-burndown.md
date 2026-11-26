@@ -1013,6 +1013,34 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-26, fifty-sixth stop (goal round 8), code head `b9bc03b3`. MAPS STEP
+  18 ATTEMPTED AND REVERTED: `StrTab.Adopt` (backing buffers the CALLER allocated
+  in an arena it names, which is what a map's owner arena gives for free) plus
+  `pkgTab` over it. It compiled and built the compiler (`rc=0`), and running it
+  on `tests/slice` OOM'd the 1 GB box while emitting `mxregexp` with a steady
+  ~30 MB/member climb (`parseEscape` 1302MB, `parseConcat` 1337, `classFrag`
+  1408, rss 1009) against the 16a compiler's 218MB at the same point. The
+  emitter was NOT touched by that step, and `Adopt` also needed a `fixed` field
+  on `StrTab` - a type every package in the closure uses - so the leak is
+  unattributed between the two halves; the split to run first is recorded in
+  §2.2 item 12.
+- PROCESS, and it explains why the cheap checks were not cheap: after
+  `nano_gate.sh` runs `$C clean`, the per-compiler cache is empty, so a filter
+  build rebuilds all 78 packages (~2 h). The cache does work per package, and
+  the compiler has `-c` (compile the closure into the cache, stop before the
+  link) and `-j N`; with a WARM cache a change to `main.mx` re-emits only
+  `main`. Run filters before a gate, not after one.
+- THE MAPS PHASE IS BLOCKED ON ARENA THREADING, not on cleverness. Four designs
+  are now measured and rejected: setter taking text (item 11, 11x), inline slice
+  + push (item 11, 2x), unowned slot table (item 12, SIGSEGV in `StrTab.Get`),
+  adopted backing (leak, this entry). The pattern behind all four is one missing
+  capability: a table that outlives the frame that fills it must name its arena,
+  and the tree can only name one through manual mode (§1, being deleted) or
+  explicit threading (§3.2). The next maps step is therefore §3.2's work, or a
+  table whose whole life is one frame - and §3.0's inventory cannot reach zero
+  before that lands. The arrays (587) and `push` (695) phases do not share this
+  blocker.
+
 - 2026-11-26, fifty-fifth stop (goal round 7), code head `de899b85`. MAPS STEP 17
   ATTEMPTED AND REVERTED, and it produced the reason the maps phase is stuck. The
   package tables (`map[string]*pkgInfo`, pointer values so item 11's text rule
