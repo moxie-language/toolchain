@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 245 | 0 | 575 | 0 | 0 |
+| `_mxc_stage4` | 245 | 0 | 557 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **273** | **0** | **695** | **0** | **0** |
+| **total** | **273** | **0** | **677** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1098,6 +1098,23 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-26, fifty-eighth stop (goal round 23), code head `7a304a6f`. PUSH STEP
+  1 LANDED: `ir_util.mx`'s byte and string builders are named slice types with an
+  `add` method (`ibuf []byte`, `strlist []string`), which is §3.5's measured
+  mechanism - the value receiver is the caller's header, so `s = ns` writes the
+  caller's variable and `resize` works inside the method. Multi-value pushes
+  became one `add` per byte, and `parseStructFields` returns an explicit
+  `[]string(fields)`. push 695 -> 677. Gate: s1 -> s2 -> s3, cmp identical at
+  5,226,848 bytes, sha256 99a70800.
+  THEN the maps decision was made (A1/A2/A3 check, §2.2 item 12): presize, sort,
+  binary search - the only replacement shape that declares its capacity where the
+  rows are allocated, has exactly one owner, and has no growth path at all, so no
+  arena has to be named and no bound can be exceeded silently. `pkgTab` is now a
+  sorted `[]pkgEnt` at a declared capacity with binary search; the one table that
+  outlives its frame (`bst.pkgByPath`) gets its rows from
+  `ArenaAlloc(RootArena())` by name, and every local table allocates its rows at
+  the call site, because a method's frame is released at its return. Gating now.
 
 - 2026-11-26, fifty-seventh stop (goal round 15), code head `80f72489`. ARRAYS
   PHASE CLOSED, and the phase was four fields rather than 587 items. The
