@@ -359,6 +359,19 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    write `pkgTab` with `reserve(a *runtime.Arena)` and `grow` via `ArenaAlloc`,
    pass the root arena in from `resolver.walk`'s caller, and it is the template
    for every remaining lifetime-bearing table.
+   ATTEMPTED AND REVERTED ANYWAY (2026-11-26, round 8): `StrTab.Adopt` was
+   written exactly as described plus a `pkgTab` over it, and it COMPILED and
+   built the compiler (`rc=0`). Run on a small program it then OOM'd the 1 GB box
+   while emitting `mxregexp`, with a steady climb of ~30 MB per member
+   (`parseEscape` net=1302MB, `parseConcat` 1337, `classFrag` 1408, rss 1009MB)
+   where the 16a compiler at the same point reads 218MB - so the adopted-backing
+   path leaks per member, and the emitter's own code was NOT touched by that
+   step. `Adopt` also had to append a `fixed` field to `StrTab`, a type used by
+   every package in the closure, so the leak could come from either half; it was
+   reverted rather than bisected because each disambiguation costs a cold 2 h
+   build. ISOLATE IT BEFORE RETRYING: the split is one build with `Adopt` and no
+   `pkgTab` (does the empty-but-adopted table leak?) against one with neither.
+   Do not assume the owner-arena design is sound until that number is explained.
    THE IDIOM IS ALREADY IN THIS TREE, so no new machinery is needed to allocate:
    `unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)`
    appears in `_mxc_stage4/cstate.mx:73` and `_mxc_stage4/main.mx:3316`, and
