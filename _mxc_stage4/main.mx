@@ -61,6 +61,63 @@ func rootNestedFlagMap(out *map[string]map[string]bool) {
 	runtime.SovereignRestoreArena(prev)
 }
 
+// pathIdx maps an import path to its index in the package list. It is the
+// second instance of §3.0's map template: a sorted slice of pairs at a declared
+// capacity, rows allocated at the OWNER's site (never in a method, whose frame
+// dies at return), and no growth path, so nothing about placement is decided at
+// run time. The value is an ordinary int32, so no pointer and no growth.
+type pathIdxEnt struct {
+	key string
+	val int32
+}
+
+type pathIdx struct {
+	ents []pathIdxEnt // len == declared capacity
+	n    int32
+}
+
+func (t *pathIdx) set(k string, v int32) {
+	lo := int32(0)
+	hi := t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		t.ents[lo].val = v
+		return
+	}
+	if t.n >= int32(len(t.ents)) {
+		panic("pathIdx: declared capacity exceeded")
+	}
+	for i := t.n; i > lo; i-- {
+		t.ents[i] = t.ents[i-1]
+	}
+	t.ents[lo] = pathIdxEnt{k, v}
+	t.n++
+}
+
+func (t *pathIdx) get(k string) (v int32, ok bool) {
+	lo := int32(0)
+	hi := t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		return t.ents[lo].val, true
+	}
+	return 0, false
+}
+
 // pkgTabCap is the declared capacity of the root package table. A build has
 // tens to a few hundred packages; the table is allocated ONCE at this capacity
 // and never grows, so its rows belong to whatever arena the allocation named.
@@ -9727,9 +9784,10 @@ func workerEntryExport(arg unsafe.Pointer) {
 	registerBuiltins()
 
 	// Build idxByPath for this thread's copy
-	idxByPath := map[string]int32{}
+	idxByPath := pathIdx{}
+	idxByPath.ents = []pathIdxEnt{:int32(len(meta.pkgs)) + 8}
 	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
-		idxByPath[meta.pkgs[i].path] = i
+		idxByPath.set(meta.pkgs[i].path, i)
 	}
 
 	// The worker's pkgHash must be able to resolve an import to its package,
@@ -9745,7 +9803,7 @@ func workerEntryExport(arg unsafe.Pointer) {
 	}
 	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
 		for _, imp := range meta.pkgs[i].imports {
-			if di, ok := idxByPath[imp]; ok {
+			if di, ok := idxByPath.get(imp); ok {
 				bst.pkgByPath.set(imp, meta.pkgs[di])
 			}
 		}
@@ -9775,7 +9833,7 @@ func workerEntryExport(arg unsafe.Pointer) {
 			continue
 		}
 		pkg := meta.pkgs[idx]
-		errMsg := workerCompilePkg(pkg, hashes[idx], meta, idxByPath)
+		errMsg := workerCompilePkg(pkg, hashes[idx], meta, &idxByPath)
 		workerSendResult(ringB, idx, errMsg)
 	}
 }
@@ -9802,9 +9860,9 @@ func workerSendResult(ring unsafe.Pointer, idx int32, errMsg string) {
 
 // workerLoadDeps recursively loads .mxh files for a package's imports,
 // ensuring transitive deps are loaded before the package that references them.
-func workerLoadDeps(pkg *pkgInfo, meta *workerMeta, idxByPath map[string]int32) (errMsg string) {
+func workerLoadDeps(pkg *pkgInfo, meta *workerMeta, idxByPath *pathIdx) (errMsg string) {
 	for _, imp := range pkg.imports {
-		di, ok := idxByPath[imp]
+		di, ok := idxByPath.get(imp)
 		if !ok {
 			continue
 		}
@@ -9863,7 +9921,7 @@ func workerLoadLinkSet(meta *workerMeta) (errMsg string) {
 
 // workerCompilePkg compiles one package in the worker thread. All deps must
 // already have .mxh in cache. Returns empty string on success, error text on failure.
-func workerCompilePkg(pkg *pkgInfo, hash string, meta *workerMeta, idxByPath map[string]int32) (errMsg string) {
+func workerCompilePkg(pkg *pkgInfo, hash string, meta *workerMeta, idxByPath *pathIdx) (errMsg string) {
 	// The whole link set is already loaded (workerLoadLinkSet at startup);
 	// reloading the deps is a no-op that keeps a lone worker correct.
 	if loadErr := workerLoadDeps(pkg, meta, idxByPath); loadErr != "" {
@@ -9944,9 +10002,10 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 	n := int32(len(pkgs))
 	done := []bool{:n}
 	needBuild := []bool{:n}
-	idxByPath := map[string]int32{}
+	idxByPath := pathIdx{}
+	idxByPath.ents = []pathIdxEnt{:n + 8}
 	for i := int32(0); i < n; i++ {
-		idxByPath[pkgs[i].path] = i
+		idxByPath.set(pkgs[i].path, i)
 	}
 
 	// Phase 1: check cache
@@ -9983,7 +10042,7 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 		visited := map[int32]bool{}
 		stack := []int32{:0:8}
 		for _, imp := range pkgs[i].imports {
-			if j, ok := idxByPath[imp]; ok {
+			if j, ok := idxByPath.get(imp); ok {
 				push(stack, j)
 			}
 		}
@@ -9995,7 +10054,7 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 			}
 			visited[top] = true
 			for _, imp := range pkgs[top].imports {
-				if j, ok := idxByPath[imp]; ok && !visited[j] {
+				if j, ok := idxByPath.get(imp); ok && !visited[j] {
 					push(stack, j)
 				}
 			}
