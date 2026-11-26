@@ -365,7 +365,29 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    whose owner is the caller and which are read before that frame dies (step 15's
    `pkgClosure` params). Anything else waits for the mechanism below, or must
    keep the map.
-   THE UNLOCK, and it is §1's own prescription rather than manual mode: a table
+   THE DECISION (2026-11-26, after the axiom check): **presize, sort, binary
+   search**. Of the five ways to replace a lifetime-bearing map, it is the only
+   one that satisfies the three axioms without qualification: the capacity is a
+   declaration made where the slice is allocated (A1 - "every property that
+   governs execution is declared", and the declared set includes "for each
+   product, its required lifetime"), the backing has exactly one owner from the
+   moment it exists (A2 - single authority, no "whoever inserted last"), and
+   there is no growth path at all, so nothing about placement is decided at run
+   time and nothing can be exhausted (A3 - default deny; "capacity exhausted"
+   is a listed A3 violation). `pkgByPath` holds tens to a few hundred packages,
+   so a binary search over a sorted pair slice costs less than the hashing it
+   replaces, and the shape is the presize-and-cursor one the memory rules
+   already prefer.
+   THE ALTERNATIVES, and why each is weaker: injecting an allocator into
+   `StrTab` declares the tier (A1) and keeps one owner (A2) but leaves capacity
+   unbounded at run time, which is A3's "capacity exhausted"; a table in the
+   compiler package with `ArenaAlloc` and a stated bound does satisfy all three
+   (its refusal on exceed IS the default-deny shape) and is the fallback for a
+   table that genuinely must grow, once the leak from step 18 is isolated; a
+   codec-relocated returned table decides placement in the protocol rather than
+   at the site, which is the inference A1 exists to eliminate, and it cannot
+   serve a table filled across a recursive walk anyway.
+   THE OLD TEXT, kept for the record: a table
    that takes its arena AS A PARAMETER and allocates through
    `runtime.ArenaAlloc(a, size)`. Only a package that imports `runtime` can do
    that, which rules out `pkg/mxutil` (the runtime's codec imports it, so an
