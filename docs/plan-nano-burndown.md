@@ -299,6 +299,18 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    that keeps the map's memory behaviour. `mxutil.StrTab.Set(k, v string)` does
    NOT show this cost because its keys are short names set rarely, not one long
    operand text per value.
+   SECOND ATTEMPT, ALSO REVERTED, and it narrows the rule: 16c wrote the value
+   slice INLINE at the call site (no method taking text, exactly the shape
+   prescribed above) and still OOM'd the same build - `classFrag` 234MB against
+   16a's 123MB, rc=137. The remaining copy is `push(e.valVals, v)`: `push` takes
+   the element BY VALUE into the runtime builtin, so a string element is copied
+   there, once per value. With 16b's method AND push it was 1406MB, with push
+   alone 234MB, with neither (a map, which stores the header) 123MB.
+   THE RULE, therefore: a table whose VALUE is text cannot be moved off a map on
+   this path by any shape that stores the text in a slice - the store itself is
+   the copy. What would work is a two-word handle (pointer + length) written
+   without a string assignment, or leaving these two tables as maps and burning
+   the rest of the 273 first. Do not retry the slice-of-strings shape.
    THE GATE DOES NOT CATCH THIS CLASS, and that is the lasting lesson: 16b kept
    the fixpoint (the compiler still builds itself), so `nano_gate.sh` alone would
    have passed it while every program build OOM'd. The check that catches it is a
