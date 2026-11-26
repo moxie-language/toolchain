@@ -413,15 +413,15 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 245 | 0 | 575 | 494 | 0 |
-| `pkg/types` | 21 | 0 | 40 | 34 | 0 |
-| `pkg/syntax` | 0 | 0 | 17 | 28 | 0 |
-| `pkg/mxcover` | 7 | 0 | 1 | 6 | 0 |
-| `pkg/mxutil` | 0 | 0 | 17 | 2 | 0 |
-| `pkg/mxsrc` | 0 | 0 | 41 | 3 | 0 |
+| `_mxc_stage4` | 245 | 0 | 575 | 0 | 0 |
+| `pkg/types` | 21 | 0 | 40 | 0 | 0 |
+| `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
+| `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
+| `pkg/mxutil` | 0 | 0 | 17 | 0 | 0 |
+| `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
-| `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 20 | 0 |
-| **total** | **273** | **0** | **695** | **587** | **0** |
+| `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
+| **total** | **273** | **0** | **695** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -430,6 +430,18 @@ the first three, nothing embedded it, its only consumers (`syntax.String`,
 `syntax.StartPos`) had no caller, and the two `Info` maps keyed by it
 (`Implicits`, `Scopes`) were never written. The four did not land together;
 each was its own gated commit, and the last was the smallest.
+
+METHOD CHANGE 2026-11-26, the array column: it read 587 and that was an
+ARTIFACT. `nano_audit.sh` counted `\[[0-9]+\]` unanchored, so every `x[0]` in
+the tree counted as a fixed array - 432 of the 587 were plain index expressions
+and the rest were prose in comments. Anchored to array TYPES (a `[N]` that
+follows whitespace, `(`, `,`, `*` or `]` and is followed by an element type) the
+closure declares FOUR: `constErrPkg`/`constErrMsg` (`[8]string`) and
+`instrNano`/`instrCount` (`[40]int64`, `[40]int32`), all four fields of
+`compileCtx`, and they became slices in the same step. So the arrays phase was
+never 587 items of work - it was four fields, and the table's old number was
+inflated ~150x. Any earlier prose in this file that treats the array count as a
+large backlog is void.
 
 METHOD CHANGE 2026-11-24 (`nano_audit` counts code only now): whole-line
 comments are excluded, because prose that mentions `map[K]V` or `push(` is

@@ -28,7 +28,12 @@ code_only() { grep -rh --include=*.mx -e '' "$@" 2>/dev/null | grep -vE '^[[:spa
 
 count_maps() { code_only "$@" | grep -o "map\[" | wc -l; }
 count_push() { code_only "$@" | grep -o "push(" | wc -l; }
-count_arrays() { code_only "$@" | grep -oE "\[[0-9]+\]" | wc -l; }
+# An ARRAY TYPE, not an index expression. The old pattern was `\[[0-9]+\]`,
+# which counts every `x[0]` in the tree: 587 reported against 4 real array-type
+# declarations in the closure (measured 2026-11-26). An array type's `[` follows
+# whitespace, `(`, `,`, `*`, `]` or the start of a line - never an identifier,
+# `)` or `]` - and is followed by an element type.
+count_arrays() { code_only "$@" | grep -oE "(^|[[:space:](,*])[[]([0-9]+)[]][A-Za-z_*([]" | wc -l; }
 count_ifaces() {
 	# A declaration is a line that names a type and the interface keyword:
 	# `type X interface {`, `X interface {` (inside a type block) and the
