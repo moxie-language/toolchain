@@ -38,7 +38,7 @@ file is kept as the change-set detail and archived. This file is the state.
 > below).
 >
 > State at this handoff (`git log -1` is authoritative):
-> - Code HEAD `94698fa0` on branch `nano-moxie` (nano steps 1-5, sixteen maps
+> - Code HEAD `80f72489` on branch `nano-moxie` (nano steps 1-5, sixteen maps
 >   conversions, and the AST's markers: `Decl`, `Stmt`, `Expr` converted and
 >   `Node` deleted, so the closure declares no interface at all; plus `Type`,
 >   `Object`, `ConstVal`, `SSAValue`, mxutil's alloc-site memo and the
@@ -61,18 +61,22 @@ file is kept as the change-set detail and archived. This file is the state.
 > - **Gate re-measured for maps step 16a** (on this host, as `mleku`):
 >   s1 -> s2 (rc 0) -> s3 (rc 0), `cmp s2 s3` byte-identical at
 >   **5,227,104 bytes** (`sha256 0fda064e...`); s1 01:27, s2 ->01:59, s3 ->02:47.
->   The step-15 fixpoint was 5,226,456 (`97be0e21...`). Install the new s2 as
->   `./moxie` before the next gate.
+>   The step-15 fixpoint was 5,226,456 (`97be0e21...`).
+> - **Gate for the ARRAYS step**: s1 -> s2 (rc 0) -> s3 (rc 0), cmp identical at
+>   **5,227,160 bytes** (`sha256 65607be4...`), s1 10:20->11:29, s2 ->12:56, s3
+>   ->13:25. Arrays 4 -> 0, and the column had been 587 before the instrument
+>   fix. Install the new s2 as `./moxie` before the next gate.
 > - CHEAP ERROR FILTER, measured: a build WITHOUT `-a` reuses the dependency
 >   `.bc` a failed gate left behind, so it reaches `main`'s emission in ~20 min
 >   and reproduces a type error there instead of costing a full 9 h chain - it
 >   caught nothing on 16a's second attempt, which is the point, and its `rc=0`
 >   is NOT the gate verdict. Only `scripts/nano_gate.sh` (with `-a`) is.
-> - Steps 1-5, maps steps 1-16a and ALL FOUR AST marker interfaces have landed;
->   their counts are in §3.0 (interfaces 19 -> 0, maps 409 -> 273 by the
->   code-only method). The interface step is CLOSED: the closure declares no
->   interface. What remains is the maps bulk (273), the fixed arrays (587) and
->   `push` (695); generics are already zero.
+> - Steps 1-5, maps steps 1-16a, all four AST marker interfaces and the ARRAYS
+>   step have landed; their counts are in §3.0 (interfaces 19 -> 0, maps
+>   409 -> 273, arrays 587 -> 0 - the 587 was an instrument artifact, the real
+>   count was 4 by the code-only method). The interface and arrays phases are
+>   CLOSED. What remains is the maps bulk (273) and `push` (695); generics are
+>   already zero.
 > - TWO table primitives now exist and the next maps steps use them rather than
 >   inventing a shape per site: `mxutil.StrTab` (string keys) with `Reserve(n)`
 >   for backing the CALLER owns, and `ssaTab` (SSAValue keys, value kept in the
@@ -1024,6 +1028,20 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-26, fifty-seventh stop (goal round 15), code head `80f72489`. ARRAYS
+  PHASE CLOSED, and the phase was four fields rather than 587 items. The
+  `compileCtx` const-error ring (`[8]string` x2) and instruction meters
+  (`[40]int64`, `[40]int32`) are slices now, allocated with the rest of the ctx
+  in `initCompileCtx`; both are fixed-length by construction, so the length is
+  still what the code reads. The instrument fix came first in the same round:
+  `nano_audit.sh` counted `\[[0-9]+\]` unanchored, so 432 of the 587 were index
+  expressions like `x[0]` and the rest were prose - anchored to array TYPES the
+  closure declared four. Gate: s1 -> s2 -> s3, cmp identical at 5,227,160 bytes,
+  sha256 65607be4.
+- The arrays phase therefore joins interfaces as CLOSED. What is left in §3.0 is
+  maps (273, blocked on arena threading - §2.2 item 12) and `push` (695, not
+  blocked: §3.5's per-type grow helper is the design).
 
 - 2026-11-26, fifty-sixth stop (goal round 8), code head `b9bc03b3`. MAPS STEP
   18 ATTEMPTED AND REVERTED: `StrTab.Adopt` (backing buffers the CALLER allocated
