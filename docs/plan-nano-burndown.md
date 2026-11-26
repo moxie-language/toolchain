@@ -359,6 +359,17 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    write `pkgTab` with `reserve(a *runtime.Arena)` and `grow` via `ArenaAlloc`,
    pass the root arena in from `resolver.walk`'s caller, and it is the template
    for every remaining lifetime-bearing table.
+   THE IDIOM IS ALREADY IN THIS TREE, so no new machinery is needed to allocate:
+   `unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)`
+   appears in `_mxc_stage4/cstate.mx:73` and `_mxc_stage4/main.mx:3316`, and
+   `src/encoding/asn1/typeinfo.mx` has the `_sliceHeader` form. A CHEAPER VARIANT
+   than writing a second hash table: give `mxutil.StrTab` an
+   `Adopt(keys, vals, used unsafe.Pointer, n int32)` that installs buffers the
+   CALLER allocated in the arena it named - mxutil already imports `unsafe` and
+   never has to name `runtime`, so the import cycle that rules out an
+   `*runtime.Arena` field does not apply to a bundle of pointers. The caller
+   allocates the three buffers with `ArenaAlloc`, zeroes `used`, and the table
+   grows by allocating its replacement from that same arena.
 
 ## 3. Work, in order
 
