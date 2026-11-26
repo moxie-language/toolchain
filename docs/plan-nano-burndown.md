@@ -668,13 +668,48 @@ Detail: `globals-push.md` part 4.
 
 Detail: `globals-push.md` part 3, with the corrected grow shape.
 
-- [ ] decide `pkg/` in nano; record it
-- [ ] `scripts/nano_audit.sh` prints 580
+- [x] decide `pkg/` in nano; record it. DECIDED 2026-11-26: the nine
+  `moxielang.dev/pkg/*` packages in the compiler's closure ARE nano - §3.0
+  already counts them in the inventory, so they are constrained by definition.
+  Other `pkg/*` packages (none are in the closure) are not; nano is a property of
+  what the compiler compiles itself with, not of the library layout.
+- [ ] `scripts/nano_audit.sh` prints 695 (the "580" was the pre-recount number)
 - [ ] convert one file per commit; count falls
-- [ ] per-type grow helper: bound path first, else `runtime.alloc` +
-  `unsafe.Slice` + `resize`, geometric
+- [x] per-type grow helper: THE MECHANISM IS MEASURED, not designed. A named
+  slice type with a VALUE-receiver method is the shape, because `resize` binds a
+  slice VARIABLE and a helper taking `*[]T` cannot use it (and a helper
+  RETURNING a slice is deep-copied by the return protocol). Verified end to end
+  by a 1000-element fill in this tree, output `len=1000 sum=499500`:
+
+      type ints []int32
+
+      func (s ints) add(v int32) {
+          if len(s) == cap(s) {
+              n := len(s) * 2
+              if n < 4 { n = 4 }
+              ns := []int32{:0:n}      // capacity, NOT length
+              resize(ns, len(s))       // make it writable before the copy
+              for i := int32(0); i < len(s); i++ { ns[i] = s[i] }
+              s = ns                   // the value receiver IS the caller's header
+          }
+          resize(s, len(s)+1)
+          s[len(s)-1] = v
+      }
+
+  TWO TRAPS PAID FOR in that test, both recorded because each cost a run:
+  `[]T{:n}` has LENGTH n (so a "bigger buffer" written that way starts full and
+  the following `resize` overflows: `slice out of range`), and `[]T{:0:n}` has
+  length 0 (so writing `ns[i]` before a `resize` panics: `index out of range`).
+  The zero-length-with-capacity form plus a `resize` to the old length is the
+  only correct sequence.
 - [ ] wire the audit into the build and the fixpoint job
 - [ ] gate: count 0, census rise equals the helper count
+
+CONSEQUENCE FOR THE PHASE: converting a `push` site means giving its slice a
+NAMED TYPE first (the receiver is what makes the write-back free), so the work
+per site is a type declaration plus the call, and a slice that crosses a
+function boundary (parameter or field) drags the type with it. That is why the
+phase is per-file and not per-site.
 
 ### 3.6 After this change set
 
