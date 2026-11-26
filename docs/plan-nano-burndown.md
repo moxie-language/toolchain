@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 234 | 0 | 557 | 0 | 0 |
+| `_mxc_stage4` | 230 | 0 | 557 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **262** | **0** | **677** | **0** | **0** |
+| **total** | **258** | **0** | **677** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1144,6 +1144,19 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-26, sixtieth stop (goal round 10), code head `ae34373d`. MAPS STEP 19
+  LANDED: `map[string]int32` -> `pathIdx`, the second instance of the template and
+  the first with a scalar value. `idxByPath` is a sorted `[]pathIdxEnt` at a
+  declared capacity with binary search both ways; the two function-local tables
+  allocate their rows inline and the two worker signatures take `*pathIdx`. No
+  arena needs naming because the table never grows and an int32 has no arena of
+  its own. maps 262 -> 258. Gate: s1 -> s2 -> s3, cmp identical at 5,233,680
+  bytes, sha256 891706fa.
+- The template is now two-for-two, so the conversion is mechanical for the
+  pointer-valued and scalar-valued shapes. What remains and is NOT mechanical is
+  the growing-slice value (`map[string][]string`), recorded at the end of §3.0:
+  the row is easy, the value's growth is the open question.
 
 - 2026-11-26, fifty-ninth stop (goal round 24), code head `11e1489e`. MAPS STEP 18
   LANDED, and it is the first map replacement that is correct by construction.
