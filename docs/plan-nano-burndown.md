@@ -585,6 +585,52 @@ not fixed forward. The gate is `scripts/nano_gate.sh`, run here, in this tree
 Resume block for the exact invocation. The count in the table must fall with
 each commit; paste the new row into §8 as it does.
 
+#### THE MAP TEMPLATE, measured on maps step 18
+
+Every remaining `map[string]X` where X is a pointer or a scalar converts the same
+way. The pattern, with the two rules that decide whether it works:
+
+```moxie
+type pairEnt struct { key string; val *T }   // one per value type
+
+type pairTab struct {
+    ents []pairEnt   // len == DECLARED CAPACITY
+    n    int32       // rows in use
+}
+
+func (t *pairTab) set(k string, v *T) { ...binary search, shift, write, t.n++... }
+func (t *pairTab) find(k string) (v *T) { ...binary search over [0,t.n)... }
+func (t *pairTab) len() (n int32) { return t.n }
+```
+
+- **RULE 1: allocation happens at the OWNER'S SITE, never inside a method.** A
+  method's frame is released at its return, so `t.ents = []pairEnt{:n}` written
+  inside a `reserve` helper hands back rows that die with the helper. Function-
+  local tables write `tab.ents = []pairEnt{:n}` inline in the frame that uses
+  them. A table that outlives its frame takes its rows from
+  `unsafe.Slice((*pairEnt)(runtime.ArenaAlloc(runtime.RootArena(), n*unsafe.Sizeof(pairEnt{}))), n)`
+  - named once, and since the table never grows that is the only allocation that
+  can escape.
+- **RULE 2: `ents` has len == the DECLARED CAPACITY and `n` counts the rows**,
+  because a slice cannot be len 0 with a capacity without a growth step (and
+  `unsafe.Slice` only yields len == the count it is given). Exceeding the
+  capacity is a `panic` that names the table: that is A3's default deny, not a
+  fallback.
+- Insert keeps the rows sorted (binary search for the position, shift up, write),
+  so inserts are O(n) and lookups O(log n). n is a package or name count, so this
+  beats the hashing it replaces.
+- The finder returns the VALUE (a pointer or scalar) taken from the owner's rows,
+  never the table itself, so the return protocol never relocates the rows.
+
+STILL BLOCKED IN THIS PHASE, and it is the next design question: a map whose
+VALUE is a growing slice (`map[string][]string` - `type_db`'s `byHash`,
+`pkgFacts`, `pkgIface`, `ifaceMethods`, the per-kind `fwd`/`rev`) needs the value
+slice to grow somewhere the owner controls. The row can be presized like the key
+table, or the values can live in one arena-backed byte/slot pool addressed from
+the row, but neither has been measured. Convert the pointer-valued and
+scalar-valued tables first; they are the bulk of the `map[string]*` (40) and
+`map[string]int32`/`bool` shapes.
+
 ### 3.1 Close the gaps in what landed
 
 - [x] decided: `+` on constants FIRES. Narrowing R3 would have required
