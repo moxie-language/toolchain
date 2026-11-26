@@ -299,6 +299,14 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    that keeps the map's memory behaviour. `mxutil.StrTab.Set(k, v string)` does
    NOT show this cost because its keys are short names set rarely, not one long
    operand text per value.
+   THE GATE DOES NOT CATCH THIS CLASS, and that is the lasting lesson: 16b kept
+   the fixpoint (the compiler still builds itself), so `nano_gate.sh` alone would
+   have passed it while every program build OOM'd. The check that catches it is a
+   COLD build of a real program with the NEW compiler: `tests/slice` shows it,
+   because it pulls runtime -> mxutil -> mxregexp without the compiler's own emit
+   dominating the peak. Compare `classFrag`'s `net=` against the same cold build
+   under the previous compiler - 123MB against 1406MB is what a regression looks
+   like.
 
 ## 3. Work, in order
 
