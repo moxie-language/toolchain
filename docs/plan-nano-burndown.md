@@ -805,6 +805,15 @@ file with six element types is six conversions even though it is one file. That
 is why the phase cannot be finished by a script and why the count is a poor guide
 to the remaining effort: 644 sites is roughly two dozen named types, not 644
 edits.
+THE NEXT TARGET, chosen by homogeneity rather than by file size: `ir_iface.mx`
+line 486 declares `var impls []ifaceImpl` and pushes it 18 times with
+`ifaceImpl{...}` literals - the single most homogeneous cluster in the closure,
+and function-local, so the named type is `implList []ifaceImpl` with
+`Add(v ifaceImpl)` and nothing crosses a boundary. The pointer-bearing argument is
+the same shape as `strlist.Add(v string)`, which gated green: the value is stored
+into the caller's backing, not copied into a sovereign arena, because the
+receiver is a slice header the caller owns. `main.mx`'s `objList` (15) and
+`ssa_builder.mx`'s `vals` (11) follow the same pattern.
 THE SAFE DIRECTION, established by the round-15/16 split: a type declared in a
 LIBRARY package and used from `main` is the direction that has gated green
 (`ibuf`/`strlist` in `main`, `ByteBuf` in `mxutil` used from `main`). Library ->
