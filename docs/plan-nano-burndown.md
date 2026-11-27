@@ -792,6 +792,26 @@ per site is a type declaration plus the call, and a slice that crosses a
 function boundary (parameter or field) drags the type with it. That is why the
 phase is per-file and not per-site.
 
+REMAINING WORK, MEASURED 2026-11-27 at 644 sites (the step in flight takes it to
+644, of which `main` holds 544 and `pkg/` 120). The per-file top is
+`main.mx` 153, `ssa_builder.mx` 130, `ir_emit.mx` 76, `ir_iface.mx` 56,
+`pkg/mxsrc/rewrite.mx` 41, `pkg/types/tc_const.mx` 24, `ir_typecheck.mx` 24,
+`ir_scope.mx` 18, `pkg/mxutil/mxutil.mx` 17, `ir_call.mx` 15.
+THE DECISIVE SHAPE IS THE ELEMENT TYPE, not the file: the arguments are
+heterogeneous - struct values (`ifaceImpl{`, `types.NewTCVar(nil, ...)`), text
+slices (`s[start:i]`), pointers, bytes. Each element type needs its OWN named
+slice type with an `Add`, so the unit of work is (file x element type), and a
+file with six element types is six conversions even though it is one file. That
+is why the phase cannot be finished by a script and why the count is a poor guide
+to the remaining effort: 644 sites is roughly two dozen named types, not 644
+edits.
+THE SAFE DIRECTION, established by the round-15/16 split: a type declared in a
+LIBRARY package and used from `main` is the direction that has gated green
+(`ibuf`/`strlist` in `main`, `ByteBuf` in `mxutil` used from `main`). Library ->
+library use of a rebinding value-receiver named slice is the combination that
+produced false diagnostics and is still under investigation, so `pkg/types`,
+`pkg/token` and `pkg/syntax` conversions wait on that answer.
+
 ### 3.6 After this change set
 
 From `plan-nano-moxie.md` and the earlier handoff, in dependency order:
