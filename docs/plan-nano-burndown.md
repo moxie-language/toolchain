@@ -473,7 +473,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 486 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 464 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -481,7 +481,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **590** | **0** | **0** |
+| **total** | **254** | **0** | **568** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -822,6 +822,25 @@ signature ripple, not a rename. The top files by local-builder pushes are
 `ir_call.mx` 11, `ir_typecheck.mx` 9. So the mechanical well is finite and
 roughly half of what is left; the other half is structural, and the 120
 library-side sites wait on §2.2 item 4c.
+THE THREE POPULATIONS, measured 2026-11-27 at 544 (after step 7):
+- LOCAL BUILDERS (`var x []T` in the same function): 165, of which the string ones
+  are converted through steps 1-7. What is left is `[]SSAValue`, `[]*X` and struct
+  element types, each needing its own named type.
+- PARAMETERS (`func f(out []T)`): 31 functions, 51 pushes, the smallest being
+  single-push helpers (`objFiles`' `objs`, `concatNames`' `out`, `fieldsOf`' `out`).
+  These are convertible by changing the parameter to the named type and wrapping
+  each call site - `strlist(x)` is a VIEW, so no copy and no semantic change - but
+  every caller must be edited, which is a signature ripple rather than a rename.
+- FIELDS AND `:=`-FROM-CALL slices: the remainder, ~135. A field cannot take a
+  named type without changing its declaration and every user, and the store rule
+  still applies (a field store needs the backing in the owner's arena, which only
+  `push` provides). This is the same arena-ownership question that blocked maps in
+  §2.2 item 12, and it is NOT mechanical.
+SO THE PHASE'S REMAINING WORK IS TWO STRUCTURAL DECISIONS, not more conversion:
+the parameter ripple (51 pushes, bounded and safe) and the field arena question
+(~135 pushes, the maps problem again), plus defect 4c for the 120 library-side
+sites. Reaching zero needs all three; no amount of per-file batching gets there.
+
 THE BATCHABLE WELL IS NEARLY DRY IN THE FILES ALREADY DONE: `ssa_builder.mx`
 declares only TWO `var` builders with two or more pushes (10 pushes), so its 130
 sites are almost all parameters, fields or `:=` slices. `main.mx` went from 20
