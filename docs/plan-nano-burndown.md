@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 230 | 0 | 557 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 557 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **258** | **0** | **677** | **0** | **0** |
+| **total** | **254** | **0** | **677** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1144,6 +1144,20 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-27, sixty-first stop (goal round 11), code head `e2e18fcb`. MAPS STEP 20
+  LANDED: the two re-entrancy guards `pkgHashBusy`/`pkgExportBusy` (`map[string]bool`)
+  are `pathIdx` with 0/1, reusing step 19's scalar table, and `rootFlagMap`
+  allocates its rows in the root arena by name like `rootPkgMap`. maps 258 -> 254.
+  Gate: s1 -> s2 -> s3, cmp identical at 5,233,560 bytes, sha256 8fc32451.
+- PROCESS FINDING, why the filter build earns its two hours: the first gate for
+  this step segfaulted in s1 (`StrTab.Set`, while emitting `buildBuiltinCall`)
+  instead of reporting a plain compile error, and the filter build on the same
+  tree then printed the actual defect - `pathIdx` had no `len()` method, which the
+  `len() == 0` guard needs. A compiler that crashes rather than diagnoses costs a
+  five-hour chain and says nothing; the filter run costs two hours and names the
+  line. Run the filter first when the change adds a method or touches a table
+  type.
 
 - 2026-11-26, sixtieth stop (goal round 10), code head `ae34373d`. MAPS STEP 19
   LANDED: `map[string]int32` -> `pathIdx`, the second instance of the template and
