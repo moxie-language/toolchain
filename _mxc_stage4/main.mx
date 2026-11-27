@@ -33,11 +33,13 @@ func rootStrMap(out *map[string]string) {
 	runtime.SovereignRestoreArena(prev)
 }
 
-func rootFlagMap(out *map[string]bool) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]bool{}
-	runtime.SovereignRestoreArena(prev)
+// rootFlagMap allocates a busy set's rows in the ROOT arena by name. The set is
+// a field that outlives the frame that fills it, and it never grows, so this one
+// allocation names where it lives - the same rule as rootPkgMap. The value is an
+// int32 (0 clear, 1 busy) so the existing pathIdx serves it unchanged.
+func rootFlagMap(out *pathIdx) {
+	out.ents = unsafe.Slice((*pathIdxEnt)(runtime.ArenaAlloc(runtime.RootArena(), uintptr(pkgTabCap)*unsafe.Sizeof(pathIdxEnt{}))), pkgTabCap)
+	out.n = 0
 }
 
 func rootArenaMap(out *map[string]*runtime.Arena) {
@@ -100,6 +102,8 @@ func (t *pathIdx) set(k string, v int32) {
 	t.ents[lo] = pathIdxEnt{k, v}
 	t.n++
 }
+
+func (t *pathIdx) len() (n int32) { return t.n }
 
 func (t *pathIdx) get(k string) (v int32, ok bool) {
 	lo := int32(0)
@@ -272,12 +276,12 @@ type buildState struct {
 	// pkgByPath resolves an import path to its package, so a cache key can
 	// hash a dependency that the memo does not hold yet (pkgHash).
 	pkgByPath   pkgTab
-	pkgHashBusy map[string]bool
+	pkgHashBusy pathIdx
 	// pkgExportKeyMemo caches the EXPORT key (pkgExportHash): sources plus
 	// imports' export keys, with no dispatch fingerprint and no link-set
 	// fallback. Separate memo because that key is a different value.
 	pkgExportKeyMemo map[string]string
-	pkgExportBusy    map[string]bool
+	pkgExportBusy    pathIdx
 	// clangVer is the toolchain's version line, read once. The object cache
 	// keys on it, so an object made by one clang is never reused by another
 	// (objStampFor).
@@ -2817,13 +2821,14 @@ func pkgHash(p *pkgInfo) (s string) {
 		// whatever order those reached; the key must not depend on that.
 		dp := bst.pkgByPath.find(imp)
 		if dp != nil && dp != p {
-			if bst.pkgHashBusy == nil {
+			if bst.pkgHashBusy.len() == 0 {
 				rootFlagMap(&bst.pkgHashBusy)
 			}
-			if !bst.pkgHashBusy[imp] {
-				bst.pkgHashBusy[imp] = true
+			hbusy_v, _ := bst.pkgHashBusy.get(imp)
+			if hbusy_v == 0 {
+				bst.pkgHashBusy.set(imp, 1)
 				acc = acc | []byte("|") | pkgHash(dp)
-				bst.pkgHashBusy[imp] = false
+				bst.pkgHashBusy.set(imp, 0)
 				continue
 			}
 		}
@@ -2912,13 +2917,14 @@ func pkgExportHash(p *pkgInfo) (s string) {
 		}
 		dp := bst.pkgByPath.find(imp)
 		if dp != nil && dp != p {
-			if bst.pkgExportBusy == nil {
+			if bst.pkgExportBusy.len() == 0 {
 				rootFlagMap(&bst.pkgExportBusy)
 			}
-			if !bst.pkgExportBusy[imp] {
-				bst.pkgExportBusy[imp] = true
+			ebusy_v, _ := bst.pkgExportBusy.get(imp)
+			if ebusy_v == 0 {
+				bst.pkgExportBusy.set(imp, 1)
 				acc = acc | []byte("|") | pkgExportHash(dp)
-				bst.pkgExportBusy[imp] = false
+				bst.pkgExportBusy.set(imp, 0)
 				continue
 			}
 		}
