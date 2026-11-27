@@ -854,6 +854,15 @@ which is freed when `Add` returns, so the cache would hold a dangling header.
 This is §2.2 item 11 seen from the other side: a method called from a mutating
 method allocates in the method's frame, not in the receiver's sovereign arena, so
 the sovereign-arena lifetime that `push` inherits is lost.
+MEASURED LANGUAGE FACT (2026-11-27), and it decides every consumer conversion:
+`[]string(x)` where x is a named slice is a VIEW, not a copy. A test built and run
+with this compiler printed `CONVERSION-IS-A-VIEW first=alpha` after sorting the
+converted slice in place - the original was sorted. This matters because
+`SortStrings(a []string)` sorts THROUGH its parameter: had the conversion copied,
+`SortStrings([]string(mkeys))` would have compiled, run, and silently sorted a
+throwaway, leaving the caller's order unchanged. So a consumer conversion is safe
+even where the callee mutates, and the subslice-copies rule (`s[a:b]` copies) does
+NOT extend to a type conversion.
 SO A `push` CONVERTS ONLY IF THE BUILDER'S BACKING DIES WITH THE CALLING FRAME:
 the result is RETURNED (the return protocol relocates it into the caller) or it is
 fully consumed before the frame ends. A builder whose backing is STORED into a
