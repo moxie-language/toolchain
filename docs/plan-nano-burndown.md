@@ -1145,6 +1145,26 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-27, sixty-fifth stop (goal round 16-17), code head `3a4a3b55`. PUSH STEP 3
+  RE-ATTEMPTED with the type placement the plan called for and the scope narrowed:
+  `pkg/mxutil/bytebuf.mx` declares `ByteBuf`, and the ONLY consumer is now
+  `main.mx`'s `serializePkgMeta` (25 newline pushes, `b = b | x` interleaving left
+  alone, `return []byte(b)`). push 669 -> 644. Gate `gate-bb3` in flight; NOT
+  committed until it is green.
+  THE SCOPE NARROWING IS THE EXPERIMENT, not a retreat: round 15 used `ByteBuf`
+  from `pkg/types` (library -> library) and the compiler built from it emitted
+  seven false `duplicate case in switch` errors in `strconv` and on `tests/slice`.
+  This step keeps the declaration in the library and the use in `main`, so a green
+  gate isolates the defect to library -> library use, and a red one puts it on the
+  declaration or the rebinding itself.
+  A CLAIM I WITHDREW, recorded because the method matters more than the finding: I
+  reported that the narrowed step "works" on `tests/slice` after a run that printed
+  no `;` errors. It had not linked - no binary existed, `timeout 1500` cut the cold
+  build, and the `rc=0` I read was the grep pipeline's status because I piped the
+  build through `grep` instead of a log file. Absence of errors in a truncated run
+  is not a pass, and a pipeline's exit code is not the build's. Build to a log file
+  and read the log.
+
 - 2026-11-27, sixty-fourth stop (goal round 15), code head `2894de07`. PUSH STEP 3
   ATTEMPTED AND REVERTED, and it produced a new failure mode worth naming.
   The step was the right one by the plan: `pkg/types` and `pkg/token` cannot see
