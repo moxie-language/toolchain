@@ -1243,6 +1243,31 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-27, sixty-seventh stop (goal rounds 29-38), code head `eaee292b` plus a
+  gated-in-flight batch. PUSH STEP 4 LANDED and PUSH STEP 5 IS IN THE GATE.
+  Step 4 (`eaee292b`): `objCmd` and `allBcFiles` build through `strlist`, push
+  644 -> 628, gate s1 -> s2 -> s3 identical at 5,230,984 bytes, sha256 172e6180.
+  Step 5 (uncommitted, gating): 19 `[]string` builders in `main.mx` in ONE commit,
+  38 pushes plus 3 `return []string(x)` and 4 consumer conversions, push 628 ->
+  590. Its filter linked (rc=0, 5,260,888 bytes).
+- THE ECONOMIC CORRECTION, and it is the reason steps 4 and 5 exist: a
+  filter+gate cycle costs the same whatever it carries (~20 min warm filter, ~5 h
+  gate), so the 9-site steps the phase began with would have needed ~500 h for 644
+  sites. The unit is now "every homogeneous builder in one file per commit".
+- TWO DEFECTS PAID FOR, both now rules:
+  (a) `strlist`'s method is lowercase `add` while `mxutil.ByteBuf`'s is `Add` -
+  the filter named it (`Add undefined (type main.strlist ...)`), one cycle lost;
+  (b) fixing that with a bulk `b.Add(` -> `b.add(` rename matched 54 sites,
+  because `serializePkgMeta`'s `ByteBuf` is ALSO called `b`. Caught by comparing
+  the count against expectation, reverted, redone by line with the local renamed
+  `sl`. NAME-BASED BULK REPLACEMENT IN `main.mx` IS UNSAFE TWICE OVER: names repeat
+  across scopes AND two builder types differ only by method case.
+- METHOD THAT WORKED and should be the default from here: write the batch as a
+  script, RUN IT ON A COPY first, read its consumer report, then apply. The copy
+  run found the 3 missing returns and the 4 consumer sites before any cycle was
+  spent, and the script raises on a stale line number instead of editing the wrong
+  declaration.
+
 - 2026-11-27, sixty-sixth stop (goal round 28), code head `cb3abe2c`. PUSH STEP 3
   LANDED, and it also closes the round-15 question. `mxutil.ByteBuf` (named slice,
   `Add(byte)`, value receiver) replaces the 25 newline pushes in
