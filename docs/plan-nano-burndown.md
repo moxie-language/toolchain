@@ -1158,14 +1158,25 @@ worth starting while the base is unverified.
   This is a DIFFERENT failure mode from the earlier instabilities, which were
   crashes in `StrTab.Set`: here the compiler runs to completion and emits a wrong
   diagnostic, which is worse because it looks like a source defect.
-  THE HYPOTHESIS TO TEST FIRST next time, and it is cheap: a named slice type
-  declared in a LIBRARY package and used CROSS-PACKAGE with its method call.
-  `ibuf` and `strlist` are named slice types with methods and have passed three
-  gates, but both are declared in the same package as their call sites, so
-  cross-package use is the one variable that changed here. The cheap variants, in
-  order: declare the type inside `pkg/types` itself (no cross-package use at all),
-  then `pkg/mxutil` with a free function instead of a method, then investigate the
-  type database's handling of an exported named slice type with methods.
+  HYPOTHESES DISPROVEN, each by an existing counter-example in the tree, which is
+  why they are written down rather than re-tried:
+  (a) "exported named slice type with a method, used cross-package" - `net.IPMask`,
+  `net.HardwareAddr` and `asn1.String` are exactly that and the compiler handles
+  them; (b) "`resize` outside the main package" - `pkg/syntax`, `pkg/types`,
+  `pkg/mxsrc`, `src/time`, `src/bufio` all call it.
+  THE REFINED HYPOTHESIS, and it is the one combination with no counter-example in
+  the tree: a VALUE-receiver method on a named slice type declared in a LIBRARY
+  package that REBINDS the receiver (`s = ns` after a grow) and calls `resize` on
+  it. The three library types above take value receivers but only read; `ibuf` and
+  `strlist` do rebind and resize but live in `main`, where the store-back path is
+  evidently exercised. So the suspect is the store-back of a value receiver's
+  rebinding for a named slice type in a non-main package.
+  CHEAPEST NEXT EXPERIMENT, no gate needed to start: declare the builder inside
+  `pkg/types` itself and convert one function, then run the compiler on
+  `tests/slice` (minutes, not hours) - if the false duplicate-case errors vanish,
+  the variable is the package boundary and not the rebinding; if they persist, the
+  rebinding is the defect and it should be reported as a compiler bug with that
+  two-file reproducer.
   The tree is back at `2894de07`: push 669, maps 254, only the stopgap modified.
 
 - 2026-11-27, sixty-third stop (goal round 13), code head `9a70abd8`. PUSH STEP 2
