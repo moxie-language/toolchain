@@ -824,8 +824,20 @@ receiver field, a package global or a cached structure must keep `push`, because
 `push` is the only thing that allocates in the arena that owns the store.
 Check for `e.<field>[x] = builder`, `return builder` (safe) and a builder passed
 to a callee that retains it (unsafe) BEFORE writing any conversion.
-`main.mx`'s `objList` (15) and `ssa_builder.mx`'s `vals` (11) are the next
-candidates to check against this rule, not to convert blind.
+THE RULE APPLIED TO THE WHOLE PACKAGE (measured 2026-11-27, scanning every
+`var x []T` with three or more pushes): 18 candidate builders holding 89 pushes
+have NO receiver-field store, and exactly ONE is blocked - `ir_iface.mx`'s
+`impls`, 17 pushes, the one this note originally picked. So the rule is a filter,
+not a wall, and the phase is not blocked the way maps is.
+THE WORKLIST, largest first, each to be checked for element type and for a callee
+that RETAINS the builder before any edit: `main.mx` `a` (9), `ssa_builder.mx`
+`vals` (8), `main.mx` `allBcFiles` (7), `ir_deepcopy.mx` `work` (6),
+`main.mx` `objList` (6), `ir_typecheck.mx` `errSegs` (6), `ir_iface.mx` `psegs`
+(5), `ssa_builder.mx` `bindings` (5). Those eight are 52 pushes and are the
+main-side, returned-or-consumed builders the safe direction allows. The remaining
+~550 pushes are parameters and fields (a field cannot take a named type without
+changing its declaration and every user) or library-side, and they need the
+library -> library question answered first.
 THE SAFE DIRECTION, established by the round-15/16 split: a type declared in a
 LIBRARY package and used from `main` is the direction that has gated green
 (`ibuf`/`strlist` in `main`, `ByteBuf` in `mxutil` used from `main`). Library ->
