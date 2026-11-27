@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 557 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 549 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **677** | **0** | **0** |
+| **total** | **254** | **0** | **669** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1144,6 +1144,20 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-27, sixty-third stop (goal round 13), code head `9a70abd8`. PUSH STEP 2
+  LANDED: `ir_descriptors.mx` uses the `ibuf` type declared in `ir_util.mx`
+  (same package, so nothing is redefined), converting the eight single-byte
+  pushes in `uvarintBytes` and the descriptor builder; that file's `[]string`
+  pushes are left for a later step. push 677 -> 669. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,232,824 bytes, sha256 2acaa6c5.
+- The named-type REUSE is the part worth keeping: `ibuf` and `strlist` live once
+  in `ir_util.mx` and every other `main` file can take them, so the per-file cost
+  is now the call sites and their declarations, not a new type each time. The
+  remaining single-byte sites per file (measured): `main.mx` 26, `pkg/types/tc_const.mx`
+  20, `pkg/types/tc_universe.mx` 3, `pkg/token/tokens.mx` 2, `pkg/mxutil/mxutil.mx` 2,
+  `ssa_types.mx` 2. `pkg/types` and `pkg/token` need the type in `pkg/mxutil` (or a
+  local one) rather than in `main`.
 
 - 2026-11-27, sixty-second stop (goal round 12), code head `352c3d06`. MAPS STEP 21
   ATTEMPTED AND REVERTED: `map[string]*runtime.Arena` (`dispTier2Arena`, the
