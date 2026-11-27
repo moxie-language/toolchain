@@ -835,6 +835,20 @@ that RETAINS the builder before any edit: `main.mx` `a` (9), `ssa_builder.mx`
 `main.mx` `objList` (6), `ir_typecheck.mx` `errSegs` (6), `ir_iface.mx` `psegs`
 (5), `ssa_builder.mx` `bindings` (5). Those eight are 52 pushes and are the
 main-side, returned-or-consumed builders the safe direction allows.
+THE BATCH, measured 2026-11-27: `main.mx` declares 20 `[]string` builders holding
+39 pushes. Exactly ONE is blocked by the store rule (`dimps`, line 5615, stored
+into a field); the other 38 pushes are convertible in one step, which is the unit
+the gate economics demand (a filter+gate cycle is ~7 h whatever the step size, so
+9 sites per cycle would be ~500 h for the phase). The list, with the line of each
+declaration: `objList` 7425 (6), `lines` 1879 (4), `lines` 1771 (4), `bcFiles`
+10335 (4), `specs` 2393 (3), `result` 3044 (2, returned), `parts` 1015 (2,
+returned), `bodyFiles` 7547 (2), then single-push builders `todoObj` 789, `syms`
+8836, `syms` 7375, `subs` 6127, `runArgs` 8460, `out` 4499, `out` 1029,
+`generic` 6603, `funcs` 6960 (returned), `asmObjs` 8782, `allTestFuncs` 7093.
+EACH still needs its own consumer check before the edit: a `pass/range` builder
+needs `[]string(x)` at every call site that takes `[]string`, and two builders
+share a NAME across scopes (`lines`, `syms`, `out`), which is the trap that has
+already cost one cycle - convert by LINE, never by name.
 FIRST ONE CHECKED AND DECIDED (`main.mx` `a`): `objCmd(clang, triple, bcFile,
 oFile string) (a []string)` at line 745 presizes `a = []string{:0:12}` and pushes
 it nine times with `string` values, then returns it. It passes the store rule (a
