@@ -225,6 +225,27 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    RELIABLE CHECK - the compiler's own self-build (the gate) is - and the defect
    now has a reproducer that needs two files and no stdlib.
 
+4c. **A NAMED SLICE WITH A REBINDING VALUE RECEIVER, USED FROM ANOTHER LIBRARY,
+   MAKES THE COMPILER EMIT FALSE DIAGNOSTICS** (open, found 2026-11-27). The
+   reproducer is small: declare `type B []byte` with
+   `func (s B) add(v byte) { ... resize(s, len(s)+1); s[len(s)-1] = v }` in
+   `pkg/mxutil`, convert a builder in `pkg/types` to it, then rebuild the compiler
+   from that tree. s1 passes; the compiler BUILT FROM IT reports seven
+   `duplicate case in switch` errors in `strconv` and the same on `tests/slice` -
+   packages the change never touched - and it is INPUT-INDEPENDENT, so the corpus
+   is not the cause.
+   WHAT IS RULED OUT, each by an existing counter-example rather than by
+   reasoning: an exported named slice with methods used cross-package (`net.IPMask`,
+   `net.HardwareAddr`, `asn1.String` are all that and work); `resize` outside the
+   main package (`pkg/syntax`, `pkg/types`, `pkg/mxsrc`, `src/time`, `src/bufio`
+   all call it); and the declaration itself, since the SAME type declared in
+   `pkg/mxutil` and consumed from `main` gates green (round 28, sha256 6e01ddff).
+   The remaining suspect is therefore the REBINDING value receiver when the
+   METHOD is invoked from a different library: the store-back path that writes the
+   caller's header. Fixing it would unblock `pkg/types` (24 pushes),
+   `pkg/token` (3), `pkg/syntax` (1) and the rest of the 120 library-side sites.
+   UNTIL THEN the phase converts main-side only, which is 544 of the 644.
+
 5. **`reject_generic_assign_mismatch` is red** (open). stage4 identifies an
    instantiated generic by its origin only, so `Box[int32]` assigns to
    `Box[uint32]`; legacy (go/types) rejects it. A type-identity defect, after
