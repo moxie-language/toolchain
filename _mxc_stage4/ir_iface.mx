@@ -370,7 +370,7 @@ func (e *irEmitter) emitKeepIfaceUsed() {
 	}
 	seenIf := mxutil.StrTab{}
 	var sigs []*types.Signature
-	var syms []string
+	var syms strlist
 	seenSym := mxutil.StrTab{}
 	for _, ift := range e.keepIfaceTypes {
 		it := types.AsTCInterface(types.SafeUnderlying(ift)); ok := it != nil
@@ -416,7 +416,7 @@ func (e *irEmitter) emitKeepIfaceUsed() {
 			continue
 		}
 		seenSym.Set(sym, 1)
-		push(syms, sym)
+		syms.add(sym)
 	}
 	if len(syms) == 0 {
 		return
@@ -485,11 +485,11 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 	}
 	var impls []ifaceImpl
 	hasType := mxutil.StrTab{}
-	var mkeys []string
+	var mkeys strlist
 	for k := range e.pkg.Members {
-		push(mkeys, k)
+		mkeys.add(k)
 	}
-	types.SortStrings(mkeys)
+	types.SortStrings([]string(mkeys))
 	for mki := 0; mki < len(mkeys); mki++ {
 		mname := mkeys[mki]
 		fn := memberFunc(e.pkg.Members[mname])
@@ -671,7 +671,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 	// produce the matching type-ID without the defining package linked.
 	// moxie/runtime/unsafe are runtime-provided (legacy symbol mangling,
 	// local linkage) and never linkable.
-	var regPaths []string
+	var regPaths strlist
 	for rPath := range cctx.universe.Registry {
 		// The mxh-derived index says which packages declare the invoked method.
 		// A package that declares none cannot supply an impl, so it is skipped
@@ -684,9 +684,9 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		if _, indexed := cctx.dispMethodsByPkg.Get(rPath); indexed && !cctx.dispMethodsByPkg.Has(dispKey(rPath, methodName)) {
 			continue
 		}
-		push(regPaths, rPath)
+		regPaths.add(rPath)
 	}
-	types.SortStrings(regPaths)
+	types.SortStrings([]string(regPaths))
 	for rpi := 0; rpi < len(regPaths); rpi++ {
 		rPath := regPaths[rpi]
 		rPkg := cctx.universe.Registry[rPath]
@@ -931,7 +931,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 // type differing in receiver form; type-ID alone would miss a type whose method
 // comes from an embed while another package supplies a same-named one.
 func (e *irEmitter) pkgDispFingerprint() (s string) {
-	var methods []string
+	var methods strlist
 	seen := mxutil.StrTab{}
 	for _, mname := range e.pkg.Members {
 		fn := memberFunc(mname)
@@ -946,11 +946,11 @@ func (e *irEmitter) pkgDispFingerprint() (s string) {
 					continue
 				}
 				seen.Set(inv.MethodName, 1)
-				push(methods, inv.MethodName)
+				methods.add(inv.MethodName)
 			}
 		}
 	}
-	return e.dispFingerprintForMethods(methods)
+	return e.dispFingerprintForMethods([]string(methods))
 }
 
 // dispFingerprintForMethods is the measurement itself: for each method name, the
@@ -1255,11 +1255,11 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 	if useSret {
 		params = "ptr, "
 	}
-	var psegs []string
+	var psegs strlist
 	if params != "" {
-		push(psegs, params)
+		psegs.add(params)
 	}
-	push(psegs, recvLLVM)
+	psegs.add(recvLLVM)
 	var sig *types.Signature
 	if impl.fn != nil && impl.fn.Signature != nil {
 		sig = impl.fn.Signature
@@ -1272,7 +1272,7 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 			if pt == "void" {
 				pt = "ptr"
 			}
-			push(psegs, pt)
+			psegs.add(pt)
 		}
 	} else {
 		for _, arg := range inv.Args {
@@ -1280,11 +1280,11 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 			if argT == "void" {
 				argT = "ptr"
 			}
-			push(psegs, argT)
+			psegs.add(argT)
 		}
 	}
-	push(psegs, "ptr")
-	params = joinStrs(commaSep(psegs))
+	psegs.add("ptr")
+	params = joinStrs(commaSep([]string(psegs)))
 	// extern_weak: dispatch lists enumerate impls from the whole link set;
 	// a link reusing this module's cached .bc without an impl's package
 	// resolves the ref to null instead of failing, and the guarded call arm
@@ -1301,8 +1301,8 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 }
 
 func (e *irEmitter) emitExtInvokeCall(reg, retType, funcSym, recvLLVM, recv string, inv *SSAInvoke, isVoid bool, impl ifaceImpl) {
-	var casegs []string
-	push(casegs, recvLLVM | " " | recv)
+	var casegs strlist
+	casegs.add(recvLLVM | " " | recv)
 	var sig *types.Signature
 	if impl.fn != nil {
 		sig = impl.fn.Signature
@@ -1334,10 +1334,10 @@ func (e *irEmitter) emitExtInvokeCall(reg, retType, funcSym, recvLLVM, recv stri
 				argVal = loaded
 			}
 		}
-		push(casegs, argT | " " | argVal)
+		casegs.add(argT | " " | argVal)
 	}
-	push(casegs, "ptr null")
-	callArgs := joinStrs(commaSep(casegs))
+	casegs.add("ptr null")
+	callArgs := joinStrs(commaSep([]string(casegs)))
 	prefix := "  "
 	if !isVoid {
 		prefix = prefix | reg | " = "
@@ -1392,7 +1392,7 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 	n := int32(len(mnames))
 	allCount := mxutil.StrTab{}
 	valCount := mxutil.StrTab{}
-	var order []string
+	var order strlist
 	// One seen-set for the whole walk, cleared per method. A fresh map per
 	// iteration is a map literal in this method's sovereign arena, and the
 	// entries of the previous method's set stay reachable from the group.
@@ -1459,7 +1459,7 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 			}
 			seen.Set(fkey, 1)
 			if !allCount.Has(base) {
-				push(order, base)
+				order.add(base)
 			}
 			if isPtrForm {
 				ac, _ := allCount.Get(base); allCount.Set(base, ac+1)
@@ -1469,14 +1469,14 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 		}
 	}
 	pfx := "reflect/types.type:"
-	var tids []string
+	var tids strlist
 	for oi := 0; oi < len(order); oi++ {
 		base := order[oi]
 		if ac2, _ := allCount.Get(base); ac2 == n {
-			push(tids, "ptrtoint (ptr " | irQuoteName(pfx | "pointer:" | base[len(pfx):]) | " to " | e.intptrType() | ")")
+			tids.add("ptrtoint (ptr " | irQuoteName(pfx | "pointer:" | base[len(pfx):]) | " to " | e.intptrType() | ")")
 		}
 		if vc2, _ := valCount.Get(base); vc2 == n {
-			push(tids, "ptrtoint (ptr " | irQuoteName(base) | " to " | e.intptrType() | ")")
+			tids.add("ptrtoint (ptr " | irQuoteName(base) | " to " | e.intptrType() | ")")
 		}
 	}
 	ok := ""
@@ -1541,16 +1541,16 @@ func collectIfaceMethodInfo(ifaceT *types.TCInterface, depth int32) (ss []string
 	if ifaceT == nil || depth > 4 {
 		return nil, nil
 	}
-	var names []string
+	var names strlist
 	var sigList []*types.Signature
 	if ifaceT.NumMethods() > 0 {
 		for i := int32(0); i < ifaceT.NumMethods(); i++ {
-			push(names, ifaceT.Method(i).Name)
+			names.add(ifaceT.Method(i).Name)
 			push(sigList, ifaceT.Method(i).Sig)
 		}
 	} else {
 		for i := int32(0); i < ifaceT.NumExplicitMethods(); i++ {
-			push(names, ifaceT.ExplicitMethod(i).Name)
+			names.add(ifaceT.ExplicitMethod(i).Name)
 			push(sigList, ifaceT.ExplicitMethod(i).Sig)
 		}
 		for i := int32(0); i < ifaceT.NumEmbeddeds(); i++ {
@@ -1562,21 +1562,21 @@ func collectIfaceMethodInfo(ifaceT *types.TCInterface, depth int32) (ss []string
 		}
 	}
 	seen := mxutil.StrTab{}
-	var outN []string
+	var outN strlist
 	var outS []*types.Signature
 	for i := 0; i < len(names); i++ {
 		if seen.Has(names[i]) {
 			continue
 		}
 		seen.Set(names[i], 1)
-		push(outN, names[i])
+		outN.add(names[i])
 		if i < len(sigList) {
 			push(outS, sigList[i])
 		} else {
 			push(outS, nil)
 		}
 	}
-	return outN, outS
+	return []string(outN), outS
 }
 
 // implBaseTypeName returns the reflect name of the impl's receiver base
@@ -1974,16 +1974,16 @@ func (e *irEmitter) emitIfaceChain(inv *SSAInvoke, impls []ifaceImpl, tidPtr str
 
 	baseID := e.nextReg
 	mergeLabel = "invoke.merge" | irItoa(baseID)
-	var checkLabels []string
-	var caseLabels []string
-	var callRegs []string
-	var phiLabels []string
+	var checkLabels strlist
+	var caseLabels strlist
+	var callRegs strlist
+	var phiLabels strlist
 	for i := range impls {
-		push(checkLabels, "invoke.check" | irItoa(baseID) | "." | irItoa(i))
-		push(caseLabels, "invoke.case" | irItoa(baseID) | "." | irItoa(i))
-		push(phiLabels, caseLabels[len(caseLabels)-1])
+		checkLabels.add("invoke.check" | irItoa(baseID) | "." | irItoa(i))
+		caseLabels.add("invoke.case" | irItoa(baseID) | "." | irItoa(i))
+		phiLabels.add(caseLabels[len(caseLabels)-1])
 		if !isVoid {
-			push(callRegs, e.nextReg2("cr"))
+			callRegs.add(e.nextReg2("cr"))
 		}
 	}
 	defaultLabel := "invoke.default" | irItoa(baseID)
