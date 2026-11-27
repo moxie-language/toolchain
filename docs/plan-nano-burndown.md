@@ -834,7 +834,17 @@ that RETAINS the builder before any edit: `main.mx` `a` (9), `ssa_builder.mx`
 `vals` (8), `main.mx` `allBcFiles` (7), `ir_deepcopy.mx` `work` (6),
 `main.mx` `objList` (6), `ir_typecheck.mx` `errSegs` (6), `ir_iface.mx` `psegs`
 (5), `ssa_builder.mx` `bindings` (5). Those eight are 52 pushes and are the
-main-side, returned-or-consumed builders the safe direction allows. The remaining
+main-side, returned-or-consumed builders the safe direction allows.
+FIRST ONE CHECKED AND DECIDED (`main.mx` `a`): `objCmd(clang, triple, bcFile,
+oFile string) (a []string)` at line 745 presizes `a = []string{:0:12}` and pushes
+it nine times with `string` values, then returns it. It passes the store rule (a
+returned builder, relocated by the return protocol) and its element type is
+`string`, so `strlist` - already declared in `ir_util.mx`, same package - is the
+type. THE CONVERSION THAT AVOIDS A SIGNATURE RIPPLE: keep the named result as
+`[]string`, build in a local `b := strlist([]string{:0:12})`, call `b.Add(...)`
+nine times, and `return []string(b)`. Changing the named RESULT type instead
+would change `objCmd`'s signature and force a conversion at every caller, which is
+the ripple the phase pays for only when a step needs it. The remaining
 ~550 pushes are parameters and fields (a field cannot take a named type without
 changing its declaration and every user) or library-side, and they need the
 library -> library question answered first.
