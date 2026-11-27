@@ -1163,6 +1163,11 @@ worth starting while the base is unverified.
   backing versus table-does-not trap. The signal-stack dump symbolised to runtime
   frames only, and the count guard changed the symptom rather than naming a
   cause, which is what an undefined-behaviour fault looks like.
+  LOCALISED 2026-11-27: the guarded compiler OOMs on `tests/slice` too, so the
+  fault is INPUT-INDEPENDENT and lives in the table or its codegen, not in a
+  large-build path. That is the useful half: a reproducer costs minutes, not
+  hours, so the next attempt can bisect by rebuilding the compiler once per
+  candidate change instead of once per gate.
   NEXT ATTEMPT MUST LOCALISE FIRST, and cheaply: run the new compiler on a SMALL
   target (`tests/slice`) before any SELF-BUILD; if it misbehaves there the input
   is not the variable and the fault is in the table, if it does not then the
