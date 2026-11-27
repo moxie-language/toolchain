@@ -473,7 +473,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 524 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 486 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -481,7 +481,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **644** | **0** | **0** |
+| **total** | **254** | **0** | **590** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -812,6 +812,22 @@ NAMED TYPE first (the receiver is what makes the write-back free), so the work
 per site is a type declaration plus the call, and a slice that crosses a
 function boundary (parameter or field) drags the type with it. That is why the
 phase is per-file and not per-site.
+
+REMAINING WORK, RE-MEASURED 2026-11-27 at 590 sites, and the shape has changed:
+of the `_mxc_stage4` pushes, 165 target a slice DECLARED IN THE SAME FUNCTION
+(convertible under the store rule) and 186 target a PARAMETER OR FIELD, which
+cannot take a named type without changing the declaration and every caller - a
+signature ripple, not a rename. The top files by local-builder pushes are
+`ir_iface.mx` 42, `ssa_builder.mx` 30, `ir_emit.mx` 21, `main.mx` 19,
+`ir_call.mx` 11, `ir_typecheck.mx` 9. So the mechanical well is finite and
+roughly half of what is left; the other half is structural, and the 120
+library-side sites wait on §2.2 item 4c.
+THE BATCHABLE WELL IS NEARLY DRY IN THE FILES ALREADY DONE: `ssa_builder.mx`
+declares only TWO `var` builders with two or more pushes (10 pushes), so its 130
+sites are almost all parameters, fields or `:=` slices. `main.mx` went from 20
+builders to none. What remains in a file like `ir_iface.mx` must be taken one
+cluster at a time and checked against the store rule - its largest, `impls` (17),
+is blocked.
 
 REMAINING WORK, MEASURED 2026-11-27 at 644 sites (the step in flight takes it to
 644, of which `main` holds 544 and `pkg/` 120). The per-file top is
