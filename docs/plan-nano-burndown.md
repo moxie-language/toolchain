@@ -1145,6 +1145,29 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-27, sixty-fourth stop (goal round 15), code head `2894de07`. PUSH STEP 3
+  ATTEMPTED AND REVERTED, and it produced a new failure mode worth naming.
+  The step was the right one by the plan: `pkg/types` and `pkg/token` cannot see
+  `main`'s `ibuf`, so `mxutil.ByteBuf` (named slice, `Add` method, same measured
+  shape) went into `pkg/mxutil/bytebuf.mx` and `pkg/types/tc_const.mx` converted
+  its 23 `push` sites to it (push 669 -> 646 in the working tree).
+  RESULT: the warm filter build linked (`rc=0`), the gate's s1 passed, and then
+  the compiler BUILT FROM IT reported SEVEN FALSE `duplicate case in switch`
+  errors in `strconv` - a package the step did not touch - and the same error on
+  `tests/slice`, so it is INPUT-INDEPENDENT like the arena-registry failure.
+  This is a DIFFERENT failure mode from the earlier instabilities, which were
+  crashes in `StrTab.Set`: here the compiler runs to completion and emits a wrong
+  diagnostic, which is worse because it looks like a source defect.
+  THE HYPOTHESIS TO TEST FIRST next time, and it is cheap: a named slice type
+  declared in a LIBRARY package and used CROSS-PACKAGE with its method call.
+  `ibuf` and `strlist` are named slice types with methods and have passed three
+  gates, but both are declared in the same package as their call sites, so
+  cross-package use is the one variable that changed here. The cheap variants, in
+  order: declare the type inside `pkg/types` itself (no cross-package use at all),
+  then `pkg/mxutil` with a free function instead of a method, then investigate the
+  type database's handling of an exported named slice type with methods.
+  The tree is back at `2894de07`: push 669, maps 254, only the stopgap modified.
+
 - 2026-11-27, sixty-third stop (goal round 13), code head `9a70abd8`. PUSH STEP 2
   LANDED: `ir_descriptors.mx` uses the `ibuf` type declared in `ir_util.mx`
   (same package, so nothing is redefined), converting the eight single-byte
