@@ -452,7 +452,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 549 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 524 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -460,7 +460,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **669** | **0** | **0** |
+| **total** | **254** | **0** | **644** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1207,6 +1207,27 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-27, sixty-sixth stop (goal round 28), code head `cb3abe2c`. PUSH STEP 3
+  LANDED, and it also closes the round-15 question. `mxutil.ByteBuf` (named slice,
+  `Add(byte)`, value receiver) replaces the 25 newline pushes in
+  `serializePkgMeta`; the `b = b | x` concatenations are untouched and the result
+  is `[]byte(b)`. push 669 -> 644. Gate: s1 -> s2 -> s3, cmp identical at
+  5,232,552 bytes, sha256 6e01ddff.
+- THE ROUND-15 DEFECT IS LIBRARY -> LIBRARY, by elimination and not by guess: the
+  only difference between round 15 (seven false `duplicate case in switch` in
+  `strconv`, plus the same on `tests/slice`) and this step is WHICH PACKAGE
+  CONSUMES the type - round 15 consumed it from `pkg/types`, this one from `main`.
+  The declaration in `pkg/mxutil` and the rebinding `s = ns` with `resize` are
+  identical in both, and this one gates green, so neither of those is the cause.
+  `pkg/types`, `pkg/token` and `pkg/syntax` conversions stay blocked until the
+  cross-library defect is fixed; the main-side worklist is unblocked.
+- THE PHASE NOW HAS A RULE, A WORKLIST AND A SAFE DIRECTION, all measured:
+  a `push` converts only if the builder's backing dies with the calling frame
+  (returned or consumed, never stored into a receiver field - `push` is the only
+  thing that allocates in the arena that owns such a store); 18 candidate builders
+  hold 89 of the main-side pushes; and `main` consuming a library-declared type is
+  the direction that gates.
 
 - 2026-11-27, sixty-fifth stop (goal round 16-17), code head `3a4a3b55`. PUSH STEP 3
   RE-ATTEMPTED with the type placement the plan called for and the scope narrowed:
