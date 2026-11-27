@@ -805,15 +805,27 @@ file with six element types is six conversions even though it is one file. That
 is why the phase cannot be finished by a script and why the count is a poor guide
 to the remaining effort: 644 sites is roughly two dozen named types, not 644
 edits.
-THE NEXT TARGET, chosen by homogeneity rather than by file size: `ir_iface.mx`
-line 486 declares `var impls []ifaceImpl` and pushes it 18 times with
-`ifaceImpl{...}` literals - the single most homogeneous cluster in the closure,
-and function-local, so the named type is `implList []ifaceImpl` with
-`Add(v ifaceImpl)` and nothing crosses a boundary. The pointer-bearing argument is
-the same shape as `strlist.Add(v string)`, which gated green: the value is stored
-into the caller's backing, not copied into a sovereign arena, because the
-receiver is a slice header the caller owns. `main.mx`'s `objList` (15) and
-`ssa_builder.mx`'s `vals` (11) follow the same pattern.
+THE SELECTION RULE, refined 2026-11-27 by a target that LOOKED ideal and is not,
+and this is the rule that decides every remaining site:
+`ir_iface.mx`'s `findIfaceImpls` declares `var impls []ifaceImpl` (line 486),
+pushes it 17 times with `ifaceImpl{...}` literals, and is the most homogeneous
+cluster in the closure. It CANNOT be converted, because at its end it does
+`e.dispCache[methodName] = impls` - a receiver-field store from inside a MUTATING
+METHOD, so `push` allocates in the SOVEREIGN arena and the cached header stays
+valid after the frame returns. A named-slice `Add` allocates in its OWN frame,
+which is freed when `Add` returns, so the cache would hold a dangling header.
+This is §2.2 item 11 seen from the other side: a method called from a mutating
+method allocates in the method's frame, not in the receiver's sovereign arena, so
+the sovereign-arena lifetime that `push` inherits is lost.
+SO A `push` CONVERTS ONLY IF THE BUILDER'S BACKING DIES WITH THE CALLING FRAME:
+the result is RETURNED (the return protocol relocates it into the caller) or it is
+fully consumed before the frame ends. A builder whose backing is STORED into a
+receiver field, a package global or a cached structure must keep `push`, because
+`push` is the only thing that allocates in the arena that owns the store.
+Check for `e.<field>[x] = builder`, `return builder` (safe) and a builder passed
+to a callee that retains it (unsafe) BEFORE writing any conversion.
+`main.mx`'s `objList` (15) and `ssa_builder.mx`'s `vals` (11) are the next
+candidates to check against this rule, not to convert blind.
 THE SAFE DIRECTION, established by the round-15/16 split: a type declared in a
 LIBRARY package and used from `main` is the direction that has gated green
 (`ibuf`/`strlist` in `main`, `ByteBuf` in `mxutil` used from `main`). Library ->
