@@ -225,6 +225,26 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    RELIABLE CHECK - the compiler's own self-build (the gate) is - and the defect
    now has a reproducer that needs two files and no stdlib.
 
+4b2. **THE COMPILER SEGFAULTS NONDETERMINISTICALLY IN `mxutil.(*StrTab).Set`**
+   (open, recurrent, 2026-11-27). The same tree, the same compiler and the same
+   command sometimes die with `caught signal SIGSEGV` inside `StrTab.Set` and
+   sometimes complete. Four independent occurrences this session: `gate-arr2` s1,
+   `gate-busy` s1, `gate-bb` s1 and the step-7 filter, each symbolised to
+   `moxielang.dev/pkg/mxutil.(*StrTab).Set` (0x24ad02, 0x24acd4, 0x24ae14), and
+   each time a RETRY of the identical command passed and linked. One retry reached
+   nf=1495 with zero errors after the first run died at nf=481.
+   WHY IT MATTERS MORE THAN ANY REMAINING NANO WORK: every occurrence costs a
+   filter run (~20 min warm, ~2 h cold) or a gate chain (~5 h), and it makes a
+   failure ambiguous - a red build cannot be trusted to mean the change is wrong
+   until it is retried. It is the largest source of wasted cycles in this phase
+   and it should be fixed before any further burndown step is attempted.
+   WHAT IS KNOWN: it is a WRITE into a StrTab (not a read), it is
+   input-dependent in timing but not in outcome (retries succeed), and it appears
+   while emitting large packages. A first suspect is a table whose backing was
+   allocated in a frame that has since returned - the same class as §2.2 item 12 -
+   which would make the crash a function of allocation history rather than of the
+   current input.
+
 4c. **A NAMED SLICE WITH A REBINDING VALUE RECEIVER, USED FROM ANOTHER LIBRARY,
    MAKES THE COMPILER EMIT FALSE DIAGNOSTICS** (open, found 2026-11-27). The
    reproducer is small: declare `type B []byte` with
