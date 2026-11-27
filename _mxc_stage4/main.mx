@@ -786,7 +786,7 @@ func objFiles(clang, triple string, bcFiles []string) (objs []string) {
 	stamp := objStampFor(clang, triple)
 	objs = []string{:0:len(bcFiles)}
 	var todo [][]string
-	var todoObj []string
+	var todoObj strlist
 	for _, bf := range bcFiles {
 		// A package compiled by this build has its bitcode in the scratch
 		// directory, which dies with the build. Cache the objects with the
@@ -802,7 +802,7 @@ func objFiles(clang, triple string, bcFiles []string) (objs []string) {
 			continue
 		}
 		push(todo, objCmd(clang, triple, src, objTmpPath(o)))
-		push(todoObj, o)
+		todoObj.add(o)
 	}
 	if len(todo) == 0 {
 		return objs
@@ -1012,21 +1012,21 @@ func pathDir(path string) (s string) {
 }
 
 func splitSlash(s string) (ss []string) {
-	var parts []string
+	var parts strlist
 	start := int32(0)
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == '/' {
-			push(parts, s[start:i])
+			parts.add(s[start:i])
 			start = i + 1
 		}
 	}
-	push(parts, s[start:])
-	return parts
+	parts.add(s[start:])
+	return []string(parts)
 }
 
 func cleanPath(path string) (s string) {
 	parts := splitSlash(path)
-	var out []string
+	var out strlist
 	for _, p := range parts {
 		if p == "." || p == "" {
 			continue
@@ -1034,7 +1034,7 @@ func cleanPath(path string) (s string) {
 		if p == ".." && len(out) > 0 && out[len(out)-1] != ".." {
 			out = resize(out, len(out)-1)
 		} else {
-			push(out, p)
+			out.add(p)
 		}
 	}
 	if len(out) == 0 {
@@ -1768,14 +1768,14 @@ func writeManifestEntry(repo, ref string) {
 	if !found {
 		entries = push(entries, manifestEntry{repo: repo, ref: ref})
 	}
-	var lines []string
-	lines = push(lines, "# MANIFEST - repository refs this build pins. Run `moxie get`")
-	lines = push(lines, "require (")
+	var lines strlist
+	lines = lines.add("# MANIFEST - repository refs this build pins. Run `moxie get`")
+	lines = lines.add("require (")
 	for _, e := range entries {
-		lines = push(lines, "	" | e.repo | " " | e.ref)
+		lines = lines.add("	" | e.repo | " " | e.ref)
 	}
-	lines = push(lines, ")")
-	writeFile(manifestFilePath(), []byte(joinStrings(lines, "\n") | "\n"), 0644)
+	lines = lines.add(")")
+	writeFile(manifestFilePath(), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
 }
 
 // waitRepoLock takes a repository's exclusive lock, waiting rather than dying:
@@ -1876,14 +1876,14 @@ func migrateModuleFile(root string) (migrated bool) {
 		}
 		pins = push(pins, manifestEntry{repo: f[0], ref: ref})
 	}
-	var lines []string
-	lines = push(lines, "# MANIFEST - repository refs this build pins. Run `moxie get`")
-	lines = push(lines, "require (")
+	var lines strlist
+	lines = lines.add("# MANIFEST - repository refs this build pins. Run `moxie get`")
+	lines = lines.add("require (")
 	for _, e := range pins {
-		lines = push(lines, "	" | e.repo | " " | e.ref)
+		lines = lines.add("	" | e.repo | " " | e.ref)
 	}
-	lines = push(lines, ")")
-	writeFile(mxutil.JoinPath(root, "MANIFEST"), []byte(joinStrings(lines, "\n") | "\n"), 0644)
+	lines = lines.add(")")
+	writeFile(mxutil.JoinPath(root, "MANIFEST"), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
 	os.Remove(modPath)
 	mxutil.WriteStr(2, "  MANIFEST written from " | baseName(modPath) | " (" | simpleItoa(int32(len(pins))) | " pins); module file removed\n")
 	if droppedReplace {
@@ -2390,7 +2390,7 @@ func cmdGet(args []string) {
 	pin := false
 	remote := ""
 	protocol := ""
-	var specs []string
+	var specs strlist
 	i := int32(2)
 	for i < int32(len(args)) {
 		a := args[i]
@@ -2428,16 +2428,16 @@ func cmdGet(args []string) {
 		if mxutil.HasPrefix(a, "-") {
 			fatal("get: unknown flag " | a)
 		}
-		specs = push(specs, a)
+		specs = specs.add(a)
 		i++
 	}
 	if len(specs) == 0 {
 		for _, e := range readManifest() {
 			if e.ref == "" {
-				specs = push(specs, e.repo)
+				specs = specs.add(e.repo)
 				continue
 			}
-			specs = push(specs, e.repo | "@" | e.ref)
+			specs = specs.add(e.repo | "@" | e.ref)
 		}
 		if len(specs) == 0 {
 			mxutil.WriteStr(2, "get: no arguments and no MANIFEST entries in " | manifestFilePath() | "\n")
@@ -3041,13 +3041,13 @@ func loadSysroot(path string) {
 }
 
 func splitBySpace(s string) (ss []string) {
-	var result []string
+	var result strlist
 	start := int32(0)
 	inWord := false
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == ' ' || s[i] == '\t' {
 			if inWord {
-				push(result, s[start:i])
+				result.add(s[start:i])
 				inWord = false
 			}
 		} else {
@@ -3058,9 +3058,9 @@ func splitBySpace(s string) (ss []string) {
 		}
 	}
 	if inWord {
-		push(result, s[start:])
+		result.add(s[start:])
 	}
-	return result
+	return []string(result)
 }
 
 func safeName(pkg string) (s string) {
@@ -4496,11 +4496,11 @@ func remapErrorLines(msg string) (s string) {
 		return msg
 	}
 	lines := mxutil.SplitLines(msg)
-	var out []string
+	var out strlist
 	for _, line := range lines {
-		push(out, remapOneLine(line))
+		out.add(remapOneLine(line))
 	}
-	return joinStrings(out, "\n")
+	return joinStrings([]string(out), "\n")
 }
 
 func remapOneLine(line string) (s string) {
@@ -6124,14 +6124,14 @@ func listWalk(dir, prefix string) {
 		return
 	}
 	hasMx := false
-	var subs []string
+	var subs strlist
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() {
 			if name == "vendor" || name == "tmp" || name == "tests" || len(name) > 0 && name[0] == '.' {
 				continue
 			}
-			subs = push(subs, mxutil.JoinPath(dir, name))
+			subs = subs.add(mxutil.JoinPath(dir, name))
 			continue
 		}
 		if hasMxSuffix(name) {
@@ -6600,7 +6600,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 // generic type's own methods are skipped: an instantiation is emitted under the
 // clone's name, not the declaration's.
 func dispParseMethods(d string, key string, out *mxutil.StrTab) (n int32) {
-	var generic []string
+	var generic strlist
 	pos := int32(0)
 	for pos < int32(len(d)) {
 		ls, le, next := mxhNextLine(d, pos)
@@ -6608,7 +6608,7 @@ func dispParseMethods(d string, key string, out *mxutil.StrTab) (n int32) {
 		if mxhHasPrefix(d, ls, le, "type ") {
 			ws, we := mxhNextWord(d, ls+5, le)
 			if ws != we && we < le && d[we] == '[' {
-				generic = push(generic, string(d[ws:we]))
+				generic = generic.add(string(d[ws:we]))
 			}
 		}
 	}
@@ -6957,7 +6957,7 @@ func cmdUpdate(rebuildAll bool) {
 }
 
 func scanTestFuncs(data []byte) (ss []string) {
-	var funcs []string
+	var funcs strlist
 	lines := mxutil.SplitLines(string(data))
 	for _, line := range lines {
 		line = mxutil.TrimSpace(line)
@@ -6983,10 +6983,10 @@ func scanTestFuncs(data []byte) (ss []string) {
 		}
 		rest := line[paren:]
 		if mxutil.HasPrefix(rest, "(t *testing.T)") {
-			push(funcs, name)
+			funcs.add(name)
 		}
 	}
-	return funcs
+	return []string(funcs)
 }
 
 func generateTestMain(pkgName string, testFuncs []string) (buf []byte) {
@@ -7090,7 +7090,7 @@ func cmdTest(args []string) {
 		return
 	}
 
-	var allTestFuncs []string
+	var allTestFuncs strlist
 	for _, tf := range testFiles {
 		data, ok := mxutil.ReadFile(mxutil.JoinPath(testPkgDir, tf))
 		if !ok {
@@ -7098,7 +7098,7 @@ func cmdTest(args []string) {
 		}
 		funcs := scanTestFuncs(data)
 		for _, fn := range funcs {
-			push(allTestFuncs, fn)
+			allTestFuncs.add(fn)
 		}
 	}
 	if len(allTestFuncs) == 0 {
@@ -7126,7 +7126,7 @@ func cmdTest(args []string) {
 	mkdirAll(tmpdir, 0755)
 	registerScratch(tmpdir)
 
-	testMainSrc := generateTestMain(pkgName, allTestFuncs)
+	testMainSrc := generateTestMain(pkgName, []string(allTestFuncs))
 	testMainFile := mxutil.JoinPath(tmpdir, "_testmain.mx")
 	writeFile(testMainFile, testMainSrc, 0644)
 
@@ -7372,7 +7372,7 @@ func cmdTest(args []string) {
 	// table was empty inside a user init(). fmt.Println in a package init
 	// died with SIGSEGV and nostr/ws's resolver init died with "sovereign:
 	// nil receiver" on the nil os.Stdout.
-	var syms []string
+	var syms strlist
 	var initCalls string
 	for _, dp := range pkgs {
 		compilePath := dp.path
@@ -7383,7 +7383,7 @@ func cmdTest(args []string) {
 			continue
 		}
 		initSym := irGlobalSymbol(compilePath, "main")
-		push(syms, initSym)
+		syms.add(initSym)
 	}
 	var prevSym string
 	for _, sym := range syms {
@@ -7422,32 +7422,32 @@ func cmdTest(args []string) {
 	}
 
 	mxutil.WriteStr(2, "  compile objects\n")
-	var objList []string
+	var objList strlist
 	if !hasRuntimePkg {
 		runtimeGoBc := ensureRuntimeBake(sysroot, root)
-		push(objList, clangCompileToObj(clang, triple, runtimeGoBc))
+		objList.add(clangCompileToObj(clang, triple, runtimeGoBc))
 	}
 	if !hasRuntimePkg {
 		rtShims := mxutil.JoinPath(sysroot, "rt_shims.bc")
 		if _, rsk := mxutil.ReadFile(rtShims); rsk {
-			push(objList, clangCompileToObj(clang, triple,rtShims))
+			objList.add(clangCompileToObj(clang, triple,rtShims))
 		}
 	}
 	for _, o := range objFiles(clang, triple, []string(allBcFiles)) {
-		push(objList, o)
+		objList.add(o)
 	}
-	push(objList, clangCompileToObj(clang, triple,initAllBc))
+	objList.add(clangCompileToObj(clang, triple,initAllBc))
 	objDir := mxutil.JoinPath(sysroot, "obj")
 	objEntries := listFiles(objDir, ".bc")
 	if objEntries != nil {
 		for _, e := range objEntries {
-			push(objList, clangCompileToObj(clang, triple,mxutil.JoinPath(objDir, e)))
+			objList.add(clangCompileToObj(clang, triple,mxutil.JoinPath(objDir, e)))
 		}
 	}
 	oEntries := listFiles(objDir, ".o")
 	if oEntries != nil {
 		for _, e := range oEntries {
-			push(objList, mxutil.JoinPath(objDir, e))
+			objList.add(mxutil.JoinPath(objDir, e))
 		}
 	}
 	outpath := mxutil.JoinPath(tmpdir, "test.bin")
@@ -7544,7 +7544,7 @@ func renamePkgMain(src string) (out string) {
 func concatTestSources(dir string, files []string, testMainFile string) (buf []byte) {
 	imports := mxutil.StrTab{}
 	var bodies [][]byte
-	var bodyFiles []string
+	var bodyFiles strlist
 	var bodyStartLines []int32
 	var bodyImports [][]string
 	pkgName := "main"
@@ -7608,7 +7608,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 			i++
 		}
 		push(bodies, []byte(renamePkgMain(joinStrings(body, "\n"))))
-		push(bodyFiles, f)
+		bodyFiles.add(f)
 		push(bodyStartLines, firstBodyLine)
 		push(bodyImports, fimps)
 	}
@@ -7655,7 +7655,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 			i++
 		}
 		push(bodies, []byte(joinStrings(body, "\n")))
-		push(bodyFiles, "_testmain.mx")
+		bodyFiles.add("_testmain.mx")
 		push(bodyStartLines, firstBodyLine)
 		push(bodyImports, fimps)
 	}
@@ -8457,7 +8457,7 @@ func main() {
 	runAfter := cmd == "run"
 
 	outpath := ""
-	var runArgs []string
+	var runArgs strlist
 	pkgPath := ""
 	printIR := false
 	forceRebuild := false
@@ -8558,7 +8558,7 @@ func main() {
 			pkgPath = args[i]
 			i++
 		} else {
-			push(runArgs, args[i])
+			runArgs.add(args[i])
 			i++
 		}
 	}
@@ -8779,7 +8779,7 @@ func main() {
 	// Assemble per-package .s/.S files for the current target.
 	// The runtime and internal/runtime/syscall assembly is prebuilt in
 	// sysroot/obj - assembling it again would duplicate symbols.
-	var asmObjs []string
+	var asmObjs strlist
 	for _, dp := range pkgs {
 		if dp.path == "runtime" || dp.path == "internal/runtime/syscall" {
 			continue
@@ -8789,7 +8789,7 @@ func main() {
 			aoFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | af | ".o")
 			arc := run([]string{clang, "--target=" | triple, "-c", aPath, "-o", aoFile})
 			if arc == 0 {
-				push(asmObjs, aoFile)
+				asmObjs.add(aoFile)
 			}
 		}
 	}
@@ -8833,7 +8833,7 @@ func main() {
 	// Dependency order, not lexicographic: see the note on the other initAll
 	// generator. Test packages have the same requirement as program packages -
 	// a library's init() may call into its imports.
-	var syms []string
+	var syms strlist
 	for _, pkg := range pkgs {
 		compilePath := pkg.path
 		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(compilePath, "../") {
@@ -8843,7 +8843,7 @@ func main() {
 			continue
 		}
 		initSym := irGlobalSymbol(compilePath, "main")
-		push(syms, initSym)
+		syms.add(initSym)
 	}
 	var initCalls string
 	var prevSym string
@@ -10332,7 +10332,7 @@ func cmdBuildRuntime() {
 	// whole closure into the bake (not just the two root packages - the
 	// app link resolves runtime's references to math/bits etc. against
 	// this file, and the app's own closure does not include them).
-	var bcFiles []string
+	var bcFiles strlist
 	// A package's compile resolves imported names through the export blobs on
 	// disk, exactly as the `build` loop does: the whole closure is type-checked
 	// AND EXPORTED first, then each package materialises its imports before it
@@ -10392,17 +10392,17 @@ func cmdBuildRuntime() {
 			fatal("clang failed for " | dp.path)
 		}
 		optBc(bcFile)
-		push(bcFiles, bcFile)
+		bcFiles.add(bcFile)
 		for _, cf := range dp.cfiles {
 			cPath := mxutil.JoinPath(dp.dir, cf)
 			cbcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | cf | ".bc")
 			crc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", cPath, "-o", cbcFile})
 			if crc == 0 {
-				push(bcFiles, cbcFile)
+				bcFiles.add(cbcFile)
 			}
 		}
 		for _, bf := range dp.bcfiles {
-			push(bcFiles, mxutil.JoinPath(dp.dir, bf))
+			bcFiles.add(mxutil.JoinPath(dp.dir, bf))
 		}
 	}
 	if len(bcFiles) == 0 {
@@ -10425,7 +10425,7 @@ func cmdBuildRuntime() {
 		if rc != 0 {
 			fatal("clang failed for rt_stacksave")
 		}
-		push(bcFiles, ssBc)
+		bcFiles.add(ssBc)
 	}
 	outBc := runtimeBakePath(sysroot)
 	if len(bcFiles) == 1 {
