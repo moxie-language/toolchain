@@ -1145,6 +1145,31 @@ worth starting while the base is unverified.
 
 ## 8. Session log
 
+- 2026-11-27, sixty-second stop (goal round 12), code head `352c3d06`. MAPS STEP 21
+  ATTEMPTED AND REVERTED: `map[string]*runtime.Arena` (`dispTier2Arena`, the
+  tier-2 load-arena registry) became `arenaReg`, a linear-scan pair table (the
+  holder is one row per tier-2 package, so a sorted insert plus binary search
+  would cost more than it saves). It COMPILED and the filter build linked
+  (`rc=0`), and the gate's s1 passed. Then the compiler BUILT FROM IT failed on
+  the same tree: the self-build spun at 100% CPU for 70 minutes after
+  `M4 syms done` (utime 426k ticks, stime 353, no child process, RSS flat), and
+  with count guards added it instead OOM'd at `mxregexp` climbing 1355 -> 1422MB
+  net, the signature of a fresh 4MB tier-2 arena being created per package
+  because `find` never saw what `set` stored.
+  WHAT WAS RULED OUT: the semantics are line-for-line the map's (`find` returns
+  nil for absent, `set` stores, `len` counts, the one `range` over values became
+  an index loop); `compileCtx` is never copied (a grep for `*cctx` and
+  `compileCtx{` finds one construction site), so this is not the map-shares-its-
+  backing versus table-does-not trap. The signal-stack dump symbolised to runtime
+  frames only, and the count guard changed the symptom rather than naming a
+  cause, which is what an undefined-behaviour fault looks like.
+  NEXT ATTEMPT MUST LOCALISE FIRST, and cheaply: run the new compiler on a SMALL
+  target (`tests/slice`) before any SELF-BUILD; if it misbehaves there the input
+  is not the variable and the fault is in the table, if it does not then the
+  fault needs the large build and should be bisected by keeping the map and
+  shadow-comparing the two (write both, read the map) so the first divergence
+  names the operation.
+
 - 2026-11-27, sixty-first stop (goal round 11), code head `e2e18fcb`. MAPS STEP 20
   LANDED: the two re-entrancy guards `pkgHashBusy`/`pkgExportBusy` (`map[string]bool`)
   are `pathIdx` with 0/1, reusing step 19's scalar table, and `rootFlagMap`
