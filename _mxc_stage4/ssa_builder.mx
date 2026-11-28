@@ -2896,11 +2896,15 @@ func instantiatedUnder(t types.Type) (tv types.Type) {
 	if len(n.TArgs) < m {
 		m = len(n.TArgs)
 	}
-	bind := map[string]types.Type{}
-	for i := int32(0); i < int32(m); i++ {
-		bind[tparams[i].String()] = n.TArgs[i]
+	bindCap := int32(8)
+	for bindCap < int32(m)*2 {
+		bindCap = bindCap * 2
 	}
-	return substTypeIn(namedUnder(n), bind)
+	bind := newTypeStrTab(runtime.CurrentArena(), bindCap)
+	for i := int32(0); i < int32(m); i++ {
+		bind.set(tparams[i].String(), n.TArgs[i])
+	}
+	return substTypeIn(namedUnder(n), &bind)
 }
 
 // bindInstantiation applies every binding a monomorphized body carries: the
@@ -11263,7 +11267,8 @@ func (fb *ssaFuncBuilder) substTypeParams(t types.Type) (tv types.Type) {
 	if t == nil || fb.typeSubst == nil {
 		return t
 	}
-	return substTypeIn(t, fb.typeSubst)
+	sub := tabFromMap(fb.typeSubst)
+	return substTypeIn(t, &sub)
 }
 
 // substTypeIn rewrites type parameters in t using sub. A bare TypeParam is the
@@ -11281,12 +11286,12 @@ func (fb *ssaFuncBuilder) substTypeParams(t types.Type) (tv types.Type) {
 // the store into it and the gep that read it back described three different
 // structs. Recursion terminates because a Named whose args are already its own
 // parameters substitutes nothing and comes back unchanged.
-func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
+func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 	if t == nil || sub == nil {
 		return t
 	}
 	if tt := types.AsTypeParam(t); tt != nil {
-		if r, ok := sub[tt.String()]; ok {
+		if r, ok := sub.get(tt.String()); ok {
 			return r
 		}
 	}
@@ -11364,7 +11369,7 @@ func substTypeIn(t types.Type, sub map[string]types.Type) (tv types.Type) {
 			// were alloca {i8, i8} while the value stored into them was the
 			// substituted struct.
 			for i := int32(0); i < int32(len(tparams)); i++ {
-				if r, ok := sub[tparams[i].String()]; ok {
+				if r, ok := sub.get(tparams[i].String()); ok {
 					inner[tparams[i].String()] = r
 					changed = true
 				}

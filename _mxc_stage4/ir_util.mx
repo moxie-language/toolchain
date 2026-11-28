@@ -1,6 +1,9 @@
 package main
 
 import (
+	"runtime"
+	"unsafe"
+
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
 )
@@ -91,6 +94,75 @@ func (s ilist) add(v int32) {
 	resize(s, len(s)+1)
 	s[len(s)-1] = v
 }
+
+// typeStrTab is string -> types.Type with the arena as a CONSTRUCTOR PARAMETER:
+// a local passes runtime.CurrentArena() and dies with its frame, a field passes
+// runtime.RootArena() which survives the return protocol. It never grows, so
+// nothing allocates after construction and nothing escapes the named arena.
+type typeStrTab struct {
+	keys []string
+	vals []types.Type
+	used []uint8
+	mask int32
+	n    int32
+}
+
+func newTypeStrTab(a *runtime.Arena, n int32) (t typeStrTab) {
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	var zero types.Type
+	t.vals = unsafe.Slice((*types.Type)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(zero))), n)
+	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
+	t.mask = n - 1
+	return t
+}
+
+// tabFromMap copies a map into a frame-allocated table, for the boundary between
+// a producer that still uses a map and a reader that takes the table.
+func tabFromMap(m map[string]types.Type) (t typeStrTab) {
+	need := int32(len(m)) * 2
+	c := int32(8)
+	for c < need {
+		c = c * 2
+	}
+	t = newTypeStrTab(runtime.CurrentArena(), c)
+	for k, v := range m {
+		t.set(k, v)
+	}
+	return t
+}
+
+func (t *typeStrTab) set(k string, v types.Type) {
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			t.keys[i] = k
+			t.vals[i] = v
+			t.used[i] = 1
+			t.n++
+			return
+		}
+		if t.keys[i] == k {
+			t.vals[i] = v
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+func (t *typeStrTab) get(k string) (v types.Type, ok bool) {
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			return nil, false
+		}
+		if t.keys[i] == k {
+			return t.vals[i], true
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+func (t *typeStrTab) len() (n int32) { return t.n }
 
 type strlist []string
 
