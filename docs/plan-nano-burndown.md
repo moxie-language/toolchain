@@ -493,7 +493,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 440 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 421 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -501,7 +501,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **544** | **0** | **0** |
+| **total** | **254** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1317,6 +1317,41 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-28, sixty-eighth stop (goal rounds 39-57), code head `11b884bc`. PUSH
+  STEPS 6-9 LANDED, all gated, and the phase is at 507.
+  step 6 `e13e5ad0`: `ir_iface.mx`'s fifteen local builders, 22 pushes, five
+  consumer conversions; gate 5,223,720 / 0b79e68c.
+  step 7 `17b5452f`: `ir_emit.mx` (15) and `ir_call.mx` (9), plus `ilist []int32`
+  joining the named-builder set; gate 5,221,392 / 03493cc3.
+  step 8 `50e98c17`: four signature targets retyped (18 pushes); gate 5,219,296 /
+  54befa11.
+  step 9 `11b884bc`: the remaining fifteen signature targets (19 pushes across six
+  files), closing the parameter population at 37 of 37; gate 5,217,216 / 7a9babdb.
+- FOUR MEASURED FACTS now govern the phase, each bought with a cycle:
+  (a) `[]string(x)` on a named slice is a VIEW, not a copy (`CONVERSION-IS-A-VIEW
+  first=alpha` from a built-and-run test), so consumer conversions are safe even
+  where the callee sorts in place;
+  (b) a builder converts only if its backing dies with the calling frame -
+  the `impls` case, stored into `e.dispCache` from a mutating method, must keep
+  `push` because `push` allocates in the sovereign arena and a named-slice method
+  allocates in its own frame;
+  (c) retyping a signature costs ONE conversion per return and none per call site
+  when the value flows into `len`/`range`/index;
+  (d) the unit of work is (file x element type), and a filter+gate cycle costs the
+  same whatever it carries, so 9-site steps would have needed ~500 h.
+- THREE BULK-REWRITE DEFECTS, each caught by the filter before a gate:
+  `strlist.add` is lowercase while `ByteBuf.Add` is uppercase; a blanket
+  `b.Add(` -> `b.add(` rename matched 54 sites because `serializePkgMeta`'s
+  `ByteBuf` is ALSO named `b`; and a `return <builder>` rewrite matched
+  `return out.add(v)` where the original was `return push(out, v)` - a push in
+  RETURN position. NAME-BASED BULK REPLACEMENT IS UNSAFE IN `main.mx`; the scripts
+  now target declarations by line or function name and refuse a stale match.
+- WHERE THE COUNT CANNOT GO WITHOUT A DECISION: 507 of the 507 are the two
+  blocked populations - ~135 field and `:=`-from-call sites needing the
+  arena-ownership answer that blocked maps (§2.2 item 12), and 120 library-side
+  sites needing defect 4c. The local string builders and the parameter population
+  are exhausted.
 
 - 2026-11-27, sixty-seventh stop (goal rounds 29-38), code head `eaee292b` plus a
   gated-in-flight batch. PUSH STEP 4 LANDED and PUSH STEP 5 IS IN THE GATE.
