@@ -478,10 +478,19 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    points at MEMORY CORRUPTION from the allocation size rather than a nil deref:
    `unsafe.Sizeof("")` is the only unverified quantity in the three allocations,
    even though `cstate.mx` uses the same idiom.
-   NEXT PROBE, minutes not a cycle: a two-file test that allocates a 16k string
-   array exactly as `newFactTab` does, writes every slot, and reads them back; and
-   a second that runs `set`/`find`/`del` over 20k keys. That finds the corruption
-   without a compiler build. The old note, kept because its shape is still right:
+   THE PROBE RAN AND FOUND ONE REAL DEFECT: the table hangs, it does not corrupt.
+   A standalone `tests/facttest` filling 16382 of 16384 slots and then looking up
+   keys never terminated (killed at 240 s), because LINEAR PROBING AT HIGH
+   OCCUPANCY makes an ABSENT-key lookup scan the whole table - there is no empty
+   slot to stop at. The guard I wrote (`n+1 >= factTabCap`) permitted exactly that
+   state; it must refuse at three quarters (`(n+1)*4 >= cap*3`) so a lookup always
+   meets an empty slot within a short probe.
+   Whether that also explains the compiler's SIGSEGV is NOT established: the
+   fixed probe rebuilt into a binary that was killed by its own timeout before the
+   run, so the fixed table was never executed, and the compiler's crash was a
+   signal, not a hang. Both facts are recorded so the next attempt starts from the
+   load-factor fix rather than rediscovering it, and treats the crash as still
+   open. The old note, kept because its shape is still right:
    `*TypeDB`, and a returned pointer's POINTEE is relocated at its static type.
    `TypeDB` now contains three slices, so the codec deep-copies the whole struct
    into the caller's arena - which copies the table's arrays OUT of the root arena
