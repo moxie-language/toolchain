@@ -47,7 +47,7 @@ type TypeDB struct {
 	fwd      []map[string][]string // per kind: from -> tos (declares has no reverse)
 	rev      []map[string][]string // per kind: to -> froms (not used for declares)
 	cnt      []map[string]int32    // per kind: from|to -> site count
-	versions map[string]string     // package -> fact-set version
+	versions verTab                // package -> fact-set version
 	pkgFacts map[string][]string   // package -> fact keys
 	byHash   map[string][]string   // structural hash -> fact keys (interning only)
 	pkgIface map[string][]string   // package -> iface|type contributions (release)
@@ -71,6 +71,88 @@ type factTab struct {
 	mask int32
 	n    int32
 }
+
+// verTab is factTab with string values: the same shape - one root-arena
+// allocation at a declared capacity, no growth - for a second value type.
+verTabCap int32 = 16384
+
+type verTab struct {
+	keys []string
+	vals []string
+	used []uint8
+	mask int32
+	n    int32
+}
+
+func newVerTab() (t verTab) {
+	a := runtime.RootArena()
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap)*unsafe.Sizeof(""))), verTabCap)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap)*unsafe.Sizeof(""))), verTabCap)
+	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(verTabCap))), verTabCap)
+	t.mask = verTabCap - 1
+	return t
+}
+
+func (t *verTab) set(k, v string) {
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			t.keys[i] = k
+			t.vals[i] = v
+			t.used[i] = 1
+			t.n++
+			return
+		}
+		if t.keys[i] == k {
+			t.vals[i] = v
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+func (t *verTab) find(k string) (v string) {
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			return ""
+		}
+		if t.keys[i] == k {
+			return t.vals[i]
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+func (t *verTab) del(k string) {
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			return
+		}
+		if t.keys[i] == k {
+			break
+		}
+		i = (i + 1) & t.mask
+	}
+	t.used[i] = 0
+	t.keys[i] = ""
+	t.vals[i] = ""
+	t.n--
+	j := (i + 1) & t.mask
+	for t.used[j] != 0 {
+		k2 := t.keys[j]
+		v2 := t.vals[j]
+		t.used[j] = 0
+		t.keys[j] = ""
+		t.vals[j] = ""
+		t.n--
+		t.set(k2, v2)
+		j = (j + 1) & t.mask
+	}
+}
+
+func (t *verTab) len() (n int32) { return t.n }
 
 func newFactTab() (t factTab) {
 	a := runtime.RootArena()
@@ -155,7 +237,7 @@ func typeDBNew() (db *TypeDB) {
 	db = &TypeDB{}
 	db.arena = runtime.RootArena()
 	db.facts = newFactTab()
-	db.versions = map[string]string{}
+	db.versions = newVerTab()
 	db.pkgFacts = map[string][]string{}
 	db.byHash = map[string][]string{}
 	db.pkgIface = map[string][]string{}
@@ -429,7 +511,7 @@ func typeDBDeletePkgInner(db *TypeDB, pkg string) {
 		}
 	}
 	delete(db.pkgFacts, pkg)
-	delete(db.versions, pkg)
+	db.versions.del(pkg)
 	delete(db.pkgIface, pkg)
 }
 
@@ -460,7 +542,7 @@ func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
 	}
 	pkg := string(d[ws:we])
 	ver := typeDBHash(d)
-	db.versions[typeDBCopy(db, pkg)] = typeDBCopy(db, ver)
+	db.versions.set(typeDBCopy(db, pkg), typeDBCopy(db, ver))
 	pos = 0
 	for pos < int32(len(d)) {
 		ls2, le2, next := mxhNextLine(d, pos)
@@ -712,7 +794,7 @@ func typeDBCheck(db *TypeDB) (shared int32) {
 			}
 		}
 	}
-	seen := map[string]string{}
+	seen := newVerTab()
 	for si719 := int32(0); si719 < factTabCap; si719++ {
 		if db.facts.used[si719] == 0 {
 			continue
@@ -722,10 +804,12 @@ func typeDBCheck(db *TypeDB) (shared int32) {
 		if k != typeDBKey(f.Pkg, f.Name) {
 			panic("typedb: nominal key does not match its fact: " | k)
 		}
-		if prev, ok := seen[f.Hash]; ok && prev != k {
+		// A hash is never the empty string, so "" means "absent" here.
+		prev := seen.find(f.Hash)
+		if prev != "" && prev != k {
 			shared++
 		} else {
-			seen[f.Hash] = k
+			seen.set(f.Hash, k)
 		}
 	}
 	return shared
@@ -805,7 +889,7 @@ func cmdTypeDB(fs []string) {
 	shared := typeDBCheck(db)
 	mxutil.WriteStr(1, "typedb: facts=" | simpleItoa(typeDBFactCount(db)) |
 		" methods=" | simpleItoa(typeDBMethodCount(db)) |
-		" versions=" | simpleItoa(int32(len(db.versions))) |
+		" versions=" | simpleItoa(db.versions.len()) |
 		" shared=" | simpleItoa(shared) | "\n")
 	// Release is delete: prove the six indexes can drop one package in
 	// proportion to its own entries.
