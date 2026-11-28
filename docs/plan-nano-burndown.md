@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **252** | **0** | **507** | **0** | **0** |
+| **total** | **249** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1428,6 +1428,22 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-28, seventieth stop (goal rounds 68-70), code head `44ee92bf`. MAPS
+  STEP 22 LANDED: `verTab` - `factTab`'s shape with `string` values - replaces
+  `TypeDB.versions` and the local duplicate-hash set in the validator. maps
+  252 -> 249. Gate: s1 -> s2 -> s3, cmp identical at 5,230,680 bytes,
+  sha256 56e2f7ef.
+- The local `seen` map needed a judgement, not a copy: the idiom was
+  `if prev, ok := seen[h]; ok && prev != k`, and `find` returns one value, so it
+  became `prev := seen.find(h)` with `prev != ""` - sound because a hash is never
+  empty, and said so in a comment where the check lives. A two-value accessor
+  would have been the other way; the empty-string sentinel is cheaper and the
+  invariant is local.
+- THE TEMPLATE IS NOW A SHAPE, not a one-off: it holds for pointer values
+  (`factTab`) and string values (`verTab`). Its reach is stated in §3.0 - pointer,
+  scalar or string values; NOT slice values (`[]string` maps would leak a backing
+  per append into a root arena that is never reclaimed) and NOT `[]map[...]`.
 
 - 2026-11-28, sixty-ninth stop (goal rounds 58-67), code head `868962b4`. MAPS
   STEP 21 LANDED: `TypeDB.facts` is a root-arena `factTab`, the first FIELD map
