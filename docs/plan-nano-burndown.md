@@ -773,6 +773,23 @@ field passes `runtime.RootArena()`, which the probe proved survives the return
 protocol. Because the table NEVER GROWS, there is no allocation after construction,
 so nothing can escape the arena that was named.
 
+ATTEMPTED 2026-11-28 (round 72) AND REVERTED, because the measurement was too
+narrow: converting the declarations immediately exposed a SECOND field
+(`localTypes map[string]types.Type`, :1900 and its literal at :1945) and ten more
+functions taking `map[string]types.Type` parameters - `matchTypeParam`,
+`inferFromConstraints`, `extractConstraintTypeParams`, `declaredTypeAST` (which
+RETURNS one), and the `cctx.genericMethodInsts` assignment at :8139, on top of the
+seven declarations and five signatures first counted. So "58 references" was a
+grep count of one identifier, not the size of the web: the type-substitution maps
+in `ssa_builder.mx` are one interlocked cluster of two fields, ~15 functions and
+several literals. That is a refactor with its own plan, not a step, and a
+half-applied version of it was reverted rather than carried.
+THE WAY IN, when it is planned properly: convert ONE end of the web first - the
+`substTypeIn` family that only READS the table - by giving them a `*typeStrTab`
+parameter and leaving every producer alone (the producers keep their map and the
+readers get a small adapter that builds a table from one). Then move the
+producers one at a time. The alternative, converting declarations first, is what
+made this attempt inconsistent in five minutes.
 That is what makes `ssaFuncBuilder.typeSubst` reachable at all: it is a FIELD
 (`map[string]types.Type`, ssa_builder.mx:1916) that is also passed to five
 functions taking `map[string]types.Type`-`substTypeIn`, `resolveMethodSigWithSubst`,
