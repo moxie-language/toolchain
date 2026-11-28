@@ -464,14 +464,23 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    scans. It compiled; the filter then SEGFAULTED with NO compile errors, in
    `pkg/syntax.AsImportDecl` while emitting `sortRecs` - not the `StrTab.Set`
    flakiness (no `;` diagnostics, different symbol).
-   THE CAUSE IS THE RETURN PROTOCOL, not the table logic: `typeDBNew()` returns
+   MEASURED: it compiled and linked the parser stage, then died in a LATER
+   package's emission with no `;` diagnostic; reverting `type_db.mx` alone restores
+   a clean tree. INFERRED, and labelled as such because the crash site alone does
+   not prove it: `typeDBNew()` returns
    `*TypeDB`, and a returned pointer's POINTEE is relocated at its static type.
    `TypeDB` now contains three slices, so the codec deep-copies the whole struct
    into the caller's arena - which copies the table's arrays OUT of the root arena
    into a frame that dies, and the root-arena allocation is thrown away. So a
    slice-backed table stored in a struct that is RETURNED cannot keep its backing
    by naming an arena: the relocation moves it.
-   THIS IS THE CORE ASYMMETRY, and it explains every failure so far: a MAP IS
+   THE PROBE THAT WOULD SETTLE IT, and it is cheap (minutes, not a cycle): a
+   two-file test whose function returns a `*Holder`, where `Holder` carries one
+   slice allocated from `runtime.RootArena()` via `unsafe.Slice`; if the returned
+   struct's slice is a copy in the caller's arena, the pointer differs from the
+   root one, and the relocation claim is proven. Until that runs, treat the
+   relocation as the leading hypothesis, not the finding.
+   IF IT HOLDS, THIS IS THE CORE ASYMMETRY: a MAP IS
    EXEMPT FROM THAT COPY because the codec knows the map type, and its buckets are
    pinned to the owner arena by `ed83d882`. A slice-backed table inside a
    relocated struct is not exempt. Replacing a field map therefore needs the
