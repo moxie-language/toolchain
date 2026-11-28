@@ -759,6 +759,29 @@ That is §3.2's arena threading, and it is worth more than every remaining
 per-file conversion combined. The 17 pushes in non-string local builders and the
 120 library-side sites (defect 4c) are separate and smaller.
 
+#### THE GENERAL FORM: THE ARENA IS A CONSTRUCTOR PARAMETER
+
+The two landed tables take the ROOT arena inside `newFactTab`/`newVerTab`, which is
+right for a field and wrong for a local (a local table should die with its frame,
+not accumulate in the root for the life of the domain). The general form is one
+type whose constructor takes the arena:
+
+    func newTypeStrTab(a *runtime.Arena, cap int32) (t typeStrTab)
+
+A local passes `runtime.CurrentArena()` - the frame - so the table dies with it; a
+field passes `runtime.RootArena()`, which the probe proved survives the return
+protocol. Because the table NEVER GROWS, there is no allocation after construction,
+so nothing can escape the arena that was named.
+
+That is what makes `ssaFuncBuilder.typeSubst` reachable at all: it is a FIELD
+(`map[string]types.Type`, ssa_builder.mx:1916) that is also passed to five
+functions taking `map[string]types.Type`-`substTypeIn`, `resolveMethodSigWithSubst`,
+`resolveTypeExprWithSubst`, `resolveTypeArgsExpr`, `resolveSignatureWithSubst` -
+and assigned field-to-field at :9591. The whole cluster is 58 references, so it is
+ONE step with five signatures and the field, not nine separate local conversions.
+The same shape then covers every remaining `map[string]*T`, `map[string]T` and
+`map[string]string` field in the closure.
+
 #### WHAT THE ROOT-ARENA TABLE COVERS, AND WHAT IT DOES NOT
 
 The template that replaced `TypeDB.facts` (pointer values) and `TypeDB.versions`
