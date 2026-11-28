@@ -672,6 +672,25 @@ the row, but neither has been measured. Convert the pointer-valued and
 scalar-valued tables first; they are the bulk of the `map[string]*` (40) and
 `map[string]int32`/`bool` shapes.
 
+#### THE SINGLE HIGHEST-VALUE ITEM, AND IT IS ONE DECISION
+
+Two separate populations in §3.0 are held by the SAME missing capability: a table
+or a builder whose backing is STORED somewhere that outlives the calling frame.
+
+- maps, 254 sites: a replacement table that outlives the frame that fills it must
+  be able to name its arena (§2.2 item 12). Four designs failed; the one that works
+  (sorted pair slice at a declared capacity, rows allocated at the owner's site) is
+  a workaround for the cases with no field store, not a general answer.
+- push, ~135 sites: a builder stored into a RECEIVER FIELD needs its backing in
+  the owner's arena, and only `push` allocates there - a named-slice method
+  allocates in its own frame, so the field would hold a dead header.
+
+So ~389 of the 761 remaining inventory entries (254 maps + ~135 pushes) wait on ONE
+question: how does a store into long-lived memory name the arena that owns it?
+That is §3.2's arena threading, and it is worth more than every remaining
+per-file conversion combined. The 17 pushes in non-string local builders and the
+120 library-side sites (defect 4c) are separate and smaller.
+
 ### 3.1 Close the gaps in what landed
 
 - [x] decided: `+` on constants FIRES. Narrowing R3 would have required
