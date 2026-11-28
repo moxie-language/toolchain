@@ -372,7 +372,7 @@ func (e *irEmitter) flushDedup() {
 		return
 	}
 	// Scan for declare lines and remove duplicates.
-	var seen []string
+	var seen strlist
 	out := []byte{:0:len(e.buf)}
 	ls := int32(0)
 	n := int32(len(e.buf))
@@ -440,7 +440,7 @@ func (e *irEmitter) flushDedup() {
 				}
 				continue
 			}
-			push(seen, lineName)
+			seen.add(lineName)
 		}
 		for j := ls; j < le; j++ {
 			push(out, e.buf[j])
@@ -722,13 +722,13 @@ func (e *irEmitter) declareExternalFunc(fn *SSAFunction) {
 	if useSret {
 		params = "ptr"
 	}
-	var psegs []string
+	var psegs strlist
 	if params != "" {
-		push(psegs, params)
+		psegs.add(params)
 	}
 	hasRecv := fn.Signature != nil && fn.Signature.Recv != nil
 	if hasRecv {
-		push(psegs, "ptr")
+		psegs.add("ptr")
 	}
 	if fn.Signature != nil && fn.Signature.Params != nil {
 		for i := 0; i < fn.Signature.Params.Len(); i++ {
@@ -737,13 +737,13 @@ func (e *irEmitter) declareExternalFunc(fn *SSAFunction) {
 				mxutil.WriteStr(2, "BUG-DECL: empty param type in " | sym | " param " | irItoa(int32(i)) | "\n")
 				pt = "ptr"
 			}
-			push(psegs, pt)
+			psegs.add(pt)
 		}
 	}
 	if !skipCtx {
-		push(psegs, "ptr")
+		psegs.add("ptr")
 	}
-	params = joinStrs(commaSep(psegs))
+	params = joinStrs(commaSep([]string(psegs)))
 	if useSret {
 		e.appendEmitKV(emitKV{sym, "void " | sym | "(" | params | ")"})
 	} else {
@@ -1739,7 +1739,7 @@ func (e *irEmitter) dedupBuf() {
 	if len(e.buf) == 0 {
 		return
 	}
-	var seen []string
+	var seen strlist
 	out := []byte{:0:len(e.buf)}
 	ls := int32(0)
 	n := int32(len(e.buf))
@@ -1792,7 +1792,7 @@ func (e *irEmitter) dedupBuf() {
 			continue
 		}
 		if isDeclare || isDefine || isDesc {
-			seen = push(seen, lineName)
+			seen = seen.add(lineName)
 		}
 		out = push(out, line...)
 		ls = le
@@ -2806,20 +2806,20 @@ func (e *irEmitter) emitLinknameForwarder(f *SSAFunction, origSym, tgtSym string
 	retType := e.funcRetType(f)
 	useSret := needsSret(retType)
 	// Build parameter list with names
-	var paramTypes []string
-	var paramArgs []string
+	var paramTypes strlist
+	var paramArgs strlist
 	idx := int32(0)
 	if useSret {
 		pn := "%sret"
-		push(paramTypes, "ptr " | pn)
-		push(paramArgs, "ptr " | pn)
+		paramTypes.add("ptr " | pn)
+		paramArgs.add("ptr " | pn)
 		idx++
 	}
 	hasRecv := f.Signature != nil && f.Signature.Recv != nil
 	if hasRecv {
 		pn := "%p" | irItoa(idx)
-		push(paramTypes, "ptr " | pn)
-		push(paramArgs, "ptr " | pn)
+		paramTypes.add("ptr " | pn)
+		paramArgs.add("ptr " | pn)
 		idx++
 	}
 	if f.Signature != nil && f.Signature.Params != nil {
@@ -2827,15 +2827,15 @@ func (e *irEmitter) emitLinknameForwarder(f *SSAFunction, origSym, tgtSym string
 			pt := e.llvmType(f.Signature.Params.At(i).Typ)
 			if pt == "" || pt == "void" { pt = "ptr" }
 			pn := "%p" | irItoa(idx)
-			push(paramTypes, pt | " " | pn)
-			push(paramArgs, pt | " " | pn)
+			paramTypes.add(pt | " " | pn)
+			paramArgs.add(pt | " " | pn)
 			idx++
 		}
 	}
 	// context pointer
 	ctxPN := "%p" | irItoa(idx)
-	push(paramTypes, "ptr " | ctxPN)
-	push(paramArgs, "ptr " | ctxPN)
+	paramTypes.add("ptr " | ctxPN)
+	paramArgs.add("ptr " | ctxPN)
 	// Emit define
 	e.w("\ndefine ")
 	if useSret {
@@ -3556,10 +3556,10 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 		}
 		return
 	}
-	var expectTypes []string
+	var expectTypes strlist
 	if sig != nil && sig.Results != nil {
 		for i := 0; i < sig.Results.Len(); i++ {
-			push(expectTypes, e.resolveResultType(sig.Results.At(i).Typ))
+			expectTypes.add(e.resolveResultType(sig.Results.At(i).Typ))
 		}
 	}
 	rtSegs := []string{"{"}
