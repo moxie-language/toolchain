@@ -457,6 +457,20 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    appears in `_mxc_stage4/cstate.mx:73` and `_mxc_stage4/main.mx:3316`, and
    `src/encoding/asn1/typeinfo.mx` has the `_sliceHeader` form. A CHEAPER VARIANT
    than writing a second hash table: give `mxutil.StrTab` an
+   WHY IT IS DEEPER THAN THAT SKETCH, checked 2026-11-28 against the real field:
+   `TypeDB` (type_db.mx:43) carries NINE field maps - `facts map[string]*TypeFact`,
+   `fwd`/`rev []map[string][]string`, `cnt []map[string]int32`, `versions
+   map[string]string`, `pkgFacts`, `byHash`, `pkgIface`, `ifaceMethods` - and the
+   inserts are scattered free functions (`db.facts[f.Key] = f` at :380, :391,
+   :403, :423), not one constructor. An arena field on the table solves the KEY
+   array, but the VALUE side has the same problem: `facts` values are `*TypeFact`
+   held in a slice that grows, and growing a slice calls `resize`, which allocates
+   in whatever frame is current. So each table needs BOTH halves
+   arena-parameterised, and `map[string][]string` needs a third level. That is why
+   this is a design task and not a step: not one table type but a family, with the
+   owner's arena carried to every insert site. THE SMALLEST HONEST START is one
+   owner (`TypeDB`), one table (`facts`), and a table type that arena-allocates
+   both its key array and its value array, measured before generalising.
    `Adopt(keys, vals, used unsafe.Pointer, n int32)` that installs buffers the
    CALLER allocated in the arena it named - mxutil already imports `unsafe` and
    never has to name `runtime`, so the import cycle that rules out an
