@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **249** | **0** | **507** | **0** | **0** |
+| **total** | **247** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1468,6 +1468,22 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-28, seventy-first stop (goal rounds 73-75), code head `1b5c1bf2`. MAPS
+  STEP 23 LANDED: the type-substitution READ side takes the arena table.
+  `substTypeIn` is `*typeStrTab` now, and the two locals that feed it
+  (`ssa_builder.mx`'s `bind`, `ir_types.mx`'s) are frame-allocated tables sized
+  from the type-parameter count. maps 249 -> 247. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,238,888 bytes, sha256 0c2ac4bb.
+- TAKING THE READ SIDE FIRST IS WHAT WORKED. The declaration-first attempt
+  (round 72) became inconsistent within five minutes; this one is two locals, one
+  signature and an adapter, and it gated on the second filter.
+- THE DELIBERATE REGRESSION, recorded so it is finished rather than forgotten:
+  `substTypeParams` calls `tabFromMap(fb.typeSubst)`, copying the field's map into
+  a frame table on every top-level substitution. That copy is the boundary between
+  a producer still on a map and a reader on the table. Finishing the cluster -
+  `fb.typeSubst`, `localTypes` and the ~15 functions taking
+  `map[string]types.Type` - removes it.
 
 - 2026-11-28, seventieth stop (goal rounds 68-70), code head `44ee92bf`. MAPS
   STEP 22 LANDED: `verTab` - `factTab`'s shape with `string` values - replaces
