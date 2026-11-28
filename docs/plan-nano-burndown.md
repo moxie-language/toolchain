@@ -493,7 +493,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 
 | package | maps | interfaces | push | fixed arrays | generics |
 | --- | --- | --- | --- | --- | --- |
-| `_mxc_stage4` | 226 | 0 | 464 | 0 | 0 |
+| `_mxc_stage4` | 226 | 0 | 440 | 0 | 0 |
 | `pkg/types` | 21 | 0 | 40 | 0 | 0 |
 | `pkg/syntax` | 0 | 0 | 17 | 0 | 0 |
 | `pkg/mxcover` | 7 | 0 | 1 | 0 | 0 |
@@ -501,7 +501,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **568** | **0** | **0** |
+| **total** | **254** | **0** | **544** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -856,6 +856,17 @@ THE THREE POPULATIONS, measured 2026-11-27 at 544 (after step 7):
   still applies (a field store needs the backing in the owner's arena, which only
   `push` provides). This is the same arena-ownership question that blocked maps in
   §2.2 item 12, and it is NOT mechanical.
+THE PARAMETER RIPPLECOST, MEASURED 2026-11-27 (step 8): retyping a signature
+target does NOT cascade the way it looked. Four targets were converted -
+`buildPkgsSerial.bcs` (7 pushes, named RESULT), `buildPkgsParallel.bcs` (5,
+result), `packageDeclNames.names` (4, parameter), `tailSplitTop.parts` (2,
+parameter) - 18 pushes, and the only edits needed beyond the signature and the
+pushes were `return []string(bcs)` at the two result sites. The result variables
+become `strlist` at their `:=` call sites, and every consumer of them uses `len`,
+`range` or indexing, which work unchanged on a named slice. The filter linked on
+the first attempt (rc=0, 5,254,016 bytes), so the "signature ripple" is one
+conversion per RETURN and none per call site when the value flows into
+len/range/index. That makes the remaining 33 parameter pushes cheap.
 SO THE PHASE'S REMAINING WORK IS TWO STRUCTURAL DECISIONS, not more conversion:
 the parameter ripple (51 pushes, bounded and safe) and the field arena question
 (~135 pushes, the maps problem again), plus defect 4c for the 120 library-side
