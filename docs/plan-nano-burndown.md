@@ -759,6 +759,30 @@ That is §3.2's arena threading, and it is worth more than every remaining
 per-file conversion combined. The 17 pushes in non-string local builders and the
 120 library-side sites (defect 4c) are separate and smaller.
 
+#### WHAT THE ROOT-ARENA TABLE COVERS, AND WHAT IT DOES NOT
+
+The template that replaced `TypeDB.facts` (pointer values) and `TypeDB.versions`
+(string values) is: keys/values/used allocated once from the root arena at a
+declared capacity, no growth, `set`/`find`/`del`/`len`, slot scans for `range`.
+It covers a field map whose VALUE is a pointer, a scalar or a string, because the
+value itself is written into the table's own array.
+
+It does NOT cover a field map whose value is a SLICE: `pkgFacts`, `byHash`,
+`pkgIface`, `ifaceMethods` are all `map[string][]string`, and appending to one of
+those inner slices allocates a new backing on every append. A root-allocated
+backing cannot be reclaimed, so each append leaks the previous one for the life of
+the domain - a workaround, not a conversion. Doing it properly needs the inner
+slices to live in an arena that is reclaimed with their owner, which is the
+arena-threading question again, one level down.
+
+Nor does it cover `fwd`, `rev` and `cnt`, which are `[]map[string]...` - a slice OF
+maps, not a map, so the count and the fix are different.
+
+So the template is real progress and it is not a general answer. Its reach is the
+pointer/scalar/string-valued field maps, and everything else still waits on the
+same capability: a store into long-lived memory that can name an arena which is
+also reclaimed.
+
 ### 3.1 Close the gaps in what landed
 
 - [x] decided: `+` on constants FIRES. Narrowing R3 would have required
