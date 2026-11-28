@@ -457,6 +457,28 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    appears in `_mxc_stage4/cstate.mx:73` and `_mxc_stage4/main.mx:3316`, and
    `src/encoding/asn1/typeinfo.mx` has the `_sliceHeader` form. A CHEAPER VARIANT
    than writing a second hash table: give `mxutil.StrTab` an
+   ATTEMPTED AND REVERTED 2026-11-28 (round 62), and it found the real reason
+   maps resist. `TypeDB.facts` became a `factTab` - open addressing, keys/values/
+   used arrays allocated ONCE from `runtime.RootArena()` via `unsafe.Slice`, no
+   growth, `set`/`find`/`del`/`len`, the two `range` loops rewritten as slot
+   scans. It compiled; the filter then SEGFAULTED with NO compile errors, in
+   `pkg/syntax.AsImportDecl` while emitting `sortRecs` - not the `StrTab.Set`
+   flakiness (no `;` diagnostics, different symbol).
+   THE CAUSE IS THE RETURN PROTOCOL, not the table logic: `typeDBNew()` returns
+   `*TypeDB`, and a returned pointer's POINTEE is relocated at its static type.
+   `TypeDB` now contains three slices, so the codec deep-copies the whole struct
+   into the caller's arena - which copies the table's arrays OUT of the root arena
+   into a frame that dies, and the root-arena allocation is thrown away. So a
+   slice-backed table stored in a struct that is RETURNED cannot keep its backing
+   by naming an arena: the relocation moves it.
+   THIS IS THE CORE ASYMMETRY, and it explains every failure so far: a MAP IS
+   EXEMPT FROM THAT COPY because the codec knows the map type, and its buckets are
+   pinned to the owner arena by `ed83d882`. A slice-backed table inside a
+   relocated struct is not exempt. Replacing a field map therefore needs the
+   table's arrays to be treated as STABLE by the codec (no copy) - the sovereign
+   / `codecRegStable` machinery - or the owner to stop being relocated. Neither is
+   a per-table change.
+
    WHY IT IS DEEPER THAN THAT SKETCH, checked 2026-11-28 against the real field:
    `TypeDB` (type_db.mx:43) carries NINE field maps - `facts map[string]*TypeFact`,
    `fwd`/`rev []map[string][]string`, `cnt []map[string]int32`, `versions
