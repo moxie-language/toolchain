@@ -9158,7 +9158,7 @@ func memLine(tag string) {
 
 // buildPkgsSerial type-checks and compiles each package in dependency order
 // in a single pass. Each package's working set dies before the next begins.
-func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, forceRebuild, printIR bool) (bcs []string, hasRT bool) {
+func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, forceRebuild, printIR bool) (bcs strlist, hasRT bool) {
 	var deferredClang [][]string
 	isWasmTarget := mxutil.TargetArch() == "wasm"
 	// Each package's graph lives in its own arena, loaded up front by the
@@ -9329,17 +9329,17 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			mxutil.WriteStr(2, "\n")
 			loadMxh(cachedMxh)
 			scanPkgGenerics(pkg.dir, pkg.files, compilePath)
-			push(bcs, cached)
+			bcs.add(cached)
 			for _, cf := range pkg.cfiles {
 				cPath := mxutil.JoinPath(pkg.dir, cf)
 				cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
 				crc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", cPath, "-o", cbcFile})
 				if crc == 0 {
-					push(bcs, cbcFile)
+					bcs.add(cbcFile)
 				}
 			}
 			for _, bf := range pkg.bcfiles {
-				push(bcs, mxutil.JoinPath(pkg.dir, bf))
+				bcs.add(mxutil.JoinPath(pkg.dir, bf))
 			}
 			continue
 		}
@@ -9353,7 +9353,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 				runtime.ArenaFree(cctx.compileArena)
 				cctx.compileArena = nil
 			}
-			push(bcs, cached)
+			bcs.add(cached)
 			continue
 		}
 
@@ -9383,7 +9383,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			cacheWrite(cachedMxh, []byte(cctx.lastMxhData))
 			cctx.lastMxhData = ""
 		}
-		push(bcs, bcFile)
+		bcs.add(bcFile)
 		for _, cf := range pkg.cfiles {
 			cPath := mxutil.JoinPath(pkg.dir, cf)
 			cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
@@ -9392,10 +9392,10 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			if false {
 				fatal("clang failed for " | cf)
 			}
-			push(bcs, cbcFile)
+			bcs.add(cbcFile)
 		}
 		for _, bf := range pkg.bcfiles {
-			push(bcs, mxutil.JoinPath(pkg.dir, bf))
+			bcs.add(mxutil.JoinPath(pkg.dir, bf))
 		}
 	}
 	if getenv("MOXIE_TYPEDB_STATS") != "" && cctx.typeDB != nil {
@@ -9427,7 +9427,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		}
 		memLine("  cached-bc")
 	}
-	return bcs, hasRT
+	return []string(bcs), hasRT
 }
 
 // cacheCompiledBc optimizes one package's compiled .bc and copies it
@@ -10004,7 +10004,7 @@ type workerInfo struct {
 // receive package metadata at startup, then job indices. Each worker
 // independently loads deps from cache, compiles, writes .bc + .mxh to cache.
 // No shared mutable state - this IS the Moxie spawn model.
-func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, forceRebuild bool, jobs int32) (bcs []string, hasRT bool) {
+func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, forceRebuild bool, jobs int32) (bcs strlist, hasRT bool) {
 	n := int32(len(pkgs))
 	done := []bool{:n}
 	needBuild := []bool{:n}
@@ -10286,27 +10286,27 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 			hasRT = true
 		}
 		if needBuild[i] {
-			push(bcs, mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc"))
+			bcs.add(mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc"))
 			for _, cf := range pkg.cfiles {
-				push(bcs, mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc"))
+				bcs.add(mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc"))
 			}
 		} else {
 			hash := pkgHash(pkg)
-			push(bcs, cachedBcPath(cacheBase, pkg.path, hash, pkg.version))
+			bcs.add(cachedBcPath(cacheBase, pkg.path, hash, pkg.version))
 			for _, cf := range pkg.cfiles {
 				cPath := mxutil.JoinPath(pkg.dir, cf)
 				cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
 				rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", cPath, "-o", cbcFile})
 				if rc == 0 {
-					push(bcs, cbcFile)
+					bcs.add(cbcFile)
 				}
 			}
 		}
 		for _, bf := range pkg.bcfiles {
-			push(bcs, mxutil.JoinPath(pkg.dir, bf))
+			bcs.add(mxutil.JoinPath(pkg.dir, bf))
 		}
 	}
-	return bcs, hasRT
+	return []string(bcs), hasRT
 }
 
 func cmdBuildRuntime() {
