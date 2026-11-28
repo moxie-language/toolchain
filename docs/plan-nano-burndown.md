@@ -464,10 +464,24 @@ Recorded here so a later pass can close them; none is a §3.1 item.
    scans. It compiled; the filter then SEGFAULTED with NO compile errors, in
    `pkg/syntax.AsImportDecl` while emitting `sortRecs` - not the `StrTab.Set`
    flakiness (no `;` diagnostics, different symbol).
-   MEASURED: it compiled and linked the parser stage, then died in a LATER
-   package's emission with no `;` diagnostic; reverting `type_db.mx` alone restores
-   a clean tree. INFERRED, and labelled as such because the crash site alone does
-   not prove it: `typeDBNew()` returns
+   MEASURED, twice, identically: it COMPILED, then died with `caught signal
+   SIGSEGV` in `pkg/syntax.AsImportDecl` while emitting `sortRecs` (nf=17), with NO
+   `;` diagnostic, and reverting `type_db.mx` alone restores a clean tree. Two runs
+   at two different addresses (0x31b1f8 both times actually identical) and the same
+   symbol, so it is DETERMINISTIC and it is the table, not the §2.2 4b2 flakiness
+   (which crashes in `StrTab.Set` and passes on retry).
+   THE RELOCATION HYPOTHESIS IS DISPROVEN, by a built-and-run probe: a function
+   returning `*Holder` whose slice was allocated from `runtime.RootArena()` via
+   `unsafe.Slice` printed `ROOT-SLICE-SURVIVES-RELOCATION` - the returned struct's
+   slice still points at the root allocation, so the return protocol does not copy
+   it out. That leaves the table's own code, and the crash in an unrelated package
+   points at MEMORY CORRUPTION from the allocation size rather than a nil deref:
+   `unsafe.Sizeof("")` is the only unverified quantity in the three allocations,
+   even though `cstate.mx` uses the same idiom.
+   NEXT PROBE, minutes not a cycle: a two-file test that allocates a 16k string
+   array exactly as `newFactTab` does, writes every slot, and reads them back; and
+   a second that runs `set`/`find`/`del` over 20k keys. That finds the corruption
+   without a compiler build. The old note, kept because its shape is still right:
    `*TypeDB`, and a returned pointer's POINTEE is relocated at its static type.
    `TypeDB` now contains three slices, so the codec deep-copies the whole struct
    into the caller's arena - which copies the table's arrays OUT of the root arena
