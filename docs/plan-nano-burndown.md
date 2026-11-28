@@ -799,6 +799,39 @@ ONE step with five signatures and the field, not nine separate local conversions
 The same shape then covers every remaining `map[string]*T`, `map[string]T` and
 `map[string]string` field in the closure.
 
+#### THE ASIMPORTDECL CRASH: THREE OCCURRENCES, ONE SITE, UNEXPLAINED
+
+Three root-arena table changes have died the same way and the differentiator is
+NOT yet known, so this is written as evidence rather than as a finding:
+
+- `factTab` for `TypeDB.facts` (round 62): crash, and a RETRY crashed again;
+- the second `factTab` attempt with the 75%-refusal already removed: crash;
+- SIX `verTab` fields on `bst` (round 77): crash.
+
+All three: compile clean, then `caught signal SIGSEGV` in
+`pkg/syntax.AsImportDecl` while emitting `sortRecs` at nf=17, with NO `;`
+diagnostic, at addresses 0x31b1f8 and 0x31b868 - i.e. the same code path each
+time. Reverting the changed files restores a clean build every time.
+
+What that rules out: the table LOGIC (the standalone probe ran
+`n=8192 miss=0 stillpresent=0 alive=4096 len=4096`), the load factor (the refusal
+was removed for the third attempt and it still crashed), and relocation (the
+`ROOT-SLICE-SURVIVES-RELOCATION` probe). What is common to all three and absent
+from the two tables that GATE GREEN (`pkgTab`, the sorted pair slice, and
+`typeStrTab` as used by `bind`) is not obvious: `pkgTab` also uses
+`unsafe.Slice` over `runtime.ArenaAlloc(..., RootArena())` with
+`unsafe.Sizeof("")`.
+
+The one measurable difference is SCALE: the three failures each added between
+three and eighteen root-arena arrays of 4k-64k entries, and the two successes
+added one or two small ones. That is a hypothesis, not a result.
+
+THE NEXT EXPERIMENT is therefore not another conversion: take the smallest
+failing case (`factTab` with `factTabCap` at 256 instead of 65536) and see
+whether the crash disappears. If it does, the problem is capacity times count in
+the root arena, which is testable and fixable. If it does not, the problem is in
+`AsImportDecl`'s emission path and the tables are innocent.
+
 #### WHAT THE ROOT-ARENA TABLE COVERS, AND WHAT IT DOES NOT
 
 The template that replaced `TypeDB.facts` (pointer values) and `TypeDB.versions`
