@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **254** | **0** | **507** | **0** | **0** |
+| **total** | **252** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1404,6 +1404,30 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-28, sixty-ninth stop (goal rounds 58-67), code head `868962b4`. MAPS
+  STEP 21 LANDED: `TypeDB.facts` is a root-arena `factTab`, the first FIELD map
+  replaced rather than worked around. maps 254 -> 252. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,223,736 bytes, sha256 22513c83.
+- THE TEMPLATE, now proven and reusable: open addressing with FNV-1a, keys/values/
+  used allocated ONCE from `runtime.RootArena()` via `unsafe.Slice` at a declared
+  capacity, NO GROWTH (so no insert can allocate in a frame that dies), `set`/
+  `find`/`del` with the probe-cluster lift, `len`, and a slot scan in place of
+  `range`. Validate it standalone before use: the probe printed
+  `n=8192 miss=0 stillpresent=0 alive=4096 len=4096`.
+- THREE THINGS THE FAILURES TAUGHT, all measured: at 100% occupancy an absent-key
+  lookup scans the whole table, so a hang is the failure mode if capacity is near
+  the workload (size it far above); a root-arena slice inside a RETURNED struct
+  keeps its root pointer, so relocation was never the first failure's cause; and
+  `const x = value` is not a Moxie declaration - package scope needs
+  `Name Type = Expr`.
+- THE DEAD GUARD, per the owner's direction: the insert refusal at three quarters
+  was written, then removed. In the nano target the fact count cannot approach the
+  ceiling, and a runtime check that cannot fire is a place for a future reader to
+  look for meaning rather than a live guard. The ceiling risk belongs to the
+  bootstrap, which still uses the old structures. The ded paths stay where they are
+  until maps and push are gone; then they are fixed one at a time, starting with
+  push, against the plan already written.
 
 - 2026-11-28, sixty-eighth stop (goal rounds 39-57), code head `11b884bc`. PUSH
   STEPS 6-9 LANDED, all gated, and the phase is at 507.
