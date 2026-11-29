@@ -6537,7 +6537,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 		if !nameOK {
 			continue
 		}
-		idx := map[string]bool{}
+		idx := newStrSet(runtime.CurrentArena(), 256)
 		for si := int32(0); si < pkgMethods.Slots(); si++ {
 			k, kOK := pkgMethods.KeyAt(si)
 			if !kOK {
@@ -6545,18 +6545,22 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 			}
 			path, method, split := dispSplitKey(k)
 			if split && method == name {
-				idx[path] = true
+				idx.add(path)
 			}
 		}
 		reg := regMethods[name]
 		missing := int32(0)
 		extra := int32(0)
 		for path := range reg {
-			if !idx[path] {
+			if !idx.has(path) {
 				missing++
 			}
 		}
-		for path := range idx {
+		for si2 := int32(0); si2 < int32(len(idx.keys)); si2++ {
+			if idx.used[si2] == 0 {
+				continue
+			}
+			path := idx.keys[si2]
 			if !reg[path] {
 				extra++
 			}
@@ -6567,10 +6571,14 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 			badCount++
 			if badCount <= 6 {
 				mxutil.WriteStr(1, "  mismatch " | name | ": reg=" | simpleItoa(len(reg)) |
-					" idx=" | simpleItoa(len(idx)) | " missing=" | simpleItoa(missing) |
+					" idx=" | simpleItoa(idx.len()) | " missing=" | simpleItoa(missing) |
 					" extra=" | simpleItoa(extra) | "\n")
 				shown := int32(0)
-				for path := range idx {
+				for si3 := int32(0); si3 < int32(len(idx.keys)); si3++ {
+					if idx.used[si3] == 0 {
+						continue
+					}
+					path := idx.keys[si3]
 					if !reg[path] && shown < 2 {
 						mxutil.WriteStr(1, "    index-only: " | path | "\n")
 						shown++

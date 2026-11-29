@@ -99,6 +99,66 @@ func (s ilist) add(v int32) {
 // a local passes runtime.CurrentArena() and dies with its frame, a field passes
 // runtime.RootArena() which survives the return protocol. It never grows, so
 // nothing allocates after construction and nothing escapes the named arena.
+// strSet is a string SET: keys and occupancy only, no value array. The arena is
+// a constructor parameter, so a local set dies with its frame and a field-held
+// one names the root. The zero value READS AS EMPTY, as a nil map does; add on an
+// uninitialised set panics, because writing before construction is a bug.
+type strSet struct {
+	keys []string
+	used []uint8
+	mask int32
+	n    int32
+}
+
+func newStrSet(a *runtime.Arena, n int32) (s strSet) {
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
+	s.mask = n - 1
+	return s
+}
+
+func (s *strSet) add(k string) {
+	if s.used == nil {
+		panic("strSet: add on an uninitialised set")
+	}
+	i := int32(factHash(k)) & s.mask
+	for {
+		if s.used[i] == 0 {
+			s.keys[i] = k
+			s.used[i] = 1
+			s.n++
+			return
+		}
+		if s.keys[i] == k {
+			return
+		}
+		i = (i + 1) & s.mask
+	}
+}
+
+func (s *strSet) has(k string) (ok bool) {
+	if s.used == nil {
+		return false
+	}
+	i := int32(factHash(k)) & s.mask
+	for {
+		if s.used[i] == 0 {
+			return false
+		}
+		if s.keys[i] == k {
+			return true
+		}
+		i = (i + 1) & s.mask
+	}
+}
+
+func (s *strSet) len() (n int32) {
+	if s.used == nil {
+		return 0
+	}
+	return s.n
+}
+
 type typeStrTab struct {
 	keys []string
 	vals []types.Type
