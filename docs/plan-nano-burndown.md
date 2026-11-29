@@ -820,6 +820,15 @@ Measured this round, in order, because each one costs a cycle if rediscovered:
    `inited()` test - `used != nil` - and that distinction is the same one that caused
    the original crash.
 
+THE BOOTSTRAP DEADLOCK, measured: the corrected source needs a compiler built from
+the corrected source. `/tmp/moxie-fixed` was built when `typeDBInitTables` did not
+exist yet - the tables were initialised INSIDE `typeDBNew`, which returns a POINTER,
+so the pointee was relocated and the fact table came back with its keys in the
+caller's frame. That compiler is therefore itself defective, and it shows it by
+thrashing: `SSA mem fn=parseRepeat net=1431MB acap=1420MB` on a parser function, a
+1.4 GB emission where the old compiler used tens of MB. Every available compiler has
+the bug in some form, and the fix cannot be used to build the fix.
+
 WHAT STILL BLOCKED IT: with those fixed, the build died in `SSA mem fn=parseRepeat
 net=1341MB acap=1308MB rss=1024MB` - one function's emission reaching 1.3 GB, the same
 shape as the recorded `math.Erfinv` blow-up. That is a separate, pre-existing class:
