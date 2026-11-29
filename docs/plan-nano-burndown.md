@@ -799,6 +799,34 @@ ONE step with five signatures and the field, not nine separate local conversions
 The same shape then covers every remaining `map[string]*T`, `map[string]T` and
 `map[string]string` field in the closure.
 
+#### THE IN-PLACE RULE BUILDS, AND THE BATCH HAS FOUR TRAPS
+
+Measured this round, in order, because each one costs a cycle if rediscovered:
+
+1. THE FIX WORKS AS A COMPILER. With every table filled in place, the tree built
+   (`/tmp/moxie-fixed`, 5,267,608 bytes, rc=0) - produced by the OLD buggy compiler,
+   because removing `versions` from a FIELD was enough for the old one to survive its
+   own bug. That binary is the first compiler in this session that cannot fault on a
+   relocated table, and it is what any future batch should gate with.
+2. PER-EMITTER TABLES MUST NOT BE LARGE. `e.extDecls`, `e.extGlobals`, `e.regTypes`,
+   `e.globalTypes`, `e.globalDeclTypes` exist once per EMITTER, and an emitter exists
+   per package: five 4096-entry tables per emitter is tens of MB in the root arena and
+   the box dies at 1 GB. They were reverted to maps.
+3. REBUILDING A MAP IS NOT RESETTING A TABLE. The emitter re-creates several of those
+   maps per package; that is free for a map and a fresh root-arena array set for a
+   table. A table needs `reset()` (zero `used`, reuse the arrays), not `init`.
+4. `if x == nil` IS NOT `if x.len() == 0`. The lazy-init guards became "re-initialise
+   whenever the table is empty", which leaks an array set per call. A table needs an
+   `inited()` test - `used != nil` - and that distinction is the same one that caused
+   the original crash.
+
+WHAT STILL BLOCKED IT: with those fixed, the build died in `SSA mem fn=parseRepeat
+net=1341MB acap=1308MB rss=1024MB` - one function's emission reaching 1.3 GB, the same
+shape as the recorded `math.Erfinv` blow-up. That is a separate, pre-existing class:
+a single function whose SSA or emit path is quadratic in something. It is now the
+first thing to measure for this batch, and it is NOT caused by the tables - the same
+source built cleanly minutes earlier with only the small-table difference.
+
 #### ROOT CAUSE FOUND: THE RETURN PROTOCOL RELOCATES POINTER-BEARING SLICES
 
 The crash is solved, and it was never the arena, the hash, the load factor or the
