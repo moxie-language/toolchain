@@ -799,6 +799,38 @@ ONE step with five signatures and the field, not nine separate local conversions
 The same shape then covers every remaining `map[string]*T`, `map[string]T` and
 `map[string]string` field in the closure.
 
+#### THE verTab CRASH: NONDETERMINISM, AND TWO HYPOTHESES KILLED
+
+Round 79-80 took the crash apart far enough to name it, and the naming is what
+matters because it moves the problem out of "the tables are wrong":
+
+- The crash symbol is `main.(*verTab).get` - MY code, not `AsImportDecl`. The
+  earlier `AsImportDecl` reports were the same fault surfacing wherever the bad
+  read first happened; the symbol only showed once the table was the innermost
+  frame.
+- A ZERO-VALUE TABLE WAS NOT A NIL MAP. `bst.bcTwin.get(bf)` runs at main.mx:796
+  before the lazy init at :9455, and with `t.used` nil the index segfaults where
+  a nil map read returns zero, false. That is now a property of the type: the
+  zero value of a table READS AS EMPTY (`get`/`find` absent, `len` 0) and `set`
+  on an uninitialised table panics loudly.
+- WITH THAT FIX: gate `gate-nil` ran s1 rc=0, **s2 rc=0 at nf=1516** - the very
+  frame that used to crash - and then **s3 rc=139 at nf=1516 in verTab.get**.
+  Same source, same stage, one pass and one crash. That is nondeterminism, the
+  class §2.2 item 4b2 describes, and it now has a symbol.
+- TWO HYPOTHESES KILLED BY BUILT-AND-RUN PROBES, not by argument: a root-arena
+  slice survives the return protocol whether the struct comes back BY POINTER
+  (`ROOT-SLICE-SURVIVES-RELOCATION`) or BY VALUE (a probe printing
+  `byval first=11 len=16` / `inplace first=11 len=16`). So neither relocation nor
+  by-value return copies the backing, and a dangling slice is not the mechanism.
+
+What remains, and it is a measurement not yet taken: the failing read is a
+`get` on a table whose `used` is NON-NIL but not readable, which means the field
+was written by something other than `newVerTab`'s three allocations or the struct
+holding it was overwritten. The next probe is a checksum over `bst.bcTwin`'s three
+headers and its `mask`/`n` at entry to `get`, printed on the frame that crashes -
+if `mask` or `len(used)` is wrong there, the table was corrupted after
+construction and the writer is the target.
+
 #### THE ASIMPORTDECL CRASH: THREE OCCURRENCES, ONE SITE, UNEXPLAINED
 
 Three root-arena table changes have died the same way and the differentiator is
