@@ -799,6 +799,31 @@ ONE step with five signatures and the field, not nine separate local conversions
 The same shape then covers every remaining `map[string]*T`, `map[string]T` and
 `map[string]string` field in the closure.
 
+#### THE verTab CRASH, MEASURED AGAIN: HEADERS ARE FINE, THE CHECK WAS TOO WEAK
+
+Round 88 instrumented `verTab.get` to print, at entry, any disagreement between
+`mask`, `len(keys)`, `len(vals)` and `len(used)` plus a count range check, then put
+`bcTwin` back through the table and ran a full gate (maps 240 -> 239 locally).
+
+RESULT: `s1 rc=0`, then `s2 rc=139` in `main.(*verTab).get` at frame 1522 - and
+ZERO invariant lines. So at the moment of the fault the lengths agreed and the
+count was in range. The crash is nondeterministic across runs (this time s2 died
+where last time s3 did), which is now established rather than suspected.
+
+THE CHECK PROVED LESS THAN IT LOOKED. It validated the LENGTHS of the three slices
+and never the DATA POINTERS. A slice header whose pointer is dangling while its
+length is intact passes every test I wrote, and then `t.used[i]` or the string
+compare faults. So "headers consistent" does not mean "array live", and the next
+instrumentation has to test the pointer - not the length - against the root arena's
+range, which needs a runtime query this compiler does not expose yet.
+
+Everything else about the shape still holds: `factTab` and `typeTab` backings come
+from the same constructor and the probes showed a root slice survives both return
+forms; `strSet` and `typeStrTab` gate green with allocations from the same idiom.
+So the difference between the tables that gate and this one is NOT the allocation
+idiom, and that is where the next attempt should look: what else runs between
+`rootStrTab(&bst.bcTwin, ...)` and the read that faults.
+
 #### THE verTab CRASH: NONDETERMINISM, AND TWO HYPOTHESES KILLED
 
 Round 79-80 took the crash apart far enough to name it, and the naming is what
