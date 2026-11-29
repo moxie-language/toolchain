@@ -820,6 +820,20 @@ Measured this round, in order, because each one costs a cycle if rediscovered:
    `inited()` test - `used != nil` - and that distinction is the same one that caused
    the original crash.
 
+BISECT RESULT, and it kills the deadlock theory: with BOTH `db.facts` and
+`db.versions` back to plain maps - so the building compiler has no dangling table of
+its own - and only the in-place constructors of the OTHER tables applied, the build
+STILL dies at `SSA mem fn=parseRepeat net=1431MB`. So the blow-up is not the type DB
+and not a corrupted compiler; it is one of the remaining in-place conversions
+(`strSetInit`/`typeStrTabInit` and their call sites) changing the compiler's own
+memory behaviour on `pkg/syntax`.
+
+NEXT: bisect in two builds, not one cycle each way. (a) type_db constructors only,
+facts and versions as maps; (b) ir_util constructors only, type_db untouched. Whichever
+builds cleanly isolates the culprit to one file. `parseRepeat`/`parseConcat` are the
+named functions it dies in, so the culprit is whatever those functions' emission path
+builds per member.
+
 THE BOOTSTRAP DEADLOCK, measured: the corrected source needs a compiler built from
 the corrected source. `/tmp/moxie-fixed` was built when `typeDBInitTables` did not
 exist yet - the tables were initialised INSIDE `typeDBNew`, which returns a POINTER,
