@@ -1547,6 +1547,20 @@ worth starting while the base is unverified.
   AN OPEN CODEGEN DEFECT and it is independent of the arena work: a struct of two
   slice fields plus two int32 returned by value is fine as `strSet` and as
   `typeStrTab` (three slices), so the trigger is narrower than the shape.
+- THE intSet IR DEFECT IS CONTEXT-DEPENDENT, which kills the obvious hypothesis.
+  The same shape - two slice fields, two int32, a by-value constructor returning
+  it, plus `add`/`has` with `k & mask` - BUILT AND RAN standalone:
+  `hits=40 n=40`. So the compiler does not mis-emit that shape as such; something
+  about the real site does. That matters because it also removes the theory that
+  the `verTab` crash and this IR failure share a root in "struct of slices returned
+  by value" - both shapes work in isolation.
+- THE typeMap WEB IS TEN FUNCTIONS, measured this round:
+  `resolveMethodSigWithSubst`, `resolveTypeExprWithSubst`, `resolveTypeArgsExpr`,
+  `resolveSignatureWithSubst`, `matchTypeParam`, `inferFromConstraints`,
+  `extractConstraintTypeParams`, `declaredTypeAST` (returns one), `unifyParamAST`,
+  plus `tabFromMap`. About 25 call sites thread the same argument. That is the
+  refactor §2.2 already records as "not a step", and its payoff is the two local
+  `typeMap`s, so it ranks below resolving either blocker.
 - THE LOCAL-SET WORKLIST IS NOW EMPTY. What remains of the "sixteen fully-local
   maps" is either a false match, a struct field, or drags a signature with it:
   `fresh` is stored into `cctx.mxhGenerics`, the `typeMap` locals feed
