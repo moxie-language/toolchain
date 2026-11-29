@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **242** | **0** | **507** | **0** | **0** |
+| **total** | **240** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1533,6 +1533,27 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-29, seventy-third stop (goal rounds 84-86), code head `a30edbe7`. MAPS
+  STEP 25 LANDED: `declared` (ir_typecheck) and `closure` (main) become
+  frame-allocated `strSet`s. maps 242 -> 240. Gate: s1 -> s2 -> s3, cmp identical
+  at 5,242,688 bytes, sha256 5ec22b41.
+- AN `intSet` WAS WRITTEN AND DELETED. For `visited map[int32]bool` the compiler
+  emitted invalid IR: `extractvalue {ptr, i64, i64} %t193, 1` against a `%t193` of
+  `{ {ptr,i64,i64}, {ptr,i64,i64}, i32, i32 }` - the struct read as a bare slice
+  header. Simplifying the index to `k & mask` (exact for dense package indices) did
+  not change the error, so the trigger is in how that shape is EMITTED, not in the
+  hash. `visited` stays a map, `intSet` is deleted rather than left dead. THIS IS
+  AN OPEN CODEGEN DEFECT and it is independent of the arena work: a struct of two
+  slice fields plus two int32 returned by value is fine as `strSet` and as
+  `typeStrTab` (three slices), so the trigger is narrower than the shape.
+- THE LOCAL-SET WORKLIST IS NOW EMPTY. What remains of the "sixteen fully-local
+  maps" is either a false match, a struct field, or drags a signature with it:
+  `fresh` is stored into `cctx.mxhGenerics`, the `typeMap` locals feed
+  `matchTypeParam`/`inferFromConstraints` (the same parameter web as
+  `substTypeIn`), and the remaining `seen` maps are keyed by `*SSAFunction` or
+  `SSAValue`. Further map work needs either the field tables (held by the
+  nondeterministic crash) or those signature webs, not more locals.
 
 - 2026-11-29, seventy-second stop (goal rounds 81-83), code head `b87a7790`. MAPS
   STEP 24 LANDED, and it is the class that survives a fixpoint: `strSet`, keys and
