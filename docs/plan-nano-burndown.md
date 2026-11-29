@@ -820,6 +820,28 @@ Measured this round, in order, because each one costs a cycle if rediscovered:
    `inited()` test - `used != nil` - and that distinction is the same one that caused
    the original crash.
 
+THE FIX BUILDS, AND THEN THE BOX BECOMES THE CONSTRAINT
+
+Measured end to end this round:
+
+- `type_db`'s two field tables, filled IN PLACE with `typeDBInitTables` called on
+  the RETURNED pointer, BUILT: `/tmp/moxie-bis`, 5,274,720 bytes, rc=0, sha
+  143eefab. That binary's own fact and version tables are therefore correct.
+- Gating it with that binary: `s1 rc=137` - the 1 GB box. Its own build peaked at
+  `SSA mem net=1040MB` and survived by a hair; the gate's s1 did not.
+
+So the fix is right and it EXPOSES the cost rather than causing it: with the type
+DB working, resolution actually finds its facts, and the compiler retains the type
+state that the broken table made it drop. The unmodified tree peaks at 425 MB on the
+same machine (`fn=Stop net=425MB`); the corrected one reaches 1040 MB.
+
+THIS IS A DECISION, not a bug to grind: either the compiler's type-DB retention comes
+down (the honest reading is that `facts`/`versions` are small; the 600 MB is the type
+GRAPH that correct resolution now keeps), or the box is too small for the corrected
+compiler. The two options are a memory study of what the type DB holds, or raising the
+limit - and the project rule says raising it is what took the machine down before, so
+the study comes first.
+
 BISECT RESULT, and it kills the deadlock theory: with BOTH `db.facts` and
 `db.versions` back to plain maps - so the building compiler has no dangling table of
 its own - and only the in-place constructors of the OTHER tables applied, the build
