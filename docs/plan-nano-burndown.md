@@ -799,6 +799,39 @@ ONE step with five signatures and the field, not nine separate local conversions
 The same shape then covers every remaining `map[string]*T`, `map[string]T` and
 `map[string]string` field in the closure.
 
+#### ROOT CAUSE FOUND: THE RETURN PROTOCOL RELOCATES POINTER-BEARING SLICES
+
+The crash is solved, and it was never the arena, the hash, the load factor or the
+grid. The instrumented gate printed ONE line:
+
+    verTab keys NOT IN ROOT at get
+
+`used []uint8` was in the root arena; `keys []string` was not. The mechanism:
+
+**A returned struct's POINTER-BEARING slices are relocated into the caller's
+frame; scalar slices are left where they were allocated.** A table built by a
+constructor that RETURNS the struct by value therefore comes back with `keys
+[]string` and `vals []string` living in a frame that dies at return, while
+`used []uint8` stays in whatever arena the constructor named. The table then
+works until that frame's storage is reused, which is why the failure moved
+between s2 and s3 and why it looked nondeterministic: it is not random, it is
+frame reuse.
+
+MY OWN PROBE WAS TOO WEAK TO CATCH IT. `ROOT-SLICE-SURVIVES-RELOCATION` and the
+by-value variant both used `[]int32`, a SCALAR slice, which is exactly the kind
+that is NOT relocated. That is also why `strSet` and `typeStrTab` gate green: they
+are built and consumed inside one frame. `bcTwin` is a FIELD, so its table
+outlives the constructor's frame and the keys die.
+
+THE FIX, and it is a rule for every table in this compiler: **fill the table IN
+PLACE, never return it.** `verTabInit`, `factTabInit`, `strSetInit`,
+`typeStrTabInit` and `tabFromMap` all write through a pointer, so no table struct
+ever crosses a return and nothing is relocated.
+
+This was worth every cycle it cost: it is the capability that holds the field
+maps AND the field-stored push builders, and it is a compiler-wide rule rather
+than a workaround for one table.
+
 #### THE verTab CRASH, MEASURED AGAIN: HEADERS ARE FINE, THE CHECK WAS TOO WEAK
 
 Round 88 instrumented `verTab.get` to print, at entry, any disagreement between
