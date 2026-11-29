@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **247** | **0** | **507** | **0** | **0** |
+| **total** | **242** | **0** | **507** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1533,6 +1533,26 @@ fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
 ## 8. Session log
+
+- 2026-11-29, seventy-second stop (goal rounds 81-83), code head `b87a7790`. MAPS
+  STEP 24 LANDED, and it is the class that survives a fixpoint: `strSet`, keys and
+  occupancy only, no value array, arena as a constructor parameter, living in
+  LOCALS and one recursive parameter. maps 247 -> 242. Gate: s1 -> s2 -> s3, cmp
+  identical at 5,242,512 bytes, sha256 816bfac8.
+- THREE FIELD-TABLE ATTEMPTS DIED AND THE REASON IS NOW KNOWN. `bst.bcTwin` as a
+  `verTab` produced a gate that PASSED s2 at frame 1516 and then crashed in s3 at
+  the same frame in `main.(*verTab).get` - same source, same stage, one pass and
+  one crash. Two mechanisms were killed by built-and-run probes (a root slice
+  survives the return protocol by pointer AND by value), and the one real defect
+  found was that a ZERO-VALUE TABLE IS NOT A NIL MAP: `bst.bcTwin.get(bf)` runs
+  before the lazy init, and the nil array indexed instead of returning absent.
+  That contract now carries into every table.
+- WHAT MAKES A TABLE CONVERSION PASSABLE, stated as the rule the evidence
+  supports: no long-lived struct changes layout, nothing crosses a return inside a
+  field, and no value array to own. `strSet` satisfies all three; the field tables
+  satisfied none. The sixteen fully-local maps already enumerated (`dmemo`,
+  `inner`, `typeMap` x3, `declared`, `fieldTypes`, `localStore` x2, `seen` x2,
+  `visited`) are the same shape as the `idx` set that just landed.
 
 - 2026-11-28, seventy-first stop (goal rounds 73-75), code head `1b5c1bf2`. MAPS
   STEP 23 LANDED: the type-substitution READ side takes the arena table.
