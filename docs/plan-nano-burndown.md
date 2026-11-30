@@ -881,6 +881,31 @@ The universe is built once, must outlive every package, and the stopgap builds t
 in the root arena for exactly that reason. So the 1.2GB is the universe's own weight, held in
 per-receiver arenas - not a leak, not a missing release, not a bad bequeathal.
 
+THE PEAKS, MEASURED, AND THE TARGET IS 580KB PER TYPE OBJECT.
+
+From the 2G run's own accounting lines, the maximum of each term over the whole build:
+
+    acap   2613MB   arena capacity (the dominant term)
+    mapMB   420MB   hash maps
+    root     81MB   the root arena
+
+So arenas are the term, not maps - and 2613MB spread over the live receivers is roughly 580KB
+per type object. A type object that owns half a megabyte of arena is the anomaly, and it is
+the whole ceiling: at ~1KB per type the universe would be ~5MB and the build would fit in a
+tenth of the box.
+
+WHAT MAKES 580KB: the documented growth discipline is the first suspect, not a leak. Every
+`push` that doubles leaves its abandoned backing in the arena that allocated it, and a
+receiver's data arena is the arena that allocated it, so a method list grown by doubling costs
+the SUM of its intermediates, not the last one. The same applies to every string a mutating
+method appends. This is exactly the "peak arena is the sum of every intermediate" rule in the
+project's own notes, applied to 4,487 receivers at once.
+
+THE NEXT MEASUREMENT, and it is cheap: for one package, print each receiver's data-arena
+`used` after its type is fully built. A distribution with a long tail at hundreds of KB names
+the growth; a flat few KB means the cost is elsewhere and the 580KB is my arithmetic being
+wrong about how many receivers are live at the peak.
+
 AND THE UNIVERSE'S WEIGHT IS OBJECT COUNT, NOT CONTAINER FORM. Measured: `pkg/types` -
 the package the universe is built from - holds only 40 `push(` sites and 22 `map[` sites,
 against 114 in `ssa_builder.mx` and 79 in `main.mx`. So converting `pkg/types`' containers
