@@ -850,6 +850,21 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE PEAK, LOCATED: `rss=1018MB` while the corrected compiler builds `pkg/syntax`
+(`SSA mem fn=parseConcat net=1435MB acap=1348MB rss=1018MB`, the last line before the
+kill). That is over the 900MB high watermark and at the 1000MB max, which is why `s1`
+dies at 137 while the same compiler's incremental filter build finishes at rss=699MB.
+
+So the two facts are consistent and neither is a regression:
+- the corrected SOURCE compiles CHEAPER (per-package `mapMB` 335MB lower, no point up
+  more than 1MB);
+- the corrected COMPILER runs RICHER, because resolution finds its facts and the SSA for
+  `pkg/syntax` holds the type state the broken table made it drop.
+
+The full-rebuild peak is 1018MB against a 1000MB box. THAT is the wall, it is one
+package's SSA, and it is the target for any memory work: not the type DB, not array
+literals, not a function-name artefact.
+
 THERE IS NO 600MB. The per-package comparison settles it, and it inverts the premise
 of this study: over 205 (phase, package) points present in BOTH logs, the corrected
 build's `mapMB` is LOWER by 335MB in total, and no single point grows by more than 1MB.
