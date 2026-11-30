@@ -870,6 +870,25 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE SHARPEST FORM OF THE BOUNDARY, and it is now a contradiction inside the runtime.
+
+Three numbers from the same moment, all printed by the compiler itself:
+
+    EAF0top   one live arena, scope=44, used=13733072 cap=16719872   (13.7MB / 16.7MB)
+    LiveArenaCap                                                     215MB across all live
+    SysMapNet                                                        1437MB at the kill
+
+`ArenaFree` DOES `sysUnmap` every region (`alloc.mx:5417` and the loop above it), and
+`SysMapNet` is `sysMapBytes - sysUnmapBytes`, so it is a live count. Live arenas account
+215MB; the map ledger accounts 1437MB. **1.2GB is mapped and not in any live arena.**
+
+Therefore some path releases an arena's LIVE accounting without unmapping its mapping. The
+candidates, in order: `ArenaReset` (frees all regions but the first and keeps region 0),
+`sovReleaseArena`, and any `arenaPool` insertion that drops the arena from livecap while
+keeping its region. Each is a few lines to check, and none requires a build.
+
+That is the defect shape: a mapping leak on a release path, not an allocation that grows.
+
 THE ACCUMULATION IS IN ci-ssa, AND IT IS MANY SMALL ALLOCATIONS.
 
 The segment ledger could not be printed: `EAF0cen` appears and `EAFSEG`, the very next
