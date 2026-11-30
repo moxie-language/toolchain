@@ -870,6 +870,29 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE RATE, AND IT POINTS BACK AT THE GROUPS WITH A NUMBER.
+
+The 2G run gives a growth RATE, which is the thing thirteen hypotheses never had:
+
+    1GB cap  -> died at nf ~80      (1000MB / 80  = 12.5MB per frame)
+    2GB cap  -> died at nf = 171    (2031MB / 171 = 11.9MB per frame)
+
+So the leak is ~12MB PER FRAME, consistently, whatever the cap. Two per-function arenas
+were checked and eliminated: `ir_emit.mx:1031`'s 8MB `fnArena` and `ssa_builder.mx:479`'s 4MB
+`checkArena` are both per PACKAGE (allocated before the loop / in `CreatePackage`, freed
+after), and both are under the 64MB threshold my `ArenaNew` instrument used - which is why
+that instrument saw nothing.
+
+Put the rate beside the population: 4,487 sovereign groups over 171 frames is ~26 groups per
+frame, and 12MB / 26 = ~460KB per group, which is the size of a data arena. So the groups ARE
+the cost - and the drain did not help because `SovDrainCompactions` COMPACTS a group's data
+arena, it does not RELEASE the group. Draining to quiescence reclaimed scratch and left the
+arena mapped, which is why 2G changed the death frame and not the rate.
+
+THE FIX IS THEREFORE A RELEASE SWEEP, not a bigger drain: groups whose receiver is dead must
+be released (`sovReleaseArena` path), not compacted. That is a different function from the one
+the plan named, and the 2G run is what separated them.
+
 THE 2G EXPERIMENT: THE MEMORY IS UNBOUNDED, and this is the decisive result.
 
 With the box raised to `MemoryMax=2G`/`MemoryHigh=1800M` and BOTH fixes applied (the
