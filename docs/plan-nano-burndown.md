@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **240** | **0** | **507** | **0** | **0** |
+| **total** | **240** | **0** | **479** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 240, push 507, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 240, push 479, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -1792,7 +1792,7 @@ also reclaimed.
 
 ### 3.0.2 THE PUSH WORKLIST, CLASSIFIED (measured, round 126)
 
-507 `push(` sites remain. Classified by the fix each needs, they are:
+479 `push(` sites remain (28 removed by step 27, the emitter operand scratch). Classified by the fix each needs, they are:
 
 | class | sites | fix |
 | --- | --- | --- |
@@ -2506,7 +2506,7 @@ worth starting while the base is unverified.
 Read this before anything else; it is the condensed state after the session that took
 maps from 409 to 240 and push from 695 to 507.
 
-**Inventory**: maps 240, interfaces 0, push 507, fixed arrays 0, generics 0. Everything
+**Inventory**: maps 240, interfaces 0, push 479, fixed arrays 0, generics 0. Everything
 that landed is gated; everything below is what is left and why it has not moved.
 
 **THE SINGLE BLOCKER**: no conversion can be gated, because the compiler that would gate
@@ -2763,6 +2763,20 @@ slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions f
 handful of maps each.
 
 ## 8. Session log
+
+- 2026-11-30, step 27 `8fdac46c`: **the emitter operand scratch uses `put`. push 507 -> 479.**
+  28 sites in `instrOperands`, and the bug that cost the two earlier attempts was LIFETIME, not
+  capacity: the scratch is allocated ONCE per member in `emitBuiltMember`'s frame, which
+  outlives every instruction emitted below it. Allocating it inside `instrOperands` put it in
+  that function's own frame, so the next instruction wrote through a dead pointer - the
+  segmentation fault at nf=5, twice, in `parseAtom`. `put` does not grow, so the size is fixed
+  at 64 elements and a member whose call exceeds that bound panics naming it.
+  Verified: legacy `rc=0`, self-build `rc=0` (`mxc-pm2` 5,213,664), fixpoint
+  `mxc-pm3 = mxc-pm2` sha `b4c134a6c7246a803fa6`, and the probe compiled by the converted
+  compiler prints `put1 len=1 cap=8 v0=4`.
+  TWO TRAPS, both now measured: `[]T{:n}` has LENGTH n (`len=4 cap=4`), so "presize" means
+  `resize([]T{:n}, 0)`; and an allocation made inside a helper dies at that helper's return, so
+  a scratch buffer must be allocated in the frame that outlives its uses.
 
 - 2026-11-30, THE CORRECTION OF THE CORRECTION: **`put` WORKS**. The previous entry said it did
   not, and that was wrong for a specific reason worth recording: both probes were compiled by
