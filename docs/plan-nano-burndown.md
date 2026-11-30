@@ -850,6 +850,25 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE SIZING HYPOTHESIS IS FALSIFIED, and the study's conclusion is that the memory is REAL.
+
+`len(src)*64` capped at 128MB was lowered to `len(src)*16` capped at 32MB - a quarter of
+the reservation - and the corrected compiler rebuilt. Result: `rss=1021MB acap=1349MB`,
+IDENTICAL to the megabyte. So the capacity is not reservation at all: those arenas GROW
+to that size, and growth is real allocation.
+
+That closes the study with five hypotheses falsified and one conclusion:
+- array literals: instrumented, never fired;
+- one function: falsified, and the counter that suggested it was process-wide;
+- the 600MB "regression": falsified, per-package mapMB is 335MB LOWER corrected;
+- per-function SSA: falsified, no function adds even 8MB;
+- reservation sizing: falsified, a quarter of the reservation changes nothing.
+
+What is left is not waste: the corrected compiler genuinely allocates ~1.3GB of arena to
+build this tree, because correct resolution creates and retains the type state the broken
+table made it drop. Against a 1000MB box that is a capacity question, not a defect, and it
+is the owner's call rather than another measurement.
+
 THE MECHANISM, located: ARENA CAPACITY, not the type DB.
 
 `acap` (total live arena capacity) is **327MB unmodified vs 1348MB corrected**, while
