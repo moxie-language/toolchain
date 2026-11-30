@@ -2559,6 +2559,28 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**THE LEGACY BOOTSTRAP CANNOT BE BUILT EITHER**, checked rounds 143-144, and the cause is a
+broken vendored dependency rather than the compiler.
+
+Detail, so the next attempt starts here rather than repeating it:
+
+- `legacy/` has its own `go.mod`; build from inside it (`cd legacy && ../scripts/moxbox.sh go
+  build ...`), not from the repo root, which fails with "cannot find main module".
+- The Linux config files DO exist: `vendor/tinygo.org/x/go-llvm/llvm_config_linux_llvm{14..20,22}.go`,
+  gated `//go:build !purego && !byollvm && linux && llvm1X`. The host has LLVM 22
+  (`/usr/bin/llvm-config-22`), so `-tags llvm22` is the correct invocation.
+- Even with the right tag the build fails: `string.go` and `llvm_dep.go` reference `Type` and
+  `run_build_sh`, and `grep -rn "type Type" vendor/tinygo.org/x/go-llvm/*.go` finds NOTHING.
+  The vendored package is internally inconsistent: some files belong to a different version
+  than the declarations they use.
+- `go mod vendor` runs clean (it downloads `shlex`, `x/tools`, `x/sys`) and does NOT fix it,
+  so the pinned version (`tinygo.org/x/go-llvm v0.0.0-20250422114502-b8f170971e74`) and the
+  vendored file set genuinely disagree.
+
+Repairing it is a dependency task: re-pin go-llvm to a version whose files match, or restore
+the missing declaration file, then build with `-tags llvm22`. Until then the unboxed bootstrap
+is unavailable and every route to a compiler that carries a fix is closed.
+
 **THE LEGACY BOOTSTRAP CANNOT BE BUILT EITHER**, checked round 143, and that closes the last
 route. The legacy Go compiler is the one program the rules allow to run unboxed, so it was the
 obvious way past the memory ceiling: build it, fix the six `nil as Expr` sites it rejects, and
