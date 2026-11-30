@@ -870,6 +870,32 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE WIRING IS COMPLETE, THE ESCAPE IS BEQUEATHAL, AND THE PER-RECEIVER API IS DEAD CODE.
+
+Traced end to end in `alloc.mx`:
+
+- `ArenaFree` -> `arenaReleaseGroups(a)` and `ArenaRelease` -> `arenaReleaseGroups(a)`
+  (`alloc.mx:5395`, `:5506`);
+- `arenaReleaseGroups` -> `sovInvalidateArena(a)` (`:4211`) -> `codecSovereignFree(g.recv)`
+  for each group (`:4267`) -> `sovReleaseGroup` -> `sovReleaseArena(g.data)` (`:4153`).
+
+So a group IS released when its owning arena is released. The escape is stated in the comment
+at `:4211`: "An entry whose ctxArena is another arena is legitimate (it was bequeathed by
+...)". A group bequeathed to a LONGER-LIVED arena outlives its creator, and the root arena
+never dies, so a bequeathed group lives for the whole process.
+
+And `SovReleaseGroup(recv)` (`alloc.mx:4512`) - the public entry that releases ONE receiver's
+group - has NO CALLERS in either compiler. `SovReleaseDead(recv)` likewise. Both are dead code.
+
+That is the defect: the compiler creates receivers during typecheck whose groups are
+bequeathed to a long-lived arena, and nothing calls the per-receiver release. The 4,487 live
+groups are the accumulated result, at ~460KB each, which is the 1.2GB and the 12MB/frame rate.
+
+THE FIX: call `SovReleaseGroup(recv)` for the receivers the compiler creates, at the point
+their last use is over (package end for the per-package ones). The API exists, is documented,
+and is unused - this is not a new mechanism to design, it is one already built that nothing
+invokes.
+
 THE RATE, AND IT POINTS BACK AT THE GROUPS WITH A NUMBER.
 
 The 2G run gives a growth RATE, which is the thing thirteen hypotheses never had:
