@@ -870,6 +870,25 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+NO LARGE ARENA IS EVER CREATED, which is the most useful negative yet.
+
+`ArenaNew` was instrumented to print any arena of 64MB or more. The build died at rc=137 with
+ZERO `ARENANEW` lines. So the 800MB is not one big arena and not a reservation: it is MANY
+MEDIUM allocations, each under 64MB.
+
+Put that beside the two silent ticks - neither `w()` (4096 fragments) nor `fb.emit` (65536
+instructions) reached its gate - and the shape is now forced: the allocations happen in code
+that neither writes IR nor builds SSA. That is the PARSER, which allocates per token and per
+AST node, and it is reached for mxregexp through `scanParse` in the generics probe and again
+for the real parse.
+
+So the remaining question is precise: how does a 14KB source produce ~800MB of AST, when the
+probe arena for it is sized at 6.8MB and grows. Either the parse is happening far more often
+than twice, or the AST is far larger per node than the arena estimate assumes.
+
+ELEVEN FALSIFIED. The next instrument is a counter of parses per package and a byte count of
+the AST - both cheap, both in one build, and both answerable without another hypothesis.
+
 TWO INSTRUMENTS NEVER FIRED, AND THE HUNT STOPS WITH TEN FALSIFICATIONS.
 
 Neither tick printed: the `w()` histogram (4096 IR fragments) nor the SSA histogram (65536
