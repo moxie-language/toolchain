@@ -870,6 +870,27 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE ACCUMULATION IS IN ci-ssa, AND IT IS MANY SMALL ALLOCATIONS.
+
+The segment ledger could not be printed: `EAF0cen` appears and `EAFSEG`, the very next
+statement, does not, while `rss` is already 1017MB at that point. So the process is AT the
+limit before emit starts - the growth happened earlier, in mxregexp's ci-ssa, and emit only
+receives the charge.
+
+That closes the loop on the earlier numbers: the `ci-ssa` mem line for mxregexp reads
+`rss=165MB`, and the death is at 1017MB, so ~850MB accumulates across the 33 members' SSA.
+
+And every instrument says the same thing about HOW: no arena reaches 64MB, no function's delta
+reaches 8MB, no block reaches 65536 instructions, no IR fragment budget is reached. So it is
+MANY SMALL ALLOCATIONS spread across the SSA build, which is exactly the shape that no
+coarse instrument can attribute and that `acap` does not predict because the arenas are
+recycled as they go.
+
+TWELVE FALSIFICATIONS, and the boundary is now: mxregexp's ci-ssa allocates ~850MB in many
+small allocations that no existing counter attributes. The next instrument is a per-member
+allocation COUNT (not bytes), compared against the member's instruction count, which
+distinguishes "many allocations per instruction" from "many instructions".
+
 THE GAP IS NOW NAMED PRECISELY, and it is per-function segments.
 
 Reading the runtime rather than building:
