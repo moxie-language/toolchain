@@ -850,8 +850,15 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
-So the cost is inside the SSA of ONE function whose construction depends on type-DB
-correctness. The next measurement is what `buildArrayLit` builds: its SSA net, its
+SECOND MEASUREMENT, and it kills the array-literal hypothesis: `buildArrayLit` was
+instrumented to print every array literal with `len >= 256` (length, element count) and
+the corrected compiler rebuilt. NO line fired - there is no large array literal in the
+path - and the blow-up moved: `SSA mem fn=parseRepeat net=1402MB` then
+`fn=patchAll net=1435MB`, at nf=84. So it is not one function and not one construct: it
+is broad, which points at something counted in `net` that scales with the whole compile
+rather than with the function being built.
+
+So the cost is NOT inside the SSA of one function. The next measurement is what `buildArrayLit` builds: its SSA net, its
 block and value counts, and whether the corrected types make it expand a construct the
 broken types silently skipped.
 
