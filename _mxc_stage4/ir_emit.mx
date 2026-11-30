@@ -907,6 +907,12 @@ func ssaValTag(v SSAValue) (s string) {
 // clones are built while another member is being built, so their bodies belong
 // to that member's arena and must be emitted before it is reset.
 func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
+	// The operand scratch lives in THIS frame, which outlives every instruction
+	// emitted below. Allocating it inside instrOperands instead put it in that
+	// function's frame, so the next instruction wrote through a dead pointer -
+	// which is what the two earlier attempts segfaulted on. Sized once, never
+	// grown: put refuses to grow by design.
+	e.operandBuf = resize([]SSAValue{:64}, 0)
 	// strLitIndex is keyed by the SSA constant, and it belongs with the
 	// accumulators cleared at the end of this function for exactly their
 	// reason: the body, and so the SSAConst objects it is built from, live in
@@ -4969,90 +4975,91 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 // emit, all of it in codecDecodeValue <- instrOperands, with the allocations
 // recorded one by one in the emitter's sovereign arena (sovAddRec).
 func (e *irEmitter) instrOperands(instr SSAInstruction) {
-	// Reuse scratch slice to avoid per-instruction allocation.
+	// Reuse scratch slice to avoid per-instruction allocation. The capacity comes
+	// from emitBuiltMember's frame; this only resets the length.
 	e.operandBuf = resize(e.operandBuf, 0)
 	switch instr.kind {
 	case instrStore:
 		i := (*SSAStore)(asStore(instr))
-		push(e.operandBuf, i.Addr, i.Val)
+		put(e.operandBuf, i.Addr, i.Val)
 	case instrConstMemCpy:
 		i := (*SSAConstMemCpy)(asConstMemCpy(instr))
-		push(e.operandBuf, i.Dst)
+		put(e.operandBuf, i.Dst)
 	case instrUnOp:
 		i := (*SSAUnOp)(asUnOp(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrBinOp:
 		i := (*SSABinOp)(asBinOp(instr))
-		push(e.operandBuf, i.X, i.Y)
+		put(e.operandBuf, i.X, i.Y)
 	case instrCall:
 		i := (*SSACall)(asCall(instr))
-		push(e.operandBuf, i.Call.Value)
+		put(e.operandBuf, i.Call.Value)
 		for _, a := range i.Call.Args {
-			push(e.operandBuf, a)
+			put(e.operandBuf, a)
 		}
 	case instrFieldAddr:
 		i := (*SSAFieldAddr)(asFieldAddr(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrIndexAddr:
 		i := (*SSAIndexAddr)(asIndexAddr(instr))
-		push(e.operandBuf, i.X, i.Index)
+		put(e.operandBuf, i.X, i.Index)
 	case instrExtract:
 		i := (*SSAExtract)(asExtract(instr))
-		push(e.operandBuf, i.Tuple)
+		put(e.operandBuf, i.Tuple)
 	case instrPhi:
 		i := (*SSAPhi)(asPhi(instr))
 		// Copied into the scratch buffer rather than aliased: e.operandBuf is
 		// grown in place below, and handing it the phi's own backing would let
 		// the next push write through to the phi.
 		for _, ed := range i.Edges {
-			push(e.operandBuf, ed)
+			put(e.operandBuf, ed)
 		}
 	case instrReturn:
 		i := (*SSAReturn)(asReturn(instr))
 		for _, r := range i.Results {
-			push(e.operandBuf, r)
+			put(e.operandBuf, r)
 		}
 	case instrIf:
 		i := (*SSAIf)(asIf(instr))
-		push(e.operandBuf, i.Cond)
+		put(e.operandBuf, i.Cond)
 	case instrConvert:
 		i := (*SSAConvert)(asConvert(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrChangeType:
 		i := (*SSAChangeType)(asChangeType(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrMakeInterface:
 		i := (*SSAMakeInterface)(asMakeInterface(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrTypeAssert:
 		i := (*SSATypeAssert)(asTypeAssert(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrSlice:
 		i := (*SSASlice)(asSlice(instr))
-		push(e.operandBuf, i.X)
-		if !ssaIsNil(i.Low) { push(e.operandBuf, i.Low) }
-		if !ssaIsNil(i.High) { push(e.operandBuf, i.High) }
-		if !ssaIsNil(i.Max) { push(e.operandBuf, i.Max) }
+		put(e.operandBuf, i.X)
+		if !ssaIsNil(i.Low) { put(e.operandBuf, i.Low) }
+		if !ssaIsNil(i.High) { put(e.operandBuf, i.High) }
+		if !ssaIsNil(i.Max) { put(e.operandBuf, i.Max) }
 	case instrMapUpdate:
 		i := (*SSAMapUpdate)(asMapUpdate(instr))
-		push(e.operandBuf, i.Map, i.Key, i.Value)
+		put(e.operandBuf, i.Map, i.Key, i.Value)
 	case instrLookup:
 		i := (*SSALookup)(asLookup(instr))
-		push(e.operandBuf, i.X, i.Index)
+		put(e.operandBuf, i.X, i.Index)
 	case instrRange:
 		i := (*SSARange)(asRange(instr))
-		push(e.operandBuf, i.X)
+		put(e.operandBuf, i.X)
 	case instrNext:
 		i := (*SSANext)(asNext(instr))
-		push(e.operandBuf, i.Iter)
+		put(e.operandBuf, i.Iter)
 	case instrSend:
 		i := (*SSASend)(asSend(instr))
-		push(e.operandBuf, i.Chan, i.X)
+		put(e.operandBuf, i.Chan, i.X)
 	case instrMakeSlice:
 		i := (*SSAMakeSlice)(asMakeSlice(instr))
-		push(e.operandBuf, i.Len)
-		if !ssaIsNil(i.Cap) { push(e.operandBuf, i.Cap) }
-		if !ssaIsNil(i.Data) { push(e.operandBuf, i.Data) }
+		put(e.operandBuf, i.Len)
+		if !ssaIsNil(i.Cap) { put(e.operandBuf, i.Cap) }
+		if !ssaIsNil(i.Data) { put(e.operandBuf, i.Data) }
 	}
 }
 
