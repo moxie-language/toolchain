@@ -870,6 +870,28 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE MECHANISM, and the census number fits it: ORPHANED SOVEREIGN GROUPS.
+
+`sovReleaseArena`'s own comment (`alloc.mx:1938`) records the failure mode verbatim: "the
+group stayed in the receiver map with released=false, its data arena stayed mapped, and its
+root-lifetime bookkeeping was never reclaimed", and that this was "the one exit that cleared
+the group list instead of releasing it". The fix went into the release path.
+
+Now put that beside the census taken at emit entry:
+
+    census n=7873 tiny=7709 ... sov=4487 ... cap=216285184
+
+**4,487 sovereign groups are LIVE at that moment.** Each group owns a data arena. At ~270KB
+average that is ~1.2GB - exactly the gap between `SysMapNet` (1437MB) and `LiveArenaCap`
+(215MB). The groups are not in `LiveArenaCap` because a group's data arena is not one of the
+kinds it counts, and they are not in the top-arena report because they are not on the fn
+stack.
+
+So the 1.2GB is 4,487 sovereign data arenas whose groups have not been released. Whether
+that is a leak or a working set is the next question, and it is answerable without a build:
+`SovDrainCompactions` and the group sweep decide which groups die, and the census shows the
+population growing.
+
 THE RELEASE PATHS ARE CLEAN TOO, so the contradiction stands unresolved.
 
 `FnArenaPopFree` -> `ArenaRelease` (`alloc.mx:5499`) is the only frame-release path and it is
