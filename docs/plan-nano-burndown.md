@@ -850,6 +850,22 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THERE IS NO 600MB. The per-package comparison settles it, and it inverts the premise
+of this study: over 205 (phase, package) points present in BOTH logs, the corrected
+build's `mapMB` is LOWER by 335MB in total, and no single point grows by more than 1MB.
+`root` differs by a few MB, `narena` by zero.
+
+The "twice the memory" reading came from comparing a peak against a build that was
+KILLED EARLY: the control stopped at nf=771 and never entered the later phases, so its
+425MB was where it ended, not where it peaked. The corrected build ran to nf=1520 and
+its peak is later in the compile, not higher per unit of work.
+
+So the corrected type DB is not a memory regression at all, and the study's question was
+misconceived. What remains true is that a `-a` gate build of the corrected compiler
+exceeded the 1GB box once (`s1 rc=137`); a filter build of the same compiler succeeded at
+`rss=699MB`. That is a cap-versus-workload question for the full rebuild, not a
+regression introduced by the fix.
+
 THE INSTRUMENT WAS MISREAD, and that retires the previous two readings.
 
 `ssaProbeTick` prints `net := runtime.SysMapNet()` - the PROCESS's total mapped memory -
