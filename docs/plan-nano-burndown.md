@@ -894,6 +894,23 @@ per type object. A type object that owns half a megabyte of arena is the anomaly
 the whole ceiling: at ~1KB per type the universe would be ~5MB and the build would fit in a
 tenth of the box.
 
+THE TRIM IS FALSIFIED TOO, and that is the fourteenth.
+
+`SovTrimAll()` was called at every package boundary, with the `type_db` in-place fix also
+applied, and one cold `-a` build at `MemoryMax=2G` ran to `PH4 nf=172` before dying at
+`rc=137` - the same frame as the run WITHOUT the trim (nf=171). Trimming dead records across
+all sovereign groups did not move the ceiling, so the 580KB per receiver is not dead-record
+garbage that tail trimming can reclaim. Either the records are live (the universe really does
+hold that much) or trimming cannot reach them (they are not at the tail).
+
+The box is back at 1G and the tree is reverted; the fixes were not gated and are not in it.
+
+BUILD LOGS NOW GO TO `~/ngwork/tmp/`, not `/tmp`. `/tmp` on this host holds other people's
+material (2.9G in `g2`, 1.1G in `committed`) and the project rules already say nothing durable
+belongs there; 79MB of this session's logs and binaries were removed on request. Compiler
+backups belong in `~/mxc-builds/`, which did not exist and now does - its absence is why no
+pre-fix binary survived to rebuild the cache.
+
 THREE RECLAIM APIS EXIST AND NOTHING CALLS ANY OF THEM.
 
     SovReleaseGroup(recv)   alloc.mx:4512   no callers
