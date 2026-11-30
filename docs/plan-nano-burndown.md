@@ -881,6 +881,19 @@ The universe is built once, must outlive every package, and the stopgap builds t
 in the root arena for exactly that reason. So the 1.2GB is the universe's own weight, held in
 per-receiver arenas - not a leak, not a missing release, not a bad bequeathal.
 
+AND THE UNIVERSE'S WEIGHT IS OBJECT COUNT, NOT CONTAINER FORM. Measured: `pkg/types` -
+the package the universe is built from - holds only 40 `push(` sites and 22 `map[` sites,
+against 114 in `ssa_builder.mx` and 79 in `main.mx`. So converting `pkg/types`' containers
+would not move the 1.2GB: it is 4,487 receivers, each holding its methods, signatures, names
+and type parameters, and the cost is the number of objects rather than the kind of container
+holding them.
+
+That redirects the lever: the way to shrink the universe is FEWER OBJECTS (deduplication,
+interning, sharing a signature between identical functions) or SMALLER PER-OBJECT COST (a
+method list that is not a grown slice, a signature that does not carry its own strings). It is
+not the same lever as the container conversions, and the plan had been pointing at the wrong
+file for it.
+
 THAT IS THE BURNDOWN. The universe is large because it is built out of maps, interfaces,
 generic instantiations, fixed arrays and growable slices, and every one of those is heavier than
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
