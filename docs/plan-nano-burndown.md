@@ -2764,6 +2764,17 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, REVERTED for lack of a gate: `type byteList [][]byte` with an `add` method,
+  converting `parts` and `bodies` in `main.mx` (push 479 -> 477). Legacy built it at `rc=0` and
+  the stage4 self-build finished at `rc=0` (`mxc-bl2` 5,213,896), but the FIXPOINT build stalled
+  at nf=488 - one function in ten minutes, against 1400+ in the same time on earlier cycles,
+  because the machine was carrying other load. It was stopped rather than left dirty: a step
+  that cannot reach its third gate is not a step, and the tree is back at push 479.
+  THE ONE LESSON IT PRODUCED: `parts` is `[]string` in `compile_exports.mx` and `[][]byte` in
+  `main.mx`, so a batch replace on the variable NAME converted four wrong sites and the compiler
+  caught it (`parts.add undefined (type []string has no method add)`). Same-name locals across
+  files are the hazard in this kind of batch; match on the DECLARATION, not the name.
+
 - 2026-11-30, step 27 `8fdac46c`: **the emitter operand scratch uses `put`. push 507 -> 479.**
   28 sites in `instrOperands`, and the bug that cost the two earlier attempts was LIFETIME, not
   capacity: the scratch is allocated ONCE per member in `emitBuiltMember`'s frame, which
