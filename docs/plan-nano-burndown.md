@@ -2168,6 +2168,21 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**EVERY COMPILER-RECOVERY AVENUE IS NOW EXHAUSTED**, checked round 124:
+
+- `ngwork/ng-s2` (the last pre-fix gate output) was overwritten during the gates;
+- `~/mxc-builds/` does not exist on this host, and no `moxie*` binary above 4MB exists
+  under `~/` outside the repo;
+- the repo root holds older stage4 binaries (`mxc-stage4-nb` Sep 11, `mxc-s22/s27/s38/s41`
+  and `mxc-s6-new` Nov 4-5) but they PREDATE the current source by weeks and cannot parse
+  it: `mxc-s41` on this tree gives `mxregexp.mx:24: syntax error: non-declaration
+  statement outside function body`;
+- the Nov-23 Go bootstrap rejects the tree earlier still (`nil as Expr` in
+  `pkg/syntax/parse_type.mx`).
+
+So the three binaries listed above are all that exist, and none can run a cold gate. The
+phase is blocked on the memory ceiling and nothing else.
+
 **A WARM CHAIN CANNOT SUBSTITUTE FOR THE GATE**, checked round 123 and closed:
 `scripts/nano_gate.sh` hardcodes `-a` in all three stages (lines 41, 44, 47), and the
 reason `-a` exists is that "cached .bc files from a previous compiler build are
