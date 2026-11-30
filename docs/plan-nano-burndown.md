@@ -870,6 +870,25 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE GROWTH IS OUTSIDE THE RUNTIME'S OWN ACCOUNTING, and that is where this ends.
+
+The `SOVDOMAIN` line prints `retained` and `net` per phase, so the accumulation can be read
+directly for the package that dies:
+
+    ci-pre  retained=132425568 net=284958720
+    ci-tc   retained=134394592 net=305274880
+    ci-ssa  retained=136732464 net=306634752   livecap=215285760
+
+Retained moves 132 -> 136MB across the whole of mxregexp's typecheck and SSA, and live arena
+capacity is 215MB. `net` (SysMapNet) is 306MB there and 1437MB at the kill. So ~1.1GB appears
+during emit while retained and livecap are both FLAT. The memory is outside the runtime's
+arena and retention accounting entirely - which is consistent with every instrument in this
+study failing to see it, and with `acap` (216MB) never predicting the charge.
+
+That is the honest end point: not a cause, but a boundary. Whatever allocates 1.1GB during
+mxregexp's emit does so through a path that does not register with the arena ledger, the
+retention counters, `ArenaNew`, the IR accumulator, or the SSA builder's instruction stream.
+
 NO LARGE ARENA IS EVER CREATED, which is the most useful negative yet.
 
 `ArenaNew` was instrumented to print any arena of 64MB or more. The build died at rc=137 with
