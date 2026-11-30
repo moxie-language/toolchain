@@ -870,6 +870,30 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+IT IS NOT A LEAK. IT IS THE UNIVERSE, AND THAT IS THE SAME PROBLEM AS THE BURNDOWN.
+
+`codecSovereignArena` creates each group's data arena at `sovNewArena(8192)` - 8KB. Four
+thousand four hundred and eighty-seven of those is 36MB, not 1.2GB. So the arenas have GROWN,
+and what grew them is the object graph each receiver owns: the universe's types, methods,
+strings, signatures and names.
+
+The universe is built once, must outlive every package, and the stopgap builds the whole graph
+in the root arena for exactly that reason. So the 1.2GB is the universe's own weight, held in
+per-receiver arenas - not a leak, not a missing release, not a bad bequeathal.
+
+THAT IS THE BURNDOWN. The universe is large because it is built out of maps, interfaces,
+generic instantiations, fixed arrays and growable slices, and every one of those is heavier than
+the nano form that replaces it. Converting them is what shrinks the universe. The counts in
+§3.0 and the memory ceiling are the same number seen from two sides:
+
+    maps 240, push 507, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+
+So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
+data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
+The way out is a build that fits once: either a temporary box (tried at 2G, died at 2031MB, so
+it needs more than 2G or a smaller universe), or a first conversion large enough to pay for
+itself.
+
 THE WIRING IS COMPLETE, THE ESCAPE IS BEQUEATHAL, AND THE PER-RECEIVER API IS DEAD CODE.
 
 Traced end to end in `alloc.mx`:
