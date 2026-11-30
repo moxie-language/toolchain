@@ -2764,8 +2764,20 @@ handful of maps each.
 
 ## 8. Session log
 
-- 2026-11-30, CORRECTION: **`put` COMPILES BUT DOES NOT WORK**, and the earlier claim that it
-  was verified end to end was wrong. It was verified that the compiler BUILDS with it in the
+- 2026-11-30, THE CORRECTION OF THE CORRECTION: **`put` WORKS**. The previous entry said it did
+  not, and that was wrong for a specific reason worth recording: both probes were compiled by
+  `mxc-fix`, a compiler built from the tree that CONTAINED the broken `e.operandBuf`
+  conversion, so the crash described that compiler rather than the builtin. Rebuilt from the
+  reverted tree, `slicePut` instrumented, the same probe prints
+
+      slicePut ptr=127905595397376 slen=0 scap=8 n=1 esz=4
+      put1 len=1 cap=8 v0=4
+
+  correct argument list, correct result. THE LESSON: a probe compiled by a compiler that is
+  itself under suspicion says nothing about the language, and I used one twice to draw the
+  opposite conclusion.
+
+- 2026-11-30, CORRECTION (retracted, kept for the record): `put` COMPILES BUT DOES NOT WORK. It was verified that the compiler BUILDS with it in the
   tree; it has no call sites, so nothing ever exercised the emitted code. Two probes on the
   current compiler show otherwise:
 
