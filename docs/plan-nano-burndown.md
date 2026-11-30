@@ -2559,6 +2559,28 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**`put` IS IN THE TREE AND LEGACY COMPILES IT (round 149).**
+
+Eight sites, both compilers, wood law kept (legacy first in the same change):
+
+- `src/runtime/slice.mx`: `slicePut` - push's write half with the allocator removed. No lazy
+  init, no doubling; `scap == 0`, an external-capacity binding, or `newLen > scap` panics.
+- `src/runtime/panic.mx`: `slicePutPanic`, naming the fix ("presize with []T{:n}").
+- `pkg/types/tc_object.mx`: `BuiltinPut` before `BuiltinPush`; registered in `tc_universe.mx`.
+- `_mxc_stage4/ssa_types.mx`: `case "push", "put"`. `ssa_builder.mx`: the callable check
+  accepts `put`. `ir_call.mx`: one branch for both, `rtFn` selecting `runtime.slicePush` or
+  `runtime.slicePut`, used at the two emission sites and the two declares.
+- `legacy/compiler/compiler.go`: `case "push", "put"` with `callName` selecting `slicePush`
+  or `slicePut`, used at both `createRuntimeCall` sites.
+
+FIRST COMPILATION FROM LEGACY: `rc=0`, `mxc-put` 11,182,768 bytes, no errors. So the builtin
+drops in cleanly through the bootstrap path.
+
+WHAT IS NOT YET PROVEN: the stage4 self-build was still running when this was written (39
+packages, nf=340, rss=592MB, no errors), and no `s2`/`s3` comparison has been made. `put` has
+NO CALL SITES yet, so nothing exercises its panic path - the risk lands with the first
+conversion, not with the builtin.
+
 **THE LEGACY BOOTSTRAP BUILDS AND THE TREE IS MOST OF THE WAY THROUGH IT.**
 
 The working bootstrap, exactly:
