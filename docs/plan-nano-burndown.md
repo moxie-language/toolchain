@@ -870,6 +870,26 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE GAP IS NOW NAMED PRECISELY, and it is per-function segments.
+
+Reading the runtime rather than building:
+
+- `SysMapNet` = `sysMapBytes - sysUnmapBytes`, so it IS current mappings, not a cumulative
+  total. The 1437MB at the kill is real mapped memory.
+- `ArenaFree` DOES `sysUnmap` every region, so freed arenas do return their mappings.
+- The arena pool is bounded: `arenaPoolMax = 64`, `arenaPoolMaxBytes = 8 << 20` - 8MB, so the
+  pool cannot be the 1.2GB gap either.
+- The comment on `LiveArenaCap` states exactly what it counts - "root arenas, phase arenas,
+  sovereign data arenas, graph arenas" - and that "the gap between it and SysMapNet is the
+  arena pool and the other segments".
+
+The pool is 8MB, so the gap is the OTHER SEGMENTS: per-function arena segments (`segKindFn`)
+and any sovereign data arenas that `LiveArenaCap` does not include. That is the 1.2GB.
+
+So the next measurement is narrow and cheap: `RecordSegmentFree`/segment accounting already
+exists, and the per-segment kind counters name which kind holds the mappings. Nothing needs to
+be inferred from `rss` any more.
+
 THE GROWTH IS OUTSIDE THE RUNTIME'S OWN ACCOUNTING, and that is where this ends.
 
 The `SOVDOMAIN` line prints `retained` and `net` per phase, so the accumulation can be read
