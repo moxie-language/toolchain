@@ -2739,6 +2739,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, PREPARED BUT NOT GATED: `implList` for `ifaceImpl` in `ir_iface.mx`, 18 sites,
+  push 477 -> 460. Legacy built it at `rc=0` and the counts moved, but the stage4 self-build was
+  still at nf=430 after three hours - `mxc-im` pinned at 99.8% CPU on one thread, working
+  through the compiler's monster functions - so it could not reach its fixpoint tonight.
+  The change is saved as a PATCH rather than left in the tree:
+
+      git apply ~/ngwork/tmp/step29-implList.patch    # 188 lines, ir_iface.mx only
+      # then: legacy rc=0, self-build rc=0, fixpoint mxc == mxc
+
+  It is exactly the shape that landed twice (`7c8a0ee0`, `d86b31de`): a named type, the one
+  `push` inside `add`, call sites converted by declaration. Nothing else should be needed -
+  the compiler already accepted it.
+
 - 2026-11-30, step 28 `d86b31de`: **`byteList` for the `[][]byte` accumulators, push 479 -> 477.**
   `type byteList [][]byte` with an `add` method beside `strlist`; three append sites in
   `main.mx` became `parts.add` / `bodies.add` and the method holds the one remaining push.
