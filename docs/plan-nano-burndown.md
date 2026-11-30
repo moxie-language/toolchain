@@ -2576,6 +2576,12 @@ Detail, so the next attempt starts here rather than repeating it:
 - `go mod vendor` runs clean (it downloads `shlex`, `x/tools`, `x/sys`) and does NOT fix it,
   so the pinned version (`tinygo.org/x/go-llvm v0.0.0-20250422114502-b8f170971e74`) and the
   vendored file set genuinely disagree.
+- AND THE FAULT IS IN THE COMMITTED TREE, not in a local experiment: `go mod vendor` PRUNED
+  the committed `legacy/vendor/` (deleting `git.smesh.lol/actor`, `purego` and others), which
+  was reverted with `git checkout -- legacy/vendor/`. After the restore the build fails
+  identically and `type Type` is still absent, so the committed vendor has never contained the
+  declaration `string.go` needs. Do not run `go mod vendor` in `legacy/` again without expecting
+  to revert it: it rewrites a committed tree.
 
 Repairing it is a dependency task: re-pin go-llvm to a version whose files match, or restore
 the missing declaration file, then build with `-tags llvm22`. Until then the unboxed bootstrap
