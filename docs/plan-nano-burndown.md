@@ -2559,6 +2559,19 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**THE LEGACY BOOTSTRAP CANNOT BE BUILT EITHER**, checked round 143, and that closes the last
+route. The legacy Go compiler is the one program the rules allow to run unboxed, so it was the
+obvious way past the memory ceiling: build it, fix the six `nil as Expr` sites it rejects, and
+get a modern compiler without the box. It does not build:
+
+    legacy/ has its own go.mod (build from inside it, not the repo root);
+    `go build .` -> vendor/tinygo.org/x/go-llvm/string.go: undefined: Type
+                    vendor/tinygo.org/x/go-llvm/llvm_dep.go: undefined: run_build_sh
+
+and every tag combination tried fails the same way: no tags, `-tags llvm15`, `llvm16`,
+`llvm17`, and `-tags byollvm`. The vendored go-llvm is missing its generated type declarations,
+so the Go bootstrap is not buildable on this host at all. `llvm-config` is not on PATH either.
+
 **EVERY COMPILER-RECOVERY AVENUE IS NOW EXHAUSTED**, checked round 124:
 
 - `ngwork/ng-s2` (the last pre-fix gate output) was overwritten during the gates;
