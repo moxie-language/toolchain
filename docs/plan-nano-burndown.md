@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **240** | **0** | **479** | **0** | **0** |
+| **total** | **240** | **0** | **477** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 240, push 479, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 240, push 477, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -2506,7 +2506,7 @@ worth starting while the base is unverified.
 Read this before anything else; it is the condensed state after the session that took
 maps from 409 to 240 and push from 695 to 507.
 
-**Inventory**: maps 240, interfaces 0, push 479, fixed arrays 0, generics 0. Everything
+**Inventory**: maps 240, interfaces 0, push 477, fixed arrays 0, generics 0. Everything
 that landed is gated; everything below is what is left and why it has not moved.
 
 **THE SINGLE BLOCKER**: no conversion can be gated, because the compiler that would gate
@@ -2763,6 +2763,14 @@ slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions f
 handful of maps each.
 
 ## 8. Session log
+
+- 2026-11-30, step 28 `@STEP28@`: **`byteList` for the `[][]byte` accumulators, push 479 -> 477.**
+  `type byteList [][]byte` with an `add` method beside `strlist`; three append sites in
+  `main.mx` became `parts.add` / `bodies.add` and the method holds the one remaining push.
+  Anchored on the DECLARATIONS rather than the variable names, because `parts` is `[]string` in
+  `compile_exports.mx` and the name-based batch converted four wrong sites on the first attempt.
+  Verified: legacy `rc=0`, self-build `rc=0`, fixpoint `mxc-b5 = mxc-b4` sha
+  `96e625b22d7514150abb`.
 
 - 2026-11-30, REVERTED for lack of a gate: `type byteList [][]byte` with an `add` method,
   converting `parts` and `bodies` in `main.mx` (push 479 -> 477). Legacy built it at `rc=0` and
