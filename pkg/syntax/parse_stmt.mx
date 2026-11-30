@@ -13,13 +13,13 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 
 	if keyword == token.For && p.Tok == token.Range {
 		// _Range expr
-		if debug && lhs != nil {
+		if debug && lhs.p != nil {
 			panic("invalid call of simpleStmt")
 		}
-		return stmtOf(unsafe.Pointer(p.newRangeClause(nil, false)), StmtRange)
+		return stmtOf(unsafe.Pointer(p.newRangeClause(Expr{}, false)), StmtRange)
 	}
 
-	if lhs == nil {
+	if lhs.p == nil {
 		lhs = p.exprList()
 	}
 
@@ -37,7 +37,7 @@ func (p *Parser) simpleStmt(lhs Expr, keyword token.Token) (ss Stmt) {
 			// lhs++ or lhs--
 			op := p.Op
 			p.Next()
-			return stmtOf(unsafe.Pointer(p.newAssignStmt(pos, op, lhs, nil)), StmtAssign)
+			return stmtOf(unsafe.Pointer(p.newAssignStmt(pos, op, lhs, Expr{})), StmtAssign)
 
 		case token.Arrow:
 			// lhs <- rhs
@@ -122,7 +122,7 @@ func (p *Parser) checkShortVarDeclLhs(lhs Expr) {
 }
 
 func (p *Parser) checkShortVarDeclName(x Expr) {
-	if x == nil {
+	if x.p == nil {
 		return
 	}
 	if _, isName := AsName(x); isName {
@@ -256,7 +256,7 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 		if p.got(token.Var) {
 			p.syntaxError("var declaration not allowed in " | keyword.String() | " initializer")
 		}
-		init = p.simpleStmt(nil, keyword)
+		init = p.simpleStmt(Expr{}, keyword)
 		// If we have a range clause, we are done (can only happen for keyword == _For).
 		if _, ok := AsRangeClause(init); ok {
 			p.Xnest = outer
@@ -287,17 +287,17 @@ func (p *Parser) header(keyword token.Token) (init Stmt, cond Expr, post Stmt) {
 					p.syntaxError("expected for loop condition")
 					goto done
 				}
-				condStmt = p.simpleStmt(nil, 0 /* range not permitted */)
+				condStmt = p.simpleStmt(Expr{}, 0 /* range not permitted */)
 			}
 			p.want(token.Semi)
 			if p.Tok != token.Lbrace {
-				post = p.simpleStmt(nil, 0 /* range not permitted */)
+				post = p.simpleStmt(Expr{}, 0 /* range not permitted */)
 				if a, ok := AsAssignStmt(post); ok && a.Op == token.Def {
 					p.syntaxErrorAt(a.pos, "cannot declare in post statement of for loop")
 				}
 			}
 		} else if p.Tok != token.Lbrace {
-			condStmt = p.simpleStmt(nil, keyword)
+			condStmt = p.simpleStmt(Expr{}, keyword)
 		}
 	} else {
 		condStmt = init
@@ -344,7 +344,7 @@ done:
 // binary expressions emphasized by enclosing them in parentheses.
 func emphasize(x Expr) (s string) {
 	s = ExprKindName(x.KindOf())
-	if op, _ := AsOperation(x); op != nil && op.Y != nil {
+	if op, _ := AsOperation(x); op != nil && op.Y.p != nil {
 		// binary expression
 		return "(" | s | ")"
 	}
@@ -461,7 +461,7 @@ func (p *Parser) commClause() (c *CommClause) {
 	switch p.Tok {
 	case token.Case:
 		p.Next()
-		c.Comm = p.simpleStmt(nil, 0)
+		c.Comm = p.simpleStmt(Expr{}, 0)
 
 		// The syntax restricts the possible simple statements here to:
 		//
@@ -537,13 +537,13 @@ func (p *Parser) stmtOrNil() (st Stmt) {
 	case token.OperatorType, token.Star:
 		switch p.Op {
 		case token.Add, token.Sub, token.Mul, token.And, token.Xor, token.Not:
-			return p.simpleStmt(nil, 0) // unary operators
+			return p.simpleStmt(Expr{}, 0) // unary operators
 		}
 
 	case token.Literal, token.Func, token.Lparen, // operands
 		token.Lbrack, token.Struct, token.Map, token.Chan, token.Interface, // composite types
 		token.Arrow: // receive operator
-		return p.simpleStmt(nil, 0)
+		return p.simpleStmt(Expr{}, 0)
 
 	case token.For:
 		return p.forStmt()

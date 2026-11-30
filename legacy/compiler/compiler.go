@@ -2354,7 +2354,11 @@ func (b *builder) createBuiltin(argTypes []types.Type, argValues []llvm.Value, c
 			result = b.CreateSelect(cmp, result, arg, "")
 		}
 		return result, nil
-	case "push":
+	case "push", "put":
+		rtFn := "slicePush"
+		if callName == "put" {
+			rtFn = "slicePut"
+		}
 		// then individual element stores via GEP. Elements are passed
 		// individually; push(s, e...) with a spread slice is recognized
 		// as a bulk copy of e's elements.
@@ -2415,7 +2419,7 @@ func (b *builder) createBuiltin(argTypes []types.Type, argValues []llvm.Value, c
 			// memmove the whole element block in.
 			elemSlice := argValues[1]
 			numElems = b.CreateExtractValue(elemSlice, 1, "push.spread.len")
-			result := b.createRuntimeCall("slicePush", []llvm.Value{
+			result := b.createRuntimeCall(rtFn, []llvm.Value{
 				srcPtr, srcLen, srcCap, numElems, elemSize,
 			}, "push.hdr")
 			newPtr := b.CreateExtractValue(result, 0, "push.newptr")
@@ -2433,7 +2437,7 @@ func (b *builder) createBuiltin(argTypes []types.Type, argValues []llvm.Value, c
 			return newSlice, nil
 		}
 		// slicePush: nil-init + bounds check. Returns {ptr, newLen, cap}.
-		result := b.createRuntimeCall("slicePush", []llvm.Value{
+		result := b.createRuntimeCall(rtFn, []llvm.Value{
 			srcPtr, srcLen, srcCap, numElems, elemSize,
 		}, "push.hdr")
 		newPtr := b.CreateExtractValue(result, 0, "push.newptr")

@@ -177,7 +177,7 @@ func syntaxIsTypeExpr(e syntax.Expr) (ok bool) {
 	switch e.KindOf() {
 	case syntax.ExprOperation:
 		t, _ := syntax.AsOperation(e)
-		return t.Y == nil && t.Op == token.Mul
+		return t.Y.IsNil() && t.Op == token.Mul
 	case syntax.ExprArrayType:
 		return true
 	case syntax.ExprSliceType:
@@ -562,14 +562,14 @@ func sovLoopAllocates(p *SSAPackage, f *syntax.File, e syntax.Expr) (what string
 func sovLoopLiteralKind(e syntax.Expr) (what string, ok bool) {
 	lit, isLit := syntax.AsCompositeLit(e)
 	if !isLit {
-		if op, isOp := syntax.AsOperation(e); isOp && op.Y == nil && op.Op == token.And {
+		if op, isOp := syntax.AsOperation(e); isOp && op.Y.IsNil() && op.Op == token.And {
 			lit, isLit = syntax.AsCompositeLit(op.X)
 		}
 	}
 	if !isLit {
 		return "", false
 	}
-	if lit.Type == nil {
+	if lit.Type.IsNil() {
 		return "composite literal", true
 	}
 	return sovAggregateKind(lit.Type), true
@@ -617,7 +617,7 @@ func inNameList(names []string, name string) (ok bool) {
 func concatNames(a, b []string) (out strlist) {
 	out = a
 	for _, s := range b {
-		out = out.add(s)
+		out.add(s)
 	}
 	return []string(out)
 }
@@ -739,7 +739,7 @@ func shDecls(w *shadowWalker, ds []syntax.Decl) {
 }
 
 func shLHS(w *shadowWalker, e syntax.Expr) {
-	if e == nil {
+	if e.IsNil() {
 		return
 	}
 	if le, ok := syntax.AsListExpr(e); ok {
@@ -886,25 +886,25 @@ func packageDeclNames(files []*syntax.File) (names strlist) {
 			case syntax.DeclFunc:
 				t, _ := syntax.AsFuncDecl(d)
 				if t.Recv == nil && t.Name != nil {
-					names = names.add(t.Name.Value)
+					names.add(t.Name.Value)
 				}
 			case syntax.DeclType:
 				t, _ := syntax.AsTypeDecl(d)
 				if t.Name != nil {
-					names = names.add(t.Name.Value)
+					names.add(t.Name.Value)
 				}
 			case syntax.DeclVar:
 				t, _ := syntax.AsVarDecl(d)
 				for _, n := range t.NameList {
 					if n != nil {
-						names = names.add(n.Value)
+						names.add(n.Value)
 					}
 				}
 			case syntax.DeclConst:
 				t, _ := syntax.AsConstDecl(d)
 				for _, n := range t.NameList {
 					if n != nil {
-						names = names.add(n.Value)
+						names.add(n.Value)
 					}
 				}
 			}
@@ -947,7 +947,7 @@ func importNamesOf(f *syntax.File) (names strlist) {
 		if localName == "" || localName == "_" {
 			continue
 		}
-		names = names.add(localName)
+		names.add(localName)
 	}
 	return []string(names)
 }
@@ -965,7 +965,7 @@ func appendExportedNames(names []string, sc *types.Scope) (out strlist) {
 		if !isExportedName(n) {
 			continue
 		}
-		out = out.add(n)
+		out.add(n)
 	}
 	return []string(out)
 }
@@ -1036,7 +1036,7 @@ func (pb *ssaPkgBuilder) checkImportConflicts(files []*syntax.File) {
 // did) made every name it injects invisible to the conflict rule.
 func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names strlist) {
 	if !imp.dot {
-		names = names.add(imp.local)
+		names.add(imp.local)
 		return []string(names)
 	}
 	if imp.target == nil || imp.target.Scope == nil {
@@ -1046,7 +1046,7 @@ func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names strlist) {
 		if !isExportedName(n) {
 			continue
 		}
-		names = names.add(n)
+		names.add(n)
 	}
 	return []string(names)
 }
@@ -1183,7 +1183,7 @@ func subsliceCopyStmt(st syntax.Stmt) {
 
 // subsliceCopyExpr reports a copy call whose destination is a subslice.
 func subsliceCopyExpr(e syntax.Expr) {
-	if e == nil {
+	if e.IsNil() {
 		return
 	}
 	switch e.KindOf() {
@@ -1284,7 +1284,7 @@ func subsliceStmt(st syntax.Stmt) {
 }
 
 func subsliceTargets(e syntax.Expr) {
-	if e == nil {
+	if e.IsNil() {
 		return
 	}
 	if le, ok := syntax.AsListExpr(e); ok {
@@ -1326,7 +1326,7 @@ func packageImportNames(files []*syntax.File) (names strlist) {
 		}
 		for _, nm := range importNamesOf(f) {
 			if !inNameList(names, nm) {
-				names = names.add(nm)
+				names.add(nm)
 			}
 		}
 	}
@@ -1581,7 +1581,7 @@ func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
 		var exprs []syntax.Expr
 		if l, ok := syntax.AsListExpr(cc.Cases); ok {
 			exprs = l.ElemList
-		} else if cc.Cases != nil {
+		} else if !cc.Cases.IsNil() {
 			exprs = []syntax.Expr{cc.Cases}
 		}
 		for _, e := range exprs {
@@ -1722,7 +1722,7 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 		if _, isRange := syntax.AsRangeClause(st.Init); isRange {
 			return false
 		}
-		if st.Cond != nil || st.Body == nil {
+		if !st.Cond.IsNil() || st.Body == nil {
 			return false
 		}
 		return !hasBreakList(st.Body.List, label, true)
@@ -1738,7 +1738,7 @@ func switchTerminates(body []*syntax.CaseClause, label string) (ok bool) {
 		if cc == nil {
 			return false
 		}
-		if cc.Cases == nil {
+		if cc.Cases.IsNil() {
 			hasDefault = true
 		}
 		if !stmtsTerminate(cc.Body, "") || hasBreakList(cc.Body, label, true) {

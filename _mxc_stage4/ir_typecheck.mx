@@ -902,7 +902,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		memLine("     tyP3")
 		for _, d := range file.DeclList {
 			td, ok := syntax.AsTypeDecl(d)
-			if !ok || td.Name == nil || !td.Alias || td.Type == nil || boundAlias.Has(td.Name.Value) {
+			if !ok || td.Name == nil || !td.Alias || td.Type.IsNil() || boundAlias.Has(td.Name.Value) {
 				continue
 			}
 			obj := scope.Lookup(td.Name.Value)
@@ -934,7 +934,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			obj := scope.Lookup(td.Name.Value)
 			if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn != nil) {
 				if n := types.AsNamed(tn.Typ); n != nil && (n != nil && n.Under == nil) {
-					if td.Type != nil {
+					if !td.Type.IsNil() {
 						under := resolveTypeExprWithSubst(td.Type, nil, scope)
 						if under != nil {
 							n.Under = under
@@ -951,8 +951,8 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	iotaVal := int64(-1)
 	for constPass := int32(0); constPass < 2; constPass++ {
 		curConstGroup = nil
-		prevConstValues = nil
-		prevConstType = nil
+		prevConstValues = syntax.Expr{}
+		prevConstType = syntax.Expr{}
 		iotaVal = int64(-1)
 		memLine("     tyP5")
 		for _, d := range file.DeclList {
@@ -960,27 +960,27 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if cd.Group == nil || cd.Group != curConstGroup {
 					curConstGroup = cd.Group
 					iotaVal = int64(0)
-					prevConstValues = nil
-					prevConstType = nil
+					prevConstValues = syntax.Expr{}
+					prevConstType = syntax.Expr{}
 				} else {
 					iotaVal++
 				}
 				valExpr := cd.Values
 				typeExpr := cd.Type
-				if valExpr == nil {
+				if valExpr.IsNil() {
 					valExpr = prevConstValues
-					if typeExpr == nil {
+					if typeExpr.IsNil() {
 						typeExpr = prevConstType
 					}
 				}
-				if cd.Values != nil {
+				if !cd.Values.IsNil() {
 					prevConstValues = cd.Values
 				}
-				if cd.Type != nil {
+				if !cd.Type.IsNil() {
 					prevConstType = cd.Type
 				}
 				typ := tcResolveNameInline(typeExpr, scope)
-				if typ == nil && valExpr != nil {
+				if typ == nil && !valExpr.IsNil() {
 					// A re-exported constant (`ErrNotExist =
 					// oserror.ErrNotExist`) takes the imported constant's own
 					// type; inferring it from the value alone records the
@@ -989,11 +989,11 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 						typ = c.Typ
 					}
 				}
-				if typ == nil && valExpr != nil {
+				if typ == nil && !valExpr.IsNil() {
 					typ = tcInferConstTypeFromExpr(valExpr, scope)
 				}
 				var val types.ConstVal
-				if valExpr != nil {
+				if !valExpr.IsNil() {
 					val = tcEvalConstExpr(valExpr, scope, iotaVal)
 				}
 				if typ == nil && val != nil {
@@ -1111,7 +1111,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		case syntax.DeclVar:
 			dd, _ := syntax.AsVarDecl(d)
 			declared := tcResolveNameInline(dd.Type, scope)
-			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && dd.Values != nil) {
+			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && !dd.Values.IsNil()) {
 				if cl, ok2 := syntax.AsCompositeLit(dd.Values); ok2 {
 					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList))).Type()
 				}
@@ -1232,7 +1232,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if !ok2 || v.Typ != nil {
 					continue
 				}
-				if vd.Values != nil {
+				if !vd.Values.IsNil() {
 					// Same rule as tyP8, for a name whose type the earlier
 					// pass could not resolve because something it references
 					// was still a nil placeholder (a binding-to-binding
@@ -1517,7 +1517,7 @@ func ScanGenericDecls(src []byte, name string) {
 				}
 				tn := types.NewTypeName(thePkg, dd.Name.Value, nil)
 				named := types.NewNamed(tn, nil)
-				if dd.Type != nil {
+				if !dd.Type.IsNil() {
 					under := resolveTypeExprWithSubst(dd.Type, nil, scope)
 					if under != nil {
 						named.Under = under
@@ -1526,7 +1526,7 @@ func ScanGenericDecls(src []byte, name string) {
 				scope.Insert(tn.Object())
 			} else if tn := types.AsTypeName(existing); tn != nil {
 				if n := types.AsNamed(tn.Typ); n != nil && (n.Under == nil) {
-					if dd.Type != nil {
+					if !dd.Type.IsNil() {
 						under := resolveTypeExprWithSubst(dd.Type, nil, scope)
 						if under != nil {
 							n.Under = under
@@ -1549,38 +1549,38 @@ func ScanGenericDecls(src []byte, name string) {
 			if dd.Group == nil || dd.Group != curConstGroup {
 				curConstGroup = dd.Group
 				iotaVal = int64(0)
-				prevConstValues = nil
-				prevConstType = nil
+				prevConstValues = syntax.Expr{}
+				prevConstType = syntax.Expr{}
 			} else {
 				iotaVal++
 			}
 			valExpr := dd.Values
 			typeExpr := dd.Type
-			if valExpr == nil {
+			if valExpr.IsNil() {
 				valExpr = prevConstValues
-				if typeExpr == nil {
+				if typeExpr.IsNil() {
 					typeExpr = prevConstType
 				}
 			}
-			if dd.Values != nil {
+			if !dd.Values.IsNil() {
 				prevConstValues = dd.Values
 			}
-			if dd.Type != nil {
+			if !dd.Type.IsNil() {
 				prevConstType = dd.Type
 			}
 			typ := tcResolveNameInline(typeExpr, scope)
-			if typ == nil && valExpr != nil {
+			if typ == nil && !valExpr.IsNil() {
 				// A re-exported constant takes the imported constant's own
 				// type, the same rule the typecheck pass applies.
 				if c := tcSelectorConst(valExpr, scope); c != nil && c.Typ != nil {
 					typ = c.Typ
 				}
 			}
-			if typ == nil && valExpr != nil {
+			if typ == nil && !valExpr.IsNil() {
 				typ = tcInferConstTypeFromExpr(valExpr, scope)
 			}
 			var val types.ConstVal
-			if valExpr != nil {
+			if !valExpr.IsNil() {
 				val = tcEvalConstExpr(valExpr, scope, iotaVal)
 			}
 			if typ == nil && val != nil {
@@ -1609,7 +1609,7 @@ func ScanGenericDecls(src []byte, name string) {
 			// interface, emitting a {i64, ptr} load where the store wrote
 			// a plain ptr.
 			var declType types.Type
-			if dd.Type != nil {
+			if !dd.Type.IsNil() {
 				declType = resolveTypeExprWithSubst(dd.Type, nil, scope)
 			}
 			for i, vn := range dd.NameList {
@@ -1649,7 +1649,7 @@ func recvTypeHasIndex(t syntax.Expr) (ok bool) {
 	switch t.KindOf() {
 	case syntax.ExprOperation:
 		tt, _ := syntax.AsOperation(t)
-		if tt.Y == nil {
+		if tt.Y.IsNil() {
 			return recvTypeHasIndex(tt.X)
 		}
 	case syntax.ExprIndex:
@@ -1675,7 +1675,7 @@ func recvIndexArgsAreTypeParams(t syntax.Expr) (ok bool) {
 	switch t.KindOf() {
 	case syntax.ExprOperation:
 		tt, _ := syntax.AsOperation(t)
-		if tt.Y == nil {
+		if tt.Y.IsNil() {
 			return recvIndexArgsAreTypeParams(tt.X)
 		}
 	case syntax.ExprIndex:
@@ -1704,7 +1704,7 @@ func genericRecvTypeName(t syntax.Expr) (name string) {
 	switch t.KindOf() {
 	case syntax.ExprOperation:
 		tt, _ := syntax.AsOperation(t)
-		if tt.Y == nil {
+		if tt.Y.IsNil() {
 			return genericRecvTypeName(tt.X)
 		}
 	case syntax.ExprIndex:
@@ -2164,7 +2164,7 @@ func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		return tt
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
-		if ex.Y == nil {
+		if ex.Y.IsNil() {
 			if ex.Op == token.And {
 				return types.NewPointer(tcInferTypeFromExpr(ex.X, scope)).Type()
 			}
@@ -2241,7 +2241,7 @@ func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) 
 	// ran in 32 bits. Comparisons and logical operators are excluded: they
 	// yield an untyped bool whatever the operands are, so they fall through to
 	// the value-based fallback.
-	if op, ok := syntax.AsOperation(e); ok && op.Y != nil {
+	if op, ok := syntax.AsOperation(e); ok && !op.Y.IsNil() {
 		switch op.Op {
 		case token.Eql, token.Neq, token.Lss, token.Leq, token.Gtr, token.Geq, token.OrOr, token.AndAnd:
 			return nil
@@ -2284,7 +2284,7 @@ func constTypeIsTyped(t types.Type) (ok bool) {
 // default type (int32, float64, string, bool), which is exactly what go/types
 // does for the legacy compiler's equivalent `var Name = Expr`.
 func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) {
-	if d.Values == nil {
+	if d.Values.IsNil() {
 		return nil
 	}
 	e := d.Values
@@ -2578,7 +2578,7 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 		if bb := tcConstExprBasic(ex.X, scope); bb != nil && bb.Info&types.IsUntyped == 0 {
 			return bb
 		}
-		if ex.Y != nil {
+		if !ex.Y.IsNil() {
 			return tcConstExprBasic(ex.Y, scope)
 		}
 	}
@@ -2586,7 +2586,7 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 }
 
 func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.ConstVal) {
-	if e == nil {
+	if e.IsNil() {
 		return nil
 	}
 	switch e.KindOf() {
@@ -2611,7 +2611,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 		}
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
-		if ex.Y == nil {
+		if ex.Y.IsNil() {
 			xr := tcEvalConstExpr(ex.X, scope, iotaVal)
 			if xr == nil {
 				return nil
@@ -2766,7 +2766,7 @@ func firstQualifiedTypeName(e syntax.Expr) (name string) {
 		return typeExprName(e)
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
-		if ex.Y == nil && ex.X != nil {
+		if ex.Y.IsNil() && !ex.X.IsNil() {
 			return firstQualifiedTypeName(ex.X)
 		}
 	case syntax.ExprSliceType:
@@ -2831,7 +2831,7 @@ func firstUnresolvedTypeName(e syntax.Expr, scope *types.Scope) (name string) {
 		}
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
-		if ex.Y == nil && ex.X != nil {
+		if ex.Y.IsNil() && !ex.X.IsNil() {
 			return firstUnresolvedTypeName(ex.X, scope)
 		}
 	case syntax.ExprSliceType:
@@ -2864,7 +2864,7 @@ func firstUnresolvedTypeName(e syntax.Expr, scope *types.Scope) (name string) {
 		// string]` resolved to nothing through its index list, and the parameter
 		// was accepted with rc=0.
 		for _, el := range ex.ElemList {
-			if el != nil {
+			if !el.IsNil() {
 				if q := firstUnresolvedTypeName(el, scope); q != "" {
 					return q
 				}
@@ -2929,7 +2929,7 @@ func reportUndefinedSignatureTypes(ft *syntax.FuncType, scope *types.Scope) {
 
 func reportUndefinedFieldTypes(fields []*syntax.Field, scope *types.Scope) {
 	for _, f := range fields {
-		if f == nil || f.Type == nil {
+		if f == nil || f.Type.IsNil() {
 			continue
 		}
 		// No "did the whole type resolve" gate: a generic instantiation whose
@@ -2969,7 +2969,7 @@ func typeExprName(e syntax.Expr) (s string) {
 }
 
 func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
-	if e == nil {
+	if e.IsNil() {
 		return nil
 	}
 	switch e.KindOf() {
@@ -3028,7 +3028,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		// (e.g. _p224Cached *Curve[*nistec.P224Point] must not collapse to
 		// the bare generic Curve, which breaks type-arg inference).
 		base := tcResolveNameInline(ex.X, scope)
-		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && ex.Index != nil) {
+		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && !ex.Index.IsNil()) {
 			var args []types.Type
 			if le, ok2 := syntax.AsListExpr(ex.Index); ok2 {
 				for _, te := range le.ElemList {
@@ -3052,7 +3052,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		return base
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
-		if ex.Y == nil && ex.Op == token.Mul {
+		if ex.Y.IsNil() && ex.Op == token.Mul {
 			base := tcResolveNameInline(ex.X, scope)
 			if base == nil {
 				return nil
@@ -3075,7 +3075,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			n := int64(-1)
 			if lit, ok := syntax.AsBasicLit(ex.Len); ok {
 				n = irParseInt64(lit.Value)
-			} else if ex.Len != nil {
+			} else if !ex.Len.IsNil() {
 				cv := tcEvalConstExpr(ex.Len, scope, -1)
 				if cv != nil {
 					if ci := types.AsConstInt(cv); ci != nil {
@@ -3221,7 +3221,7 @@ func tcResolveFuncInlineWithRecv(ft *syntax.FuncType, recv *syntax.Field, scope 
 	variadic := false
 	if len(ft.ParamList) > 0 {
 		lastP := ft.ParamList[len(ft.ParamList)-1]
-		if lastP.Type != nil {
+		if !lastP.Type.IsNil() {
 			if _, ok := syntax.AsDotsType(lastP.Type); ok {
 				variadic = true
 			}
@@ -3256,7 +3256,7 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 			continue
 		}
 		typ := tcResolveNameInline(p.Type, scope)
-		if typ == nil && p.Type != nil {
+		if typ == nil && !p.Type.IsNil() {
 			// A parameter's type must resolve. `func f(x fmt.Stringer)` in a file
 			// that never imports fmt left this nil: the function type-checked and
 			// the CALLER silently miscompiled - the call returned an empty string
@@ -3283,9 +3283,9 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 			continue
 		}
 		typ := tcResolveNameInline(r.Type, scope)
-		if typ == nil && r.Type != nil {
+		if typ == nil && !r.Type.IsNil() {
 			if _, ok1 := syntax.AsName(r.Type); ok1 {
-			} else if op, ok2 := syntax.AsOperation(r.Type); ok2 && op.Op == token.Mul && op.Y == nil {
+			} else if op, ok2 := syntax.AsOperation(r.Type); ok2 && op.Op == token.Mul && op.Y.IsNil() {
 				if _, ok3 := syntax.AsName(op.X); ok3 {
 				} else if _, ok4 := syntax.AsSelectorExpr(op.X); ok4 {
 				}
@@ -3302,7 +3302,7 @@ func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Sign
 	variadic := false
 	if len(ft.ParamList) > 0 {
 		lastP := ft.ParamList[len(ft.ParamList)-1]
-		if lastP.Type != nil {
+		if !lastP.Type.IsNil() {
 			if _, ok := syntax.AsDotsType(lastP.Type); ok {
 				variadic = true
 			}
@@ -3358,7 +3358,7 @@ func injectRecvBaseName(t syntax.Expr) (name string) {
 		return r.Value
 	case syntax.ExprOperation:
 		r, _ := syntax.AsOperation(t)
-		if r.Y == nil && r.Op == token.Mul {
+		if r.Y.IsNil() && r.Op == token.Mul {
 			return injectRecvBaseName(r.X)
 		}
 	case syntax.ExprParen:
@@ -3386,7 +3386,7 @@ func injectTypeText(e syntax.Expr) (s string) {
 		return injectTypeText(t.X) | "." | t.Sel.Value
 	case syntax.ExprOperation:
 		t, _ := syntax.AsOperation(e)
-		if t.Y == nil && t.Op == token.Mul {
+		if t.Y.IsNil() && t.Op == token.Mul {
 			return "*" | injectTypeText(t.X)
 		}
 	case syntax.ExprParen:
