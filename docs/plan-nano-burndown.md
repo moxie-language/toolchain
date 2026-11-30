@@ -879,7 +879,22 @@ only ever grows: each receiver born during typecheck adds a group, and three cal
 draining eight at a time cannot keep pace with a package that creates thousands.
 
 THE FIX, and it is small: drain until empty (or with a large budget) at the PACKAGE
-boundary, where every receiver from that package is dead by construction. That is the same
+boundary, where every receiver from that package is dead by construction. The change, ready
+to apply when a gate exists:
+
+    // in the three call sites, replace:
+    //     runtime.SovDrainCompactions(8)
+    // with a drain to quiescence:
+    for {
+        n := runtime.SovDrainCompactions(256)
+        if n == 0 {
+            break
+        }
+    }
+
+`SovDrainCompactions` returns the number it drained (`n`), so `n == 0` is the termination
+condition and 256 per step bounds the work between checks. Do this at the END of a package's
+emit and at the end of its typecheck, not per instruction. That is the same
 shape as the existing calls, only with the budget derived from the population rather than
 fixed at 8.
 
