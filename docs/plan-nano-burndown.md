@@ -835,6 +835,26 @@ DB working, resolution actually finds its facts, and the compiler retains the ty
 state that the broken table made it drop. The unmodified tree peaks at 425 MB on the
 same machine (`fn=Stop net=425MB`); the corrected one reaches 1040 MB.
 
+THE STUDY, first finding (and one invalid comparison retired): comparing the killed
+control's 425 MB peak against the completed corrected build's 1040 MB is INVALID - the
+control was stopped at nf=771 and never reached the later packages. The like-for-like
+measurement is per FUNCTION, and the compiler prints `SSA mem` only above a threshold:
+
+- `fn=buildArrayLit`: control prints NOTHING (below threshold); corrected prints
+  `net=1040MB acap=911MB rss=699MB`. Same function, same input, one order of magnitude
+  apart.
+- arenas are NOT it: `narena` 9519 (control) vs 12089 (corrected) at comparable points,
+  about 25 percent.
+- map and root arenas are not it either: `mapMB` 359 vs 416, `root` 92/97MB vs
+  127/128MB - about 90 MB of the 600 MB difference.
+- the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
+  allocation, and its tables are 2.4 MB.
+
+So the cost is inside the SSA of ONE function whose construction depends on type-DB
+correctness. The next measurement is what `buildArrayLit` builds: its SSA net, its
+block and value counts, and whether the corrected types make it expand a construct the
+broken types silently skipped.
+
 THIS IS A DECISION, not a bug to grind: either the compiler's type-DB retention comes
 down (the honest reading is that `facts`/`versions` are small; the 600 MB is the type
 GRAPH that correct resolution now keeps), or the box is too small for the corrected
