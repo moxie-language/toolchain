@@ -2559,6 +2559,45 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**THE LEGACY BOOTSTRAP BUILDS AND THE TREE IS MOST OF THE WAY THROUGH IT.**
+
+The working bootstrap, exactly:
+
+    cd legacy
+    MOXIE_GOROOT_CACHE=$HOME/ngwork/moxie-goroot ../scripts/moxbox.sh ./build-purego.sh
+    -> legacy/moxie (14,568,359 bytes, against a PATCHED go/types)
+    cd ..
+    MOXIEROOT=$PWD ./legacy/moxie build -a -no-main-arena -o ~/ngwork/tmp/mxc-boot ./_mxc_stage4
+
+`build-purego.sh` is the official path: it copies go/types to a private GOROOT, runs
+`build/patch-gotypes.go` (which is where `push`/`pop`/`resize` become known builtins), then
+builds with the pure-Go LLVM bindings. My hand-rolled `go build` skipped the go/types patch,
+which is why it reported `undefined: push`. Its default GOROOT is `/tmp/moxie-goroot`; override
+`MOXIE_GOROOT_CACHE` into `$HOME`.
+
+WORKING-TREE FIXES, UNCOMMITTED AND UNVERIFIED (11 files, 188 insertions, 207 deletions), all
+made because the legacy checker is stricter than stage4 and the source relied on stage4
+leniency:
+
+1. `nil` as an `Expr`/`Decl` value: 18 call arguments became `Expr{}`; 140 `x == nil` /
+   `x != nil` comparisons became `x.IsNil()` (the method already existed on both types);
+   10 `return nil` became `return syntax.Expr{}`.
+2. `nodeKind`'s `switch e.KindOf()` carried 15 dead `case *syntax.X:` branches - pointer types
+   in a VALUE switch can never match, stage4 tolerated them, legacy rejects them. Removed with
+   their returns.
+
+REMAINING DIVERGENCES, the new classes the tree now reports, each a real stage4-only construct:
+
+    main.mx:5521  len(cctx.pkgByPath) where pkgTab is a STRUCT with a len method
+    main.mx:6134  subs.add(...) - a void method used as a value
+    main.mx:6619  generic.add(...) - same
+    main.mx:7725  cannot use nil as mxutil.StrTab value
+
+So legacy lacks: `len()` on a struct with a len method, a void method in expression position,
+and nil for a struct-typed variable. Each needs either a source change both compilers accept or
+a go/types patch. THIS IS THE PATH: fix those, the tree builds with legacy, and then any fix
+(including the type_db and the memory work) can be carried into a compiler.
+
 **THE LEGACY BOOTSTRAP BUILDS, and this reopens the unboxed route.**
 
 The answer was one flag nobody had tried: `-tags purego`. The committed vendor carries eight
