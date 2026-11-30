@@ -850,6 +850,30 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE PEAK, CORRELATED AT LAST: it is ONE PACKAGE'S EMIT, and it is the known mxregexp wall.
+
+Tracking the current package from the `compile` markers and stopping at the first
+`SSA mem` line with rss>=1000MB gives `moxielang.dev/pkg/mxregexp` at `rss=1021MB
+acap=1349MB`. That package's own phase lines say where it started:
+
+    mem ci-ssa moxielang.dev/pkg/mxregexp  rss=165MB mapMB=299 root=80/86MB acap=205
+    ...  (its emit)  ...
+    SSA mem fn=parseRepeat net=1437MB acap=1349MB rss=1021MB
+
+So +856MB of RSS and +1144MB of acap accumulate INSIDE mxregexp's emit, from a 165MB
+floor. And `ir_emit.mx` already records this exact package: "`mxregexp` alone reached
+2.9 GB inside one package's emit", with `SovDrainCompactions` and per-function frame
+discipline as the mitigation that brought it down before.
+
+So the 1.3GB is not the type DB, not maps, not tier-2 graphs, and not a leak: it is one
+package's emit being the known worst case, at 1021MB against a 1000MB box. The corrected
+compiler crosses the line by 21MB because it now emits the dispatch information the broken
+table skipped.
+
+NEXT: the same per-function instrumentation, but run INSIDE mxregexp's emit specifically
+(the earlier FUNCDELTA run died before reaching it), to see which of its 33 members holds
+the growth. That is a measurement with a known target instead of a hunt.
+
 THE TIER-2 ATTRIBUTION IS WRONG, and the compiler's own numbers say so.
 
 The `mem` line splits the terms, and at the phases I can read it prints `gcap=49MB` and
