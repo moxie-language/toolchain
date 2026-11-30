@@ -894,6 +894,29 @@ per type object. A type object that owns half a megabyte of arena is the anomaly
 the whole ceiling: at ~1KB per type the universe would be ~5MB and the build would fit in a
 tenth of the box.
 
+THE PER-MEMBER MEASUREMENT CAME BACK EMPTY, and that is the sixteenth negative.
+
+Two things were tested in one build each, at 1G, with the death frame (nf=81, inside
+mxregexp's emit at `(*parser).classFrag`) as the yardstick:
+
+1. REUSE INSTEAD OF NIL. `e.segs`, `e.buf`, `e.operandBuf`, `e.valName`, `e.allocTypes` reset
+   with `resize(x, 0)` instead of `nil`, so one backing serves every member. Death frame:
+   nf=81, UNCHANGED. So abandoning those per member is not the cost.
+2. PER-MEMBER ARENA DELTA. `runtime.ArenaUsed(runtime.CurrentArena())` before and after every
+   `emitBuiltMember`, printing any member that adds more than 1MB. NO LINE PRINTED. So no
+   member adds even 1MB to the arena that is current during its own emit.
+
+The second result is the informative one: `emitBuiltMember` is a FREE function, so its current
+arena is a frame arena, and the emitter's scratch lands in the EMITTER's sovereign data arena
+instead. The measurement has to be taken on that arena, which needs a handle on the emitter's
+group - `codecSovereignArena` returns it, and nothing exposes it to the compiler.
+
+MEMORY WORK STOPS HERE FOR THIS SESSION. Sixteen negatives, ~45 rounds, no count movement. The
+remaining measurement is well defined (the emitter's sovereign arena, used bytes per member),
+and it is one instrument away - but the phase cannot advance until a build fits, and forty-five
+rounds have established that no change to the compiler's own source can make the INSTALLED
+compiler fit, because the installed compiler is what runs the build.
+
 FOUND IT: THE EMITTER ABANDONS EACH MEMBER'S IR TEXT INTO ITS OWN SOVEREIGN ARENA.
 
 `emitBuiltMember` (`ir_emit.mx:928`) ends every emitted member with:
