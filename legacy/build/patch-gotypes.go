@@ -84,6 +84,7 @@ func main() {
 	patchArrayCapNegative(dstDir)
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
+	patchPutBuiltin(dstDir)
 
 	fmt.Fprintf(os.Stderr, "patched go/types in %s\n", dstDir)
 }
@@ -974,4 +975,28 @@ func patchShutdownBuiltin(dir string) {
 func fatal(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "patch-gotypes: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+// patchPutBuiltin adds the put builtin: push's write half with no growth. It runs
+// LAST, after every other builtin patch, because the const block and the
+// predeclaredFuncs map get extended by several patches in sequence and each one
+// anchors on the text the previous one left behind.
+func patchPutBuiltin(dir string) {
+	f := filepath.Join(dir, "universe.go")
+	src := mustRead(f)
+
+	src = mustReplace(f, src,
+		"\t_EdgeAlloc\n\t_Shutdown\n\n\t// package unsafe",
+		"\t_EdgeAlloc\n\t_Shutdown\n\t_Put\n\n\t// package unsafe")
+
+	src = mustReplace(f, src,
+		"\t_Shutdown:  {\"__shutdown\", 0, false, expression},",
+		"\t_Shutdown:  {\"__shutdown\", 0, false, expression},\n\t_Put:  {\"put\", 1, true, statement},")
+
+	mustWrite(f, src)
+
+	f = filepath.Join(dir, "builtins.go")
+	src = mustRead(f)
+	src = mustReplace(f, src, "\tcase _Push:", "\tcase _Push, _Put:")
+	mustWrite(f, src)
 }
