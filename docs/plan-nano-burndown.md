@@ -2559,6 +2559,30 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**THE LEGACY BOOTSTRAP BUILDS, and this reopens the unboxed route.**
+
+The answer was one flag nobody had tried: `-tags purego`. The committed vendor carries eight
+`purego_*.go` files that the module cache does not, all gated `//go:build purego` - they ARE
+the pure-Go LLVM implementation, and they are where the declarations `string.go` and
+`llvm_dep.go` need come from. So:
+
+    cd legacy && ../scripts/moxbox.sh go build -tags purego -o ~/ngwork/tmp/legacy-moxie .
+    -> 14,490,810 bytes
+
+and it runs unboxed, as the rules allow:
+
+    MOXIEROOT=$PWD ~/ngwork/tmp/legacy-moxie build -a -no-main-arena -o ~/ngwork/tmp/mxc-boot ./_mxc_stage4
+
+**IT NOW REACHES THE TREE AND CHECKS IT**, failing on the first bilateral gap:
+
+    src/errors/join.mx:45:13: undefined: push
+
+`legacy/compiler/compiler.go:2357` HAS `case "push":` in codegen, so the gap is not codegen: the
+type checker's scope does not declare `push`. `pop` and `resize` avoid that by being REWRITTEN
+before checking (`loader/poprewrite.go`), and other builtins are injected as source
+(`injectMoxieByteBuiltins`, `injectBuiltinStrings`). So the next step is one of those two
+mechanisms for `push`, and then this binary can build the tree with any fix in it.
+
 **THE LEGACY BOOTSTRAP CANNOT BE BUILT EITHER**, checked rounds 143-144, and the cause is a
 broken vendored dependency rather than the compiler.
 
