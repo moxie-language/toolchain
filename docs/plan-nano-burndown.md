@@ -1466,6 +1466,30 @@ pointer/scalar/string-valued field maps, and everything else still waits on the
 same capability: a store into long-lived memory that can name an arena which is
 also reclaimed.
 
+### 3.0.2 THE PUSH WORKLIST, CLASSIFIED (measured, round 126)
+
+507 `push(` sites remain. Classified by the fix each needs, they are:
+
+| class | sites | fix |
+| --- | --- | --- |
+| local or parameter builder | **355** | a named slice type with an `add` (or `put`) method, presized |
+| receiver field builder (`e.X`, `fb.X`) | **147** | the STORE RULE: the backing must be allocated in the owner's arena, so `add` must be given an arena or the owner presized |
+| stored into a field from a local | 4 | same as above, found by hand |
+| unparsed | 1 | inspect |
+
+By file: `ssa_builder.mx` 114, `main.mx` 79, `ir_emit.mx` 60, `rewrite.mx` 41,
+`ir_iface.mx` 34, `ir_typecheck.mx` 24, the rest spread.
+
+THE 355 IS THE CONVERTIBLE MASS and it is NOT free: it needs one named type per element
+type (about a dozen: `[]SSAValue`, `[]types.Type`, `[]string`, `[]int32`, `[]byte`,
+`[]*syntax.X`, ...). That is why the earlier steps converted whole FILES: a file shares a
+handful of element types, so one type declaration per file buys all its sites.
+
+THE 147 IS THE HARD HALF and it is the same question as the field maps: an `add` method
+allocates in its own frame, so a builder stored in a receiver field needs its backing in
+the owner's arena. `put` does not solve that either - it refuses to grow, so the owner must
+presize, which means the owner must know the bound.
+
 ### 3.1 Close the gaps in what landed
 
 - [x] decided: `+` on constants FIRES. Narrowing R3 would have required
