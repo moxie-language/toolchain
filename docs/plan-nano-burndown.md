@@ -2583,6 +2583,20 @@ Detail, so the next attempt starts here rather than repeating it:
   declaration `string.go` needs. Do not run `go mod vendor` in `legacy/` again without expecting
   to revert it: it rewrites a committed tree.
 
+AND THE VENDOR HAS BEEN LOCALLY PATCHED, which is why no tag combination works:
+
+- the module cache (`~/go/pkg/mod/tinygo.org/x/go-llvm@v0.0.0-20250422114502-b8f170971e74`)
+  carries Linux configs for **llvm14..20 only**;
+- the committed `legacy/vendor/` copy carries **llvm14..20 AND llvm22**;
+- `Type` and `run_build_sh` are declared in NEITHER, searched with loose patterns
+  (`type Type`, `func run_build_sh`), although `ir.go` references `Type` 165 times.
+
+So the vendor is a hand-patched copy whose declarations do not come from the pinned upstream,
+and the two files that fail (`string.go`, `llvm_dep.go`) reference symbols nothing in either
+copy provides. Repairing it needs the patch history, not a re-pin: the next session should
+diff `legacy/vendor/tinygo.org/x/go-llvm/` against the module cache and see exactly what was
+added and what was left out.
+
 Repairing it is a dependency task: re-pin go-llvm to a version whose files match, or restore
 the missing declaration file, then build with `-tags llvm22`. Until then the unboxed bootstrap
 is unavailable and every route to a compiler that carries a fix is closed.
