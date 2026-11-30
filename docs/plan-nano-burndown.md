@@ -2764,6 +2764,28 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, CORRECTION: **`put` COMPILES BUT DOES NOT WORK**, and the earlier claim that it
+  was verified end to end was wrong. It was verified that the compiler BUILDS with it in the
+  tree; it has no call sites, so nothing ever exercised the emitted code. Two probes on the
+  current compiler show otherwise:
+
+      put(s, 4)        -> SIGSEGV                    (~/ngwork/tmp/probe3)
+      put(s, 1, 2, 3)  -> "alloc: implausible size 18446744073428581696"  (probe2)
+
+  So the fault is in the LOWERING or the runtime signature, and it is present for a single
+  element as well as for the variadic form. The runtime body cannot allocate (it panics on
+  insufficient capacity instead), so the implausible size is being computed by the caller-side
+  emission, not by slicePut.
+
+  CONSEQUENCE: no `put` call site may be added until this is fixed. The `e.operandBuf`
+  conversion was reverted twice partly for this reason - its capacity debugging was chasing a
+  builtin that was already broken underneath, which is why the guards never helped and why the
+  retry moved from a capacity panic to a SEGV rather than to a working build.
+
+  The reproductions are the two probes plus `mxc-fix` (a compiler built from a tree that
+  contains the `put` conversion); the next step is to diff the emitted IR for `push(s, 1)` and
+  `put(s, 1)` and read the argument list.
+
 - 2026-11-30, `c7cefb61`: **the go/types patch learns `put`**, so the legacy checker accepts a
   step that uses it. `patchPutBuiltin` runs LAST because the const block and the predeclared
   map are extended by several patches in sequence and each anchors on what the previous left;
