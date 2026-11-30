@@ -870,6 +870,28 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+TWO INSTRUMENTS NEVER FIRED, AND THE HUNT STOPS WITH TEN FALSIFICATIONS.
+
+Neither tick printed: the `w()` histogram (4096 IR fragments) nor the SSA histogram (65536
+instructions). Both gates are far below what mxregexp's 33 members would produce if the work
+were happening, so the 800MB is allocated by a FEW LARGE allocations in the typecheck path,
+not by per-instruction or per-fragment work.
+
+The last candidate checked was `scan := runtime.ArenaNew(uintptr(len(src))*200 + 4MB)`
+(`ir_typecheck.mx:1381`) - 200 bytes per source byte. mxregexp's source is 14KB, so that
+reservation is 6.8MB. Falsified as well.
+
+TEN FALSIFIED: array literals, one function, a process-wide counter, a killed-build
+comparison, tier-2 arenas, arena reservation, the kill-point window, the IR accumulator, the
+`w()` histogram, the SSA histogram. THE CONCLUSION THE EVIDENCE SUPPORTS IS ONLY THIS: the
+growth is a few large allocations in mxregexp's typecheck/SSA path, outside the arena ledger's
+`acap`, before emission, and none of the ten candidates is it.
+
+WHAT THE NEXT SESSION SHOULD DO INSTEAD OF AN ELEVENTH GUESS: instrument `ArenaNew` itself.
+Every large arena is created through one function, and a print there - size, scope, caller
+scope id - lists the candidates directly instead of inferring them from counters. That is the
+one place no hypothesis has to be formed at all.
+
 THE HISTOGRAM NEVER FIRED, which rules out the emitter's text path for good.
 
 A tick inside `w()` printed the size-class histogram whenever `SysMapNet` grew another 64MB,
