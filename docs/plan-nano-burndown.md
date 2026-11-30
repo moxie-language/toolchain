@@ -2353,6 +2353,22 @@ from `s1`) would silently reuse `s1`'s objects, and `cmp s2 s3` would compare tw
 that were not independently produced. The fixpoint is only meaningful cold, which means
 the memory ceiling is load-bearing for the protocol itself, not just for convenience.
 
+**THE RECOVERY PROCEDURE, in order, once the box allows one cold build**:
+
+1. apply BOTH fixes to the source, in one commit-sized change:
+   - `type_db`: `verTabInit`/`factTabInit` filled in place, `typeDBInitTables(db)` called on
+     the RETURNED pointer at both `typeDBNew()` sites (see §2.2, "ROOT CAUSE FOUND");
+   - the drain: `SovDrainCompactions(256)` looped to `n == 0` at `ir_emit.mx:1484`,
+     `ir_emit.mx:2688`, `ir_typecheck.mx:2022` (see §3.0.2 above).
+2. `MXBOX_CPUS=0-3 scripts/moxbox.sh ./moxie build -o /tmp/moxie-boot ./_mxc_stage4` - one
+   cold build with the installed `143eefab`. This is the build that needs the extra room;
+   everything after it does not.
+3. `cp /tmp/moxie-boot ./moxie` and run the gate:
+   `NG_TMP=$HOME/ngwork MXBOX_CPUS=0-3 REPO=$PWD scripts/nano_gate.sh ./moxie`.
+   From here the box can go back to 1G, because the fixes remove the 1.2GB.
+4. If the gate is green, the two fixes are committed as one step and the inventory work
+   resumes at the 14-type push batch (§3.0.2) and the map clusters (§7.9).
+
 **THE FIRST ACTION FOR A FRESH SESSION** is therefore not a conversion: it is to obtain ONE
 compiler that both has the in-place fix and can build `-a` inside the box. That is the
 memory question in §7.9 above, and until it is solved nothing else can be gated.
