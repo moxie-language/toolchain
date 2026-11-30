@@ -2764,7 +2764,7 @@ handful of maps each.
 
 ## 8. Session log
 
-- 2026-11-30, step 28 `@STEP28@`: **`byteList` for the `[][]byte` accumulators, push 479 -> 477.**
+- 2026-11-30, step 28 `d86b31de`: **`byteList` for the `[][]byte` accumulators, push 479 -> 477.**
   `type byteList [][]byte` with an `add` method beside `strlist`; three append sites in
   `main.mx` became `parts.add` / `bodies.add` and the method holds the one remaining push.
   Anchored on the DECLARATIONS rather than the variable names, because `parts` is `[]string` in
