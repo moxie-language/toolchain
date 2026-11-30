@@ -870,6 +870,29 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE WINDOW IS EIGHT LINES AND I STOPPED THERE, deliberately.
+
+The print order in the file is `EAF0top` (1006) -> `EAF0cen` (1007) -> `EAF0big` (1012) ->
+`EAF0gen` (1027) -> `EAF0 arena ok` (1033) -> the member loop (1041). The log has all but
+`gen` (the map is empty), so execution reached 1033 and died before the loop's first
+statement. Between them are three declarations only:
+
+    nf := int32(0)
+    emitted := mxutil.StrTab{}
+    uP3Prev := uint64(0)
+
+None of those allocates 800MB. So one of two things is true and my instrumentation did not
+distinguish them: either stderr ordering misleads and the death is inside the loop's first
+statement (the map range that allocates the sorted key buffer), or it is somewhere the
+prints cannot see.
+
+STOPPING THE CHASE HERE, and the reason is the ratio: seven rounds of instrumentation have
+produced five falsified attributions and no fix, each attempt costing a 1.5-hour build, and
+the last two instruments did not print at all. The next session should place a print
+immediately BEFORE `for {` and immediately AFTER it, which separates "died in the
+declarations" from "died in the first iteration" in ONE build - and that is the cheapest
+possible next step, not another theory.
+
 THE GROWTH IS IN THE PRE-LOOP SETUP, not in any member.
 
 Sampling the census EVERY member (33 for mxregexp) produced ZERO samples, while the log
