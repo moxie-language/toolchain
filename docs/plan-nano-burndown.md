@@ -2777,9 +2777,27 @@ handful of maps each.
   len to n". Two guards were added and neither helped: a floor of 4 at the write site, and
   `needOperands` for the three unbounded cases (call arity, phi edges, return values, which do
   exceed 4 - that part is real and must be kept in any retry).
-  SO THE OPEN QUESTION IS THE RESET: `resize(x, 0)` did not leave a zero length in the running
-  compiler. Until that is understood, `put` cannot serve a reused scratch buffer, and the
-  buffer keeps `push`. `put` remains committed and callable; it has no call sites.
+  THE RESET WAS NOT THE PROBLEM, and a probe settled it in one minute after four build cycles
+  of guessing. `~/ngwork/tmp/probe` measured, on the current compiler:
+
+      s := []int32{:4}          -> len=4 cap=4     <-- []T{:n} has LENGTH n
+      s = push(s, 1, 2, 3)      -> len=7 cap=8
+      s = resize(s, 0)          -> len=0 cap=8     <-- resize works as documented
+
+  So `[]T{:n}` is a FULL slice, not an empty presized one, and every capacity guard written on
+  the opposite assumption was creating a buffer that was already full and making the overflow
+  immediate. `resize(x, 0)` was always correct.
+
+  The conversion was then retried with `resize([]SSAValue{:n}, 0)` for capacity and the same
+  guards: push 507 -> 479, legacy `rc=0`, and the self-build got PAST the capacity panic to a
+  different failure - `rc=139`, SIGSEGV in `(*parser).parseAtom` at nf=5. That is early and
+  small, so the scratch buffer's LIFETIME, not its capacity, is the next question: it is
+  allocated during one member's emit and reused by the next, and an emitter is a sovereign
+  receiver whose arena differs per member.
+
+  Both attempts reverted; inventory back at 507. `put` remains committed and callable with no
+  call sites. The three findings worth keeping are: `[]T{:n}` is length n, `resize` is fine,
+  and call arity / phi edges / return values genuinely exceed four operands.
 
 - 2026-11-30, step 26 `7c8a0ee0`: **`put` plus the legacy-compat change that reopens the
   bootstrap.** 20 files, 253 insertions / 246 deletions, committed after a full verification
