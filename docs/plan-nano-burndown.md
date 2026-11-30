@@ -870,6 +870,24 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE DRAIN BUDGET IS THE FIX, and it is a one-line change.
+
+`SovDrainCompactions` IS called - `ir_emit.mx:1484`, `ir_emit.mx:2688`,
+`ir_typecheck.mx:2022` - but every call passes a budget of **8** groups. Against a live
+population of **4,487** (`sov=4487` in the census) that is 0.18% per call, so the population
+only ever grows: each receiver born during typecheck adds a group, and three call sites
+draining eight at a time cannot keep pace with a package that creates thousands.
+
+THE FIX, and it is small: drain until empty (or with a large budget) at the PACKAGE
+boundary, where every receiver from that package is dead by construction. That is the same
+shape as the existing calls, only with the budget derived from the population rather than
+fixed at 8.
+
+IT DOES NOT UNBLOCK THE GATE, and that must be said plainly: the change reduces the memory of
+the compiler that CONTAINS it, but the gate's `s1` is built by the binary already installed,
+whose memory is fixed. So the fix cannot bootstrap itself any more than the `type_db` fix
+could - both need one build that fits, and no such build exists.
+
 THE MECHANISM, and the census number fits it: ORPHANED SOVEREIGN GROUPS.
 
 `sovReleaseArena`'s own comment (`alloc.mx:1938`) records the failure mode verbatim: "the
