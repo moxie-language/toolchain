@@ -2153,6 +2153,25 @@ allocation); the IR accumulator (bounding it changes nothing, and no flush fires
    printed at `EAF0cen` - it could not be printed last time because the charge landed on
    that very statement, so print it at the START of ci-ssa instead.
 
+**THE COMPILER INVENTORY** (all that survives; none can gate):
+
+- `./moxie` and `/tmp/moxie-bis`, sha `143eefab`, 5,274,720 bytes - the `type_db` in-place
+  fix, correct tables, NO `put` builtin. Builds incrementally at `rss=699MB`, dies at
+  `-a` on `pkg/mxregexp`.
+- `/tmp/moxie-put`, sha `ccff302b`, 5,278,320 bytes - the `put` builtin (runtime
+  `slicePut`, `BuiltinPut`, registration) plus the in-place constructors. Built from the
+  put source at `rc=0`; not gated.
+- `/tmp/moxie-fixed`, sha `f0f7de9e`, 5,267,608 bytes - in-place constructors with
+  `versions` still a map. Superseded, kept only because it builds.
+
+There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gates. So a
+gate currently cannot be run at all, with any binary on this machine - which is why every
+step after step 25 is uncommitted work that was then reverted.
+
+**THE FIRST ACTION FOR A FRESH SESSION** is therefore not a conversion: it is to obtain ONE
+compiler that both has the in-place fix and can build `-a` inside the box. That is the
+memory question in §7.9 above, and until it is solved nothing else can be gated.
+
 **THE OTHER BLOCKERS, unchanged**: `pkg/types/tc_universe.mx` holds an uncommitted
 `ManualArenaEnter` stopgap that must stay uncommitted; defect 4c (library to library named
 slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions for a
