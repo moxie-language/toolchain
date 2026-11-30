@@ -850,6 +850,24 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE TIER-2 ATTRIBUTION IS WRONG, and the compiler's own numbers say so.
+
+The `mem` line splits the terms, and at the phases I can read it prints `gcap=49MB` and
+`glive=0` - the retained tier-2 graphs are ~50MB, not 1.3GB. `mapMB` is 299-416MB, `root`
+is 128MB, `cau/cac` are single-digit MB. So the 1.3GB of `acap` is NOT the tier-2 arenas
+and not the maps: it is the arena ledger's remaining term, which the comment at
+`emitAllFunctions` names as "the compile arena and the pool".
+
+AND THE `mem` LINES ARE NOT AT THE PEAK. They are per-package snapshots taken at the start
+of a phase, so the last one printed is an early package's, not the moment `ssaProbeTick`
+reports 1016MB. Comparing them to the peak is the same error as comparing the killed
+control's peak to the corrected build's: two different moments.
+
+WHAT THE NEXT MEASUREMENT MUST BE, precisely: the `mem` line for the package that is
+building WHEN `ssaProbeTick` prints its highest value - i.e. correlate the peak's phase
+with its package, then read that package's terms. Until that is done, the 1.3GB has no
+attribution, and four of my attempts to give it one have been wrong.
+
 THE RETENTION, FOUND: tier-2 dispatch arenas, by design and never released.
 
 `cctx.dispTier2Arena map[string]*runtime.Arena` (`ir_typecheck.mx:189`) holds one arena
