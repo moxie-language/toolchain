@@ -850,6 +850,28 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE INSTRUMENT WAS MISREAD, and that retires the previous two readings.
+
+`ssaProbeTick` prints `net := runtime.SysMapNet()` - the PROCESS's total mapped memory -
+and only when it has grown another 32MB. The `fn=` field is whichever function happened
+to be building at that step, NOT the function's allocation. So:
+
+- `fn=buildArrayLit net=1040MB` does not mean buildArrayLit allocated 1GB;
+- `fn=parseRepeat net=1402MB` and `fn=patchAll net=1435MB` are the same fact seen at
+  three different moments: the process crossed 32MB boundaries while those functions
+  were being built.
+
+Every per-function inference in the two entries below is therefore an artefact of the
+instrument, and both are kept only as the record of how they were falsified. The correct
+reading of the numbers is simply: the corrected compiler maps about twice what the
+unmodified one does, process-wide, and the printed function names are noise.
+
+WHAT THIS MEANS FOR THE STUDY: a per-function measurement needs a counter that is
+per-function - arena net taken before and after `buildFunc`, or `mapMB`/`root` deltas
+per package. `SysMapNet` can only ever answer "how big did the process get", which the
+box already tells us. The next instrument must be the arena delta around one function,
+and the 600MB should then be attributed to a phase rather than to a name.
+
 SECOND MEASUREMENT, and it kills the array-literal hypothesis: `buildArrayLit` was
 instrumented to print every array literal with `len >= 256` (length, element count) and
 the corrected compiler rebuilt. NO line fired - there is no large array literal in the
