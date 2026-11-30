@@ -870,6 +870,29 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+AN OOM KILL DOES NOT LAND AT THE ALLOCATION SITE, and that invalidates the last two rounds.
+
+The either-side instrument printed NOTHING: `EAF0 arena ok` appears, `EAFpre` (placed
+immediately before the loop) does not, and `EAFpost` (first statement inside it) does not.
+So the kill landed in a three-line block that cannot allocate 800MB:
+
+    nf := int32(0)
+    emitted := mxutil.StrTab{}
+    uP3Prev := uint64(0)
+
+The only consistent explanation is that the kill is NOT located where the memory was
+allocated. A cgroup OOM kills on a charge, and the charge lands on whichever page fault
+crosses the limit - a trivial statement as easily as a big one. So "the last print before
+the death" brackets nothing about the allocation, and the whole exercise of narrowing a
+window by print order was misconceived.
+
+WHAT ACTUALLY FINDS IT: the peak must be attributed by a MEASUREMENT OF THE ACCUMULATION,
+not by where the process died - i.e. `acap`/`rss` sampled at known points and differenced
+across them, which is what the `mem` lines do per package. The earlier per-package
+comparison was the right shape and showed `ci-ssa mxregexp acap=205MB`; the growth to
+1021MB happens between that sample and the kill, inside mxregexp's own ci-ssa and emit, and
+needs samples WITHIN that span rather than prints around a statement.
+
 THE WINDOW IS EIGHT LINES AND I STOPPED THERE, deliberately.
 
 The print order in the file is `EAF0top` (1006) -> `EAF0cen` (1007) -> `EAF0big` (1012) ->
