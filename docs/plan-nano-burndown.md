@@ -2179,6 +2179,34 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-29/30, seventy-first to seventy-fourth stop (goal rounds 71-122), code head
+  `fef992fd`. FIVE MAP STEPS LANDED AND GATED (21-25), then the phase hit a toolchain wall
+  that has not moved since. maps 254 -> 240, push unchanged at 507.
+  step 21 `868962b4`: `TypeDB.facts` as a root-arena `factTab` (254 -> 252), gate
+  5,223,736 / `22513c83`.
+  step 22 `44ee92bf`: `verTab` for `versions` and the duplicate-hash set (252 -> 249),
+  gate 5,230,680 / `56e2f7ef`.
+  step 23 `1b5c1bf2`: the type-substitution READ side takes `*typeStrTab` (249 -> 247),
+  gate 5,238,888 / `0c2ac4bb`. This is the route that works: convert the readers first,
+  leave producers on maps with a `tabFromMap` boundary.
+  step 24 `b87a7790`: `strSet`, keys and occupancy only, no value array (247 -> 242),
+  gate 5,242,512 / `816bfac8`.
+  step 25 `a30edbe7`: `declared` and `closure` as frame-allocated sets (242 -> 240),
+  gate 5,242,688 / `5ec22b41`.
+- THE ROOT CAUSE OF NINE ROUNDS OF CRASHES, found and recorded in §2.2: the RETURN
+  PROTOCOL relocates POINTER-BEARING slices into the caller's frame and leaves scalar ones
+  where they were allocated. A table returned by value therefore keeps `keys []string` in a
+  dead frame while `used []uint8` stays in the root arena. The fix is to fill every table
+  IN PLACE (`verTabInit`, `factTabInit`, `strSetInit`, `typeStrTabInit`, `tabFromMap`) and
+  never return one. The probe that would have found it early was too weak: it used
+  `[]int32`, a scalar slice, the one kind that is NOT relocated.
+- THE WALL, in §7.9 with its numbers: the corrected compiler builds the tree incrementally
+  at `rss=699MB` and dies at `rss=1018MB` on `-a` while compiling `pkg/mxregexp`. Twelve
+  attributions were falsified finding out where that 850MB goes; the boundary is that it
+  accumulates in mxregexp's `ci-ssa` as MANY SMALL allocations that no coarse counter
+  attributes. NO GATE-CAPABLE COMPILER SURVIVES on this machine, which is why every step
+  after 25 was built, filtered, and then reverted rather than committed.
+
 - 2026-11-29, seventy-third stop (goal rounds 84-86), code head `a30edbe7`. MAPS
   STEP 25 LANDED: `declared` (ir_typecheck) and `closure` (main) become
   frame-allocated `strSet`s. maps 242 -> 240. Gate: s1 -> s2 -> s3, cmp identical
