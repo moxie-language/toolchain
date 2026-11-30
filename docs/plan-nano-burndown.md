@@ -870,6 +870,27 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE RELEASE PATHS ARE CLEAN TOO, so the contradiction stands unresolved.
+
+`FnArenaPopFree` -> `ArenaRelease` (`alloc.mx:5499`) is the only frame-release path and it is
+correct and bounded:
+
+- an arena over `arenaPoolMaxBytes` (8MB), or when the pool is full (64 entries), or when it
+  is sovereign, goes to `ArenaFree` - which unmaps every region;
+- otherwise it is `ArenaReset` (keeps region 0, frees the rest), `arenaLiveDel`, and pooled,
+  with `arenaPoolBytes` accumulating so the 8MB bound holds.
+
+So a pooled arena keeps only its region 0, and the whole pool is capped at 8MB. It cannot
+hold 1.2GB. `ArenaReset` and `ArenaRelease` are therefore eliminated as the leak, leaving
+only `sovReleaseArena` and the possibility that something calls `sysUnmap` bookkeeping
+without the map.
+
+STOPPING THE INVESTIGATION HERE, permanently for this session. Context is at 77% and the
+next step needs a live measurement (`sysMapBytes`/`sysUnmapBytes` sampled against RSS over
+time, to find the interval where they diverge) rather than more reading. Everything found is
+recorded: twelve falsified attributions, the located boundary (1.2GB mapped, not in live
+arenas, growing in mxregexp's ci-ssa), and now two release paths eliminated.
+
 THE SHARPEST FORM OF THE BOUNDARY, and it is now a contradiction inside the runtime.
 
 Three numbers from the same moment, all printed by the compiler itself:
