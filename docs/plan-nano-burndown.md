@@ -2110,6 +2110,54 @@ kept as the record; 3.5's `push` design feeds 3.0's last step. Then 3.7, the
 fixtures for everything nano stopped exercising. Nothing after the gate is
 worth starting while the base is unverified.
 
+## 7.9 HANDOFF: where the phase stands and what to do first
+
+Read this before anything else; it is the condensed state after the session that took
+maps from 409 to 240 and push from 695 to 507.
+
+**Inventory**: maps 240, interfaces 0, push 507, fixed arrays 0, generics 0. Everything
+that landed is gated; everything below is what is left and why it has not moved.
+
+**THE SINGLE BLOCKER**: no conversion can be gated, because the compiler that would gate
+it cannot be built inside the 1GB box. Specifically:
+
+- the `type_db` in-place fix is CORRECT and BUILDS (`/tmp/moxie-bis`, sha `143eefab`); its
+  own fact and version tables are sound, and it removes the dangling-key crash class that
+  cost nine rounds;
+- but that compiler, building this tree with `-a`, dies at `rss=1018MB` while compiling
+  `moxie`'s `pkg/mxregexp`, against a box whose high watermark is 900MB and max 1000MB;
+- the SAME compiler building incrementally (no `-a`) finishes at `rss=699MB`.
+
+**WHERE THE 850MB IS**: mxregexp's `ci-ssa` phase. `ci-ssa` starts at `rss=165MB` and the
+process reaches 1017MB before emit begins (`EAF0cen` prints, the next statement does not).
+It is MANY SMALL ALLOCATIONS: no arena reaches 64MB, no function's delta reaches 8MB, no
+block reaches 65536 instructions, no IR-fragment budget is reached, and `acap` does not
+predict it because arenas recycle as they go.
+
+**TWELVE FALSIFIED ATTRIBUTIONS** (do not re-walk them): array literals; one hot function;
+the `SysMapNet` counter (it is current mappings, not cumulative); the killed-control
+comparison; tier-2 dispatch arenas (`gcap` is 49MB); arena reservation sizing (quartering
+it changes nothing); the kill-point window (a kill lands on the charge, not the
+allocation); the IR accumulator (bounding it changes nothing, and no flush fires); the
+`w()` histogram (silent); the SSA histogram (silent); `ArenaNew` (no arena reaches 64MB);
+`len(src)*200` scan arena (mxregexp's source is 14KB, so it is 6.8MB).
+
+**THE NEXT INSTRUMENTS, in order of cost**:
+
+1. Per-member allocation COUNT (`AllocHistogram` sums, which return counts as well as
+   bytes) against that member's instruction count. This separates "many allocations per
+   instruction" from "many instructions" - two different fixes. Put the wrapper on
+   `buildFunc` directly; do NOT assume the old `FUNCDELTA` wrapper still exists, it was
+   reverted.
+2. The segment ledger (`runtime.ReadSegmentStats`, `SegmentStats.FnBytes/LargeBytes/...`)
+   printed at `EAF0cen` - it could not be printed last time because the charge landed on
+   that very statement, so print it at the START of ci-ssa instead.
+
+**THE OTHER BLOCKERS, unchanged**: `pkg/types/tc_universe.mx` holds an uncommitted
+`ManualArenaEnter` stopgap that must stay uncommitted; defect 4c (library to library named
+slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions for a
+handful of maps each.
+
 ## 8. Session log
 
 - 2026-11-29, seventy-third stop (goal rounds 84-86), code head `a30edbe7`. MAPS
