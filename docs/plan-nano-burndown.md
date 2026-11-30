@@ -2764,6 +2764,23 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, `c7cefb61`: **the go/types patch learns `put`**, so the legacy checker accepts a
+  step that uses it. `patchPutBuiltin` runs LAST because the const block and the predeclared
+  map are extended by several patches in sequence and each anchors on what the previous left;
+  inserting `_Put` earlier broke the `_EdgeAlloc` and `_Shutdown` anchors one after another.
+  WITH THIS, a tree containing `put` call sites builds from legacy: measured `rc=0`.
+- 2026-11-30, REVERTED: the first `put` conversion, `e.operandBuf` (28 sites, push 507 -> 479).
+  It does not work yet, and the way it fails is recorded because it is the interesting part:
+  the self-build panicked `put: capacity exceeded` with `slen=7 scap=7 n=1` in `instrCall`,
+  and the instrumentation printed `CALL args=6 cap=7 len=7` - a length of 7 AFTER
+  `resize(e.operandBuf, 0)` at the top of `instrOperands`, whose documented contract is "set
+  len to n". Two guards were added and neither helped: a floor of 4 at the write site, and
+  `needOperands` for the three unbounded cases (call arity, phi edges, return values, which do
+  exceed 4 - that part is real and must be kept in any retry).
+  SO THE OPEN QUESTION IS THE RESET: `resize(x, 0)` did not leave a zero length in the running
+  compiler. Until that is understood, `put` cannot serve a reused scratch buffer, and the
+  buffer keeps `push`. `put` remains committed and callable; it has no call sites.
+
 - 2026-11-30, step 26 `7c8a0ee0`: **`put` plus the legacy-compat change that reopens the
   bootstrap.** 20 files, 253 insertions / 246 deletions, committed after a full verification
   chain rather than on inspection:
