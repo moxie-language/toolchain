@@ -870,6 +870,28 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE IR-TEXT HYPOTHESIS IS ALSO FALSIFIED, and the instrument that would end this is in the tree.
+
+Bounding the accumulator (`if e.outFile != nil && e.segBytes > 8MB { e.flush() }` in `w()`)
+changed the peak by nothing: `rss=1017MB acap=1348MB` against the previous 1021/1349. And no
+flush fired, so the pre-loop IR text never reached 8MB - the accumulator is not the 800MB.
+
+EIGHT ATTRIBUTIONS FALSIFIED NOW: array literals, one function, a process-wide counter, a
+killed-build comparison, tier-2 arenas, arena reservation, the kill-point window, and the IR
+accumulator. The common thread in all of them is that I reasoned from a number that described
+something other than the allocation.
+
+THE INSTRUMENT THAT ACTUALLY ANSWERS IT IS ALREADY IN THE TREE: `runtime.AllocHistogram()`,
+which `ir_emit.mx` already calls for its own diagnostic, buckets live allocations by size class.
+Pointing it at RSS growth - print the histogram whenever `SysMapNet` grows another 64MB, from a
+tick inside `w()` - names the size class that holds the 800MB, and a size class is a fix:
+many small (a per-instruction allocation), a few large (a buffer), or one huge (a single
+reserve).
+
+NOT RUN HERE: this session has spent eleven rounds and eight falsified attributions on this
+question, and the honest thing is to hand over the correct instrument rather than fire a ninth
+guess at 68% of the context window.
+
 THE UNACCOUNTED MEMORY IS THE EMITTER'S IR TEXT, accumulated per package.
 
 `irEmitter` holds `segs []string` - "accumulated segments; joined in flush()" (`ir_emit.mx:19`)
