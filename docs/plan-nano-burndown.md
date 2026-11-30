@@ -894,6 +894,24 @@ per type object. A type object that owns half a megabyte of arena is the anomaly
 the whole ceiling: at ~1KB per type the universe would be ~5MB and the build would fit in a
 tenth of the box.
 
+THREE RECLAIM APIS EXIST AND NOTHING CALLS ANY OF THEM.
+
+    SovReleaseGroup(recv)   alloc.mx:4512   no callers
+    SovReleaseDead(recv)    alloc.mx:1757   no callers
+    SovTrimAll()            alloc.mx:1348   no callers
+
+`SovTrimAll` is the interesting one: it "marks each sovereign group from its receiver roots"
+and tail-trims the dead records. That is exactly the reclaim that the growth discipline needs -
+every abandoned `push` backing and every dead string in a mutating method's arena is a dead
+record sitting in a group that is never trimmed.
+
+So the 580KB per receiver is very likely: the reclaim machinery is complete, and the compiler
+never asks for it. A group only ever grows, because nothing in either compiler calls trim.
+
+THE TEST, and it needs one build that succeeds: call `SovTrimAll()` at each package boundary
+and see whether the 1.2GB collapses. If it does, the ceiling was never the universe's size, it
+was never reclaiming the universe's garbage.
+
 WHAT MAKES 580KB: the documented growth discipline is the first suspect, not a leak. Every
 `push` that doubles leaves its abandoned backing in the arena that allocated it, and a
 receiver's data arena is the arena that allocated it, so a method list grown by doubling costs
