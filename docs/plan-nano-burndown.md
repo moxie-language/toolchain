@@ -2739,6 +2739,16 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, step 29 `52f9bca3`: **`implList` for `ifaceImpl`, push 477 -> 460.** 18 sites in
+  `ir_iface.mx`; the named type holds the one remaining push in its `add`. The returns needed no
+  conversion - a named and an unnamed slice of the same element are assignable.
+  All three gates were RUN, not inferred: legacy `rc=0` (`s1` 11,182,304), `s1` -> `s2` `rc=0`
+  (5,212,200), `s2` -> `s3` `rc=0`, `s3 = s2` sha `1071e46927fcff44a295`.
+  GATE TIMING, measured, because it sets the pace for the rest of this phase: the two stage4
+  generations took about six hours together on this host at its current speed (~190 compiler
+  functions an hour in the large package). A step therefore costs most of a day, and the first
+  stage4 build is not the slow part - the legacy build is five minutes.
+
 - 2026-11-30, PREPARED BUT NOT GATED: `implList` for `ifaceImpl` in `ir_iface.mx`, 18 sites,
   push 477 -> 460. Legacy built it at `rc=0` and the counts moved, but the stage4 self-build was
   still at nf=430 after three hours - `mxc-im` pinned at 99.8% CPU on one thread, working
