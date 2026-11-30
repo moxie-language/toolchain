@@ -870,6 +870,23 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE HISTOGRAM NEVER FIRED, which rules out the emitter's text path for good.
+
+A tick inside `w()` printed the size-class histogram whenever `SysMapNet` grew another 64MB,
+gated on 4096 `w()` calls. The build died at rc=137 with ZERO `WMAP` lines. So in the package
+that kills the build, `w()` is called fewer than 4096 times before the death: the 800MB is
+allocated while almost no IR text is being written.
+
+That is consistent with everything else measured: the death is before the emit loop, the
+pre-loop text never reached 8MB, and the arena ledger accounts for ~500MB of a 1021MB peak.
+The growth is in the typecheck/SSA path for that package, before emission begins, and it is
+not in the arena accounting, not the maps, and not the text.
+
+NINE ATTRIBUTIONS FALSIFIED. This session has spent twelve rounds here; the remaining
+instruments (a tick in the SSA builder's package-level path, or the histogram gated on calls
+rather than on `w()`) are the next session's first actions, and the record above is what stops
+it repeating the nine.
+
 THE IR-TEXT HYPOTHESIS IS ALSO FALSIFIED, and the instrument that would end this is in the tree.
 
 Bounding the accumulator (`if e.outFile != nil && e.segBytes > 8MB { e.flush() }` in `w()`)
