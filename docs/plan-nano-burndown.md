@@ -2168,6 +2168,14 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**A WARM CHAIN CANNOT SUBSTITUTE FOR THE GATE**, checked round 123 and closed:
+`scripts/nano_gate.sh` hardcodes `-a` in all three stages (lines 41, 44, 47), and the
+reason `-a` exists is that "cached .bc files from a previous compiler build are
+incompatible" - the cache is NOT keyed by compiler version. So `s2` (a different binary
+from `s1`) would silently reuse `s1`'s objects, and `cmp s2 s3` would compare two builds
+that were not independently produced. The fixpoint is only meaningful cold, which means
+the memory ceiling is load-bearing for the protocol itself, not just for convenience.
+
 **THE FIRST ACTION FOR A FRESH SESSION** is therefore not a conversion: it is to obtain ONE
 compiler that both has the in-place fix and can build `-a` inside the box. That is the
 memory question in §7.9 above, and until it is solved nothing else can be gated.
