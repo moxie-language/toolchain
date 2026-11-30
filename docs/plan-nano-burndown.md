@@ -870,6 +870,21 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE EMIT CENSUS, read from the existing log (no build): at mxregexp's emit start,
+`EAF0 enter n=33 rss=170MB acap=206MB`, and the arena census immediately after is
+
+    census n=7873 tiny=7709 tinycap=63381504 hdr=11238032 sov=4487 tab256=3 cap=216285184
+
+so 7,873 arenas exist, 7,709 of them "tiny" holding 63MB together, 11MB of headers, and
+`tab256=3` - three arenas in the large size class. Emit then grows capacity from 216MB to
+1349MB, i.e. +1133MB inside one package's emit with 33 members.
+
+THE CENSUS IS PRINTED ONCE, AT ENTRY. There is no end-of-emit census, so the growth cannot
+be attributed from the log - it needs one instrument: print the same census at emit exit.
+That is a single build, it compares like with like (same package, same members), and it
+will name which size class grew: `n` (more arenas), `tinycap` (many small), or `tab256`
+(the large class), which are three different fixes.
+
 NEXT: the same per-function instrumentation, but run INSIDE mxregexp's emit specifically
 (the earlier FUNCDELTA run died before reaching it), to see which of its 33 members holds
 the growth. That is a measurement with a known target instead of a hunt.
