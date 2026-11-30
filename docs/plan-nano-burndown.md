@@ -850,6 +850,25 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE RETENTION, FOUND: tier-2 dispatch arenas, by design and never released.
+
+`cctx.dispTier2Arena map[string]*runtime.Arena` (`ir_typecheck.mx:189`) holds one arena
+per tier-2 package, created at `runtime.ArenaNew(4 * 1024 * 1024)` (`main.mx:9307`) and
+GROWN by the package's graph. `ir_emit.mx:987` iterates it. There is NO `ArenaFree` for
+it anywhere in the tree - it is a deliberate cache of retained package graphs, because
+dispatch resolution needs them.
+
+That is the 1.3GB: with the corrected type DB more packages resolve as tier-2 and their
+graphs are retained, where the broken table left them unresolved and absent. The memory is
+not waste and not a regression - it is the cost of the dispatch information the compiler
+could not previously compute.
+
+So the two options are real and separable:
+- RELEASE tier-2 arenas once a package's dispatch questions are answered (the plan already
+  records "releasing a package graph at last use" as a stage4-only optimisation, so the
+  mechanism exists); or
+- accept the retention and give the build the room.
+
 THE SIZING HYPOTHESIS IS FALSIFIED, and the study's conclusion is that the memory is REAL.
 
 `len(src)*64` capped at 128MB was lowered to `len(src)*16` capped at 32MB - a quarter of
