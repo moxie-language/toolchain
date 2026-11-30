@@ -2764,6 +2764,24 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-11-30, step 26 `7c8a0ee0`: **`put` plus the legacy-compat change that reopens the
+  bootstrap.** 20 files, 253 insertions / 246 deletions, committed after a full verification
+  chain rather than on inspection:
+  legacy build `rc=0` (11,182,768), stage4 self-build `rc=0` (5,228,480, 770MB peak), and
+  `mxc-put3 == mxc-put2`, sha `d755a782f7615d5c9fcb`.
+  `put` is push's write half with the allocator removed: no lazy init, no doubling, panic
+  naming the fix. Both compilers, wood law kept. NO CALL SITES YET, so the panic path is
+  unexercised and the inventory is unchanged at maps 240 / push 507.
+  The compat half was the blocker all along and it was not a memory problem: the legacy
+  checker is stricter than stage4, and the tree had been relying on stage4 leniency. `nil` is
+  not a value of a struct (18 args, 140 comparisons, 10 returns), `nodeKind`'s value switch
+  carried 15 dead pointer-type cases, and four idioms (add-as-expression, len-on-struct,
+  named-slice concat, StrTab-nil) needed forms both compilers accept.
+  THE BOOTSTRAP PATH IS NOW: `legacy/build-purego.sh` (with `MOXIE_GOROOT_CACHE` in the
+  profile, not `/tmp`) then `legacy/moxie build -a`. That is the door that was shut for fifty
+  rounds, and it was opened by a build tag and a checker-strictness fix, not by any of the
+  sixteen memory hypotheses.
+
 - 2026-11-29/30, seventy-first to seventy-fourth stop (goal rounds 71-122), code head
   `fef992fd`. FIVE MAP STEPS LANDED AND GATED (21-25), then the phase hit a toolchain wall
   that has not moved since. maps 254 -> 240, push unchanged at 507.
