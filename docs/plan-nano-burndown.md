@@ -2503,76 +2503,51 @@ worth starting while the base is unverified.
 
 ## 7.9 HANDOFF: where the phase stands and what to do first
 
-Read this before anything else; it is the condensed state after the session that took
-maps from 409 to 240 and push from 695 to 507.
+Read this before anything else.
 
-**Inventory**: maps 240, interfaces 0, push 477, fixed arrays 0, generics 0. Everything
-that landed is gated; everything below is what is left and why it has not moved.
+**Inventory**: maps 240, interfaces 0, push 477, fixed arrays 0, generics 0.
 
-**THE SINGLE BLOCKER**: no conversion can be gated, because the compiler that would gate
-it cannot be built inside the 1GB box. Specifically:
+**THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
+no conversion could be gated because no compiler could be built in the box. That was wrong,
+and the reason is worth knowing: it was never a memory defect, it was the LEGACY CHECKER
+being stricter than stage4, plus a build flag.
 
-- the `type_db` in-place fix is CORRECT and BUILDS (`/tmp/moxie-bis`, sha `143eefab`); its
-  own fact and version tables are sound, and it removes the dangling-key crash class that
-  cost nine rounds;
-- but that compiler, building this tree with `-a`, dies at `rss=1018MB` while compiling
-  `moxie`'s `pkg/mxregexp`, against a box whose high watermark is 900MB and max 1000MB;
-- the SAME compiler building incrementally (no `-a`) finishes at `rss=699MB`.
+    cd legacy
+    MOXIE_GOROOT_CACHE=$HOME/ngwork/moxie-goroot ../scripts/moxbox.sh ./build-purego.sh
+    -> legacy/moxie-purego, against a go/types patched by build/patch-gotypes.go
+    cd ..
+    MOXIEROOT=$PWD ./legacy/moxie-purego build -a -no-main-arena -o ~/ngwork/tmp/mxc ./_mxc_stage4
 
-**WHERE THE 850MB IS**: mxregexp's `ci-ssa` phase. `ci-ssa` starts at `rss=165MB` and the
-process reaches 1017MB before emit begins (`EAF0cen` prints, the next statement does not).
-It is MANY SMALL ALLOCATIONS: no arena reaches 64MB, no function's delta reaches 8MB, no
-block reaches 65536 instructions, no IR-fragment budget is reached, and `acap` does not
-predict it because arenas recycle as they go.
+`-tags purego` is the whole trick for the Go bootstrap: the committed vendor carries eight
+`purego_*.go` files that ARE the pure-LLVM implementation, and they are where `Type` and
+`run_build_sh` come from. No other tag works. `build-purego.sh` defaults its GOROOT to `/tmp`;
+override `MOXIE_GOROOT_CACHE` into the profile.
 
-**TWELVE FALSIFIED ATTRIBUTIONS** (do not re-walk them): array literals; one hot function;
-the `SysMapNet` counter (it is current mappings, not cumulative); the killed-control
-comparison; tier-2 dispatch arenas (`gcap` is 49MB); arena reservation sizing (quartering
-it changes nothing); the kill-point window (a kill lands on the charge, not the
-allocation); the IR accumulator (bounding it changes nothing, and no flush fires); the
-`w()` histogram (silent); the SSA histogram (silent); `ArenaNew` (no arena reaches 64MB);
-`len(src)*200` scan arena (mxregexp's source is 14KB, so it is 6.8MB).
+**THE METHOD THAT WORKS, proven three times** (`7c8a0ee0`, `8fdac46c`, `d86b31de`):
 
-**THE NEXT INSTRUMENTS, in order of cost**:
+1. define a named slice/map type and put the ONE remaining `push` inside an `add`/`set` method;
+2. convert call sites **anchored on the DECLARATION**, never on the variable name - `parts` is
+   `[]string` in `compile_exports.mx` and `[][]byte` in `main.mx`, and a name-based batch
+   converted four wrong sites;
+3. gate: legacy `rc=0`, self-build `rc=0`, then `mxc-bN+1 == mxc-bN` byte for byte. ~2-4h.
 
-1. Per-member allocation COUNT (`AllocHistogram` sums, which return counts as well as
-   bytes) against that member's instruction count. This separates "many allocations per
-   instruction" from "many instructions" - two different fixes. Put the wrapper on
-   `buildFunc` directly; do NOT assume the old `FUNCDELTA` wrapper still exists, it was
-   reverted.
-2. The segment ledger (`runtime.ReadSegmentStats`, `SegmentStats.FnBytes/LargeBytes/...`)
-   printed at `EAF0cen` - it could not be printed last time because the charge landed on
-   that very statement, so print it at the START of ci-ssa instead.
+**`put` IS A WORKING BUILTIN** (push's write half: no lazy init, no doubling, panics naming the
+fix). Two traps cost four build cycles each and are measured:
+- `[]T{:n}` has **LENGTH n**, not capacity n. Capacity is `resize([]T{:n}, 0)`.
+- an allocation inside a helper **dies at that helper's return**, so a scratch buffer belongs
+  in the frame that outlives its uses (that is why the emitter scratch lives in
+  `emitBuiltMember`'s frame, sized 64, never grown).
 
-**THE COMPILER INVENTORY** (all that survives; none can gate):
+**THE NEXT BATCHES**, by measured leverage (§3.0.2): `*types.TCVar` 27, `SSAValue` 20,
+`ifaceImpl` 18, `types.Type` 12, `int64` 12 - 14 named types buy 194 of the 477 sites.
 
-- `./moxie` and `/tmp/moxie-bis`, sha `143eefab`, 5,274,720 bytes - the `type_db` in-place
-  fix, correct tables, NO `put` builtin. Builds incrementally at `rss=699MB`, dies at
-  `-a` on `pkg/mxregexp`.
-- `/tmp/moxie-put`, sha `ccff302b`, 5,278,320 bytes - the `put` builtin (runtime
-  `slicePut`, `BuiltinPut`, registration) plus the in-place constructors. Built from the
-  put source at `rc=0`; not gated.
-- `/tmp/moxie-fixed`, sha `f0f7de9e`, 5,267,608 bytes - in-place constructors with
-  `versions` still a map. Superseded, kept only because it builds.
+**THE BOX IS 4G BY OWNER INSTRUCTION** (2026-11-30, "until i say to shrink it back down").
+`scripts/moxbox.sh` has `MEM=4G`/`HIGH=3800M`; the 1G original is at
+`~/mxc-builds/moxbox.sh.1G.bak`. `CLAUDE.md` Rule 2 still states 1G - restore it when told.
 
-There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gates. So a
-gate currently cannot be run at all, with any binary on this machine - which is why every
-step after step 25 is uncommitted work that was then reverted.
-
-**THE BOX IS TEMPORARILY 4G BY OWNER INSTRUCTION (2026-11-30).**
-
-`scripts/moxbox.sh` now has `MEM=4G`, `HIGH=3800M`, raised from `1G`/`900M` on the owner's
-explicit instruction ("expand the box to 4gb for now, until i say to shrink it back down").
-The 1G script is backed up at `~/mxc-builds/moxbox.sh.1G.bak`.
-
-This contradicts `CLAUDE.md` Rule 2, which states the cap is a diagnostic and must not be
-raised to get past a failure. The owner overrode it for this session. REVERT when told:
-restore `MEM=1G`/`HIGH=900M` from the backup, and do not describe the 4G as the standing rule.
-
-What the raise actually changes: the previously blocked compilers become runnable - the
-`type_db`-fixed `143eefab` binary died at 1018MB under 1G and will build cold under 4G. That
-makes a cold gate possible with the OLD path as well as the new one. It does NOT shrink the
-compiler's memory; the fixpoint and the inventory work are unchanged.
+**THE OTHER BLOCKERS, unchanged**: `pkg/types/tc_universe.mx` holds an uncommitted
+`ManualArenaEnter` stopgap that must stay uncommitted and is NOT to be committed with a step
+(stage only the other hunks of that file, e.g. the `put` registration line).
 
 **`put` IS IN THE TREE AND LEGACY COMPILES IT (round 149).**
 
