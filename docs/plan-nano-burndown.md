@@ -870,6 +870,29 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE 2G EXPERIMENT: THE MEMORY IS UNBOUNDED, and this is the decisive result.
+
+With the box raised to `MemoryMax=2G`/`MemoryHigh=1800M` and BOTH fixes applied (the
+`type_db` in-place constructors with `typeDBInitTables`, and `SovDrainCompactions(256)`
+looped to quiescence at all three sites), one cold `-a` build ran and died at
+
+    rc=137   nf=171   rss=2031MB
+
+It consumed the entire 2GB and died later, not earlier. So:
+
+- THE MEMORY GROWS WITHOUT BOUND. It is not "1.02GB needed" - the 1018MB death was simply
+  where the 1GB cap stopped it, and my "21MB short" framing was an artefact of the cap.
+- RAISING THE BOX IS NOT A FIX. A 4GB box would die at 4GB.
+- THE SOVEREIGN-GROUP / DRAIN HYPOTHESIS IS FALSIFIED TOO (the thirteenth): draining the
+  compaction queue to quiescence did not stop the growth, so the 4,487 groups are not what
+  consumes it - or compaction does not release their arenas, which is a different defect in
+  the same place.
+
+What this leaves is a genuine unbounded leak that grows with the work done, and the next
+measurement is the one the 2G run makes possible: the peak was 2031MB at nf=171, so the
+growth rate per package is now measurable, and a leak that scales with packages is a
+different animal from one that scales with a package's size.
+
 THE DRAIN BUDGET IS THE FIX, and it is a one-line change.
 
 `SovDrainCompactions` IS called - `ir_emit.mx:1484`, `ir_emit.mx:2688`,
