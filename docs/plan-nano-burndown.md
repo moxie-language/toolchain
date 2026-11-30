@@ -870,6 +870,30 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE ACCOUNTING CONTRADICTS ITSELF, and that is where this stops.
+
+`EAF0big` calls `runtime.BigAllocReport()`, which was the last plausible allocator in the
+window - but `bigAllocMax = int32(24)` (`arena_scope.mx:465`), so that report is at most 24
+lines. Not it.
+
+Which leaves an arithmetic contradiction. At `EAF0cen` the compiler reports `cap=216MB` and
+`rss=170MB`. The kill reports `rss=1021MB`. Between those two prints the code is: one more
+print, `ResetBigAllocs`, `SetArenaScope`, `ArenaNew(8MB)`, another print, and three
+declarations. That is ~10MB of allocation. An 851MB RSS rise cannot come from it.
+
+So one of the instruments is not measuring what I assume. Either `acap` does not count what
+the kill charges, or the sample points are not adjacent in the way the source order
+suggests (inlining, or a goroutine-equivalent ordering this language does not have but the
+emit does), or the RSS at the kill belongs to pages reserved much earlier and charged on
+first touch - which the arena's lazy page commitment would explain, and which would make
+`acap=216MB` simply wrong as a predictor of the charge.
+
+VALIDATE THE ACCOUNTING BEFORE ATTRIBUTING ANYTHING ELSE. The cheapest test is two
+consecutive prints of `acap` and `rss` with nothing between them, and then the same pair
+either side of `ArenaNew(8MB)`. If those disagree with the model, every attribution in this
+study - including the six I have already falsified - was built on a number that does not
+mean what it says.
+
 AN OOM KILL DOES NOT LAND AT THE ALLOCATION SITE, and that invalidates the last two rounds.
 
 The either-side instrument printed NOTHING: `EAF0 arena ok` appears, `EAFpre` (placed
