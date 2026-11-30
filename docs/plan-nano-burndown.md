@@ -894,6 +894,43 @@ per type object. A type object that owns half a megabyte of arena is the anomaly
 the whole ceiling: at ~1KB per type the universe would be ~5MB and the build would fit in a
 tenth of the box.
 
+FOUND IT: THE EMITTER ABANDONS EACH MEMBER'S IR TEXT INTO ITS OWN SOVEREIGN ARENA.
+
+`emitBuiltMember` (`ir_emit.mx:928`) ends every emitted member with:
+
+    e.flush()
+    e.segs = nil
+    e.segBytes = 0
+    e.buf = nil
+    e.operandBuf = nil
+    e.valName = nil
+    e.nameUsed = mxutil.StrTab{}
+    e.allocTypes = nil
+
+`e.buf` is the ASSEMBLED IR TEXT for that member - `assembleSegs` allocates it at exactly
+`len(segs)` bytes - and `e.segs` is that member's segment array. Setting them to nil drops the
+header; the backing stays in the arena that allocated it. The emitter is a mutating receiver,
+so that arena is the emitter's SOVEREIGN data arena, and nothing trims it (SovTrimAll is
+unreachable and was measured as no help).
+
+So every member of every package leaves its whole IR text and segment array behind, and the
+next member regrows from nil. For a package with hundreds of members and megabytes of IR each,
+that is the 1.2GB, and it is why the growth is per FRAME (12MB/frame) and why it happens
+during emit while `livecap` looked flat.
+
+THE FIX, and it is the documented reuse discipline rather than a new mechanism: keep the
+backing and reset the LENGTH.
+
+    e.segs = resize(e.segs, 0)
+    e.buf = resize(e.buf, 0)
+    e.operandBuf = resize(e.operandBuf, 0)
+    e.valName = resize(e.valName, 0)
+    e.allocTypes = resize(e.allocTypes, 0)
+
+One buffer per emitter, reused for every member, sized by the largest member instead of the
+sum of all of them. The main.mx comment already states the intent - "Stream IR directly to
+.ll file to avoid accumulating entire" - and this is the missing half of it.
+
 THE TRIM IS FALSIFIED TOO, and that is the fourteenth.
 
 `SovTrimAll()` was called at every package boundary, with the `type_db` in-place fix also
