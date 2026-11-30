@@ -1480,6 +1480,31 @@ also reclaimed.
 By file: `ssa_builder.mx` 114, `main.mx` 79, `ir_emit.mx` 60, `rewrite.mx` 41,
 `ir_iface.mx` 34, `ir_typecheck.mx` 24, the rest spread.
 
+THE 14 TYPES THAT BUY 194 SITES (measured, round 127). Of the 355 local/parameter sites,
+194 sit on element types that have NO named type yet; the rest already use `string`,
+`byte` or `int32`, whose types exist:
+
+| element | sites | files it unblocks |
+| --- | --- | --- |
+| `[]byte` | 40 | main, rewrite |
+| `*types.TCVar` | 27 | compile_exports, ir_descriptors, ir_typecheck, ssa_builder |
+| `SSAValue` | 20 | ssa_builder |
+| `ifaceImpl` | 18 | ir_iface |
+| `types.Type` | 12 | ir_descriptors, ir_iface, ir_typecheck, ssa_builder |
+| `int64` | 12 | ssa_builder |
+| `*types.IfaceMethod` | 8 | compile_exports, ir_chan, ir_descriptors, ir_typecheck |
+| `*pkgInfo` | 8 | main |
+| `*types.Signature` | 6 | ir_iface |
+| `recvWalkItem` | 6 | ir_deepcopy |
+| `[]string` | 5 | main |
+| `*types.TCPackage` | 4 | ir_iface, ssa_builder |
+| `manifestEntry` | 3 | main |
+| `Expr` | 3 | parse_expr |
+
+That is 14 type declarations for 194 sites - a 14x leverage, and the first three alone
+(`[]byte`, `*types.TCVar`, `SSAValue`) buy 87. This is the batch to take first when the gate
+reopens, and it is why the per-file unit worked before: a file shares element types.
+
 THE 355 IS THE CONVERTIBLE MASS and it is NOT free: it needs one named type per element
 type (about a dozen: `[]SSAValue`, `[]types.Type`, `[]string`, `[]int32`, `[]byte`,
 `[]*syntax.X`, ...). That is why the earlier steps converted whole FILES: a file shares a
