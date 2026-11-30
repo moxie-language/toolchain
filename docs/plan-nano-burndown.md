@@ -2559,6 +2559,21 @@ There is NO pre-fix compiler left: `ngwork/ng-s2` was overwritten during the gat
 gate currently cannot be run at all, with any binary on this machine - which is why every
 step after step 25 is uncommitted work that was then reverted.
 
+**THE BOX IS TEMPORARILY 4G BY OWNER INSTRUCTION (2026-11-30).**
+
+`scripts/moxbox.sh` now has `MEM=4G`, `HIGH=3800M`, raised from `1G`/`900M` on the owner's
+explicit instruction ("expand the box to 4gb for now, until i say to shrink it back down").
+The 1G script is backed up at `~/mxc-builds/moxbox.sh.1G.bak`.
+
+This contradicts `CLAUDE.md` Rule 2, which states the cap is a diagnostic and must not be
+raised to get past a failure. The owner overrode it for this session. REVERT when told:
+restore `MEM=1G`/`HIGH=900M` from the backup, and do not describe the 4G as the standing rule.
+
+What the raise actually changes: the previously blocked compilers become runnable - the
+`type_db`-fixed `143eefab` binary died at 1018MB under 1G and will build cold under 4G. That
+makes a cold gate possible with the OLD path as well as the new one. It does NOT shrink the
+compiler's memory; the fixpoint and the inventory work are unchanged.
+
 **`put` IS IN THE TREE AND LEGACY COMPILES IT (round 149).**
 
 Eight sites, both compilers, wood law kept (legacy first in the same change):
