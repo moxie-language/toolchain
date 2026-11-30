@@ -1510,6 +1510,24 @@ type (about a dozen: `[]SSAValue`, `[]types.Type`, `[]string`, `[]int32`, `[]byt
 `[]*syntax.X`, ...). That is why the earlier steps converted whole FILES: a file shares a
 handful of element types, so one type declaration per file buys all its sites.
 
+THE FIELD HALF IS DOMINATED BY SCRATCH, and scratch has bounds (measured, round 128).
+The 151 receiver-field sites, by field:
+
+| field | sites | bound? |
+| --- | --- | --- |
+| `e.operandBuf` | 28 | YES - a per-emitter scratch buffer, reset per function |
+| `fb.fn` | 11 | probably - one entry per emitted function of the package |
+| `entry.Instrs` | 7 | no natural bound - an SSA block's instruction list |
+| `fb.currentBlock` | 4 | same as entry.Instrs |
+| `e.segs` | 4 | NO - accumulates a whole package's IR (see the 1.1GB study) |
+| the rest | 97 | 3 or fewer each, mostly one-entry tables |
+
+So the hard half is not uniform: 28 of 151 are ONE scratch buffer that resets per function and
+can be presized with a per-function bound, which is a real conversion. The genuinely unbounded
+ones (`entry.Instrs`, `fb.currentBlock`, `e.segs`) are instruction and text accumulators whose
+size is the program's, and those are the ones that need a growable builder in the OWNER's
+arena - the arena-threading question - rather than `put`.
+
 THE 147 IS THE HARD HALF and it is the same question as the field maps: an `add` method
 allocates in its own frame, so a builder stored in a receiver field needs its backing in
 the owner's arena. `put` does not solve that either - it refuses to grow, so the owner must
