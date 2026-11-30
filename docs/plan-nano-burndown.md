@@ -850,6 +850,29 @@ measurement is per FUNCTION, and the compiler prints `SSA mem` only above a thre
 - the type DB is constructed ONCE (`if cctx.typeDB == nil`), so it is not a per-package
   allocation, and its tables are 2.4 MB.
 
+THE MECHANISM, located: ARENA CAPACITY, not the type DB.
+
+`acap` (total live arena capacity) is **327MB unmodified vs 1348MB corrected**, while
+`narena` is LOWER corrected (7779 vs 9519). Fewer, much larger arenas. The size comes
+from `ir_typecheck.mx:1866`: `compileArenaSize := uintptr(len(src)) * 64`, floored at
+16MB and capped at 128MB. A 2MB package therefore reserves 128MB, and the comment above
+it records that this same reservation once produced "3.2GB of live mapping for a build
+whose RSS was 717MB" and tripped a ceiling.
+
+RSS was 1016MB, so these are not merely reservations - the packages touch most of what
+they reserve. The corrected compiler keeps several package arenas live at once where the
+broken one released them, which is consistent with correct types holding cross-package
+references into those arenas.
+
+The instrumented per-function delta confirmed the negative: NO function added even 8MB
+(`FUNCDELTA` never fired), so the cost is not in SSA building - it is package-arena
+lifetime and sizing.
+
+NEXT, and it is a sizing question with a measurable answer: 64 bytes per source byte is
+generous by the comment's own standard ("within a factor of two of real use"). Lowering
+the multiplier and letting growth cover the rest is one build and directly tests whether
+the peak falls under 1000MB.
+
 THE PEAK, LOCATED: `rss=1018MB` while the corrected compiler builds `pkg/syntax`
 (`SSA mem fn=parseConcat net=1435MB acap=1348MB rss=1018MB`, the last line before the
 kill). That is over the 900MB high watermark and at the 1000MB max, which is why `s1`
