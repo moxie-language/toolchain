@@ -870,6 +870,22 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE GROWTH IS IN THE PRE-LOOP SETUP, not in any member.
+
+Sampling the census EVERY member (33 for mxregexp) produced ZERO samples, while the log
+does reach `EAF0top`, `EAF0big` and `EAF0 arena ok`. So emitAllFunctions dies between
+`EAF0cen` (the entry census) and the first loop iteration - the setup, not the members.
+
+That section is what the file's own comment describes: the loop's member selection ranges
+a MAP, and "a range over a map calls hashmapNext, whose first call allocates a sorted
+buffer of every key (keySize*n)". For `runtime`'s 866 members that was measured at 156MB.
+mxregexp's growth is ~800MB from a 216MB census, which is the same shape with more keys -
+and with the corrected type DB the compiler's maps hold more entries, so that buffer is
+larger.
+
+So the last 800MB is a SORTED KEY BUFFER allocated to iterate a map deterministically. That
+is a concrete, fixable site: iterate without materialising every key, or bound the buffer.
+
 THE EMIT CENSUS, read from the existing log (no build): at mxregexp's emit start,
 `EAF0 enter n=33 rss=170MB acap=206MB`, and the arena census immediately after is
 
