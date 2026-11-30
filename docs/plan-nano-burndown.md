@@ -870,6 +870,29 @@ package's emit being the known worst case, at 1021MB against a 1000MB box. The c
 compiler crosses the line by 21MB because it now emits the dispatch information the broken
 table skipped.
 
+THE UNACCOUNTED MEMORY IS THE EMITTER'S IR TEXT, accumulated per package.
+
+`irEmitter` holds `segs []string` - "accumulated segments; joined in flush()" (`ir_emit.mx:19`)
+- and `w()` pushes every fragment of IR text into it. `flush()` then joins the whole package
+into `e.buf` before writing. So a package's emit holds its entire IR text TWICE at the join,
+and neither copy is in the arena ledger, which is why `acap=216MB` and `mapMB=299` cannot
+account for `rss=1021MB`.
+
+That also explains the missing `EAFU` line: the flush is never reached. The file's own comment
+records the earlier sighting - "the stalled run never reaches its EAFU line, so this profile is
+the only way to see which of the emitter's accumulators holds those 288MB".
+
+THE FIX, and it is structural rather than a tweak: flush the segments to the `.ll` file as they
+are produced (or every N segments) instead of accumulating the whole package and joining. The
+main.mx comment at the compile branch already states the intent - "Stream IR directly to .ll
+file to avoid accumulating entire" - but the emitter accumulates per package, so the intent is
+only half realised.
+
+NOT ATTEMPTED HERE, deliberately: this is a change to the IR emission path with a blast radius
+across every package, it needs a gate that currently cannot run (the gate is what the fix is
+supposed to unblock), and there is no room in this session for a second attempt if it fails.
+Recording it as the located cause and the named fix is worth more than a rushed edit.
+
 THE ACCOUNTING CONTRADICTS ITSELF, and that is where this stops.
 
 `EAF0big` calls `runtime.BigAllocReport()`, which was the last plausible allocator in the
