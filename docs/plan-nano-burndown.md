@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, INSTRUMENTATION REMOVED, TREE CLEAN. The timing probes (`PH2`/`PH4` timestamps,
+  `PHT` phase split, `MRX` mark split) were diagnostic only and are out of the tree; the
+  compiler builds at `rc=0` without them and the inventory is unchanged at push 352. The
+  prologue-versus-block-loop split was ATTEMPTED AND ABANDONED: the insertion regex matched to
+  the last closing brace in `ir_emit.mx` and deleted code, which `e.operand undefined` caught
+  immediately; the file was restored from HEAD rather than repaired, because the numbers already
+  in hand (950ms fixed + ~5ms/instruction) are what the split was meant to confirm, and a
+  half-applied probe is not worth the risk to a working tree.
+  WHAT STANDS, all measured and reproducible by re-adding the probes exactly as the log above
+  describes: the build is single-threaded; ~403 of 3608 functions hold 55% of the time; all of
+  it is inside `emitFunctionOf`; the cost is linear in instructions at ~5ms each PLUS a ~950ms
+  fixed charge per function; and the mark passes are not it.
+
 - 2026-12-01, THE BUILD COST IS A ~950ms FIXED CHARGE PER FUNCTION plus ~5ms per instruction,
   and the fixed part dominates. Measured on 89 functions with their block and instruction
   counts printed beside the body-emit time:
