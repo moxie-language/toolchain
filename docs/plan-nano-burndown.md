@@ -2754,6 +2754,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, step 32 `420b5d78`: **`strlist.add` and `bytesBuf` for `main.mx`, push 411 -> 390.**
+  21 sites across the string accumulators (`allFiles`, `cFiles`, `execArgs`, `files`, `impKeys`,
+  `ks`, `ldArgs`, `linkArgs`, `names`, `out`, `sorted`) and the byte ones (`buf`, `out`).
+  `strlist` existed and gained the `add` it lacked; `bytesBuf []byte` is new because `byteList`
+  holds `[]byte`, not `byte`.
+  BANKED AND REUSED: this patch was written in the previous round, when the machine was running
+  at about 130 compiler functions an hour and the gate would have taken most of a day. When the
+  load dropped to 0.75 it was applied unchanged and gated normally - which is the case for
+  saving a step as a patch rather than discarding it.
+  Verified: legacy `rc=0`, `s1 -> s2` `rc=0` (5,205,792), `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `502395574bd7d4cc9c9d`.
+
 - 2026-12-01, PREPARED BUT NOT GATED: `strlist.add` / `bytesBuf` for `main.mx`'s string and byte
   accumulators, 21 sites, push 411 -> 390. Legacy built it at `rc=0`, but the machine is now at
   about 130 compiler functions an hour (`s2` was at nf=266 after an hour), so the two stage4
