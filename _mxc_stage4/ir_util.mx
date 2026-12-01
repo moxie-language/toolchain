@@ -152,6 +152,87 @@ func (s *strSet) has(k string) (ok bool) {
 	}
 }
 
+// strSetGrow is strSet for a membership test whose bound is not known when the set
+// is built: it keeps its arena and rehashes at three quarters load. strSet stays
+// fixed on purpose (nothing allocates after construction), so a caller that cannot
+// size the set up front takes this one instead of guessing a bound and probing
+// forever when it is wrong.
+type strSetGrow struct {
+	keys []string
+	used []uint8
+	mask int32
+	n    int32
+	a    *runtime.Arena
+}
+
+func newStrSetGrow(a *runtime.Arena) (s strSetGrow) {
+	s.a = a
+	s.mask = 63
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64)*unsafe.Sizeof(""))), 64)
+	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, 64)), 64)
+	return s
+}
+
+func (s *strSetGrow) grow() {
+	oldKeys, oldUsed := s.keys, s.used
+	oldLen := int32(len(oldKeys))
+	n := oldLen * 2
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(s.a, uintptr(n)*unsafe.Sizeof(""))), n)
+	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(s.a, uintptr(n))), n)
+	s.mask = n - 1
+	s.n = 0
+	for i := int32(0); i < oldLen; i++ {
+		if oldUsed[i] != 0 {
+			s.add(oldKeys[i])
+		}
+	}
+}
+
+func (s *strSetGrow) add(k string) {
+	if s.used == nil {
+		panic("strSetGrow: add on an uninitialised set")
+	}
+	if (s.n+1)*4 >= int32(len(s.used))*3 {
+		s.grow()
+	}
+	i := int32(factHash(k)) & s.mask
+	for {
+		if s.used[i] == 0 {
+			s.keys[i] = k
+			s.used[i] = 1
+			s.n++
+			return
+		}
+		if s.keys[i] == k {
+			return
+		}
+		i = (i + 1) & s.mask
+	}
+}
+
+func (s *strSetGrow) has(k string) (ok bool) {
+	if s.used == nil {
+		return false
+	}
+	i := int32(factHash(k)) & s.mask
+	for {
+		if s.used[i] == 0 {
+			return false
+		}
+		if s.keys[i] == k {
+			return true
+		}
+		i = (i + 1) & s.mask
+	}
+}
+
+func (s *strSetGrow) len() (n int32) {
+	if s.used == nil {
+		return 0
+	}
+	return s.n
+}
+
 func (s *strSet) len() (n int32) {
 	if s.used == nil {
 		return 0

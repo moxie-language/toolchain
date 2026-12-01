@@ -412,7 +412,7 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 	prog.imported[pkg.Path] = p
 
 	pb := &ssaPkgBuilder{pkg: p, info: info, prog: prog,
-		funcDecls: map[string]*syntax.FuncDecl{}, hasBody: map[string]bool{}}
+		funcDecls: map[string]*syntax.FuncDecl{}, hasBody: newStrSetGrow(runtime.CurrentArena())}
 	p.b = pb
 
 	// Imports are file-scoped: each file gets a scope (parent = pkg scope)
@@ -551,7 +551,7 @@ type ssaPkgBuilder struct {
 	// first body while the file that lost was never reported. Legacy rejects
 	// it through go/types ("main redeclared in this block"), so stage4 accepts
 	// nothing legacy does not.
-	declared      map[string]bool
+	declared      strSetGrow
 	fileScopes    map[*syntax.File]*types.Scope
 	curFileScope  *types.Scope
 	varInitScopes map[*syntax.VarDecl]*types.Scope
@@ -562,7 +562,7 @@ type ssaPkgBuilder struct {
 	// hasBody marks the synthesised members - __varinit and the synthetic main
 	// a library gets for its package-var initialisers - which have a body but
 	// no declaration.
-	hasBody   map[string]bool
+	hasBody   strSetGrow
 	segScopes []segScope
 }
 
@@ -1188,14 +1188,14 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 		recvName := ssaRecvTypeName(d.Recv)
 		if recvName != "" && d.Name.Value != "_" {
 			key := "method " | recvName | "." | d.Name.Value
-			if pb.declared == nil {
-				pb.declared = map[string]bool{}
+			if pb.declared.used == nil {
+				pb.declared = newStrSetGrow(runtime.CurrentArena())
 			}
-			if pb.declared[key] {
+			if pb.declared.has(key) {
 				addCompileError(key | " already declared")
 				return
 			}
-			pb.declared[key] = true
+			pb.declared.add(key)
 		}
 		pb.registerMethod(d)
 		return
@@ -1230,14 +1230,14 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 	// never a redeclaration - math/big declares `_` several times, which
 	// run_tests.sh caught the moment this check landed without the exemption.
 	if d.Name.Value != "_" {
-		if pb.declared == nil {
-			pb.declared = map[string]bool{}
+		if pb.declared.used == nil {
+			pb.declared = newStrSetGrow(runtime.CurrentArena())
 		}
-		if pb.declared[d.Name.Value] {
+		if pb.declared.has(d.Name.Value) {
 			addCompileError(d.Name.Value | " redeclared in this block")
 			return
 		}
-		pb.declared[d.Name.Value] = true
+		pb.declared.add(d.Name.Value)
 	}
 	var obj *types.TCFunc
 	if o := pb.pkg.Pkg.Scope.Lookup(d.Name.Value); o != nil {
@@ -1673,7 +1673,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 			Prog:      pb.prog,
 		}
 		pb.pkg.SetMember("__varinit", newMemberFunc(initFn))
-		pb.hasBody["__varinit"] = true
+		pb.hasBody.add("__varinit")
 		return
 	}
 	if memberIsNone(pb.pkg.Members["main"]) {
@@ -1686,7 +1686,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 		}
 		pb.pkg.SetMember("main", newMemberFunc(mainFn))
 	}
-	pb.hasBody["main"] = true
+	pb.hasBody.add("main")
 }
 
 // buildBody builds exactly one member body. Every allocation lands in whatever
@@ -1706,12 +1706,12 @@ func (pb *ssaPkgBuilder) buildBody(name string) {
 		pb.curFileScope = pb.declScope(syntax.NewDecl(unsafe.Pointer(d), syntax.DeclFunc))
 		pb.buildFunc(d)
 		pb.curFileScope = nil
-		if name == "main" && pb.hasBody["__varinit"] {
+		if name == "main" && pb.hasBody.has("__varinit") {
 			pb.injectVarInitCalls()
 		}
 		return
 	}
-	if name == "main" && pb.hasBody["main"] {
+	if name == "main" && pb.hasBody.has("main") {
 		pb.buildSyntheticMain()
 	}
 }
