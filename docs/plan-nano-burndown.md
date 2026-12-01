@@ -1792,7 +1792,22 @@ also reclaimed.
 
 ### 3.0.2 THE PUSH WORKLIST, CLASSIFIED (measured, round 126)
 
-479 `push(` sites remain (28 removed by step 27, the emitter operand scratch). Classified by the fix each needs, they are:
+438 `push(` sites remain. CLASSIFIED BY SHAPE - measured, and this decides effort per batch:
+
+    locals    120      clean: a named type with `add` takes them, as byteList/implList/varList did
+    parameters  6      invasive: the parameter's type changes, so every call site changes too
+
+    ssa_builder.mx 47 local / 2 param     main.mx 29 / 1     compile_exports 8 / 0
+    ir_deepcopy 7 / 0    ir_emit 6 / 0    ir_wasmspawn 6 / 0    ir_rewrite 5 / 0
+    ir_typecheck 2 / 3   the rest 1-3 / 0
+
+So the named-type method covers essentially the whole remainder, and `SSAValue` is NOT a clean
+batch despite being the largest element type: its 20-odd sites are split between locals (`args`,
+`multiVals`) and the `vals` parameter of `emitReturn`, which is why it needs per-function reading
+rather than a group replace. `varList` (step 30) landed in one pass because all five files
+declared the same element type.
+
+Classified by the fix each needs, the older breakdown:
 
 | class | sites | fix |
 | --- | --- | --- |
