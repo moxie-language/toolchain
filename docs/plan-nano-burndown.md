@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, step 33 `c54837c7`: **named types for the string, byte, int32 and types.Type
+  accumulators, push 390 -> 356.** The largest batch of the session: 34 accumulators across
+  nine files, converted to `strlist.add`, `bytesBuf.add`, `int32List.add` and `typeList.add`,
+  plus `pkgList` and `ifaceMethodList` for `main.mx`. One gate covered all of it, which is the
+  point - a gate costs hours whether the step is five sites or thirty-four.
+  FOUR REPAIRS the compiler caught before it built, all now recorded as the shape of this work:
+  `strlist` already had an `add`; `x = push(x, v)` becomes `x.add(v)` and must lose the
+  assignment; `m.pkgs := pkgList{...}` is an ASSIGNMENT through a selector and keeps `=`;
+  and `push(out, xs...)` cannot become `out.add(xs...)` because `add` takes one element - those
+  spread sites stayed as `push`.
+  Verified: legacy `rc=0`, `s1 -> s2` `rc=0` (5,203,144), `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `b5eb4a6e55c4426c7112`.
+
 - 2026-12-01, PREPARED BUT NOT GATED: `typeList`, `pkgList`, `ifaceMethodList` and `int32List`,
   5 sites, push 390 -> 385. Legacy `rc=0`, banked as `~/ngwork/tmp/step33-types.patch`
   (187 lines). Not gated because the machine was back to about 370 compiler functions an hour
