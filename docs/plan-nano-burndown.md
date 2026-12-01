@@ -2754,6 +2754,25 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, MAPS 240 -> 238 BY DELETION, AND THE NEXT SET BATCH PREPARED.
+  `typeDBIntersects` and `typeDBImplIntersects` in `type_db.mx` were dead - the first was called
+  only by the second, and the second had no callers anywhere in the tree (checked across all
+  `.mx`). Both took `set map[string]bool`, so removing them removes two maps with no behaviour
+  to verify: unreachable code cannot be depended on. Legacy `rc=0`, inventory now maps 238.
+  NEXT BATCH, PREPARED AND MECHANICAL: `ssa_builder.mx`'s two membership sets are pure strSet
+  shapes (measured by reading every use, not sampled):
+      declared map[string]bool   reads `pb.declared[key]`, writes `pb.declared[key] = true`
+      hasBody  map[string]bool   reads `pb.hasBody["main"]`, writes `= true`
+  `strSet` in `ir_util.mx` already provides exactly this (`newStrSet(arena, n)`, `add`, `has`,
+  `len`), so the conversion is `map[string]bool{}` -> `newStrSet(runtime.CurrentArena(), 64)`,
+  `x[k]` -> `x.has(k)`, `x[k] = true` -> `x.add(k)`, in that file and at its initialisers
+  (`ssa_builder.mx:415, 554, 565, 1192, 1234`).
+  THE SAME PATTERN COVERS the other standalone `map[string]bool` sites: `ir_emit.mx:146` and
+  `ir_descriptors.mx:568` (`emittedPkgpaths`), `ir_typecheck.mx:171` (`mxhLoaded`), and the
+  `main.mx` ones at 5580, 7772 (`cctx.mxhLoaded`). The nested
+  `map[string]map[string]bool` sites (`mxhGenerics`, `regMethods`, `rootNestedFlagMap`) are a
+  different conversion and count separately.
+
 - 2026-12-01, BANKED PATCH EXTENDED TO TWO EXTRACTIONS. `~/ngwork/tmp/step35-floatfixup.patch`
   (356 lines, `ir_binop.mx` only) now carries both:
   - `floatFixup(b, lv, rv, lt, rt) (o1, o2, t1, t2 string)` - 119 lines, the float promotion,
