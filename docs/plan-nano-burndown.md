@@ -2754,6 +2754,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, BANKED PATCH EXTENDED TO TWO EXTRACTIONS. `~/ngwork/tmp/step35-floatfixup.patch`
+  (356 lines, `ir_binop.mx` only) now carries both:
+  - `floatFixup(b, lv, rv, lt, rt) (o1, o2, t1, t2 string)` - 119 lines, the float promotion,
+    demotion and fpext path;
+  - `shiftOrAndNot(b, reg, lv, rv, lt) (handled bool)` - 39 lines, the shift pair and `&^`.
+  Both built with legacy at `rc=0` BEFORE banking. The null-compare pair was left out on
+  purpose: it is longer, depends on a computed `isNullCmp`, and a third extraction in a diff
+  that cannot be gated is risk without evidence.
+
+      git apply ~/ngwork/tmp/step35-floatfixup.patch
+      # legacy rc=0, s1 -> s2, s2 -> s3, compare, and TIME the gate
+
 - 2026-12-01, PREPARED BUT NOT GATED: **the float path of `emitBinOp` extracted** into
   `(*irEmitter).floatFixup(b, lv, rv, lt, rt) (o1, o2, t1, t2 string)`, 119 lines moved out of
   a 4,859-instruction function into their own SSA body. Legacy built it at `rc=0`. Banked as
