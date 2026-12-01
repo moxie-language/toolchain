@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **240** | **0** | **390** | **0** | **0** |
+| **total** | **240** | **0** | **356** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 240, push 390, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 240, push 356, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -2520,7 +2520,7 @@ worth starting while the base is unverified.
 
 Read this before anything else.
 
-**Inventory**: maps 240, interfaces 0, push 390, fixed arrays 0, generics 0.
+**Inventory**: maps 240, interfaces 0, push 356, fixed arrays 0, generics 0.
 
 **THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
 no conversion could be gated because no compiler could be built in the box. That was wrong,
