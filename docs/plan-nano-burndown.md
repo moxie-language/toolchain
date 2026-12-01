@@ -2739,6 +2739,16 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, step 30 `31bfac88`: **`varList` for the TCVar accumulators, push 460 -> 438.**
+  A 5-file step - the largest this session - and it needed no repairing on the first build:
+  `vars`, `params` and `results` are all `[]*types.TCVar` in `compile_exports.mx`,
+  `ir_descriptors.mx`, `ir_typecheck.mx` and `ssa_builder.mx`, so the declarations were
+  converted as a group (`var X []*types.TCVar` and the `[]*types.TCVar{:0:...}` forms) and the
+  23 append sites by name. `ssa_builder.mx` also carries a `params := []SSAValue{...}` local
+  whose pushes were untouched, which is why the type check matters more than the name.
+  All three gates run: legacy `rc=0`, `s1 -> s2` `rc=0` (5,210,376), `s2 -> s3` `rc=0`,
+  `s3 = s2` sha `8b52d160f38e9c9a17ba`.
+
 - 2026-11-30, step 29 `52f9bca3`: **`implList` for `ifaceImpl`, push 477 -> 460.** 18 sites in
   `ir_iface.mx`; the named type holds the one remaining push in its `add`. The returns needed no
   conversion - a named and an unnamed slice of the same element are assignable.
