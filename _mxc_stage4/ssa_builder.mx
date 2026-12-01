@@ -2168,7 +2168,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 			// put the error at the blank's position and a zero at the named
 			// result's - the aggregate came out inverted
 			// (%rv98 = the error inserted at field 0, the zero at field 1).
-			var vals []SSAValue
+			var vals ssaList
 			nj := 0
 			if fb.fn.Signature != nil && fb.fn.Signature.Results != nil {
 				for i := int32(0); i < fb.fn.Signature.Results.Len(); i++ {
@@ -2177,7 +2177,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 						continue
 					}
 					if res.Name == "" || res.Name == "_" {
-						push(vals, (&SSAConst{kind: ValKindConst, typ: res.Typ, val: nil}).ssa())
+						vals.add((&SSAConst{kind: ValKindConst, typ: res.Typ, val: nil}).ssa())
 						continue
 					}
 					if nj >= len(fb.namedResults) {
@@ -2189,7 +2189,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 					if p := types.AsPointer(elemType); p != nil {
 						elemType = p.Base
 					}
-					push(vals, fb.emitLoad(nr.ssa(), elemType))
+					vals.add(fb.emitLoad(nr.ssa(), elemType))
 				}
 			} else {
 				for _, nr := range fb.namedResults {
@@ -2197,7 +2197,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 					if p := types.AsPointer(elemType); p != nil {
 						elemType = p.Base
 					}
-					push(vals, fb.emitLoad(nr.ssa(), elemType))
+					vals.add(fb.emitLoad(nr.ssa(), elemType))
 				}
 			}
 			fb.emitReturn(vals, 0)
@@ -2535,7 +2535,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 	lhsList, lhsIsList := syntax.AsListExpr(s.Lhs)
 	rhsList, rhsIsList := syntax.AsListExpr(s.Rhs)
 	if lhsIsList && rhsIsList && len(lhsList.ElemList) == len(rhsList.ElemList) {
-		vals := []SSAValue{:len(rhsList.ElemList)}
+		vals := ssaList{:len(rhsList.ElemList)}
 		for i, re := range rhsList.ElemList {
 			vals[i] = fb.buildExpr(re)
 		}
@@ -3807,7 +3807,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 		}
 	}
 	if rhsList, ok := syntax.AsListExpr(s.Rhs); ok && len(rhsList.ElemList) == len(names) {
-		vals := []SSAValue{:len(rhsList.ElemList)}
+		vals := ssaList{:len(rhsList.ElemList)}
 		for i, re := range rhsList.ElemList {
 			vals[i] = fb.buildExpr(re)
 		}
@@ -5418,26 +5418,26 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 			}
 		}
 	}
-	var vals []SSAValue
+	var vals ssaList
 	if !s.Results.IsNil() {
 		if list, ok := syntax.AsListExpr(s.Results); ok {
 			for i, el := range list.ElemList {
 				v := fb.buildExpr(el)
 				if !ssaIsNil(v) {
-					push(vals, v)
+					vals.add(v)
 				} else {
 					var zeroType types.Type
 					if fb.fn.Signature != nil && fb.fn.Signature.Results != nil && int32(i) < int32(fb.fn.Signature.Results.Len()) {
 						zeroType = fb.fn.Signature.Results.At(int32(i)).Typ
 					}
-					push(vals, (&SSAConst{kind: ValKindConst, typ: zeroType, val: nil}).ssa())
+					vals.add((&SSAConst{kind: ValKindConst, typ: zeroType, val: nil}).ssa())
 				}
 			}
 		} else {
 			v := fb.buildExpr(s.Results)
 			if !ssaIsNil(v) {
 				if (v).SSAType() == nil {
-					push(vals, v)
+					vals.add(v)
 				} else if tup := types.AsTuple((v).SSAType()); tup != nil && (tup.Len() > 1) {
 					{
 						var zzq26 *SSAExtract
@@ -5446,11 +5446,11 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 						zzq26.typ = tup.At(i).Typ
 						zzq26.name = fb.nextName()
 						fb.emit(zzq26.toInstr())
-						push(vals, zzq26.ssa())
+						vals.add(zzq26.ssa())
 					}
 					}
 				} else {
-					push(vals, v)
+					vals.add(v)
 				}
 			}
 		}
@@ -5475,7 +5475,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 					continue
 				}
 				if res.Name == "" || res.Name == "_" {
-					push(vals, (&SSAConst{kind: ValKindConst, typ: res.Typ, val: nil}).ssa())
+					vals.add((&SSAConst{kind: ValKindConst, typ: res.Typ, val: nil}).ssa())
 					continue
 				}
 				if nj >= len(fb.namedResults) {
@@ -5487,7 +5487,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 				if p := types.AsPointer(elemType); p != nil {
 					elemType = p.Base
 				}
-				push(vals, fb.emitLoad(nr.ssa(), elemType))
+				vals.add(fb.emitLoad(nr.ssa(), elemType))
 			}
 		} else {
 			for _, nr := range fb.namedResults {
@@ -5495,7 +5495,7 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 				if p := types.AsPointer(elemType); p != nil {
 					elemType = p.Base
 				}
-				push(vals, fb.emitLoad(nr.ssa(), elemType))
+				vals.add(fb.emitLoad(nr.ssa(), elemType))
 			}
 		}
 	}
@@ -5722,7 +5722,7 @@ func (fb *ssaFuncBuilder) buildDeferMethodTarget(sel *syntax.SelectorExpr, argEx
 }
 
 func prependValue(first SSAValue, rest []SSAValue) (all []SSAValue) {
-	all = []SSAValue{:0:len(rest) + 1}
+	all := ssaList{:0:len(rest) + 1}
 	push(all, first)
 	for _, r := range rest {
 		push(all, r)
@@ -5798,9 +5798,9 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 	}
 	var body SSAValue
 	if mfn != nil {
-		callArgs := []SSAValue{:0:len(thunk.Params)}
+		callArgs := ssaList{:0:len(thunk.Params)}
 		for _, p := range thunk.Params {
-			push(callArgs, p.ssa())
+			callArgs.add(p.ssa())
 		}
 		call := &SSACall{Call: SSACallCommon{Value: mfn.ssa(), Args: callArgs}}
 		call.typ = retType
@@ -5811,9 +5811,9 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 	} else {
 		// Ensure, not []SSAValue{:0:n-1}: an invoke thunk with no params would
 		// ask for a negative capacity, and a negative length is not a length.
-		invArgs := []SSAValue{}
+		invArgs := ssaList{}
 		for i := int32(1); i < int32(len(thunk.Params)); i++ {
-			push(invArgs, thunk.Params[i].ssa())
+			invArgs.add(thunk.Params[i].ssa())
 		}
 		inv := &SSAInvoke{X: recvParam.ssa(), MethodName: methodName, IfaceType: iface, Args: invArgs}
 		inv.typ = retType
@@ -6818,10 +6818,10 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 					}
 					args4 = fb.coerceArgsToInterface(args4, fn2.Signature)
 				}
-				allArgs := []SSAValue{:0:len(args4) + 1}
-				push(allArgs, fixedRecv)
+				allArgs := ssaList{:0:len(args4) + 1}
+				allArgs.add(fixedRecv)
 				for _, ma := range args4 {
-					push(allArgs, ma)
+					allArgs.add(ma)
 				}
 				var retType2 types.Type
 				if fn2.Signature != nil {
@@ -6968,9 +6968,9 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 	nVariadic := len(args) - nFixed
 	if nVariadic <= 0 {
 		nilSlice := NewSSAConst((&types.ConstNil{Kind: types.ConstNilKind, }).Const(), sig.Params.At(sig.Params.Len()-1).Typ)
-		result2 := []SSAValue{:nFixed:nFixed + 1}
+		result2 := ssaList{:nFixed:nFixed + 1}
 		copy(result2, args[:nFixed])
-		push(result2, nilSlice.ssa())
+		result2.add(nilSlice.ssa())
 		return result2
 	}
 	sliceType := sig.Params.At(sig.Params.Len() - 1).Typ
@@ -7018,23 +7018,23 @@ func (fb *ssaFuncBuilder) wrapVariadicArgs(args []SSAValue, sig *types.Signature
 		fb.emitStore(zzq30.ssa(), v)
 	}
 	}
-	result := []SSAValue{:nFixed:nFixed + 1}
+	result := ssaList{:nFixed:nFixed + 1}
 	copy(result, args[:nFixed])
-	push(result, ms.ssa())
+	result.add(ms.ssa())
 	return result
 }
 
 func (fb *ssaFuncBuilder) buildArgs(argList []syntax.Expr) (ss []SSAValue) {
-	args := []SSAValue{:0:len(argList)}
+	args := ssaList{:0:len(argList)}
 	for _, a := range argList {
 		v := fb.buildExpr(a)
 		if !ssaIsNil(v) {
-			push(args, v)
+			args.add(v)
 		}
 	}
 	if len(args) == 1 && !ssaIsNil(args[0]) {
 		if t := types.AsTuple((args[0]).SSAType()); t != nil && (t.Len() > 1) {
-			expanded := []SSAValue{:0:t.Len()}
+			expanded := ssaList{:0:t.Len()}
 			{
 				var zzq31 *SSAExtract
 			for i := int32(0); i < int32(t.Len()); i++ {
@@ -7042,7 +7042,7 @@ func (fb *ssaFuncBuilder) buildArgs(argList []syntax.Expr) (ss []SSAValue) {
 				zzq31.typ = t.At(int32(i)).Typ
 				zzq31.name = fb.nextName()
 				fb.emit(zzq31.toInstr())
-				push(expanded, zzq31.ssa())
+				expanded.add(zzq31.ssa())
 			}
 			}
 			return expanded
@@ -7747,10 +7747,10 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 		}
 	}
 	entry := NewSSABasicBlock(wrapper, "entry")
-	args := []SSAValue{:0:1 + len(wrapper.Params)}
-	push(args, fv.ssa())
+	args := ssaList{:0:1 + len(wrapper.Params)}
+	args.add(fv.ssa())
 	for _, p := range wrapper.Params {
-		push(args, p.ssa())
+		args.add(p.ssa())
 	}
 	var retType types.Type
 	if methodSig.Results != nil && methodSig.Results.Len() == 1 {
@@ -8003,10 +8003,10 @@ func (fb *ssaFuncBuilder) tryGenericMethodCall(sel *syntax.SelectorExpr, recv SS
 		}
 	}
 	args := fb.buildArgs(argList)
-	allArgs := []SSAValue{:0:len(args) + 1}
-	push(allArgs, fixed)
+	allArgs := ssaList{:0:len(args) + 1}
+	allArgs.add(fixed)
 	for _, ma := range args {
-		push(allArgs, ma)
+		allArgs.add(ma)
 	}
 	return fb.emitCallToSSAFunc(fn, allArgs, hasDots), true
 }
@@ -9583,7 +9583,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		fb.emit(mc0.toInstr())
 		return mc0.ssa()
 	}
-	bindings := []SSAValue{:0:len(anon.FreeVars)}
+	bindings := ssaList{:0:len(anon.FreeVars)}
 	for _, fv := range anon.FreeVars {
 		obj := fb.lookupObject(fv.name)
 		if obj != nil {
@@ -9591,9 +9591,9 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 				if alloc := (*SSAAlloc)(asSSAAlloc(addr)); alloc != nil {
 					alloc.Heap = true
 				}
-				push(bindings, addr)
+				bindings.add(addr)
 			} else if pfv2, ok28 := fb.freeVarPtrs[fv.name]; ok28 {
-				push(bindings, pfv2.ssa())
+				bindings.add(pfv2.ssa())
 			} else {
 				// No live slot for this captured name. Binding a nil pointer
 				// here produced a closure that called through a null captured
@@ -9601,13 +9601,13 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 				// to null" in a frame unrelated to the capture (smesh's
 				// create-vault UI). Fail at compile time and name it.
 				addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
-				push(bindings, (&SSAConst{kind: ValKindConst, typ: types.NewPointer(fv.typ).Type(), val: nil}).ssa())
+				bindings.add((&SSAConst{kind: ValKindConst, typ: types.NewPointer(fv.typ).Type(), val: nil}).ssa())
 			}
 		} else if pfv, ok := fb.freeVarPtrs[fv.name]; ok {
-			push(bindings, pfv.ssa())
+			bindings.add(pfv.ssa())
 		} else {
 			addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
-			push(bindings, (&SSAConst{kind: ValKindConst, typ: types.NewPointer(fv.typ).Type(), val: nil}).ssa())
+			bindings.add((&SSAConst{kind: ValKindConst, typ: types.NewPointer(fv.typ).Type(), val: nil}).ssa())
 		}
 	}
 	mc := &SSAMakeClosure{Fn: anon.ssa(), Bindings: bindings}
