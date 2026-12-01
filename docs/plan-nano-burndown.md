@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, step 31 `17b814eb`: **`ssaList` for the SSAValue accumulators, push 438 -> 411.**
+  Ten accumulators in `ssa_builder.mx` (`all`, `allArgs`, `args`, `callArgs`, `bindings`,
+  `expanded`, `invArgs`, `result`, `result2`, `vals`); 27 append sites converted.
+  The 5-file `varList` step landed in one pass because every file declared the same element
+  type. THIS one did not: ten of the same names are `[]SSAValue` or `[]types.Type` PARAMETERS in
+  other functions of the same file, so a group replace broke them and an automated revert loop
+  (`X.add undefined (type T has no method add)` -> back to `push(X, ...)`) was needed to settle
+  it. The lesson is the sharper version of the earlier one: the same name can be a local in one
+  function and a parameter in another, in the SAME file, so the declaration's SCOPE matters and
+  a regex over the file cannot know it - only the type checker can.
+  Verified: legacy `rc=0`, `s1 -> s2` `rc=0` (5,208,056), `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `f8c321abe89ad12b4d8f`.
+
 - 2026-12-01, step 30 `31bfac88`: **`varList` for the TCVar accumulators, push 460 -> 438.**
   A 5-file step - the largest this session - and it needed no repairing on the first build:
   `vars`, `params` and `results` are all `[]*types.TCVar` in `compile_exports.mx`,
