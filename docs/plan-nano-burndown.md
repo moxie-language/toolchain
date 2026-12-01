@@ -2754,6 +2754,20 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, PREPARED BUT NOT GATED: `strlist.add` / `bytesBuf` for `main.mx`'s string and byte
+  accumulators, 21 sites, push 411 -> 390. Legacy built it at `rc=0`, but the machine is now at
+  about 130 compiler functions an hour (`s2` was at nf=266 after an hour), so the two stage4
+  generations would need the better part of a day. Saved as a patch, tree restored clean:
+
+      git apply ~/ngwork/tmp/step32-strbyte.patch      # 353 lines, ir_util.mx + main.mx
+      # legacy rc=0, s1 -> s2 rc=0, s2 -> s3 rc=0, compare
+
+  THREE REPAIRS ARE ALREADY IN IT, each found by the compiler and worth knowing before a similar
+  batch: `strlist` ALREADY had an `add` (my duplicate was rejected); several sites were
+  `x = push(x, v)`, which becomes `x.add(v)` and must lose the assignment because `add` returns
+  nothing; and a regex for `files := []string{` also matched the assignment `p.files = ...`,
+  which is not a declaration and must keep `=`.
+
 - 2026-12-01, step 31 `17b814eb`: **`ssaList` for the SSAValue accumulators, push 438 -> 411.**
   Ten accumulators in `ssa_builder.mx` (`all`, `allArgs`, `args`, `callArgs`, `bindings`,
   `expanded`, `invArgs`, `result`, `result2`, `vals`); 27 append sites converted.
