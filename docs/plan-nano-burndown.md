@@ -2754,6 +2754,23 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, THE STRING-VALUED TABLE IS BLOCKED, three hypotheses eliminated. `strStrGrow` was
+  rewritten with a non-reentrant grow (`noGrow` set while rehashing, so `set` cannot re-enter
+  `grow`) and `globalTypes` converted alone again. Legacy `rc=0`; the one-minute repro
+  (`build -a ./pkg/typeapi`) still died with `rc=139`, and the fault address is the same class
+  each time (`0x2baf76`, `0x2baf86`) - a fixed code path, not data-dependent corruption.
+  ELIMINATED SO FAR, each by building and running rather than by reasoning:
+  - the arena: `CurrentArena` at the site and `RootArena` both fail; `strSetGrow` uses the same
+    two arena choices and passes a full gate;
+  - `regTypes`' per-member reset: `globalTypes` alone, created once and never reset, still dies;
+  - re-entrant rehash: the two-pass grow still dies.
+  WHAT REMAINS AND HOW TO TEST IT: the `vals []string` slice itself - allocation size, index, or
+  an aliasing rule this compiler enforces that a map hid. The way to find it is NOT another
+  compiler build: copy `strStrGrow` into a standalone `.mx` program, exercise set/get2/grow with
+  enough keys to force several rehashes, and run it boxed. That isolates the table from the
+  compiler in a minute per iteration instead of forty.
+  Reverted; maps 228, push 352, legacy `rc=0`.
+
 - 2026-12-01, THE STRING-VALUED TABLE FAILS ON ITS OWN, and the contrast with the working one is
   the lead. Converting `globalTypes` ALONE (created once in `emitIR`, never reset, 15 reads, 8
   writes, 4 existence checks) with `CurrentArena` at its own site still produced `rc=139`
