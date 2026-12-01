@@ -2754,6 +2754,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, STRING-VALUED TABLE: BLOCKED, and the reason is memory, not logic. Fifth attempt,
+  and it produced the one measurement that matters: **`globalDeclTypes` alone (one write, one
+  read) builds and RUNS correctly in a standalone harness** (`inserted=600 n=600 bad=0`, built by
+  the converted compiler), and then the same compiler **OOMs (`rc=137`) building the compiler**,
+  dying at the same point each time - 978 log lines, last line the `dispindex` mem diagnostic -
+  with and without the non-reentrant `noGrow` flag. So the table's logic is right, its small use
+  is right, and something about its use inside a full build grows without bound.
+  ALSO FIXED ALONG THE WAY: a bogus repro. `build -a ./pkg/typeapi` fails on the CLEAN compiler
+  too (`linker failed`, it is not a main package), so the earlier "one-minute repro" was
+  measuring nothing. The valid repro is building a small standalone program, which is what the
+  harness is.
+  STATE: reverted, maps 228, push 352, tree clean apart from the stopgap and the 4G script.
+  NEXT: do not retry the string-valued tables without first finding the growth. The instruments
+  to add are a counter of `newStrStrGrow` calls and of `grow` calls, printed per package: if
+  either is proportional to the member count rather than the key count, that is the leak.
+
 - 2026-12-01, THE STRING-VALUED TABLE IS BLOCKED, three hypotheses eliminated. `strStrGrow` was
   rewritten with a non-reentrant grow (`noGrow` set while rehashing, so `set` cannot re-enter
   `grow`) and `globalTypes` converted alone again. Legacy `rc=0`; the one-minute repro
