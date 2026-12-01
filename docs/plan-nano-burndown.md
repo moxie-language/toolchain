@@ -2754,6 +2754,25 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, PREPARED BUT NOT GATED: **the float path of `emitBinOp` extracted** into
+  `(*irEmitter).floatFixup(b, lv, rv, lt, rt) (o1, o2, t1, t2 string)`, 119 lines moved out of
+  a 4,859-instruction function into their own SSA body. Legacy built it at `rc=0`. Banked as
+  `~/ngwork/tmp/step35-floatfixup.patch` (265 lines, `ir_binop.mx` only), tree restored clean.
+
+      git apply ~/ngwork/tmp/step35-floatfixup.patch
+      # then legacy rc=0, s1 -> s2, s2 -> s3, compare, and TIME the gate
+
+  WHY NOT GATED NOW: the box is running an unrelated `iskra.test` at ~133% CPU (the owner's own
+  work, not to be touched), and `s2` reached only nf=345 in 3,535s - about 20s per function
+  against the 4s measured on an idle box. Two generations at that rate is most of a day, and a
+  gate timed under contention proves nothing about whether the extraction sped anything up,
+  which is the ONLY question this patch exists to answer.
+  WHAT TO MEASURE WHEN IT LANDS: `emitBinOp`'s 64.2s of emit and 4,859 instructions against the
+  new pair (`emitBinOp` minus 119 lines, plus `floatFixup`). The instruction TOTAL is unchanged
+  by construction; the claim to test is that the per-instruction slope falls when the body is
+  split, i.e. that the 13ms/ins at 4,859 instructions drops toward the 5-6ms/ins the ~1,000
+  instruction functions already show.
+
 - 2026-12-01, THE SPLIT PLAN FOR `emitBinOp`, prepared and not executed. The function is a
   24-condition dispatch cascade over `b.Op` and the operand types, 829 lines, 4,859 SSA
   instructions, 64.2s of emit. The conditions, in order, are at `ir_binop.mx:145, 211, 214, 230,
