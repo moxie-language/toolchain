@@ -2754,6 +2754,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, CORRECTION TO THE BUILD-TIME ENTRY BELOW: **the largest function by source length IS
+  the largest by emit time.** The earlier entry said no line-count monster appeared in the top
+  five; that top five came from a partial window that did not include `emitBinOp`. With the
+  block and instruction counts printed, the worst function in the build is
+  `(*irEmitter).emitBinOp`: **64,204 ms, 744 blocks, 4,859 instructions**, 13ms per instruction
+  against a ~5ms average. So both effects are real and both live in the same place:
+  - a ~950ms fixed charge per function;
+  - a per-instruction cost that rises with function size (5-6ms at ~1k instructions, 13ms at 4.9k).
+  THE TARGET IS `emitFunctionOf`'s per-instruction path, and the reason to split `emitBinOp` is
+  not its line count but its instruction count: 4,859 instructions in ONE function, when the
+  build's median function has a few hundred.
+
 - 2026-12-01, INSTRUMENTATION REMOVED, TREE CLEAN. The timing probes (`PH2`/`PH4` timestamps,
   `PHT` phase split, `MRX` mark split) were diagnostic only and are out of the tree; the
   compiler builds at `rc=0` without them and the inventory is unchanged at push 352. The
