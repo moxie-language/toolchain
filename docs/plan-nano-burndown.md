@@ -2754,6 +2754,24 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, BUILD-TIME MEASUREMENT, and it redirects the performance work. The compiler is
+  single-threaded (`threads=1`; `main.mx:923` says so), so a gate is two serial `-a`
+  self-builds of ~200 packages. Timestamping `PH2`/`PH4` per function and the package markers
+  gave, over 3,608 functions in one build:
+  - **403 functions cost >=1s and hold 55% of the total time** (860s of 1579s);
+  - the top eight are `emitValueCompare` 17.0s, `ifaceInlineScalar` 11.6s, `flushPhiTruncs`
+    10.4s, `buildBlock` 10.2s, `SSAAlloc.ssa` 9.7s, `deferArgType` 8.7s, `emitInvokeArgs`
+    8.5s, `buildIf` 8.1s;
+  - NONE of the 500-800 line functions by line count (`emitBinOp` 829, `emitBuiltCall` 630,
+    `typeCheckPkg` 555, `findIfaceImpls` 467) appears in that list. Line count is the wrong
+    proxy; cost per function is the right one.
+  - by package, the first 39 take 945s, of which `runtime` alone is 465s - again a function
+    count effect, not one pathological package.
+  THE TARGET THEREFORE: find why those eight functions cost 8-17s each. A function 10x longer
+  than a trivial one costing 90x more is the signature of an O(n^2) step inside emit, and
+  `flushPhiTruncs`/`deferArgType` are small enough that a quadratic is the only plausible
+  explanation worth testing first.
+
 - 2026-12-01, step 33 `c54837c7`: **named types for the string, byte, int32 and types.Type
   accumulators, push 390 -> 356.** The largest batch of the session: 34 accumulators across
   nine files, converted to `strlist.add`, `bytesBuf.add`, `int32List.add` and `typeList.add`,
