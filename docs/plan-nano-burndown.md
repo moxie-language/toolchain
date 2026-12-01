@@ -2754,6 +2754,20 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, PREPARED BUT NOT GATED: `typeList`, `pkgList`, `ifaceMethodList` and `int32List`,
+  5 sites, push 390 -> 385. Legacy `rc=0`, banked as `~/ngwork/tmp/step33-types.patch`
+  (187 lines). Not gated because the machine was back to about 370 compiler functions an hour
+  and this gate would have taken eight hours for five sites - poor value when a banked patch
+  lands unchanged on a later gate, as `step32` did.
+  TWO NEW TRAPS, both caught by the compiler:
+  * `fileSpan` is not visible from `ir_util.mx`, so a named type cannot live there for it -
+    the type must be declared in the file whose package sees the element type;
+  * the member-assignment trap again, in a different shape: `m.pkgs := pkgList{...}` must be
+    `m.pkgs = pkgList{...}`. A regex for `X := <type>{` catches assignments through a selector
+    because `\b` matches after a dot.
+  Apply with `git apply ~/ngwork/tmp/step33-types.patch`, then legacy `rc=0`, `s1 -> s2`,
+  `s2 -> s3`, compare.
+
 - 2026-12-01, step 32 `420b5d78`: **`strlist.add` and `bytesBuf` for `main.mx`, push 411 -> 390.**
   21 sites across the string accumulators (`allFiles`, `cFiles`, `execArgs`, `files`, `impKeys`,
   `ks`, `ldArgs`, `linkArgs`, `names`, `out`, `sorted`) and the byte ones (`buf`, `out`).
