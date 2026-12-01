@@ -2754,6 +2754,27 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, THE BUILD COST IS A ~950ms FIXED CHARGE PER FUNCTION plus ~5ms per instruction,
+  and the fixed part dominates. Measured on 89 functions with their block and instruction
+  counts printed beside the body-emit time:
+
+      ins    body_ms   us/ins
+       19      1009     53105
+       48      1368     28500
+      254      1752      6898
+      902      5028      5574
+     1553      9125      5876
+
+  Linear in instruction count (us/ins is flat at ~5-6ms over a 60x size range), so the
+  quadratic hypothesis is WRONG. But a 19-instruction function costing 1.0s is a fixed charge of
+  about 950ms per function, and 1500 functions x 0.95s is ~24 of the ~38 minute build.
+  RULED OUT: `markIndexAccesses` and `markReturnEscapes` (zero lines over 300ms in a full run),
+  the setup and anon-function phases of `emitBuiltMember` (0ms), and superlinearity.
+  THE NEXT INSTRUMENT: split `emitFunctionOf` into its prologue (everything before the block
+  loop) and the block loop. If the 950ms is the prologue it is one call to find; if it is
+  spread across blocks it is per-block setup. Either way it is ONE build to know, and it is the
+  single biggest lever left in the compiler - bigger than every remaining conversion combined.
+
 - 2026-12-01, THE COST IS ENTIRELY IN `emitFunctionOf`. Timed the three phases of
   `emitBuiltMember` (setup / `emitFunctionOf` / `emitAnonFuncsOf`) for every function over 1s:
   **setup 0 ms, anon 0 ms, body 67,971 ms across 24 functions** in that build - one hundred per
