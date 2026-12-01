@@ -8,6 +8,12 @@ import (
 )
 
 // JoinChunks concatenates byte slices in one allocation.
+// chunkList accumulates the pieces a rewrite assembles. add hides the one push, so
+// the builder carries a name instead of a bare [][]byte it only ever appends to.
+type chunkList [][]byte
+
+func (l chunkList) add(v []byte) { l = push(l, v) }
+
 func JoinChunks(chunks [][]byte) (r []byte) {
 	n := int32(0)
 	for _, c := range chunks {
@@ -451,14 +457,14 @@ func findMatchingBrace(src []byte, openIdx int32) (n int32) {
 
 func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 	chanKw := []byte("chan ")
-	var chunks [][]byte
+	var chunks chunkList
 	started := false
 	i := 0
 	for i < len(src) {
 		idx := LIndexFrom(src, i, chanKw)
 		if idx < 0 {
 			if started {
-				push(chunks, src[i:])
+				chunks.add(src[i:])
 			}
 			break
 		}
@@ -468,13 +474,13 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 		}
 		if j >= len(src) {
 			if started {
-				push(chunks, src[i:])
+				chunks.add(src[i:])
 			}
 			break
 		}
 		if src[j] == '<' && j+1 < len(src) && src[j+1] == '-' {
 			if started {
-				push(chunks, src[i:j+2])
+				chunks.add(src[i:j+2])
 			}
 			i = j + 2
 			continue
@@ -489,7 +495,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			if !started {
 				i = idx + 4
 			} else {
-				push(chunks, src[i:idx+4])
+				chunks.add(src[i:idx+4])
 				i = idx + 4
 			}
 			continue
@@ -503,7 +509,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 				if !started {
 					i = idx + 4
 				} else {
-					push(chunks, src[i:idx+4])
+					chunks.add(src[i:idx+4])
 					i = idx + 4
 				}
 				continue
@@ -513,7 +519,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 				if !started {
 					i = typeClose + 1
 				} else {
-					push(chunks, src[i:typeClose+1])
+					chunks.add(src[i:typeClose+1])
 					i = typeClose + 1
 				}
 				continue
@@ -525,7 +531,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			if !started {
 				i = idx + 4
 			} else {
-				push(chunks, src[i:idx+4])
+				chunks.add(src[i:idx+4])
 				i = idx + 4
 			}
 			continue
@@ -541,10 +547,10 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			chanType = resize(chanType, len(chanType)-1)
 		}
 		if !started {
-			push(chunks, src[:idx])
+			chunks.add(src[:idx])
 			started = true
 		} else {
-			push(chunks, src[i:idx])
+			chunks.add(src[i:idx])
 		}
 		// chan T{depth, budget}: the second field is the PER-MESSAGE byte budget,
 		// which the ring is sized from. It is an ordinary expression,
@@ -554,15 +560,15 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 		if len(depth) == 0 {
 			depth = []byte("1")
 		}
-		push(chunks, []byte("__slicealloc("))
-		push(chunks, chanType)
-		push(chunks, []byte(", "))
-		push(chunks, depth)
+		chunks.add([]byte("__slicealloc("))
+		chunks.add(chanType)
+		chunks.add([]byte(", "))
+		chunks.add(depth)
 		if len(budget) > 0 {
-			push(chunks, []byte(", "))
-			push(chunks, budget)
+			chunks.add([]byte(", "))
+			chunks.add(budget)
 		}
-		push(chunks, []byte(")"))
+		chunks.add([]byte(")"))
 		i = closeIdx + 1
 	}
 	if !started {
@@ -617,7 +623,7 @@ func splitChanSpec(inner []byte) (depth, budget []byte) {
 // Newlines in the replaced range are re-emitted so diagnostics keep their
 // line numbers.
 func RewriteEdgeDecls(src []byte) (buf []byte) {
-	var chunks [][]byte
+	var chunks chunkList
 	i := int32(0)
 	last := int32(0)
 	for i < len(src) {
@@ -724,28 +730,28 @@ func RewriteEdgeDecls(src []byte) (buf []byte) {
 		childType = push(childType, []byte(", ")...)
 		childType = push(childType, inText...)
 		childType = push(childType, []byte("]")...)
-		push(chunks, src[last:pStart])
-		push(chunks, []byte("var "))
-		push(chunks, paren)
-		push(chunks, []byte(" Edge["))
-		push(chunks, types)
-		push(chunks, []byte("]; var "))
-		push(chunks, cname)
-		push(chunks, []byte(" ")) // childType already carries Edge[...]
-		push(chunks, childType)
-		push(chunks, []byte("; __edgealloc(&"))
-		push(chunks, paren)
-		push(chunks, []byte(", &"))
-		push(chunks, cname)
-		push(chunks, []byte(", Edge["))
-		push(chunks, types)
-		push(chunks, []byte("]{}"))
-		push(chunks, []byte(", "))
-		push(chunks, depth)
-		push(chunks, []byte(")"))
+		chunks.add(src[last:pStart])
+		chunks.add([]byte("var "))
+		chunks.add(paren)
+		chunks.add([]byte(" Edge["))
+		chunks.add(types)
+		chunks.add([]byte("]; var "))
+		chunks.add(cname)
+		chunks.add([]byte(" ")) // childType already carries Edge[...]
+		chunks.add(childType)
+		chunks.add([]byte("; __edgealloc(&"))
+		chunks.add(paren)
+		chunks.add([]byte(", &"))
+		chunks.add(cname)
+		chunks.add([]byte(", Edge["))
+		chunks.add(types)
+		chunks.add([]byte("]{}"))
+		chunks.add([]byte(", "))
+		chunks.add(depth)
+		chunks.add([]byte(")"))
 		for nl := pStart; nl <= rc; nl++ {
 			if src[nl] == '\n' {
-				push(chunks, []byte("\n"))
+				chunks.add([]byte("\n"))
 			}
 		}
 		last = rc + 1
@@ -754,7 +760,7 @@ func RewriteEdgeDecls(src []byte) (buf []byte) {
 	if len(chunks) == 0 {
 		return src
 	}
-	push(chunks, src[last:])
+	chunks.add(src[last:])
 	return JoinChunks(chunks)
 }
 
