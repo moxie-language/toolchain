@@ -2754,6 +2754,26 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, THE SPLIT PLAN FOR `emitBinOp`, prepared and not executed. The function is a
+  24-condition dispatch cascade over `b.Op` and the operand types, 829 lines, 4,859 SSA
+  instructions, 64.2s of emit. The conditions, in order, are at `ir_binop.mx:145, 211, 214, 230,
+  251, 306, 337, 350, 355, 376, 393, 417, 483, 685, 706, 724, 730, 734, 738, 763, 787, 797,
+  807, 890` and each case returns its own IR text.
+  EVERY CASE SHARES `reg`, `lt`, `rt`, `lv`, `rv`, `isStringOp`, `lvIsIface`, `isNullCmp` and
+  the emitter `e`, so extraction is not mechanical: a helper needs those threaded through, or a
+  small state struct by pointer. The cleanest groups, in the order to take them:
+  1. the FLOAT path (`ir_binop.mx:787-920`: const-operand float promotion, `lt=="float"`,
+     untyped basic) - the largest self-contained block and the one with the least coupling;
+  2. the SHIFT/ANDNOT pair (`685-724`) - few locals;
+  3. the NULL-COMPARE pair (`393, 417`);
+  4. the STRING path (`376-482`).
+  EXPECTED EFFECT, stated so it can be checked rather than assumed: the instruction TOTAL does
+  not change, so the fixed-charge term is untouched; what improves is the per-instruction term,
+  which is 13ms at 4,859 instructions against 5-6ms at ~1,000. If splitting the float path
+  alone does not move the build noticeably, the per-instruction slope is not a size effect and
+  the next hypothesis should be the emitter's per-instruction state (the `vn=`/`rt=`/`at=`
+  counters in the `W segs=` diagnostic grew with the segment count).
+
 - 2026-12-01, CORRECTION TO THE BUILD-TIME ENTRY BELOW: **the largest function by source length IS
   the largest by emit time.** The earlier entry said no line-count monster appeared in the top
   five; that top five came from a partial window that did not include `emitBinOp`. With the
