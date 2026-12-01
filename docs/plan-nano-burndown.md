@@ -2754,6 +2754,16 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, step 37 `4bc8cd1e`: **`errSegs` to `strlist`, push 352 -> 344.** Three
+  `var errSegs []string` declarations in `ir_typecheck.mx` and eight push sites; a named
+  `[]string` is assignable to a `[]string` parameter, so `joinStrs` and the callers needed no
+  change.
+  MEASURED THIS ROUND, and it closes the local vein: **six local accumulators remain in the whole
+  compiler** (`*types.TCVar`, `*T`, `*syntax.Name`, `*types.IfaceMethod`, `[]*SSAAlloc`,
+  `fileSpan`). Everything else in the remaining 344 pushes is a PARAMETER or a RECEIVER FIELD -
+  `buf` 38, `chunks` 37, `out` 19, `l` 15, `result` 11 - which is the invasive shape the earlier
+  classification put at six sites and which has now grown to be the whole remainder.
+
 - 2026-12-01, STRING-VALUED TABLE: BLOCKED, and the reason is memory, not logic. Fifth attempt,
   and it produced the one measurement that matters: **`globalDeclTypes` alone (one write, one
   read) builds and RUNS correctly in a standalone harness** (`inserted=600 n=600 bad=0`, built by
