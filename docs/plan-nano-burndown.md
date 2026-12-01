@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **238** | **0** | **352** | **0** | **0** |
+| **total** | **228** | **0** | **352** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 238, push 352, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 228, push 352, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -2520,7 +2520,7 @@ worth starting while the base is unverified.
 
 Read this before anything else.
 
-**Inventory**: maps 238, interfaces 0, push 352, fixed arrays 0, generics 0.
+**Inventory**: maps 228, interfaces 0, push 352, fixed arrays 0, generics 0.
 
 **THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
 no conversion could be gated because no compiler could be built in the box. That was wrong,
@@ -2753,6 +2753,19 @@ slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions f
 handful of maps each.
 
 ## 8. Session log
+
+- 2026-12-01, step 36 `a1a0e1af`: **`strSetGrow` for five membership sets, maps 238 -> 228.**
+  `strSet` is fixed by design ("nothing allocates after construction"), so a set whose bound is
+  not known up front needed a sibling: `strSetGrow` keeps its arena and rehashes at three
+  quarters load. Converting to the fixed set without that would have turned a full table into an
+  INFINITE PROBE - a worse outcome than the map it replaced - which is why the growth path was
+  written before any site was touched.
+  Converted: `emittedPkgpaths`, `mxhLoaded`, `declared`, and both `hasBody` sets in
+  `ssa_builder.mx`. Every use was membership (`x[k]` read, `x[k] = true` write), so the
+  substitution was exact. `x == nil` became `x.used == nil`, because a struct is not comparable
+  to nil and the compiler said so at four sites.
+  Verified: legacy `rc=0`, `s1 -> s2` `rc=0` (5,208,488), `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `374d7b08d63850bfa923`.
 
 - 2026-12-01, MAPS 240 -> 238 BY DELETION, AND THE NEXT SET BATCH PREPARED.
   `typeDBIntersects` and `typeDBImplIntersects` in `type_db.mx` were dead - the first was called
