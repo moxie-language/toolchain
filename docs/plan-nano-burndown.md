@@ -2754,6 +2754,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, THE STRING-VALUED TABLE FAILS ON ITS OWN, and the contrast with the working one is
+  the lead. Converting `globalTypes` ALONE (created once in `emitIR`, never reset, 15 reads, 8
+  writes, 4 existence checks) with `CurrentArena` at its own site still produced `rc=139`
+  SIGSEGV - reproducible in under a minute on a small package (`build -a ./pkg/typeapi`), which
+  is the cheap repro the next attempt should use.
+  THE DECISIVE CONTRAST: `strSetGrow` - keys, `used`, `mask`, `n`, arena, same `unsafe.Slice`
+  + `ArenaAlloc` + `factHash` construction - PASSED A FULL GATE (step 36, sha
+  `374d7b08d63850bfa923`). `strStrGrow` is that plus a parallel `vals []string` allocated the
+  same way and written at the same index. So the arena, the hashing, the probing and the growth
+  are all proven; the fault is in the VALS slice - allocation, index, or the rehash that copies
+  `oldVals[i]` while `set` may itself grow.
+  NEXT ATTEMPT: write `strStrGrow` with a two-pass grow (collect survivors into a presized
+  scratch, then reinsert with growth disabled) so `set` cannot re-enter `grow` mid-rehash, and
+  test it with `build -a ./pkg/typeapi` before any gate.
+  Reverted; tree at `ddd94549`+plan, maps 228, push 352, legacy `rc=0`.
+
 - 2026-12-01, ATTEMPTED AND REVERTED: the string-VALUED tables. `strStrGrow` (keys/vals/used/
   mask/n + arena, growing at three quarters load) was written and `globalTypes`, `regTypes` and
   `globalDeclTypes` were converted - 8 map occurrences. Legacy built it at `rc=0` twice. Both
