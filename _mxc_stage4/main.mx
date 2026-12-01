@@ -214,7 +214,7 @@ func keepStrs(ss []string) (out []string) {
 	}
 	prev := runtime.CurrentArena()
 	runtime.SovereignSetArena(runtime.RootArena())
-	out = []string{:len(ss)}
+	out := strlist{:len(ss)}
 	copy(out, ss)
 	runtime.SovereignRestoreArena(prev)
 	return out
@@ -2644,7 +2644,7 @@ func joinStrings(ss []string, sep string) (s string) {
 		n += int32(len(v))
 	}
 	n += int32(len(sep)) * (int32(len(ss)) - 1)
-	buf := []byte{:0:n}
+	buf := bytesBuf{:0:n}
 	for i, v := range ss {
 		if i > 0 {
 			buf = buf | sep
@@ -2675,7 +2675,7 @@ func fnvHash(data []byte) (s string) {
 
 func fnvHex(h uint32) (s string) {
 	digits := "0123456789abcdef"
-	buf := []byte{:8}
+	buf := bytesBuf{:8}
 	for i := int32(7); i >= 0; i-- {
 		buf[i] = digits[h&0xf]
 		h >>= 4
@@ -2728,9 +2728,9 @@ func buildScratchDir(base, tag string) (s string) {
 }
 
 func pkgCacheKey(dir string, files []string) (s string) {
-	sorted := []string{:0:len(files)}
+	sorted := strlist{:0:len(files)}
 	for _, f := range files {
-		push(sorted, f)
+		sorted.add(f)
 	}
 	for i := int32(1); i < int32(len(sorted)); i++ {
 		for j := i; j > 0 && sorted[j] < sorted[j-1]; j-- {
@@ -2778,9 +2778,9 @@ func pkgHash(p *pkgInfo) (s string) {
 	if h, ok := bst.pkgKeyMemo[p.path]; ok {
 		return h
 	}
-	sorted := []string{:0:len(p.imports)}
+	sorted := strlist{:0:len(p.imports)}
 	for _, imp := range p.imports {
-		push(sorted, imp)
+		sorted.add(imp)
 	}
 	for i := int32(1); i < int32(len(sorted)); i++ {
 		for j := i; j > 0 && sorted[j] < sorted[j-1]; j-- {
@@ -2899,9 +2899,9 @@ func pkgExportHash(p *pkgInfo) (s string) {
 	if h, ok := bst.pkgExportKeyMemo[p.path]; ok {
 		return h
 	}
-	sorted := []string{:0:len(p.imports)}
+	sorted := strlist{:0:len(p.imports)}
 	for _, imp := range p.imports {
-		push(sorted, imp)
+		sorted.add(imp)
 	}
 	for i := int32(1); i < int32(len(sorted)); i++ {
 		for j := i; j > 0 && sorted[j] < sorted[j-1]; j-- {
@@ -2945,9 +2945,9 @@ func pkgExportHash(p *pkgInfo) (s string) {
 // linkSetHash hashes the set of packages (path@version) in a build so cached
 // dispatch tables are invalidated when the link set changes.
 func linkSetHash(pkgs []*pkgInfo) (h string) {
-	names := []string{:0:len(pkgs)}
+	names := strlist{:0:len(pkgs)}
 	for _, p := range pkgs {
-		push(names, p.path | "@" | p.version)
+		names.add(p.path | "@" | p.version)
 	}
 	for i := int32(1); i < int32(len(names)); i++ {
 		for j := i; j > 0 && names[j] < names[j-1]; j-- {
@@ -3498,13 +3498,13 @@ func concatSources(dir string, files []string) (buf []byte) {
 			bodyLen++
 		}
 	}
-	impKeys := []string{:0:imports.Len()}
+	impKeys := strlist{:0:imports.Len()}
 	for si := int32(0); si < imports.Slots(); si++ {
 		imp, ok := imports.KeyAt(si)
 		if !ok {
 			continue
 		}
-		push(impKeys, imp)
+		impKeys.add(imp)
 	}
 	for i := int32(1); i < int32(len(impKeys)); i++ {
 		for j := i; j > 0 && impKeys[j] < impKeys[j-1]; j-- {
@@ -3518,7 +3518,7 @@ func concatSources(dir string, files []string) (buf []byte) {
 			hdrLen += 2 + int32(len(imp))
 		}
 	}
-	out := []byte{:hdrLen + bodyLen}
+	out := bytesBuf{:hdrLen + bodyLen}
 	w := putStr(out, 0, "package ")
 	w = putStr(out, w, pkgName)
 	w = putStr(out, w, "\n")
@@ -3741,9 +3741,9 @@ func hasBuildConstraint(data []byte, forbidden []string) (ok bool) {
 		}
 		if skip > 0 {
 			// Build lines are bounded by the 512-byte scan window.
-			buf := []byte{:0:64}
+			buf := bytesBuf{:0:64}
 			for j := i + skip; j < int32(len(data)) && data[j] != '\n'; j++ {
-				push(buf, data[j])
+				buf.add(data[j])
 			}
 			line := string(buf)
 			if !evalBuildLine(line) {
@@ -4283,7 +4283,7 @@ func discoverPkg(pkgPath, root string) (p *pkgInfo) {
 			"faketime", "baremetal", "nintendoswitch", "boringcrypto", "gc"}
 	}
 	cFilesAll := listFiles(dir, ".c")
-	cFiles := []string{:0:len(cFilesAll)}
+	cFiles := strlist{:0:len(cFilesAll)}
 	for _, cf := range cFilesAll {
 		if mxutil.HasSuffix(cf, "_test.c") {
 			continue
@@ -4295,9 +4295,9 @@ func discoverPkg(pkgPath, root string) (p *pkgInfo) {
 		if cok && hasBuildConstraint(cdata, forbidden) {
 			continue
 		}
-		push(cFiles, cf)
+		cFiles.add(cf)
 	}
-	files := []string{:0:len(allMx)}
+	files := strlist{:0:len(allMx)}
 	for _, f := range allMx {
 		data, ok := mxutil.ReadFile(mxutil.JoinPath(dir, f))
 		if !ok {
@@ -4324,7 +4324,7 @@ func discoverPkg(pkgPath, root string) (p *pkgInfo) {
 		if !bst.quietDiscover {
 			mxutil.WriteStr(2, "    include: " | f | "\n")
 		}
-		push(files, f)
+		files.add(f)
 	}
 	if len(files) == 0 {
 		return nil
@@ -6170,10 +6170,10 @@ func printTargets() {
 
 func hex16(v uint64) (s string) {
 	digits := "0123456789abcdef"
-	buf := []byte{:0:16}
+	buf := bytesBuf{:0:16}
 	for i := int32(0); i < 16; i++ {
 		shift := uint64((15 - i) * 4)
-		buf = push(buf, digits[(v>>shift)&0xf])
+		buf.add(digits[(v>>shift)&0xf])
 	}
 	return string(buf)
 }
@@ -6998,7 +6998,7 @@ func scanTestFuncs(data []byte) (ss []string) {
 }
 
 func generateTestMain(pkgName string, testFuncs []string) (buf []byte) {
-	var out []byte
+	var out bytesBuf
 	out = out | ("package " | pkgName | "\n\nimport \"testing\"\n\nfunc main() {\n\t// A test binary is a batch program: it checks the termination channel\n\t// at entry and then runs the suite to completion.\n\tselect {\n\tcase <-shutdown:\n\t\treturn\n\tdefault:\n\t}\n\ttests := []testing.InternalTest{\n")
 	for _, name := range testFuncs {
 		out = out | ("\t\t{Name: \"" | name | "\", F: " | name | "},\n")
@@ -7461,13 +7461,13 @@ func cmdTest(args []string) {
 	outpath := mxutil.JoinPath(tmpdir, "test.bin")
 	mxutil.WriteStr(2, "  link\n")
 	linker := "ld.lld"
-	ldArgs := []string{linker, "--gc-sections", "-o", outpath,
+	ldArgs := strlist{linker, "--gc-sections", "-o", outpath,
 		mxutil.JoinPath(muslDir, "crt1.o")}
 	for _, o := range objList {
-		push(ldArgs, o)
+		ldArgs.add(o)
 	}
 	for _, la := range []string{comprtLib, muslLib, "-z", "stack-size=67108864"} {
-		push(ldArgs, la)
+		ldArgs.add(la)
 	}
 	rc = run(ldArgs)
 	if rc != 0 {
@@ -7557,12 +7557,12 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 	var bodyImports [][]string
 	pkgName := "main"
 
-	allFiles := []string{:0:len(files) + 1}
+	allFiles := strlist{:0:len(files) + 1}
 	for _, f := range files {
 		if f == testMainFile {
 			continue
 		}
-		push(allFiles, f)
+		allFiles.add(f)
 	}
 
 	for _, f := range allFiles {
@@ -7668,16 +7668,16 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 		push(bodyImports, fimps)
 	}
 
-	var out []byte
+	var out bytesBuf
 	out = out | ("package " | pkgName | "\n")
 	if imports.Len() > 0 {
-		impKeys := []string{:0:imports.Len()}
+		impKeys := strlist{:0:imports.Len()}
 		for si := int32(0); si < imports.Slots(); si++ {
 			imp, ok := imports.KeyAt(si)
 			if !ok {
 				continue
 			}
-			push(impKeys, imp)
+			impKeys.add(imp)
 		}
 		for i := int32(1); i < int32(len(impKeys)); i++ {
 			for j := i; j > 0 && impKeys[j] < impKeys[j-1]; j-- {
@@ -7718,7 +7718,7 @@ func concatTestSources(dir string, files []string, testMainFile string) (buf []b
 		}
 		outLine++
 		out = out | b
-		push(out, '\n')
+		out.add('\n')
 		bodies[i] = nil
 	}
 	bodies = nil
@@ -7901,13 +7901,13 @@ func ensurePkgClosure(key string) {
 	set := mxutil.StrTab{}
 	set.Reserve(cctx.pkgByPath.len() + 1)
 	pkgClosure(key, &cctx.pkgByPath, &set)
-	ks := []string{:0}
+	ks := strlist{:0}
 	for si := int32(0); si < set.Slots(); si++ {
 		k, ok := set.KeyAt(si)
 		if !ok {
 			continue
 		}
-		ks = push(ks, k)
+		ks.add(k)
 	}
 	sortByPkgOrder(ks)
 	for _, k := range ks {
@@ -7980,13 +7980,13 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 		set := mxutil.StrTab{}
 		set.Reserve(byPath.len() + 1)
 		pkgClosure(key, &byPath, &set)
-		ks := []string{:0}
+		ks := strlist{:0}
 		for si := int32(0); si < set.Slots(); si++ {
 			k, ok := set.KeyAt(si)
 			if !ok {
 				continue
 			}
-			ks = push(ks, k)
+			ks.add(k)
 		}
 		sortByPkgOrder(ks)
 		cctx.pkgNeeds[key] = ks
@@ -8948,13 +8948,13 @@ func main() {
 			"declare void @llvm.trap()\n", 0644)
 		push(objList, clangCompileToObj(clang, wasmTriple,wasiStubs))
 		mxutil.WriteStr(2, "  link\n")
-		ldArgs := []string{"wasm-ld", "--export-dynamic", "--allow-undefined",
+		ldArgs := strlist{"wasm-ld", "--export-dynamic", "--allow-undefined",
 			"--gc-sections", "-o", outpath}
 		for _, o := range objList {
-			push(ldArgs, o)
+			ldArgs.add(o)
 		}
 		for _, la := range []string{"-z", "stack-size=67108864"} {
-			push(ldArgs, la)
+			ldArgs.add(la)
 		}
 		rc = run(ldArgs)
 		if rc != 0 {
@@ -8995,13 +8995,13 @@ func main() {
 			push(objList, ao)
 		}
 		mxutil.WriteStr(2, "  link\n")
-		ldArgs := []string{"ld.lld", "--gc-sections", "-o", outpath,
+		ldArgs := strlist{"ld.lld", "--gc-sections", "-o", outpath,
 			mxutil.JoinPath(muslDir, "crt1.o")}
 		for _, o := range objList {
-			push(ldArgs, o)
+			ldArgs.add(o)
 		}
 		for _, la := range []string{comprtLib, muslLib, "-z", "stack-size=67108864"} {
-			push(ldArgs, la)
+			ldArgs.add(la)
 		}
 		rc = run(ldArgs)
 		if rc != 0 {
@@ -9012,9 +9012,9 @@ func main() {
 	writeCoverSites(outpath)
 	mxutil.WriteStr(2, "  -> " | outpath | "\n")
 	if runAfter {
-		execArgs := []string{outpath}
+		execArgs := strlist{outpath}
 		for _, a := range runArgs {
-			push(execArgs, a)
+			execArgs.add(a)
 		}
 		exitNow(run(execArgs))
 	}
@@ -9494,7 +9494,7 @@ func ringRecv(ring unsafe.Pointer) (data []byte, ok bool) {
 	for {
 		pn := cRingPeekLen(ring)
 		if pn > 0 {
-			buf := []byte{:pn}
+			buf := bytesBuf{:pn}
 			n := cRingRecv(ring, unsafe.Pointer(unsafe.SliceData(buf)), pn)
 			if n > 0 {
 				return buf[:n], true
@@ -9521,7 +9521,7 @@ func ringRecvNonblock(ring unsafe.Pointer) (data []byte, ok bool) {
 	if pn < 0 {
 		return nil, false // closed+empty
 	}
-	buf := []byte{:pn}
+	buf := bytesBuf{:pn}
 	n := cRingRecv(ring, unsafe.Pointer(unsafe.SliceData(buf)), pn)
 	if n > 0 {
 		return buf[:n], true
@@ -10443,9 +10443,9 @@ func cmdBuildRuntime() {
 		}
 		writeFile(outBc, data, 0644)
 	} else {
-		linkArgs := []string{"llvm-link", "-o", outBc}
+		linkArgs := strlist{"llvm-link", "-o", outBc}
 		for _, bf := range bcFiles {
-			push(linkArgs, bf)
+			linkArgs.add(bf)
 		}
 		rc := run(linkArgs)
 		if rc != 0 {
