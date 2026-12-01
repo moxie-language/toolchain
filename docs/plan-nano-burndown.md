@@ -2754,6 +2754,21 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, THE COST IS ENTIRELY IN `emitFunctionOf`. Timed the three phases of
+  `emitBuiltMember` (setup / `emitFunctionOf` / `emitAnonFuncsOf`) for every function over 1s:
+  **setup 0 ms, anon 0 ms, body 67,971 ms across 24 functions** in that build - one hundred per
+  cent of the slow time is the function-body emission. Sample lines are `PHT 0/2035/0 ms`,
+  `PHT 0/4398/0 ms`, `PHT 0/17639/0 ms`.
+  THE CHAIN SO FAR, each step measured rather than assumed:
+  - the build is single-threaded, so it is functions x cost;
+  - 403 of 3,608 functions hold 55% of the time, and NONE of them is a line-count monster;
+  - every one of those is spent inside `emitFunctionOf`, not in setup or anon-function emission.
+  NEXT INSTRUMENT, one build: inside `emitFunctionOf`, time per basic BLOCK and per instruction
+  kind. A function whose body emit is 100x a trivial one either has 100x the instructions (then
+  the fix is fewer instructions, i.e. SSA shape) or has a superlinear step per instruction
+  (then the fix is that step). Those are different repairs and the per-block split separates
+  them in one run.
+
 - 2026-12-01, BUILD-TIME MEASUREMENT, and it redirects the performance work. The compiler is
   single-threaded (`threads=1`; `main.mx:923` says so), so a gate is two serial `-a`
   self-builds of ~200 packages. Timestamping `PH2`/`PH4` per function and the package markers
