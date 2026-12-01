@@ -2754,6 +2754,23 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-01, ATTEMPTED AND REVERTED: the string-VALUED tables. `strStrGrow` (keys/vals/used/
+  mask/n + arena, growing at three quarters load) was written and `globalTypes`, `regTypes` and
+  `globalDeclTypes` were converted - 8 map occurrences. Legacy built it at `rc=0` twice. Both
+  self-builds then failed, each in a way that names the next question:
+  - **with `runtime.CurrentArena()`: infinite regrow, `rc=137`** (cgroup OOM kill) after 31
+    minutes at 99.8% CPU with no log progress. The table's storage dies with the frame that
+    built it, so `n` and `used` are garbage and every `set` regrows.
+  - **with `runtime.RootArena()`: `rc=139` SIGSEGV.** Right arena by the `verTab` precedent, so
+    the crash is something else - most likely `regTypes`, which is RESET PER MEMBER
+    (`ir_emit.mx:943`, `:2334`) and whose reader/writer split across members now points at
+    different tables than the code assumes.
+  Reverted; the tree is back at `ddd94549` (maps 228, push 352, verified).
+  WHAT THE NEXT ATTEMPT NEEDS, in order: (1) convert ONE table, `globalTypes`, which is created
+  once per emitter and never reset, and gate that alone; (2) leave `regTypes` until the
+  per-member reset is understood, because that is the one whose lifetime differs from the
+  others; (3) do not batch a table whose arena lifetime has not been read.
+
 - 2026-12-01, step 36 `a1a0e1af`: **`strSetGrow` for five membership sets, maps 238 -> 228.**
   `strSet` is fixed by design ("nothing allocates after construction"), so a set whose bound is
   not known up front needed a sibling: `strSetGrow` keeps its arena and rehashes at three
