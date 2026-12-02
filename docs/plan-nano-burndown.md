@@ -2772,6 +2772,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, step 51: **`p.files` owns its strings - the FOURTH dangling source, and the one the
+  panic named.** `p.files[j]` took `deserLine`'s header straight into the slice, and `p.files` feeds
+  `pkgCacheKey(p.dir, p.files)`, which `pkgExportHash` concatenates into the export hash. A bare
+  header there is a corrupt LENGTH inside the concatenation - exactly `alloc: implausible
+  allocation size` - or a corrupt cache path, which the comment above `pkgExportKeyMemo` already
+  records once for the map.
+  Gated clean: legacy `rc=0`, `s1 -> s2` `rc=0`, `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `4121310154ce00a03abf`. Maps stay at 213.
+  THE DESERIALIZER NOW OWNS ALL THREE OF ITS STRING LISTS: `bcfiles` (step 49), `imports`
+  (step 49), `files` (this step), plus `appendUniq` for the parsed path (step 50). Whether the
+  memo conversion works on top of all four is the next gate's question.
+
 - 2026-12-02, THE IMPLAUSIBLE ALLOCATION IS NOT IN THE TABLE. Two guards were added and neither
   fired: `own` refused a key longer than 65536 (no line printed, so no key was huge) and `grow`
   refused an implausible `len(used)` (no line printed, so no slice header was corrupt). The gate
