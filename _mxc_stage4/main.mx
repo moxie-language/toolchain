@@ -260,7 +260,7 @@ type buildState struct {
 	manifestDir  string
 	// manifestCommits memoises the commit each pin resolved to, so the build
 	// cache keys on a commit rather than a tag that can move.
-	manifestCommits map[string]string
+	manifestCommits strStrFix
 	// rootModPrefix is the module the TARGET lives in ("" when it lives in no
 	// module). globalModPrefix is where imports resolve from and falls back to
 	// MOXIEROOT for out-of-tree targets; restriction gating must not inherit
@@ -1956,10 +1956,10 @@ func manifestRef(repo string) (ref string) {
 // manifestCommit returns the commit a pinned repository resolved to. The build
 // cache keys on this, not on the tag, because a tag can be moved.
 func manifestCommit(repo string) (c string) {
-	if bst.manifestCommits == nil {
+	if bst.manifestCommits.used == nil {
 		return ""
 	}
-	return bst.manifestCommits[repo]
+	return bst.manifestCommits.get(repo)
 }
 
 // resolvePinnedRepo materialises a pinned repository and returns the directory
@@ -1976,15 +1976,15 @@ func resolvePinnedRepo(pkgPath, repo, ref string) (dir string) {
 	if wt == "" {
 		fatal("MANIFEST: " | repo | " has no ref " | ref)
 	}
-	if bst.manifestCommits == nil {
-		rootStrMap(&bst.manifestCommits)
+	if bst.manifestCommits.used == nil {
+		bst.manifestCommits = newStrStrFix(runtime.RootArena(), 16384)
 	}
 	// keepStr the commit: the map is root-lifetime and its VALUES are stored as
 	// a raw string header (hashmapSet memcpys the value; only the KEY's bytes are
 	// copied by hashmapContentSet), so a value built in this frame leaves the map
 	// pointing at memory that dies when the frame returns. Same rule as
 	// pkgExportKeyMemo's key in this file.
-	bst.manifestCommits[keepStr(repo)] = keepStr(gitCapture([]string{"-C", wt, "rev-parse", "HEAD"}, mxutil.JoinPath(mpath, "cache/pin")))
+	bst.manifestCommits.set(keepStr(repo), keepStr(gitCapture([]string{"-C", wt, "rev-parse", "HEAD"}, mxutil.JoinPath(mpath, "cache/pin"))))
 	if len(pkgPath) <= len(repo) {
 		return wt
 	}

@@ -307,6 +307,91 @@ func (t *strStrGrow) set(k, v string) {
 	}
 }
 
+// strStrFix is the string-to-string table for a path that runs across domains.
+// strStrGrow reallocates and rehashes on growth, which a reader in another domain
+// can walk into; this one never grows, so a full table panics with its capacity
+// instead of corrupting a concurrent probe. It is the strSet contract with values.
+type strStrFix struct {
+	keys []string
+	vals []string
+	used []uint8
+	mask int32
+	n    int32
+	a    *runtime.Arena
+}
+
+func newStrStrFix(a *runtime.Arena, n int32) (t strStrFix) {
+	t.a = a
+	t.mask = n - 1
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
+	return t
+}
+
+func (t *strStrFix) own(k string) (r string) {
+	if len(k) == 0 {
+		return ""
+	}
+	p := runtime.ArenaAlloc(t.a, uintptr(len(k)))
+	dst := unsafe.Slice((*byte)(p), len(k))
+	for i := int32(0); i < int32(len(k)); i++ {
+		dst[i] = k[i]
+	}
+	return string(dst)
+}
+
+func (t *strStrFix) set(k, v string) {
+	if t.used == nil {
+		panic("strStrFix: set on an uninitialised table")
+	}
+	i := int32(factHash(k)) & t.mask
+	for probes := int32(0); probes <= t.mask; probes++ {
+		if t.used[i] == 0 {
+			t.keys[i] = t.own(k)
+			t.vals[i] = v
+			t.used[i] = 1
+			t.n++
+			return
+		}
+		if t.keys[i] == k {
+			t.vals[i] = v
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+	panic("strStrFix: table full - raise its capacity")
+}
+
+func (t *strStrFix) get2(k string) (v string, ok bool) {
+	if t.used == nil {
+		return "", false
+	}
+	i := int32(factHash(k)) & t.mask
+	for probes := int32(0); probes <= t.mask; probes++ {
+		if t.used[i] == 0 {
+			return "", false
+		}
+		if t.keys[i] == k {
+			return t.vals[i], true
+		}
+		i = (i + 1) & t.mask
+	}
+	return "", false
+}
+
+func (t *strStrFix) get(k string) (v string) {
+	v, _ = t.get2(k)
+	return v
+}
+
+func (t *strStrFix) len() (n int32) {
+	if t.used == nil {
+		return 0
+	}
+	return t.n
+}
+
 func (t *strStrGrow) has(k string) (ok bool) {
 	if t.used == nil {
 		return false
