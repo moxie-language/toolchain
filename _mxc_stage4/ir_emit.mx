@@ -44,8 +44,8 @@ type irEmitter struct {
 	// the whole of the build's time (55 minutes for 11 packages at ~4s per
 	// function, and a single member's emit inside the runtime bake's closure).
 	emitBlk    int32
-	extDecls   map[string]string
-	extGlobals map[string]string
+	extDecls   strStrGrow
+	extGlobals strStrGrow
 	strConst     []string
 	strMap       map[string]int32
 	// strLitIndex maps a string CONSTANT VALUE to its .str global, so one literal
@@ -198,8 +198,8 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.wasmSpawnTargets = pkg.wasmSpawnTargets
 	e.wasmSpawnIndex = pkg.wasmSpawnIndex
 	e.valName = map[SSAValue]string{}
-	e.extDecls = map[string]string{}
-	e.extGlobals = map[string]string{}
+	e.extDecls = newStrStrGrow(runtime.RootArena())
+	e.extGlobals = newStrStrGrow(runtime.RootArena())
 	e.strMap = map[string]int32{}
 	e.strLitIndex = map[*SSAConst]int32{}
 	e.typeIDs = map[string]int32{}
@@ -637,7 +637,7 @@ func (e *irEmitter) declareExternalGlobal(g *SSAGlobal) {
 		return
 	}
 	name := e.globalName(g)
-	if _, ok := e.extGlobals[name]; ok {
+	if e.extGlobals.has(name) {
 		return
 	}
 	for _, p := range e.pendExtGlobals {
@@ -708,7 +708,7 @@ func (e *irEmitter) declareExternalFunc(fn *SSAFunction) {
 		return
 	}
 	sym := e.funcSymbol(fn)
-	if _, ok := e.extDecls[sym]; ok {
+	if e.extDecls.has(sym) {
 		return
 	}
 	for _, p := range e.pendExtDecls {
@@ -1208,7 +1208,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 					hist = hist | " " | mxutil.SimpleItoa(bi) | ":" | mxutil.SimpleItoa(int32((byts[bi] >> 20)))
 				}
 			}
-			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(len(e.strMap)))|" edecl="|mxutil.SimpleItoa(int32(len(e.extDecls)))|" eglob="|mxutil.SimpleItoa(int32(len(e.extGlobals)))|" tid="|mxutil.SimpleItoa(int32(len(e.typeIDs)))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
+			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(len(e.strMap)))|" edecl="|mxutil.SimpleItoa(int32(e.extDecls.len()))|" eglob="|mxutil.SimpleItoa(int32(e.extGlobals.len()))|" tid="|mxutil.SimpleItoa(int32(len(e.typeIDs)))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
 		}
 		// Fork C: the durable counters cover the member that was just built plus
 		// whatever the previous member's emit opened; printed here and zeroed so
@@ -1656,11 +1656,13 @@ func emitIR(e *irEmitter) (s string) {
 	e.emitKeepIfaceUsed()
 
 
-	if len(e.extDecls) > 0 {
+	if e.extDecls.len() > 0 {
 		e.w("\n")
 		var edKeys []string
-		for k := range e.extDecls {
-			push(edKeys, k)
+		for i := int32(0); i < int32(len(e.extDecls.used)); i++ {
+			if e.extDecls.used[i] != 0 {
+				push(edKeys, e.extDecls.keys[i])
+			}
 		}
 		for i := 1; i < len(edKeys); i++ {
 			for j := i; j > 0 && edKeys[j] < edKeys[j-1]; j-- {
@@ -1668,7 +1670,7 @@ func emitIR(e *irEmitter) (s string) {
 			}
 		}
 		for _, k := range edKeys {
-			decl := e.extDecls[k]
+			decl := e.extDecls.get(k)
 			if decl == "" {
 				continue
 			}
@@ -1697,10 +1699,14 @@ func emitIR(e *irEmitter) (s string) {
 		}
 	}
 
-	if len(e.extGlobals) > 0 {
+	if e.extGlobals.len() > 0 {
 		e.w("\n")
 		var egKeys []string
-		for name := range e.extGlobals {
+		for gi := int32(0); gi < int32(len(e.extGlobals.used)); gi++ {
+			if e.extGlobals.used[gi] == 0 {
+				continue
+			}
+			name := e.extGlobals.keys[gi]
 			push(egKeys, name)
 		}
 		for i := 1; i < len(egKeys); i++ {
@@ -1712,7 +1718,7 @@ func emitIR(e *irEmitter) (s string) {
 			e.w(name)
 			e.w(" = ")
 			e.w(e.tlsExternalPrefix())
-			e.w(e.extGlobals[name])
+			e.w(e.extGlobals.get(name))
 			e.w("\n")
 		}
 	}
@@ -1843,11 +1849,11 @@ func (e *irEmitter) strPoolBytes() (n int32) {
 // All accumulator string bytes are in the fn arena and must be copied.
 func (e *irEmitter) mergeAccumulators() {
 	for _, p := range e.pendExtDecls {
-		e.extDecls[copyStr(p.k)] = copyStr(p.v)
+		e.extDecls.set(copyStr(p.k), copyStr(p.v))
 	}
 	e.pendExtDecls = nil
 	for _, p := range e.pendExtGlobals {
-		e.extGlobals[copyStr(p.k)] = copyStr(p.v)
+		e.extGlobals.set(copyStr(p.k), copyStr(p.v))
 	}
 	e.pendExtGlobals = nil
 	for _, s := range e.pendStrConsts {
@@ -2746,7 +2752,7 @@ func (e *irEmitter) emitFuncDecl(f *SSAFunction) {
 	if len(bareKey) > 0 && bareKey[0] == '@' {
 		bareKey = bareKey[1:]
 	}
-	if _, ok := e.extDecls[bareKey]; ok {
+	if e.extDecls.has(bareKey) {
 		return
 	}
 	for _, p := range e.pendExtDecls {
