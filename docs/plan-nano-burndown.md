@@ -2772,6 +2772,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, STEP 49'S FIX DOES NOT UNBLOCK THE TABLE. Converted `pkgExportKeyMemo` on top of the
+  deserializer fix: legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted the conversion
+  and kept the fix; maps 213, push 280, tree clean, legacy `rc=0`.
+  SO THERE IS AT LEAST ONE MORE DANGLING SOURCE, and the stack's own evidence narrows where: the
+  probe is `bst.pkgExportKeyMemo.get2(imp)` with `imp` from `p.imports`, and `p.imports` is filled
+  in TWO places that are now both `keepStr`d - so either a third site exists, or `imp` is fine and
+  the table's STORED key is what dangles despite `own` (which would mean `t.a` is not the arena
+  the read happens under).
+  NEXT, and it is the watchpoint the handoff already names, with the operand now known: watch `k`
+  at `get2` and compare its bytes against the bytes stored at `t.keys[i]` for the same index. That
+  distinguishes "the argument dangles" from "the stored key dangles" in one run, which is the
+  question the last two rounds have been circling.
+
 - 2026-12-02, step 49: **THE DESERIALIZER OWNS ITS PATHS, and that is a real bug fixed.**
   The gdb stack ended in `stringEqual <- get2 <- pkgExportHash`, so the failing string is a LOOKUP
   KEY. `pkgExportHash` probes with an entry of `p.imports`, and `p.imports` has two fill sites:
