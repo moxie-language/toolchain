@@ -2754,6 +2754,21 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE ARENA INSTRUMENT DID NOT CAPTURE THE CRASH, and the print had a defect of its
+  own. Two probes were added to `strStrGrow`: at the first `set` of a table, and at any `get2`
+  on a table with `used != nil` and `n == 0` (the suspected corrupting case). Gate: `s2`
+  segfaulted at the same place, with exactly TWO probe lines, and both were the FRESH-table
+  case (`n=0`, root arena, `used` allocated and zeroed) - which is normal and cannot crash.
+  The probes also printed `int32(uintptr(...))`, which TRUNCATES the pointer, so the lines carry
+  signed garbage rather than an address. A broken instrument is worse than none.
+  Reverted; maps 213, push 280, tree clean, legacy `rc=0`.
+  NEXT, corrected: (1) print `uintptr` directly, never through `int32` - `SimpleItoa` takes
+  `int32` here, so the address needs its own decimal printer or a split high/low word; (2) fire
+  the probe on the SECOND and later `set` of the same table, not the first, because the fresh
+  case is exactly what got printed; (3) stop after one run that shows a table with non-zero `n`
+  whose `used` slot does not match its keys. Four rounds of correlation have produced nothing a
+  pointer print would not have settled in one.
+
 - 2026-12-02, `pkgExportKeyMemo` FAILED TOO, AND THE PARALLEL-PATH EXPLANATION IS DEAD. Converted
   to `strStrGrow` alone: legacy `rc=0`, maps 213 -> 212, then **`s2` itself segfaulted** at
   `0x2bb886`, symbolized to **`runtime.stringEqual`** again. Reverted; maps 213, push 280, tree
