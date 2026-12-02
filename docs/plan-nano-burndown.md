@@ -2772,6 +2772,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, step 50: **`appendUniq` owns its strings - the THIRD dangling import source.**
+  `appendUniq` builds the package's import list with `ss.add(s)`, and `strlist.add` is a plain
+  `push` that never copies, so its callers' file-buffer paths were stored as bare headers. It now
+  `keepStr`s. Gated clean: legacy `rc=0`, `s1 -> s2` `rc=0` (5,234,264), `s2 -> s3` `rc=0`,
+  `s3 = s2` sha `4c9eab934a715f778901`. Maps stay at 213: this is a correctness fix.
+  IT STILL DOES NOT UNBLOCK `pkgExportKeyMemo` - converted on top of all three import fixes
+  (test extractor, deserializer, appendUniq) it segfaults at the same place. So the three fixes
+  are each real and together insufficient, which means the failing key is NOT one of the three
+  import paths, and the handoff's remaining branch is now the live one: the STORED key dangles
+  despite `own`, which would mean `t.a` is not the arena the read happens under.
+  NEXT: the watchpoint, comparing `k`'s bytes with `t.keys[i]`'s bytes at the same index.
+
 - 2026-12-02, STEP 49'S FIX DOES NOT UNBLOCK THE TABLE. Converted `pkgExportKeyMemo` on top of the
   deserializer fix: legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted the conversion
   and kept the fix; maps 213, push 280, tree clean, legacy `rc=0`.
