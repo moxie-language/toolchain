@@ -63,7 +63,7 @@ type irEmitter struct {
 	typeIDs      map[string]int32
 	typeIDNext   int32
 	allocTypes  map[SSAValue]string
-	regTypes    map[string]string
+	regTypes    strStrGrow
 	hoisted     ssaTab // set: allocas safe to hoist to the entry block
 	wasmAttrID  int32
 	wasmAttrs   [][]string
@@ -206,7 +206,7 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.globalDeclTypes = newStrStrGrow(runtime.RootArena())
 	e.globalTypes = newStrStrGrow(runtime.RootArena())
 	e.allocTypes = map[SSAValue]string{}
-	e.regTypes = map[string]string{}
+	e.regTypes = newStrStrGrow(runtime.RootArena())
 	e.blockExitLabel = map[int32]string{}
 	e.nameUsed = mxutil.StrTab{}
 	e.compileArena = runtime.CurrentArena()
@@ -251,7 +251,7 @@ func (e *irEmitter) w(s string) {
 			top = top | " " | mxutil.SimpleItoa(bs) | ":" | mxutil.SimpleItoa(int32(bc))
 			lim = bc - 1
 		}
-		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(len(e.regTypes)))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
+		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(int32(len(e.valName)))|" rt="|mxutil.SimpleItoa(int32(e.regTypes.len()))|" at="|mxutil.SimpleItoa(int32(len(e.allocTypes)))|" tc="|mxutil.SimpleItoa(int32(len(e.typeCache)))|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
 	}
 }
 
@@ -594,7 +594,7 @@ func (e *irEmitter) regName(v SSAValue) (s string) {
 func (e *irEmitter) setRegType(v SSAValue, reg string, typ string) {
 	e.allocTypes[v] = typ
 	if len(reg) > 0 && reg[0] == '%' {
-		e.regTypes[reg] = typ
+		e.regTypes.set(reg, typ)
 	}
 }
 
@@ -941,7 +941,7 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.valName = nil
 	e.nameUsed = mxutil.StrTab{}
 	e.allocTypes = nil
-	e.regTypes = nil
+	e.regTypes = strStrGrow{}
 	e.blockExitLabel = nil
 	e.typeCache = nil
 	e.hoisted.Clear()
@@ -2332,7 +2332,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.valName = map[SSAValue]string{}
 	e.nameUsed = mxutil.StrTab{}
 	e.allocTypes = map[SSAValue]string{}
-	e.regTypes = map[string]string{}
+	e.regTypes = newStrStrGrow(runtime.RootArena())
 	e.blockExitLabel = map[int32]string{}
 	e.typeCache = map[types.Type]string{}
 	usedNames := mxutil.StrTab{}
@@ -3300,7 +3300,7 @@ func (e *irEmitter) emitPhi(p *SSAPhi) {
 		for i, edge := range p.Edges {
 			ops[i] = e.operand(edge)
 			if !widen && len(ops[i]) > 0 && ops[i][0] == '%' {
-				if rt, ok := e.regTypes[ops[i]]; ok && rt == "i32" {
+				if rt, ok := e.regTypes.get2(ops[i]); ok && rt == "i32" {
 					widen = true
 				}
 			}
