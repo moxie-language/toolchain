@@ -2754,6 +2754,24 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `globalTypes` FOUR HYPOTHESES ELIMINATED, AND THE CRASH IS SYMBOLIZED. Every
+  attempt built with legacy `rc=0` and died `rc=139` on the small-program test. Eliminated:
+  (1) the arena - `RootArena`, the fix that unblocked `globalDeclTypes`, still crashes;
+  (2) initialisation order - initialising in the emitter constructor as `globalDeclTypes` does,
+  still crashes; (3) bare `&irEmitter{}` literals at `main.mx:8078` and `ir_typecheck.mx:2006`
+  that bypass the constructor - lazy first-write initialisation, still crashes;
+  (4) unzeroed arena memory - explicit zeroing of keys/vals/used, still crashes.
+  THE SYMBOL IS THE HANDOFF: `addr2line` on the fault address gives
+  **`runtime.stringEqual` (`src/runtime/string.mx`)**, so the probe is comparing a key whose
+  string header points at memory that is gone. The table itself is sound at scale - a standalone
+  harness inserted 20,000 keys across every rehash and read them all back correctly, built by
+  the clean compiler.
+  SO THE NEXT QUESTION IS NOT ABOUT THE TABLE, IT IS ABOUT WHICH ARENA THE EMITTER'S FIELD
+  ACTUALLY LANDS IN: `runtime.RootArena()` at the constructor and at the lazy write may not be
+  the domain root that outlives the package. Print the arena pointer returned by `RootArena()`
+  at both sites and compare against the pointer in use when the first probe runs.
+  Reverted; maps 225, push 280, legacy `rc=0`.
+
 - 2026-12-02, `globalTypes` SECOND ATTEMPT, NEGATIVE: the constructor-initialisation hypothesis is
   WRONG. `globalDeclTypes` is initialised in the emitter constructor (`ir_emit.mx:206`) while
   `globalTypes` was only initialised inside `emitIR` (`:1592`), AFTER `scanGlobalTypesOf` runs
