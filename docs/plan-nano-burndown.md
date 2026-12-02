@@ -2520,6 +2520,24 @@ worth starting while the base is unverified.
 
 Read this before anything else.
 
+**THE `main.mx` TABLE GROUP IS THE OPEN QUESTION, AND IT IS BOUNDED.** Three tables -
+`manifestCommits`, `bcTwin`, `pkgExportKeyMemo` - fail the gate while `manifestPins`,
+`pkgDispFingerprint` and `globalDeclTypes` pass. SIX HYPOTHESES ARE ELIMINATED, each by building
+and running: the arena (pointer-proven root: arena, keys and used all in the same 4GB region),
+growth (`strStrFix` never grows), key ownership (`own`), value ownership (`t.own(v)`), the import
+path (`keepStr(imp)` - a real dangling site, NOT sufficient), and the parallel build path
+(`manifestCommits` sits in it and passes).
+THE MECHANISM IS PROVEN, not guessed: `gdb -batch -ex run -ex "bt 25"` inside the box gave
+`runtime.stringEqual <- (*strStrGrow).get2 <- main.pkgExportHash <- cachedMxhPath <-
+ensurePkgLoaded <- prepareDispatchIndex`, so a DEAD LOOKUP KEY is handed into `get2`, not a bad
+table.
+THE FIRST COMMAND NEXT SESSION is a watchpoint, not a design:
+    # convert one failing table, build legacy, then
+    scripts/moxbox.sh gdb -batch -ex "watch -l *(string*)<k>" -ex run --args .../mxc build ...
+or, simpler and enough: print `k` (the argument) at every `get2` of that table and `len(k)` -
+a dangling key shows as a plausible length with bytes that change between the write and the read.
+gdb works in the box; the six eliminations exist because that command was not run first.
+
 **Inventory**: maps 213, interfaces 0, push 280, fixed arrays 0, generics 0.
 
 **THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
