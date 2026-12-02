@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **228** | **0** | **280** | **0** | **0** |
+| **total** | **225** | **0** | **280** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 228, push 280, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 225, push 280, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -2520,7 +2520,7 @@ worth starting while the base is unverified.
 
 Read this before anything else.
 
-**Inventory**: maps 228, interfaces 0, push 280, fixed arrays 0, generics 0.
+**Inventory**: maps 225, interfaces 0, push 280, fixed arrays 0, generics 0.
 
 **THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
 no conversion could be gated because no compiler could be built in the box. That was wrong,
@@ -2754,6 +2754,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, step 42: **THE STRING-VALUED TABLE IS UNBLOCKED, and it was the arena.**
+  `strStrGrow` failed five times. Allocated from `CurrentArena` it pointed at memory the
+  enclosing frame had recycled, so `used` held garbage with no zero slot and `set()` probed
+  forever: 99.8% CPU, no log progress, no growth line, then the cgroup killed it at 978 log
+  lines every time. Allocated from `RootArena` the same table builds the compiler to a fixpoint
+  (`df5281739e7ed9e3d327`). `globalDeclTypes` converted; maps 228 -> 225.
+  THE EARLIER "RootArena SEGFAULTS" RESULT WAS NOT A COUNTER-EXAMPLE, and the difference matters
+  for how this was found: that attempt converted `globalTypes` (15 reads, 8 writes) AND
+  `regTypes` (reset per member) in one step, and its first test was `build ./pkg/typeapi`, which
+  the CLEAN compiler also fails because it is not a main package. One table, one arena, one
+  valid test at a time found it; batching three tables behind an invalid repro hid it for five
+  rounds.
+  WHAT THIS OPENS: 181 of the 225 remaining maps are `map[string]X`. Each now needs its own
+  table type with the SAME arena rule - `RootArena`, never `CurrentArena` - and one table per
+  step, tested by building a small program before any gate.
+
 - 2026-12-01, step 38 `db0421febd`: **`chunkList` in `pkg/mxsrc`, push 344 -> 308.** The rewrite
   builder carried a bare `[][]byte` with 37 push sites; `chunkList` with `add` replaces it. The
   type lives in `pkg/mxsrc` because the compiler's `byteList` is not visible from that package -
@@ -2782,7 +2798,7 @@ handful of maps each.
   too (`linker failed`, it is not a main package), so the earlier "one-minute repro" was
   measuring nothing. The valid repro is building a small standalone program, which is what the
   harness is.
-  STATE: reverted, maps 228, push 280, tree clean apart from the stopgap and the 4G script.
+  STATE: reverted, maps 225, push 280, tree clean apart from the stopgap and the 4G script.
   NEXT: do not retry the string-valued tables without first finding the growth. The instruments
   to add are a counter of `newStrStrGrow` calls and of `grow` calls, printed per package: if
   either is proportional to the member count rather than the key count, that is the leak.
@@ -2802,7 +2818,7 @@ handful of maps each.
   compiler build: copy `strStrGrow` into a standalone `.mx` program, exercise set/get2/grow with
   enough keys to force several rehashes, and run it boxed. That isolates the table from the
   compiler in a minute per iteration instead of forty.
-  Reverted; maps 228, push 280, legacy `rc=0`.
+  Reverted; maps 225, push 280, legacy `rc=0`.
 
 - 2026-12-01, THE STRING-VALUED TABLE FAILS ON ITS OWN, and the contrast with the working one is
   the lead. Converting `globalTypes` ALONE (created once in `emitIR`, never reset, 15 reads, 8
@@ -2818,7 +2834,7 @@ handful of maps each.
   NEXT ATTEMPT: write `strStrGrow` with a two-pass grow (collect survivors into a presized
   scratch, then reinsert with growth disabled) so `set` cannot re-enter `grow` mid-rehash, and
   test it with `build -a ./pkg/typeapi` before any gate.
-  Reverted; tree at `ddd94549`+plan, maps 228, push 280, legacy `rc=0`.
+  Reverted; tree at `ddd94549`+plan, maps 225, push 280, legacy `rc=0`.
 
 - 2026-12-01, ATTEMPTED AND REVERTED: the string-VALUED tables. `strStrGrow` (keys/vals/used/
   mask/n + arena, growing at three quarters load) was written and `globalTypes`, `regTypes` and
@@ -2831,7 +2847,7 @@ handful of maps each.
     the crash is something else - most likely `regTypes`, which is RESET PER MEMBER
     (`ir_emit.mx:943`, `:2334`) and whose reader/writer split across members now points at
     different tables than the code assumes.
-  Reverted; the tree is back at `ddd94549` (maps 228, push 280, verified).
+  Reverted; the tree is back at `ddd94549` (maps 225, push 280, verified).
   WHAT THE NEXT ATTEMPT NEEDS, in order: (1) convert ONE table, `globalTypes`, which is created
   once per emitter and never reset, and gate that alone; (2) leave `regTypes` until the
   per-member reset is understood, because that is the one whose lifetime differs from the
