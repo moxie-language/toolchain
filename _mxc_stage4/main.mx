@@ -316,7 +316,7 @@ type buildState struct {
 	// between two links keeps one cached object across both, which the link set
 	// could never allow. Absent entry = not measured = fall back to the link
 	// set (conservative, never a stale hit).
-	pkgDispFingerprint map[string]string
+	pkgDispFingerprint strStrGrow
 	tlsProbeVar     int32
 
 	// noMainArena mirrors legacy Config.NoMainArena: -no-main-arena gives
@@ -2852,7 +2852,7 @@ func pkgHash(p *pkgInfo) (s string) {
 	// set: conservative (the key changes whenever the link does), never a stale
 	// hit. That is the state of cmdDispIndex, which reports on a link without
 	// compiling any package.
-	if fp, hasFP := bst.pkgDispFingerprint[p.path]; hasFP {
+	if fp, hasFP := bst.pkgDispFingerprint.get2(p.path); hasFP {
 		acc = acc | []byte("|A") | []byte(fp)
 	} else {
 		acc = acc | []byte("|L") | []byte(bst.linkSetKey)
@@ -8010,8 +8010,8 @@ func measureDispFingerprints(pkgs []*pkgInfo) {
 	// freed at the end of the measurement - which unmapped the map and made the
 	// next read of it a nil-arena panic (measured: the compiler self-build
 	// aborted after 43 packages, exactly when the map first grew).
-	if bst.pkgDispFingerprint == nil {
-		rootStrMap(&bst.pkgDispFingerprint)
+	if bst.pkgDispFingerprint.used == nil {
+		rootStrTable(&bst.pkgDispFingerprint)
 	}
 	for _, dp := range pkgs {
 		if dp.baked {
@@ -8053,10 +8053,10 @@ func measureDispFingerprints(pkgs []*pkgInfo) {
 // other does not gets its own key. Over-measuring costs a little sharing;
 // under-measuring would be a stale hit.
 func measureDispFingerprint(dp *pkgInfo) {
-	if bst.pkgDispFingerprint == nil {
-		rootStrMap(&bst.pkgDispFingerprint)
+	if bst.pkgDispFingerprint.used == nil {
+		rootStrTable(&bst.pkgDispFingerprint)
 	}
-	if _, done := bst.pkgDispFingerprint[dp.path]; done {
+	if _, done := bst.pkgDispFingerprint.get2(dp.path); done {
 		return
 	}
 	src := concatSources(dp.dir, dp.files)
@@ -8093,7 +8093,7 @@ func measureDispFingerprint(dp *pkgInfo) {
 		}
 		fp = string(fb)
 	}
-	bst.pkgDispFingerprint[keepStr(dp.path)] = keepStr(fp)
+	bst.pkgDispFingerprint.set(keepStr(dp.path), keepStr(fp))
 	runtime.ArenaFree(mArena)
 }
 
