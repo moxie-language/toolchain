@@ -2754,6 +2754,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `pkgExportKeyMemo` FAILED TOO, AND THE PARALLEL-PATH EXPLANATION IS DEAD. Converted
+  to `strStrGrow` alone: legacy `rc=0`, maps 213 -> 212, then **`s2` itself segfaulted** at
+  `0x2bb886`, symbolized to **`runtime.stringEqual`** again. Reverted; maps 213, push 280, tree
+  clean, legacy `rc=0`.
+  WHY THE EXPLANATION IS DEAD: it predicts the parallel-path tables fail. `manifestCommits` is in
+  that path and PASSES with `strStrFix`. `pkgExportKeyMemo`, `bcTwin` and `manifestCommits` are all
+  in it; one passes, two fail. So the shared call path is not the discriminator, and I have now
+  read that correlation as a cause TWICE.
+  WHAT IS ACTUALLY KNOWN, and all of it is measured: every failure is `runtime.stringEqual` on a
+  key; the table is sound at 20,000 keys in a harness; `own` copies keys into `t.a`; and
+  `globalDeclTypes`, `manifestPins`, `pkgDispFingerprint`, `manifestCommits` gate clean while
+  `manifestCommits`-before-`strStrFix`, `bcTwin` and `pkgExportKeyMemo` do not.
+  NEXT, and it is one instrument: print `t.a` and `uintptr` of `t.used` at every `set` and every
+  `get2` for ONE failing table, and diff the arena the writer used against the reader's. Guessing
+  which property the failures share has cost three rounds; the pointers are two lines.
+
 - 2026-12-02, `bcTwin` FAILED WITH BOTH DESIGNS. Converted to `strStrFix` at 16384 (the rule step 48
   established): legacy `rc=0`, maps 213 -> 212, **`s3` segfaulted**. It had already failed as
   `strStrGrow`. Reverted; maps 213, push 280, legacy `rc=0`.
