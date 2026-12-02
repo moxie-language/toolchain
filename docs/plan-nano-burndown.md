@@ -2754,6 +2754,21 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, VALUE OWNERSHIP ELIMINATED TOO. Made `strStrGrow.set` and `strStrFix.set` copy the
+  VALUE as well as the key (`t.vals[i] = t.own(v)`), on the mechanism that the table already owns
+  what it stores and `bcTwin`'s values are cached paths built in a dying frame. Legacy `rc=0`,
+  `bcTwin` converted, and **`s2` still segfaulted**. Reverted; maps 212, push 280, tree clean,
+  legacy `rc=0`.
+  THE ELIMINATED LIST FOR THIS GROUP IS NOW SIX: arena (pointer-proven root), growth
+  (`strStrFix`), key ownership (`own`), value ownership (this round), the import path
+  (`keepStr(imp)` - a real dangling site, not sufficient), and the parallel build path
+  (`manifestCommits` sits in it and passes).
+  STOP HERE FOR THIS SESSION. Six rounds and six eliminations with no step past the gate is the
+  definition of a vein that needs a different instrument, not a seventh hypothesis: the stack
+  named the mechanism (a dead lookup key handed into `get2`), and the remaining work is finding
+  WHICH key, which a watchpoint on `strStrGrow.get2` for one table's `k` answers directly. gdb
+  exists and works in the box; that is the next session's first command, not another design.
+
 - 2026-12-02, THE IMPORTS FIX IS A REAL DANGLING SITE AND NOT THE WHOLE CAUSE. Applied it -
   `push(pkg.imports, keepStr(imp))`, because `imp` points into `data`, the test file's buffer in
   that frame, and `pkg.imports` outlives it. Legacy `rc=0`. Then converted `pkgExportKeyMemo` on
