@@ -2754,6 +2754,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE ARENA IS ELIMINATED FOR THE `main.mx` GROUP, by pointer and not by inference.
+  The corrected probe (uintptr printed as two int32 halves; fired on the SECOND write) caught
+  three tables before the crash:
+      TSG2 arena 29340/418734352   keys 29340/418522704   used 29340/414644240
+  All three sit in the SAME 4GB region - the high word is identical and the low words lie inside
+  it - so `t.a`, `t.keys` and `t.used` are all root-arena allocations, as `rootStrTable` intends.
+  The arena hypothesis is therefore dead for this group: step 48's `strStrFix` and the arena were
+  both correct guesses about `manifestCommits`, and neither explains `bcTwin` or
+  `pkgExportKeyMemo`.
+  REVERTED; maps 213, push 280, tree clean, legacy `rc=0`.
+  WHAT REMAINS, now narrowed by measurement rather than correlation: the pointers are right and
+  the keys are copied, so the corruption is in the table's OWN state - `n`, a `used` slot, or the
+  value stored beside it - not in where the arrays live. The next instrument is to print
+  `n`/`mask`/`len(used)` and the first four `used` bytes at the crash-side write and compare with
+  the same fields at the read.
+
 - 2026-12-02, THE ARENA INSTRUMENT DID NOT CAPTURE THE CRASH, and the print had a defect of its
   own. Two probes were added to `strStrGrow`: at the first `set` of a table, and at any `get2`
   on a table with `used != nil` and `n == 0` (the suspected corrupting case). Gate: `s2`
