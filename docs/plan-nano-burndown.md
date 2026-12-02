@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `bcTwin` GATED AND FAILED, and the two failures now share a property that names the
+  cause. `bcTwin` converted alone: legacy `rc=0`, maps 214 -> 213, then **`s3` segfaulted**.
+  Reverted; maps 214, push 280, legacy `rc=0`.
+  THE PATTERN: of the six `main.mx` string tables, `manifestPins` and `pkgDispFingerprint` gate
+  clean, while `manifestCommits` and `bcTwin` fail. The two that fail are written from the
+  PARALLEL BUILD PATH - `bcTwin` inside `cacheCompiledBc`, `manifestCommits` inside
+  `manifestCommit`, both reached from `buildPkgsParallel`, which runs across domains. A map's
+  growth is a header swap; a table's `grow` REALLOCATES AND REHASHES while another domain may be
+  probing it, so a concurrent reader sees a half-built table.
+  WHAT THAT MEANS FOR THE REST: a table in that path needs either a fixed capacity (no growth,
+  the `strSet` contract) or one table per domain. That is a design decision, not a substitution,
+  and it is why the recipe stops working exactly here.
+
 - 2026-12-02, step 47: **`pkgDispFingerprint` converted and gated, maps 215 -> 214**
   (`5dc95ae0d8effacfb4dd`). One table, one gate, as step 46 established: the dispatch-fingerprint
   cache is written during a build and read on the next, so the small-program test cannot cover it.
