@@ -26,6 +26,10 @@ import (
 // frame leaves the holder with its header and buckets in memory that is
 // released when that frame returns - the SIGSEGV in hashmapContentGet via
 // pkgExportHash, where the map header itself was unmapped.
+func rootStrTable(out *strStrGrow) {
+	*out = newStrStrGrow(runtime.RootArena())
+}
+
 func rootStrMap(out *map[string]string) {
 	prev := runtime.CurrentArena()
 	runtime.SovereignSetArena(runtime.RootArena())
@@ -252,7 +256,7 @@ type buildState struct {
 	// manifestPins is the build root's MANIFEST: repo -> ref. A pinned repo
 	// resolves to a worktree under $MOXIEPATH/.refs/<repo>/<ref>; a repo with
 	// no entry resolves to its checkout, which is the co-development path.
-	manifestPins map[string]string
+	manifestPins strStrGrow
 	manifestDir  string
 	// manifestCommits memoises the commit each pin resolved to, so the build
 	// cache keys on a commit rather than a tag that can move.
@@ -1907,9 +1911,9 @@ func loadManifest(root string) {
 	if root != "" {
 		if data, ok := mxutil.ReadFile(mxutil.JoinPath(root, "MANIFEST")); ok {
 			bst.manifestDir = root
-			rootStrMap(&bst.manifestPins)
+			rootStrTable(&bst.manifestPins)
 			for _, e := range parseManifestText(string(data)) {
-				bst.manifestPins[keepStr(e.repo)] = keepStr(e.ref)
+				bst.manifestPins.set(keepStr(e.repo), keepStr(e.ref))
 			}
 			return
 		}
@@ -1918,24 +1922,24 @@ func loadManifest(root string) {
 		if migrateModuleFile(root) {
 			if data, ok := mxutil.ReadFile(mxutil.JoinPath(root, "MANIFEST")); ok {
 				bst.manifestDir = root
-				rootStrMap(&bst.manifestPins)
+				rootStrTable(&bst.manifestPins)
 				for _, e := range parseManifestText(string(data)) {
-					bst.manifestPins[keepStr(e.repo)] = keepStr(e.ref)
+					bst.manifestPins.set(keepStr(e.repo), keepStr(e.ref))
 				}
 				return
 			}
 		}
 	}
-	if bst.manifestPins != nil {
+	if bst.manifestPins.used != nil {
 		return
 	}
-	rootStrMap(&bst.manifestPins)
+	rootStrTable(&bst.manifestPins)
 	if rt := getenv("MOXIEROOT"); rt != "" && rt != root {
 		data, ok := mxutil.ReadFile(mxutil.JoinPath(rt, "MANIFEST"))
 		if ok {
 			bst.manifestDir = rt
 			for _, e := range parseManifestText(string(data)) {
-				bst.manifestPins[keepStr(e.repo)] = keepStr(e.ref)
+				bst.manifestPins.set(keepStr(e.repo), keepStr(e.ref))
 			}
 		}
 	}
@@ -1943,10 +1947,10 @@ func loadManifest(root string) {
 
 // manifestRef returns the ref MANIFEST pins a repository to, or "".
 func manifestRef(repo string) (ref string) {
-	if bst.manifestPins == nil {
+	if bst.manifestPins.used == nil {
 		return ""
 	}
-	return bst.manifestPins[repo]
+	return bst.manifestPins.get(repo)
 }
 
 // manifestCommit returns the commit a pinned repository resolved to. The build
