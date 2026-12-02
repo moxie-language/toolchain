@@ -2754,6 +2754,20 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE IMPORTS FIX IS A REAL DANGLING SITE AND NOT THE WHOLE CAUSE. Applied it -
+  `push(pkg.imports, keepStr(imp))`, because `imp` points into `data`, the test file's buffer in
+  that frame, and `pkg.imports` outlives it. Legacy `rc=0`. Then converted `pkgExportKeyMemo` on
+  top: legacy `rc=0`, maps 213 -> 212, and **`s2` still segfaulted**.
+  Reverted both; maps 213, push 280, tree clean, legacy `rc=0`.
+  SO: the import path WAS one dangling string - the stack proved the key comes from
+  `p.imports` - and fixing it correctly is NOT enough, which means at least one more source feeds
+  these tables with a dead frame's bytes. The imports fix is worth keeping once it is verified
+  together with the rest, not alone.
+  NEXT: apply the same `keepStr` audit to the OTHER strings those three tables are probed with -
+  `bcTwin`'s bitcode paths and `manifestCommits`' repo names - because the stack established the
+  MECHANISM (a dead lookup key, not a bad table), and the remaining work is finding every place a
+  key is handed in from a frame that dies before the probe.
+
 - 2026-12-02, THE STACK NAMED IT, and the answer is not the table. Ran the failing gate's `s2`
   under `gdb -batch -ex run -ex "bt 25"` (inside the box) and got:
       #0 runtime.stringEqual
