@@ -2754,6 +2754,17 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE BANKED STATE IS CERTIFIED WITHOUT A NEW GATE. `git log --name-only
+  9edcbf38..HEAD` shows exactly one file touched since step 48's code commit: this document. No
+  file under `_mxc_stage4/`, `src/` or `pkg/` changed. So HEAD's compiler source is byte-identical
+  to the tree that gated clean at `5649108db8ee39d7b28e`, and the reverse applies: the six
+  hypotheses eliminated after that commit were each reverted with `git checkout -- _mxc_stage4/`,
+  leaving no residue.
+  ALSO CHECKED: §3.0's TOTAL row reads 213 / 0 / 280 / 0 / 0 and the audit prints the same, so the
+  document and the tree agree at this commit.
+  WHAT THAT MEANS FOR THE NEXT SESSION: it starts from a known-good binary and does not have to
+  re-establish one. Start with the watchpoint on `strStrGrow.get2` described above.
+
 - 2026-12-02, VALUE OWNERSHIP ELIMINATED TOO. Made `strStrGrow.set` and `strStrFix.set` copy the
   VALUE as well as the key (`t.vals[i] = t.own(v)`), on the mechanism that the table already owns
   what it stores and `bcTwin`'s values are cached paths built in a dying frame. Legacy `rc=0`,
