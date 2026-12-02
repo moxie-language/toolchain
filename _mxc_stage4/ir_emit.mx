@@ -71,7 +71,7 @@ type irEmitter struct {
 	nameUsed   mxutil.StrTab
 	missingStores ssaTab       // set: a load whose ArrayAlloc store was lost
 	missingVals   []SSAValue    // the slot's destination alloc
-	globalTypes     map[string]string
+	globalTypes     strStrGrow
 	globalDeclTypes strStrGrow
 	loadToGlobal    map[string]*SSAGlobal
 	allocBlock      ssaTab    // which block declares each alloc
@@ -204,6 +204,7 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.strLitIndex = map[*SSAConst]int32{}
 	e.typeIDs = map[string]int32{}
 	e.globalDeclTypes = newStrStrGrow(runtime.RootArena())
+	e.globalTypes = newStrStrGrow(runtime.RootArena())
 	e.allocTypes = map[SSAValue]string{}
 	e.regTypes = map[string]string{}
 	e.blockExitLabel = map[int32]string{}
@@ -1356,7 +1357,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 							if gt != "" && gt != "ptr" && gt != "i8" && gt[0] == '{' && vt[0] != '{' {
 								vt = gt
 							}
-							e.globalTypes[name] = vt
+							e.globalTypes.set(name, vt)
 						}
 					}
 				}
@@ -1386,8 +1387,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 							expectType := e.llvmType(rt.Typ)
 							if expectType != "ptr" && expectType != "void" && expectType != "i1" && expectType != "" {
 								name := e.globalName(g)
-								if _, exists := e.globalTypes[name]; !exists {
-									e.globalTypes[name] = expectType
+								if !e.globalTypes.has(name) {
+									e.globalTypes.set(name, expectType)
 								}
 							}
 						}
@@ -1424,8 +1425,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					expectType := e.llvmType(pt.Typ)
 					name := e.globalName(g)
 					if expectType != "void" && expectType != "i1" && expectType != "" {
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = expectType
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, expectType)
 						}
 					}
 				}
@@ -1436,24 +1437,24 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				if rng := (*SSARange)(asRange(instr)); rng != nil && !ssaIsNil(rng.X) {
 					if g, ok3 := e.loadToGlobal[(rng.X).SSAName()]; ok3 {
 						name := e.globalName(g)
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = "ptr"
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, "ptr")
 						}
 					}
 				}
 				if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil && !ssaIsNil(mu.Map) {
 					if g, ok3 := e.loadToGlobal[(mu.Map).SSAName()]; ok3 {
 						name := e.globalName(g)
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = "ptr"
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, "ptr")
 						}
 					}
 				}
 				if lu := (*SSALookup)(asLookup(instr)); lu != nil && !ssaIsNil(lu.X) {
 					if g, ok3 := e.loadToGlobal[(lu.X).SSAName()]; ok3 {
 						name := e.globalName(g)
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = "ptr"
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, "ptr")
 						}
 					}
 				}
@@ -1466,8 +1467,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					yt := e.llvmType((bop.Y).SSAType())
 					if yt != "ptr" && yt != "void" && yt != "i1" && yt != "" {
 						name := e.globalName(gx)
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = yt
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, yt)
 						}
 					}
 				}
@@ -1475,8 +1476,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					xt := e.llvmType((bop.X).SSAType())
 					if xt != "ptr" && xt != "void" && xt != "i1" && xt != "" {
 						name := e.globalName(gy)
-						if _, exists := e.globalTypes[name]; !exists {
-							e.globalTypes[name] = xt
+						if !e.globalTypes.has(name) {
+							e.globalTypes.set(name, xt)
 						}
 					}
 				}
@@ -1589,7 +1590,7 @@ func emitIR(e *irEmitter) (s string) {
 		e.emitBasicIdentities()
 	}
 
-	e.globalTypes = map[string]string{}
+	e.globalTypes = newStrStrGrow(runtime.RootArena())
 	e.globalDeclTypes = newStrStrGrow(runtime.RootArena())
 
 	mxutil.WriteStr(2, "    M1 header done rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")

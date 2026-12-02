@@ -267,6 +267,22 @@ func (t *strStrGrow) grow() {
 	t.noGrow = false
 }
 
+// own copies a key into the table's own arena. A key handed in from a caller's
+// frame is a header into memory that dies with that frame, and a table that stores
+// it keeps a dangling string - the probe then compares it and dies inside
+// stringEqual, which is what happened to globalTypes.
+func (t *strStrGrow) own(k string) (r string) {
+	if len(k) == 0 {
+		return ""
+	}
+	p := runtime.ArenaAlloc(t.a, uintptr(len(k)))
+	dst := unsafe.Slice((*byte)(p), len(k))
+	for i := int32(0); i < int32(len(k)); i++ {
+		dst[i] = k[i]
+	}
+	return string(dst)
+}
+
 func (t *strStrGrow) set(k, v string) {
 	if t.used == nil {
 		panic("strStrGrow: set on an uninitialised table")
@@ -277,7 +293,7 @@ func (t *strStrGrow) set(k, v string) {
 	i := int32(factHash(k)) & t.mask
 	for {
 		if t.used[i] == 0 {
-			t.keys[i] = k
+			t.keys[i] = t.own(k)
 			t.vals[i] = v
 			t.used[i] = 1
 			t.n++
@@ -289,6 +305,27 @@ func (t *strStrGrow) set(k, v string) {
 		}
 		i = (i + 1) & t.mask
 	}
+}
+
+func (t *strStrGrow) has(k string) (ok bool) {
+	if t.used == nil {
+		return false
+	}
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			return false
+		}
+		if t.keys[i] == k {
+			return true
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+func (t *strStrGrow) get(k string) (v string) {
+	v, _ = t.get2(k)
+	return v
 }
 
 func (t *strStrGrow) get2(k string) (v string, ok bool) {
