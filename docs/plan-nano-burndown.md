@@ -2754,6 +2754,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `globalTypes` ATTEMPTED AND REVERTED, and it is a DIFFERENT failure from the arena
+  one. Converted alone with `RootArena` (the rule that unblocked `globalDeclTypes`), legacy
+  `rc=0`, maps 225 -> 223 - and the small-program test then died `rc=139` SIGSEGV. So the arena
+  is necessary but not sufficient for this table.
+  WHAT DIFFERS about it, which is where the next attempt starts: `globalTypes` has 15 reads and
+  8 writes and is WRITTEN BY `scanGlobalTypesOf` (`ir_emit.mx:1359`), a scan that runs over the
+  function being emitted, while `globalDeclTypes` is written once from a declaration list. If
+  `scanGlobalTypesOf` runs before `emitIR`'s initialisation at `:1592`, `set` meets a zero table;
+  that should panic loudly rather than segfault, so the first thing to establish is WHEN the
+  first write happens relative to the constructor - a print at both, not a guess.
+  Reverted; maps 225, push 280, legacy `rc=0`, tree clean.
+
 - 2026-12-02, step 42: **THE STRING-VALUED TABLE IS UNBLOCKED, and it was the arena.**
   `strStrGrow` failed five times. Allocated from `CurrentArena` it pointed at memory the
   enclosing frame had recycled, so `used` held garbage with no zero slot and `set()` probed
