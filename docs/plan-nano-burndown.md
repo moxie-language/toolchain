@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `globalTypes` SECOND ATTEMPT, NEGATIVE: the constructor-initialisation hypothesis is
+  WRONG. `globalDeclTypes` is initialised in the emitter constructor (`ir_emit.mx:206`) while
+  `globalTypes` was only initialised inside `emitIR` (`:1592`), AFTER `scanGlobalTypesOf` runs
+  from `emitAllFunctions` (`:1169`) - so a table would meet a zero value where a map tolerates a
+  nil write. Initialising `globalTypes` in the constructor too still produced `rc=139` on the
+  small-program test with legacy `rc=0`. Reverted; maps 225, push 280.
+  SO THE DIFFERENCE IS NOT THE INITIALISATION SITE EITHER, and two hypotheses are now eliminated
+  for this table (arena, initialisation order). What remains unexamined: the READS in other
+  files - `ir_binop.mx`, `ir_call.mx`, `ir_types.mx` call `e.globalTypes.get2(e.globalName(g))`
+  and one of those may run against a different emitter instance or before the table exists in a
+  path the constructor does not cover. The next step is a print at the first `set` and the first
+  `get2` with the table's `used` pointer, not another conversion.
+
 - 2026-12-02, `globalTypes` ATTEMPTED AND REVERTED, and it is a DIFFERENT failure from the arena
   one. Converted alone with `RootArena` (the rule that unblocked `globalDeclTypes`), legacy
   `rc=0`, maps 225 -> 223 - and the small-program test then died `rc=139` SIGSEGV. So the arena
