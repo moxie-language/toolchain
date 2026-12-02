@@ -2772,6 +2772,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE MEMO STILL FAILS AFTER ALL FOUR STRING-OWNERSHIP FIXES. Converted
+  `pkgExportKeyMemo` on top of steps 49, 50 and 51 (bcfiles, imports, appendUniq, files all
+  `keepStr`d): legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted the conversion; the
+  four fixes stay committed. Maps 213, push 280, tree clean, legacy `rc=0`.
+  WHAT IS LEFT, and it is now one place: everything `pkgExportHash` READS owns its bytes
+  (`p.path`, `p.files`, `p.imports`, the recursion's `imp`), and the table owns what it stores, so
+  the remaining candidate is the concatenation itself - `acc = acc | []byte(...)` over
+  `pkgCacheKey(p.dir, p.files)` and the per-import fragments - or `fnvHash` over it.
+  THE NEXT INSTRUMENT IS ON THAT LINE, not on the table: print `len(acc)` before each
+  concatenation and `len(pkgCacheKey(...))` once per package; an implausible length there names
+  the producer directly. Seven rounds have looked at the table; the panic has been about an
+  allocation the whole time.
+
 - 2026-12-02, step 51: **`p.files` owns its strings - the FOURTH dangling source, and the one the
   panic named.** `p.files[j]` took `deserLine`'s header straight into the slice, and `p.files` feeds
   `pkgCacheKey(p.dir, p.files)`, which `pkgExportHash` concatenates into the export hash. A bare
