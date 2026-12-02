@@ -2772,6 +2772,22 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE FAILURE IS "alloc: implausible allocation size", NOT A DANGLING STRING. Ran the
+  memo conversion under gdb: the process does not segfault there, it ABORTS from
+  `runtime.runtimePanicAt <- _panicstr <- runtimePanic` with the message
+  **`alloc: implausible allocation size`**. Reverted; maps 213, push 280, tree clean.
+  WHAT THAT MEANS: the crash is an ALLOCATION with an absurd size, and the only allocation on this
+  path that depends on caller data is `strStrGrow.own(k)`: `ArenaAlloc(t.a, uintptr(len(k)))`.
+  So `len(k)` is garbage - a corrupt string HEADER (length field), which also explains why
+  `stringEqual` was in every backtrace: it was the first place the corrupt length was used, not
+  the cause.
+  THAT RETIRES THE DANGLING-KEY READING of the last six rounds: a dangling header usually has a
+  plausible length and bad bytes; an IMPLAUSIBLE length means the header itself is corrupt, which
+  points at the key being built or copied wrongly rather than outliving its frame.
+  NEXT, precisely: print `len(k)` at `strStrGrow.set` for the table being converted and find the
+  first call with an implausible length; that names the producer. `own` should also refuse an
+  implausible length loudly, which turns the abort into a message naming the caller.
+
 - 2026-12-02, step 50: **`appendUniq` owns its strings - the THIRD dangling import source.**
   `appendUniq` builds the package's import list with `ss.add(s)`, and `strlist.add` is a plain
   `push` that never copies, so its callers' file-buffer paths were stored as bare headers. It now
