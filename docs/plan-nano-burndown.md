@@ -2772,6 +2772,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, step 49: **THE DESERIALIZER OWNS ITS PATHS, and that is a real bug fixed.**
+  The gdb stack ended in `stringEqual <- get2 <- pkgExportHash`, so the failing string is a LOOKUP
+  KEY. `pkgExportHash` probes with an entry of `p.imports`, and `p.imports` has two fill sites:
+  the test-file extractor (fixed earlier with `keepStr`) and the package deserializer at
+  `main.mx:9742`, which assigned `deserLine(data, pos)` straight into the slice. Those strings
+  point into `data`, the cache buffer of that frame, and `p.imports` outlives it. `p.bcfiles`
+  one field above had the same shape.
+  Both now `keepStr` each deserialized line. Gated clean: legacy `rc=0`, `s1 -> s2` `rc=0`
+  (5,234,248), `s2 -> s3` `rc=0`, `s3 = s2` sha `65db1952350c242d69f4`.
+  THE TABLES THEMSELVES ARE STILL UNCONVERTED (maps 213) - this step fixes the dangling source
+  the stack named, and the next gate decides whether `pkgExportKeyMemo`, `bcTwin` and
+  `manifestCommits` convert now that their keys survive.
+
 - 2026-12-02, THE BANKED STATE IS CERTIFIED WITHOUT A NEW GATE. `git log --name-only
   9edcbf38..HEAD` shows exactly one file touched since step 48's code commit: this document. No
   file under `_mxc_stage4/`, `src/` or `pkg/` changed. So HEAD's compiler source is byte-identical
