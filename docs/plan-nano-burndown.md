@@ -2754,6 +2754,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE `main.mx` STRING TABLES: A TEST THAT PASSES AND A GATE THAT FAILS.
+  `manifestPins` alone converted: legacy `rc=0`, small-program test `rc=0`. `manifestPins` +
+  `manifestCommits`: legacy `rc=0`, small-program test `rc=0`, and then **`s3` segfaulted**
+  building the compiler. Six tables at once also segfaulted at the small-program test, so
+  `pkgKeyMemo` is defective too. Reverted; maps 216, push 280, tree clean, legacy `rc=0`.
+  WHAT THIS SAYS ABOUT THE METHOD: the small-program test is necessary and NOT sufficient. It
+  exercises the compiler on 20,000 keys in a table of its own, but it does not exercise THESE
+  tables, which are filled during a real build (manifest pins, key memos, fingerprint caches) and
+  are read across a much longer lifetime. The only test that covers them is the gate.
+  NEXT ATTEMPT: one table, gate it. `manifestPins` alone already passed legacy and the small
+  test; it is the candidate, and it needs a full gate before anything else is added. `pkgKeyMemo`
+  is known bad and should be left alone until the others are in.
+
 - 2026-12-02, step 45: **`extDecls` and `extGlobals` converted, maps 220 -> 216** - the first
   tables with a RANGE over them. Both loops only collect keys, so they walk the table's own
   `used`/`keys` slots instead of needing an iterator; that is legal because `ir_emit.mx` is in
