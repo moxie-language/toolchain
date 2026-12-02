@@ -2754,6 +2754,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, `bcTwin` FAILED WITH BOTH DESIGNS. Converted to `strStrFix` at 16384 (the rule step 48
+  established): legacy `rc=0`, maps 213 -> 212, **`s3` segfaulted**. It had already failed as
+  `strStrGrow`. Reverted; maps 213, push 280, legacy `rc=0`.
+  WHAT THIS CORRECTS: the parallel-path rule was RIGHT for `manifestCommits` - that table gates
+  clean with a fixed capacity - and NOT SUFFICIENT for `bcTwin`, which sits in the same parallel
+  path (`cacheCompiledBc`, from `buildPkgsParallel`) and dies either way. So the two failures were
+  not one cause; sharing a call path was a correlation I read as a cause. `bcTwin` is written per
+  compiled bitcode file and read back as a path to a cached copy, and that path crosses a
+  filesystem boundary the table cannot own.
+  NEXT: do not retry `bcTwin` as a substitution. It needs the reader's side read first - whether
+  the cached path it stores is a string the table owns or one the filesystem hands back.
+
 - 2026-12-02, step 48: **`strStrFix` - the growth was the hazard, confirmed by the gate.**
   `manifestCommits` and `bcTwin` failed where `manifestPins` and `pkgDispFingerprint` passed, and
   the difference is the path: the first two are written from `buildPkgsParallel` across domains,
