@@ -2306,6 +2306,13 @@ func (fb *ssaFuncBuilder) emitLoad(addr SSAValue, typ types.Type) (s SSAValue) {
 	return u.ssa()
 }
 
+// nameList accumulates *syntax.Name. It lives here rather than in ir_util because
+// ir_util does not import syntax, and a named type must be declared where its
+// element type is visible.
+type nameList []*syntax.Name
+
+func (l nameList) add(v *syntax.Name) { l = push(l, v) }
+
 func (fb *ssaFuncBuilder) emitReturn(vals []SSAValue, pos int32) {
 	fb.emit((&SSAReturn{Results: vals, pos: pos}).toInstr())
 	fb.currentBlock = nil
@@ -11446,11 +11453,11 @@ func ssaExprNames(e syntax.Expr) (ns []*syntax.Name) {
 		return []*syntax.Name{n}
 	}
 	if l, ok := syntax.AsListExpr(e); ok {
-		var names []*syntax.Name
+		var names nameList
 		names = []*syntax.Name{:0:len(l.ElemList)}
 		for _, el := range l.ElemList {
 			if n2, ok50 := syntax.AsName(el); ok50 {
-				push(names, n2)
+				names.add(n2)
 			}
 		}
 		return names
@@ -11896,10 +11903,10 @@ func inferTypeArgsFromFunc(fd *syntax.FuncDecl, args []SSAValue) (ts []types.Typ
 	}
 
 	inferFromConstraints(fd.TParamList, typeMap)
-	var result []types.Type
+	var result typeList
 	for _, tp := range fd.TParamList {
 		if tp.Name != nil {
-			push(result, typeMap[tp.Name.Value])
+			result.add(typeMap[tp.Name.Value])
 		}
 	}
 	return result
@@ -11941,10 +11948,10 @@ func (fb *ssaFuncBuilder) inferTypeArgsFromArgASTs(fd *syntax.FuncDecl, argList 
 		}
 	}
 	inferFromConstraints(fd.TParamList, typeMap)
-	var result []types.Type
+	var result typeList
 	for _, tp := range fd.TParamList {
 		if tp.Name != nil {
-			push(result, typeMap[tp.Name.Value])
+			result.add(typeMap[tp.Name.Value])
 		}
 	}
 	return result
@@ -12336,10 +12343,10 @@ func (fb *ssaFuncBuilder) resolveExplicitTypeArgs(indexExpr syntax.Expr, fd *syn
 	} else {
 		typeExprs = []syntax.Expr{indexExpr}
 	}
-	var result []types.Type
+	var result typeList
 	for _, te := range typeExprs {
 		t := fb.resolveTypeAST(te)
-		push(result, t)
+		result.add(t)
 	}
 	if len(result) < len(fd.TParamList) {
 		typeMap := map[string]types.Type{}
@@ -12352,7 +12359,7 @@ func (fb *ssaFuncBuilder) resolveExplicitTypeArgs(indexExpr syntax.Expr, fd *syn
 		result = nil
 		for _, tp := range fd.TParamList {
 			if tp.Name != nil {
-				push(result, typeMap[tp.Name.Value])
+				result.add(typeMap[tp.Name.Value])
 			}
 		}
 	}
