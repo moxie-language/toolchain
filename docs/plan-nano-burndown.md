@@ -2754,6 +2754,28 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE STACK NAMED IT, and the answer is not the table. Ran the failing gate's `s2`
+  under `gdb -batch -ex run -ex "bt 25"` (inside the box) and got:
+      #0 runtime.stringEqual
+      #1 (*main.strStrGrow).get2
+      #2 main.pkgExportHash
+      #3 main.cachedMxhPath
+      #4 main.ensurePkgLoaded
+      #5 main.prepareDispatchIndex
+  `pkgExportHash` (`main.mx:2918`) does `bst.pkgExportKeyMemo.get2(imp)` where `imp` comes from
+  `p.imports` - and **`pkgInfo.imports` is still a plain `[]string`** (`main.mx:4210`). So the
+  dangling string is the LOOKUP KEY, not the table's storage. The table copies its own keys
+  (`own`), which is why step 48 and the arena both turned out to be right and unrelated.
+  IT ALSO EXPLAINS ALL THREE FAILURES AT ONCE: `manifestCommits`, `bcTwin` and
+  `pkgExportKeyMemo` are all probed with strings that lived in an emit-era frame and are read
+  after `prepareDispatchIndex`, when those frames are gone. `manifestPins` and
+  `pkgDispFingerprint` pass because their keys are literals or path strings that survive.
+  REVERTED; maps 213, push 280, tree clean, legacy `rc=0`.
+  NEXT, upstream as wood law requires: make `pkgInfo.imports` OWN its strings - a named slice
+  whose `add` copies through `copyStr`/`keepStr` into the compile arena - then the probe key is
+  stable and the three tables can be converted. Do not patch `get2` or copy inside the table:
+  the table already copies what it stores; what it cannot copy is the argument it was handed.
+
 - 2026-12-02, THE ARENA IS ELIMINATED FOR THE `main.mx` GROUP, by pointer and not by inference.
   The corrected probe (uintptr printed as two int32 halves; fired on the SECOND write) caught
   three tables before the crash:
