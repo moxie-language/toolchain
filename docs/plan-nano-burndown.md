@@ -2772,6 +2772,19 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, THE IMPLAUSIBLE ALLOCATION IS NOT IN THE TABLE. Two guards were added and neither
+  fired: `own` refused a key longer than 65536 (no line printed, so no key was huge) and `grow`
+  refused an implausible `len(used)` (no line printed, so no slice header was corrupt). The gate
+  still failed. Reverted; maps 213, push 280, tree clean, legacy `rc=0`.
+  SO THE PANIC IS ELSEWHERE ON THE PATH. `pkgExportHash` builds a hash string from the sorted
+  import list and recurses into the memo for each import; the implausible allocation is most
+  likely its own concatenation, not the table's storage - which fits the earlier evidence that
+  the table is sound at 20,000 keys and that three import-path fixes changed nothing about the
+  crash.
+  NEXT: put the same implausible-length guard on the STRING BUILDER inside `pkgExportHash` (the
+  `hv` it concatenates) rather than on the table, and on the recursion depth. If a cycle in
+  `p.imports` makes it recurse, depth is the number to print first.
+
 - 2026-12-02, THE FAILURE IS "alloc: implausible allocation size", NOT A DANGLING STRING. Ran the
   memo conversion under gdb: the process does not segfault there, it ABORTS from
   `runtime.runtimePanicAt <- _panicstr <- runtimePanic` with the message
