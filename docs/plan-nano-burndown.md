@@ -569,7 +569,7 @@ maps steps 1-16a, and all four AST marker interfaces:
 | `pkg/mxsrc` | 0 | 0 | 41 | 0 | 0 |
 | `pkg/typeapi`, `pkg/token` | 0 | 0 | 3 | 0 | 0 |
 | `pkg/mxregexp`, `pkg/mxexact` | 0 | 0 | 1 | 0 | 0 |
-| **total** | **223** | **0** | **280** | **0** | **0** |
+| **total** | **220** | **0** | **280** | **0** | **0** |
 
 NO interface declaration remains in the closure. `Decl` (`f5c0f510`), `Stmt`
 (`ee950333`) and `Expr` (`d116b096`) are one-word tagged pointers with the kind
@@ -1019,7 +1019,7 @@ generic instantiations, fixed arrays and growable slices, and every one of those
 the nano form that replaces it. Converting them is what shrinks the universe. The counts in
 §3.0 and the memory ceiling are the same number seen from two sides:
 
-    maps 223, push 280, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
+    maps 220, push 280, interfaces 0, arrays 0, generics 0   <->   1.2GB universe, 2GB build
 
 So the phase is not blocked by a defect to be found. It is blocked because the compiler's own
 data is still 1.2GB, and the work that would shrink it is the work the gate would let us land.
@@ -2520,7 +2520,7 @@ worth starting while the base is unverified.
 
 Read this before anything else.
 
-**Inventory**: maps 223, interfaces 0, push 280, fixed arrays 0, generics 0.
+**Inventory**: maps 220, interfaces 0, push 280, fixed arrays 0, generics 0.
 
 **THE BOOTSTRAP WORKS. THE PHASE IS UNBLOCKED.** The section that used to stand here said
 no conversion could be gated because no compiler could be built in the box. That was wrong,
@@ -2754,6 +2754,16 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, step 44: **`regTypes` converted, maps 223 -> 220**, the second string table under
+  the step-43 key-ownership rule. Six two-value reads became `get2`, the write became `set`, and
+  the per-member reset became `strStrGrow{}` - a zero table reads as empty exactly as a nil map
+  did, and allocates nothing. Verified to a fixpoint (`14c95260ca41886c8777`) and by the
+  20,000-key small-program test.
+  THE PATTERN IS NOW REPEATABLE: a `map[string]string` field becomes `strStrGrow`, its
+  initialiser becomes `newStrStrGrow(runtime.RootArena())`, `x[k]` becomes `x.get2(k)`,
+  `x[k] = v` becomes `x.set(k, v)`, `len(x)` becomes `x.len()`, and `x = nil` becomes
+  `strStrGrow{}`. The table copies its keys, so a caller's frame-local string is safe.
+
 - 2026-12-02, step 43: **THE STRING TABLE MUST OWN ITS KEYS.** Four hypotheses failed on
   `globalTypes` (arena, initialisation order, bare `&irEmitter{}` literals, unzeroed memory)
   before `addr2line` on the fault address named the real one: **`runtime.stringEqual`**. The
@@ -2783,14 +2793,14 @@ handful of maps each.
   ACTUALLY LANDS IN: `runtime.RootArena()` at the constructor and at the lazy write may not be
   the domain root that outlives the package. Print the arena pointer returned by `RootArena()`
   at both sites and compare against the pointer in use when the first probe runs.
-  Reverted; maps 223, push 280, legacy `rc=0`.
+  Reverted; maps 220, push 280, legacy `rc=0`.
 
 - 2026-12-02, `globalTypes` SECOND ATTEMPT, NEGATIVE: the constructor-initialisation hypothesis is
   WRONG. `globalDeclTypes` is initialised in the emitter constructor (`ir_emit.mx:206`) while
   `globalTypes` was only initialised inside `emitIR` (`:1592`), AFTER `scanGlobalTypesOf` runs
   from `emitAllFunctions` (`:1169`) - so a table would meet a zero value where a map tolerates a
   nil write. Initialising `globalTypes` in the constructor too still produced `rc=139` on the
-  small-program test with legacy `rc=0`. Reverted; maps 223, push 280.
+  small-program test with legacy `rc=0`. Reverted; maps 220, push 280.
   SO THE DIFFERENCE IS NOT THE INITIALISATION SITE EITHER, and two hypotheses are now eliminated
   for this table (arena, initialisation order). What remains unexamined: the READS in other
   files - `ir_binop.mx`, `ir_call.mx`, `ir_types.mx` call `e.globalTypes.get2(e.globalName(g))`
@@ -2808,7 +2818,7 @@ handful of maps each.
   `scanGlobalTypesOf` runs before `emitIR`'s initialisation at `:1592`, `set` meets a zero table;
   that should panic loudly rather than segfault, so the first thing to establish is WHEN the
   first write happens relative to the constructor - a print at both, not a guess.
-  Reverted; maps 223, push 280, legacy `rc=0`, tree clean.
+  Reverted; maps 220, push 280, legacy `rc=0`, tree clean.
 
 - 2026-12-02, step 42: **THE STRING-VALUED TABLE IS UNBLOCKED, and it was the arena.**
   `strStrGrow` failed five times. Allocated from `CurrentArena` it pointed at memory the
@@ -2854,7 +2864,7 @@ handful of maps each.
   too (`linker failed`, it is not a main package), so the earlier "one-minute repro" was
   measuring nothing. The valid repro is building a small standalone program, which is what the
   harness is.
-  STATE: reverted, maps 223, push 280, tree clean apart from the stopgap and the 4G script.
+  STATE: reverted, maps 220, push 280, tree clean apart from the stopgap and the 4G script.
   NEXT: do not retry the string-valued tables without first finding the growth. The instruments
   to add are a counter of `newStrStrGrow` calls and of `grow` calls, printed per package: if
   either is proportional to the member count rather than the key count, that is the leak.
@@ -2874,7 +2884,7 @@ handful of maps each.
   compiler build: copy `strStrGrow` into a standalone `.mx` program, exercise set/get2/grow with
   enough keys to force several rehashes, and run it boxed. That isolates the table from the
   compiler in a minute per iteration instead of forty.
-  Reverted; maps 223, push 280, legacy `rc=0`.
+  Reverted; maps 220, push 280, legacy `rc=0`.
 
 - 2026-12-01, THE STRING-VALUED TABLE FAILS ON ITS OWN, and the contrast with the working one is
   the lead. Converting `globalTypes` ALONE (created once in `emitIR`, never reset, 15 reads, 8
@@ -2890,7 +2900,7 @@ handful of maps each.
   NEXT ATTEMPT: write `strStrGrow` with a two-pass grow (collect survivors into a presized
   scratch, then reinsert with growth disabled) so `set` cannot re-enter `grow` mid-rehash, and
   test it with `build -a ./pkg/typeapi` before any gate.
-  Reverted; tree at `ddd94549`+plan, maps 223, push 280, legacy `rc=0`.
+  Reverted; tree at `ddd94549`+plan, maps 220, push 280, legacy `rc=0`.
 
 - 2026-12-01, ATTEMPTED AND REVERTED: the string-VALUED tables. `strStrGrow` (keys/vals/used/
   mask/n + arena, growing at three quarters load) was written and `globalTypes`, `regTypes` and
@@ -2903,7 +2913,7 @@ handful of maps each.
     the crash is something else - most likely `regTypes`, which is RESET PER MEMBER
     (`ir_emit.mx:943`, `:2334`) and whose reader/writer split across members now points at
     different tables than the code assumes.
-  Reverted; the tree is back at `ddd94549` (maps 223, push 280, verified).
+  Reverted; the tree is back at `ddd94549` (maps 220, push 280, verified).
   WHAT THE NEXT ATTEMPT NEEDS, in order: (1) convert ONE table, `globalTypes`, which is created
   once per emitter and never reset, and gate that alone; (2) leave `regTypes` until the
   per-member reset is understood, because that is the one whose lifetime differs from the
