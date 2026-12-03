@@ -1,6 +1,7 @@
 package main
 
 import (
+	"unsafe"
 	"runtime"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
@@ -434,7 +435,7 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
-				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, recvParam.ssa(), localStore) {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, ssaMake(unsafe.Pointer(recvParam)), localStore) {
 					return true
 				}
 				continue
@@ -446,7 +447,7 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil {
 				continue
 			}
-			if ssaRecvRooted(store.Addr, recvParam.ssa(), localStore) {
+			if ssaRecvRooted(store.Addr, ssaMake(unsafe.Pointer(recvParam)), localStore) {
 				return true
 			}
 		}
@@ -494,7 +495,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			// lines into the package store and every key and value pointed at
 			// a frame that was released when the loader returned.
 			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
-				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, recvParam.ssa(), localStore) {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, ssaMake(unsafe.Pointer(recvParam)), localStore) {
 					return true
 				}
 				continue
@@ -510,7 +511,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			// soon as it returned and the next Marshal dereferenced a
 			// released arena.
 			if call := (*SSACall)(asCall(instr)); call != nil {
-				if ssaCallHasReceiverWrite(call, recvParam.ssa(), localStore, seen, depth) {
+				if ssaCallHasReceiverWrite(call, ssaMake(unsafe.Pointer(recvParam)), localStore, seen, depth) {
 					return true
 				}
 				continue
@@ -522,7 +523,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil {
 				continue
 			}
-			if ssaRecvRooted(store.Addr, recvParam.ssa(), localStore) {
+			if ssaRecvRooted(store.Addr, ssaMake(unsafe.Pointer(recvParam)), localStore) {
 				return true
 			}
 		}
@@ -559,7 +560,7 @@ func sameRecvType(recvType types.Type, calleeParams []*SSAParameter) (ok bool) {
 	if pa := types.AsPointer(types.SafeUnderlying(a)); pa != nil {
 		a = pa.Base
 	}
-	b := (calleeParams[0].ssa()).SSAType()
+	b := (ssaMake(unsafe.Pointer(calleeParams[0]))).SSAType()
 	if pb := types.AsPointer(types.SafeUnderlying(b)); pb != nil {
 		b = pb.Base
 	}
@@ -694,7 +695,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		if named != nil {
 			if e.isSovereignNamedType(named) {
 				e.noteSovereignMutating(named)
-				recvName := e.operand(e.curFunc.Params[0].ssa())
+				recvName := e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
 				// Acquire the receiver's sovereign group (root-arena
 				// hashmap keyed by receiver address), register its data
 				// arena as stable, open an allocation batch, and borrow the
@@ -750,7 +751,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		// as stable so returned views into receiver data stay views, while the
 		// method's own scratch lives in this fn arena and is freed at return.
 		if named := e.recvNamedType(); named != nil && e.isSovereignNamedType(named) && !recvWritesReceiver(e.pkg, e.curFunc) {
-			recvName := e.operand(e.curFunc.Params[0].ssa())
+			recvName := e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
 			e.w("  call void @runtime.codecRegStable(ptr ") ; e.w(recvName) ; e.w(", ptr null)\n")
 			e.declareRuntime("runtime.codecRegStable", "void", "ptr")
 			e.stableReg = true

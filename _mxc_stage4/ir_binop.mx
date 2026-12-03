@@ -1,6 +1,7 @@
 package main
 
 import (
+	"unsafe"
 	"runtime"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
@@ -66,8 +67,8 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
 	// ashr of i8 0xff is -1, i.e. 255 - measured as a PSS bitMask of 0xff
 	// instead of 0x7f, so every PSS signature failed.
 	shiftTyp := (b.X).SSAType()
-	if isUntypedBasicType(shiftTyp) && (b.ssa()).SSAType() != nil {
-		shiftTyp = (b.ssa()).SSAType()
+	if isUntypedBasicType(shiftTyp) && (ssaMake(unsafe.Pointer(b))).SSAType() != nil {
+		shiftTyp = (ssaMake(unsafe.Pointer(b))).SSAType()
 	}
 	op := e.llvmBinOp(b.Op, shiftTyp)
 	if isNumericLiteral(rv) {
@@ -81,7 +82,7 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
 				} else {
 					e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(resT) ; e.w(" 0, 0\n")
 				}
-				e.setRegType(b.ssa(), reg, resT)
+				e.setRegType(ssaMake(unsafe.Pointer(b)), reg, resT)
 				return
 			}
 		}
@@ -103,7 +104,7 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
 		e.w("  ") ; e.w(shifted) ; e.w(" = ") ; e.w(op) ; e.w(" ") ; e.w(resT) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
 		e.w("  ") ; e.w(reg) ; e.w(" = select i1 ") ; e.w(over) ; e.w(", ") ; e.w(resT) ; e.w(" 0, ") ; e.w(resT) ; e.w(" ") ; e.w(shifted) ; e.w("\n")
 	}
-	e.setRegType(b.ssa(), reg, resT)
+	e.setRegType(ssaMake(unsafe.Pointer(b)), reg, resT)
 }
 
 // widerIntType returns the wider of an instruction's two integer operands,
@@ -154,7 +155,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				for i, inst := range blk.Instrs {
 					if (*SSABinOp)(asBinOp(inst)) == b && i > 0 {
 						if prev := (*SSAUnOp)(asUnOp(blk.Instrs[i-1])); prev != nil && prev.Op == OpMul {
-							b.X = prev.ssa()
+							b.X = ssaMake(unsafe.Pointer(prev))
 							recov = true
 						}
 					}
@@ -168,7 +169,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		if !recov && !ssaIsNil(b.X) {
 			rt2 := e.resolvedType(b.X, "i32")
 			if rt2 != "i32" && rt2 != "" && !(len(rt2) > 0 && rt2[0] == '{') {
-				reg2 := e.regName(b.ssa())
+				reg2 := e.regName(ssaMake(unsafe.Pointer(b)))
 				lv2 := e.operand(b.X)
 				rv2 := e.operand(b.Y)
 				isNullRecov := (b.Op == OpEql || b.Op == OpNeq) && (rv2 == "null" || rv2 == "zeroinitializer" || lv2 == "null" || lv2 == "zeroinitializer")
@@ -192,21 +193,21 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 					cmpOp := "icmp eq"
 					if b.Op == OpNeq { cmpOp = "icmp ne" }
 					e.w("  ") ; e.w(reg2) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ") ; e.w(ft) ; e.w(" ") ; e.w(curVal) ; e.w(", null\n")
-					e.setRegType(b.ssa(), reg2, "i1")
+					e.setRegType(ssaMake(unsafe.Pointer(b)), reg2, "i1")
 					return
 				}
 				op2 := e.llvmBinOp(b.Op, nil)
 				e.w("  ") ; e.w(reg2) ; e.w(" = ") ; e.w(op2) ; e.w(" ") ; e.w(rt2) ; e.w(" ") ; e.w(lv2) ; e.w(", ") ; e.w(rv2) ; e.w("\n")
-				e.setRegType(b.ssa(), reg2, rt2)
+				e.setRegType(ssaMake(unsafe.Pointer(b)), reg2, rt2)
 				return
 			}
 		}
 		if !recov {
-			e.emitZeroReg(e.regName(b.ssa()), (b.ssa()).SSAType())
+			e.emitZeroReg(e.regName(ssaMake(unsafe.Pointer(b))), (ssaMake(unsafe.Pointer(b))).SSAType())
 			return
 		}
 	}
-	reg := e.regName(b.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(b)))
 	lt := e.llvmType((b.X).SSAType())
 	if lt == "void" && !ssaIsNil(b.Y) {
 		lt = e.llvmType((b.Y).SSAType())
@@ -683,11 +684,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// truncated the wide case (strconv's `mantissa = 1 << flt.mantbits`,
 	// mantbits 52, became an i32 shift of 52).
 	if b.Op == OpShl || b.Op == OpShr {
-		resT := e.llvmType((b.ssa()).SSAType())
+		resT := e.llvmType((ssaMake(unsafe.Pointer(b))).SSAType())
 		// An untyped operand takes the width its value needs, and Go evaluates
 		// the shift there: math.MaxUint64 >> uint32(32) is a 64-bit shift of a
 		// 64-bit constant, not an i32 shift of its low bits (which answered -1).
-		if isUntypedBasicType((b.ssa()).SSAType()) {
+		if isUntypedBasicType((ssaMake(unsafe.Pointer(b))).SSAType()) {
 			resT = e.widerIntType(b, resT)
 		}
 		if e.intBits(resT) > 0 {
@@ -718,11 +719,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		allOnes := "-1"
 		e.w("  ") ; e.w(notReg) ; e.w(" = xor ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(allOnes) ; e.w("\n")
 		e.w("  ") ; e.w(reg) ; e.w(" = and ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(notReg) ; e.w("\n")
-		e.setRegType(b.ssa(), reg, lt)
+		e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
 		return
 	}
 	if ssaIsNil(b.Y) || (b.Y).SSAType() == nil {
-		e.emitZeroReg(e.regName(b.ssa()), (b.ssa()).SSAType())
+		e.emitZeroReg(e.regName(ssaMake(unsafe.Pointer(b))), (ssaMake(unsafe.Pointer(b))).SSAType())
 		return
 	}
 	rt := e.llvmType((b.Y).SSAType())
@@ -737,11 +738,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	coerced := false
 	if lt != rt && e.intBits(lt) > 0 && e.intBits(rt) > 0 {
 		isCmp := b.Op == OpEql || b.Op == OpNeq || b.Op == OpLss || b.Op == OpGtr || b.Op == OpLeq || b.Op == OpGeq
-		resType := e.llvmType((b.ssa()).SSAType())
+		resType := e.llvmType((ssaMake(unsafe.Pointer(b))).SSAType())
 		// Untyped arithmetic runs at the width its operands need, not at the
 		// untyped 32-bit default: `0 - 9223372036854775807` coerced the literal
 		// to i32 (0xFFFFFFFF, i.e. -1) and answered 1.
-		if isUntypedBasicType((b.ssa()).SSAType()) {
+		if isUntypedBasicType((ssaMake(unsafe.Pointer(b))).SSAType()) {
 			resType = e.widerIntType(b, resType)
 		}
 		if !isCmp && e.intBits(resType) > 0 {
@@ -781,7 +782,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			}
 		}
 	}
-	resultIsInt := e.intBits(e.llvmType((b.ssa()).SSAType())) > 0
+	resultIsInt := e.intBits(e.llvmType((ssaMake(unsafe.Pointer(b))).SSAType())) > 0
 	isLF := lt == "double" || lt == "float"
 	isRF := rt == "double" || rt == "float"
 	if !isRF && isConstOperand(rv) && looksLikeFloat(rv) {
@@ -905,8 +906,8 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// other operand's uint64, so the division is unsigned. Reading it from the
 	// untyped constant chose sdiv and turned maxUint64 into -1.
 	opSignedness := (b.X).SSAType()
-	if isUntypedBasicType(opSignedness) && (b.ssa()).SSAType() != nil {
-		opSignedness = (b.ssa()).SSAType()
+	if isUntypedBasicType(opSignedness) && (ssaMake(unsafe.Pointer(b))).SSAType() != nil {
+		opSignedness = (ssaMake(unsafe.Pointer(b))).SSAType()
 	}
 	op := e.llvmBinOp(b.Op, opSignedness)
 	if op == "" {
@@ -919,12 +920,12 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		lv = ensureFloatLit(lv)
 		op = e.floatBinOp(b.Op)
 		if !isCmpOp {
-			e.setRegType(b.ssa(), reg, lt)
+			e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
 		}
 	} else if !isCmpOp {
 		ssaLT := e.llvmType((b.X).SSAType())
 		if ssaLT != lt {
-			e.setRegType(b.ssa(), reg, lt)
+			e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
 		}
 	}
 	if len(lt) > 0 && lt[0] == '[' && (b.Op == OpEql || b.Op == OpNeq) {
@@ -949,7 +950,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		return
 	}
 	if len(lt) > 0 && lt[0] == '{' && !isCmpOp {
-		e.emitZeroReg(reg, (b.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(b))).SSAType())
 		return
 	}
 	e.w("  ")

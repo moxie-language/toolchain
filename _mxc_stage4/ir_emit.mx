@@ -1370,7 +1370,7 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				if load == nil || load.Op != OpMul { continue }
 				g := (*SSAGlobal)(asSSAGlobal(load.X)); ok3 := g != nil
 				if !ok3 { continue }
-				e.loadToGlobal[(load.ssa()).SSAName()] = g
+				e.loadToGlobal[(ssaMake(unsafe.Pointer(load))).SSAName()] = g
 			}
 		}
 		for _, b := range fn.Blocks {
@@ -2256,7 +2256,7 @@ func fnCarriesBigAggregate(f *SSAFunction) (ok bool) {
 		}
 	}
 	for _, a := range f.Locals {
-		if typeBigArray((a.ssa()).SSAType(), 0) {
+		if typeBigArray((ssaMake(unsafe.Pointer(a))).SSAType(), 0) {
 			return true
 		}
 	}
@@ -2343,17 +2343,17 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.typeCache = map[types.Type]string{}
 	usedNames := mxutil.StrTab{}
 	for i, p := range f.Params {
-		pname := (p.ssa()).SSAName()
+		pname := (ssaMake(unsafe.Pointer(p))).SSAName()
 		if pname == "" {
 			pname = "p" | irItoa(i)
 		}
 		if cnt, ok := usedNames.Get(pname); ok {
 			pname = pname | "." | irItoa(cnt)
 		}
-		nk := (p.ssa()).SSAName()
+		nk := (ssaMake(unsafe.Pointer(p))).SSAName()
 		nc, _ := usedNames.Get(nk)
 		usedNames.Set(nk, nc+1)
-		e.valName[p.ssa()] = "%" | pname
+		e.valName[ssaMake(unsafe.Pointer(p))] = "%" | pname
 		e.nameUsed.Set("%" | pname, 1)
 	}
 
@@ -2386,13 +2386,13 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	isExport := f.externalSymbol != ""
 	for _, p := range f.Params {
 		if nParam > 0 { e.w(", ") }
-		pt := e.llvmType((p.ssa()).SSAType())
+		pt := e.llvmType((ssaMake(unsafe.Pointer(p))).SSAType())
 		if pt == "void" {
 			pt = "ptr"
 		}
 		e.w(pt)
 		e.w(" ")
-		e.w(e.regName(p.ssa()))
+		e.w(e.regName(ssaMake(unsafe.Pointer(p))))
 		nParam++
 	}
 	if !isExport {
@@ -2424,20 +2424,20 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				if ri := (*SSARange)(asSSARange(n.Iter)); ri != nil {
 					if arr := types.AsArray(types.SafeUnderlying((ri.X).SSAType())); arr != nil {
 						elemType := e.llvmType(arr.Elem)
-						e.allocTypes[n.ssa()] = "{i1, i32, " | elemType | "}"
+						e.allocTypes[ssaMake(unsafe.Pointer(n))] = "{i1, i32, " | elemType | "}"
 					} else if sl := types.AsSlice(types.SafeUnderlying((ri.X).SSAType())); sl != nil {
 						elemType := e.llvmType(sl.Elem)
-						e.allocTypes[n.ssa()] = "{i1, i32, " | elemType | "}"
+						e.allocTypes[ssaMake(unsafe.Pointer(n))] = "{i1, i32, " | elemType | "}"
 					}
 				}
 			}
 			if c := (*SSACall)(asCall(instr)); c != nil {
-				if b2 := (*SSABuiltin)(asSSABuiltin(c.Call.Value)); b2 != nil && (b2 != nil && (b2.ssa()).SSAName() == "recover") {
-					e.allocTypes[c.ssa()] = e.ifaceType()
+				if b2 := (*SSABuiltin)(asSSABuiltin(c.Call.Value)); b2 != nil && (b2 != nil && (ssaMake(unsafe.Pointer(b2))).SSAName() == "recover") {
+					e.allocTypes[ssaMake(unsafe.Pointer(c))] = e.ifaceType()
 				}
 			}
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
-				slot, isNew := e.allocBlock.Slot(a.ssa(), int32(len(e.allocBlocks)))
+				slot, isNew := e.allocBlock.Slot(ssaMake(unsafe.Pointer(a)), int32(len(e.allocBlocks)))
 				if isNew {
 					e.allocBlocks = push(e.allocBlocks, b.Index)
 				} else {
@@ -2469,8 +2469,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoisted := ssaTab{}
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs.Has(a.ssa()) && !a.Heap {
-				hoisted.Add(a.ssa())
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoistAllocs.Has(ssaMake(unsafe.Pointer(a))) && !a.Heap {
+				hoisted.Add(ssaMake(unsafe.Pointer(a)))
 			}
 		}
 	}
@@ -2542,10 +2542,10 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				if i.Op == OpMul && !ssaIsNil(i.X) {
 					k := (i.X).SSAName()
 					sl := e.mulByBase[k]
-					push(sl, (i.ssa()).SSAName())
+					push(sl, (ssaMake(unsafe.Pointer(i))).SSAName())
 					e.mulByBase[k] = sl
 				}
-				ln := (i.ssa()).SSAName()
+				ln := (ssaMake(unsafe.Pointer(i))).SSAName()
 				ls := e.ldByName[ln]
 				push(ls, i)
 				e.ldByName[ln] = ls
@@ -2588,23 +2588,23 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			if alloc == nil {
 				continue
 			}
-			if !e.usedAs.Has((load.ssa()).SSAName()) && !e.storedTo.Has((alloc.ssa()).SSAName()) && hoistAllocs.Has(alloc.ssa()) {
+			if !e.usedAs.Has((ssaMake(unsafe.Pointer(load))).SSAName()) && !e.storedTo.Has((ssaMake(unsafe.Pointer(alloc))).SSAName()) && hoistAllocs.Has(ssaMake(unsafe.Pointer(alloc))) {
 				srcAlloc := (*SSAAlloc)(asSSAAlloc(load.X)); isSrcAlloc := srcAlloc != nil
 				if !isSrcAlloc {
 					continue
 				}
-				srcType := e.llvmType((srcAlloc.ssa()).SSAType())
-				if p := types.AsPointer(types.SafeUnderlying((srcAlloc.ssa()).SSAType())); p != nil && (p.Base != nil) {
+				srcType := e.llvmType((ssaMake(unsafe.Pointer(srcAlloc))).SSAType())
+				if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(srcAlloc))).SSAType())); p != nil && (p.Base != nil) {
 					srcType = e.llvmType(p.Base)
 				}
 				if len(srcType) > 0 && srcType[0] == '[' {
-					slot, isNew := e.missingStores.Slot(load.ssa(), int32(len(e.missingVals)))
+					slot, isNew := e.missingStores.Slot(ssaMake(unsafe.Pointer(load)), int32(len(e.missingVals)))
 					if isNew {
-						e.missingVals = push(e.missingVals, alloc.ssa())
+						e.missingVals = push(e.missingVals, ssaMake(unsafe.Pointer(alloc)))
 					} else {
-						e.missingVals[slot] = alloc.ssa()
+						e.missingVals[slot] = ssaMake(unsafe.Pointer(alloc))
 					}
-					e.allocTypes[alloc.ssa()] = srcType
+					e.allocTypes[ssaMake(unsafe.Pointer(alloc))] = srcType
 				}
 			}
 		}
@@ -2618,7 +2618,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	hoistN := int32(0)
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(a.ssa()) {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(ssaMake(unsafe.Pointer(a))) {
 				hoistN++
 			}
 		}
@@ -2629,14 +2629,14 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	// (both are slices). Using hoisted map only as a set membership check.
 	for _, hb := range f.Blocks {
 		for _, hinstr := range hb.Instrs {
-			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(a.ssa()) {
+			if a := (*SSAAlloc)(asAlloc(hinstr)); a != nil && hoisted.Has(ssaMake(unsafe.Pointer(a))) {
 				hoistList[hoistI] = a
 				hoistI++
 			}
 		}
 	}
 	for i := 1; i < len(hoistList); i++ {
-		for j := i; j > 0 && (hoistList[j].ssa()).SSAName() < (hoistList[j - 1].ssa()).SSAName(); j-- {
+		for j := i; j > 0 && (ssaMake(unsafe.Pointer(hoistList[j]))).SSAName() < (ssaMake(unsafe.Pointer(hoistList[j - 1]))).SSAName(); j-- {
 			hoistList[j], hoistList[j-1] = hoistList[j-1], hoistList[j]
 		}
 	}
@@ -2969,9 +2969,9 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 			// The only instruction ever stored in missingStores is the load
 			// (emitBlock's hoist pass), so that is the kind to look up by.
 			if v := (*SSAUnOp)(asUnOp(instr)); v != nil {
-				if sl3, ok3 := e.missingStores.Get(v.ssa()); ok3 {
+				if sl3, ok3 := e.missingStores.Get(ssaMake(unsafe.Pointer(v))); ok3 {
 					dst := e.missingVals[sl3]
-					loadReg := e.regName(v.ssa())
+					loadReg := e.regName(ssaMake(unsafe.Pointer(v)))
 					dstReg := e.regName(dst)
 					arrType := e.allocTypes[dst]
 					e.w("  store ") ; e.w(arrType) ; e.w(" ") ; e.w(loadReg) ; e.w(", ptr ") ; e.w(dstReg) ; e.w("\n")
@@ -3022,7 +3022,7 @@ func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 	switch instr.kind {
 	case instrAlloc:
 		i := (*SSAAlloc)(asAlloc(instr))
-		if e.hoisted.Has(i.ssa()) {
+		if e.hoisted.Has(ssaMake(unsafe.Pointer(i))) {
 			break
 		}
 		e.emitAlloc(i)
@@ -3293,8 +3293,8 @@ func (e *irEmitter) emitStore(s *SSAStore) {
 }
 
 func (e *irEmitter) emitPhi(p *SSAPhi) {
-	reg := e.regName(p.ssa())
-	typ := e.llvmType((p.ssa()).SSAType())
+	reg := e.regName(ssaMake(unsafe.Pointer(p)))
+	typ := e.llvmType((ssaMake(unsafe.Pointer(p))).SSAType())
 	blk := e.currentEmitBlock
 	if blk == nil {
 		return
@@ -3420,7 +3420,7 @@ func (e *irEmitter) bindSpawnClosed(a *SSAAlloc) {
 	as := e.nextReg2("brk")
 	e.w("  ") ; e.w(as) ; e.w(" = call ptr @runtime.AssertBreaker(ptr ") ; e.w(reg) ; e.w(", ptr null)\n")
 	e.declareRuntime("runtime.AssertBreaker", "ptr", "ptr")
-	e.w("  store ptr ") ; e.w(as) ; e.w(", ptr ") ; e.w(e.regName(a.ssa())) ; e.w("\n")
+	e.w("  store ptr ") ; e.w(as) ; e.w(", ptr ") ; e.w(e.regName(ssaMake(unsafe.Pointer(a)))) ; e.w("\n")
 }
 
 func (e *irEmitter) emitReturn(r *SSAReturn) {
@@ -3442,7 +3442,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 			nr := e.curFunc.NamedResults[i]
 			nrt := e.namedResultType(nr)
 			val := e.returnOperand(res, nrt)
-			e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
+			e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(e.regName(ssaMake(unsafe.Pointer(nr)))) ; e.w("\n")
 		}
 		savedIntoResults = true
 	}
@@ -3477,7 +3477,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 				nrt := e.namedResultType(nr)
 				e.nextReg++
 				tmp := "%nr" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
+				e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(ssaMake(unsafe.Pointer(nr)))) ; e.w("\n")
 				if e.sretType != "" {
 					e.w("  store ") ; e.w(nrt) ; e.w(" ") ; e.w(tmp) ; e.w(", ptr %retval\n")
 					e.w("  ret void\n")
@@ -3494,7 +3494,7 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 					nrt := e.namedResultType(nr)
 					e.nextReg++
 					tmp := "%nr" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(nr.ssa())) ; e.w("\n")
+					e.w("  ") ; e.w(tmp) ; e.w(" = load ") ; e.w(nrt) ; e.w(", ptr ") ; e.w(e.regName(ssaMake(unsafe.Pointer(nr)))) ; e.w("\n")
 					e.nextReg++
 					gep := "%nr" | irItoa(e.nextReg)
 					e.w("  ") ; e.w(gep) ; e.w(" = getelementptr ") ; e.w(aggRT) ; e.w(", ptr ") ; e.w(agg) ; e.w(", i32 0, i32 ") ; e.w(irItoa(i)) ; e.w("\n")
@@ -3749,9 +3749,9 @@ func isRuneSlice(t types.Type) (ok bool) {
 }
 
 func (e *irEmitter) emitConvert(c *SSAConvert) {
-	reg := e.regName(c.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(c)))
 	srcType := e.llvmType((c.X).SSAType())
-	dstType := e.llvmType((c.ssa()).SSAType())
+	dstType := e.llvmType((ssaMake(unsafe.Pointer(c))).SSAType())
 	val := e.operand(c.X)
 
 	if srcType != "ptr" {
@@ -3763,9 +3763,9 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 
 	if srcType == "void" || (c.X).SSAType() == nil {
 		if dstType == "ptr" {
-			e.valName[c.ssa()] = "null"
+			e.valName[ssaMake(unsafe.Pointer(c))] = "null"
 		} else {
-			e.valName[c.ssa()] = "zeroinitializer"
+			e.valName[ssaMake(unsafe.Pointer(c))] = "zeroinitializer"
 		}
 		return
 	}
@@ -3779,22 +3779,22 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	// x/net/idna's punycode decoder produced interleaved NULs, and
 	// []rune("abc") returned the string's bytes reinterpreted as code points.
 	// Both directions go through the runtime encoders, exactly as legacy does.
-	if isRuneSlice((c.X).SSAType()) && e.isStringLike((c.ssa()).SSAType()) {
+	if isRuneSlice((c.X).SSAType()) && e.isStringLike((ssaMake(unsafe.Pointer(c))).SSAType()) {
 		e.declareRuntime("runtime.stringFromRunes", e.sliceType(), e.sliceType())
 		e.w("  ") ; e.w(reg) ; e.w(" = call ") ; e.w(e.sliceType()) ; e.w(" @runtime.stringFromRunes(") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
-		e.setRegType(c.ssa(), reg, e.sliceType())
+		e.setRegType(ssaMake(unsafe.Pointer(c)), reg, e.sliceType())
 		return
 	}
-	if e.isStringLike((c.X).SSAType()) && isRuneSlice((c.ssa()).SSAType()) {
+	if e.isStringLike((c.X).SSAType()) && isRuneSlice((ssaMake(unsafe.Pointer(c))).SSAType()) {
 		e.declareRuntime("runtime.stringToRunes", e.sliceType(), e.sliceType())
 		e.w("  ") ; e.w(reg) ; e.w(" = call ") ; e.w(e.sliceType()) ; e.w(" @runtime.stringToRunes(") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr null)\n")
-		e.setRegType(c.ssa(), reg, e.sliceType())
+		e.setRegType(ssaMake(unsafe.Pointer(c)), reg, e.sliceType())
 		return
 	}
 
 	if srcType == dstType {
-		e.valName[c.ssa()] = val
-		e.allocTypes[c.ssa()] = srcType
+		e.valName[ssaMake(unsafe.Pointer(c))] = val
+		e.allocTypes[ssaMake(unsafe.Pointer(c))] = srcType
 		return
 	}
 
@@ -3810,14 +3810,14 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 				if db < 64 {
 					v = v & ((int64(1) << uint32(db)) - 1)
 				}
-				e.valName[c.ssa()] = irItoa64(v)
+				e.valName[ssaMake(unsafe.Pointer(c))] = irItoa64(v)
 				return
 			}
 		}
 	}
 
 	if dstType == e.ifaceType() {
-		dstIsIface := types.AsTCInterface(types.SafeUnderlying((c.ssa()).SSAType())) != nil
+		dstIsIface := types.AsTCInterface(types.SafeUnderlying((ssaMake(unsafe.Pointer(c))).SSAType())) != nil
 		if dstIsIface {
 			var valPtr string
 			if srcType == "ptr" {
@@ -3868,7 +3868,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	if !srcIsInt && len(srcType) > 0 && srcType[0] == 'i' {
 		srcIsInt = true
 	}
-	if e.isStringLike((c.ssa()).SSAType()) && srcIsInt {
+	if e.isStringLike((ssaMake(unsafe.Pointer(c))).SSAType()) && srcIsInt {
 		if k := (*SSAConst)(asSSAConst(c.X)); k != nil {
 			rv := int64(0)
 			if ci := types.AsConstInt(k.val); ci != nil {
@@ -3878,7 +3878,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 			idx := e.addStringConst(s)
 			ipt := e.intptrType()
 			slen := irItoa64(int64(len(s)))
-			e.valName[c.ssa()] = "{ ptr " | e.strConstGlobal(idx) | ", " | ipt | " " | slen | ", " | ipt | " " | slen | " }"
+			e.valName[ssaMake(unsafe.Pointer(c))] = "{ ptr " | e.strConstGlobal(idx) | ", " | ipt | " " | slen | ", " | ipt | " " | slen | " }"
 			return
 		}
 		e.declareRuntime("runtime.stringFromUnicode", e.sliceType(), "i32")
@@ -3905,7 +3905,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		srcIsSlice = true
 	}
 	if srcIsSlice {
-		if types.AsArray(types.SafeUnderlying((c.ssa()).SSAType())) != nil {
+		if types.AsArray(types.SafeUnderlying((ssaMake(unsafe.Pointer(c))).SSAType())) != nil {
 			dp := e.nextReg2("cv")
 			e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(dstType) ; e.w(", ptr ") ; e.w(dp) ; e.w("\n")
@@ -3913,7 +3913,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 		}
 	}
 
-	op := e.conversionOp((c.X).SSAType(), (c.ssa()).SSAType())
+	op := e.conversionOp((c.X).SSAType(), (ssaMake(unsafe.Pointer(c))).SSAType())
 	// An integer constant that does not fit the signed slot carries the Unsigned
 	// marker on its VALUE, while its TYPE says nothing about it - an untyped
 	// integer constant is not an unsigned type. conversionOp therefore answered
@@ -3963,7 +3963,7 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 			e.w("  ") ; e.w(t1) ; e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ") ; e.w(typeid) ; e.w(", 0\n")
 			e.w("  ") ; e.w(reg) ; e.w(" = insertvalue " | e.ifaceType() | " ") ; e.w(t1) ; e.w(", ptr ") ; e.w(val) ; e.w(", 1\n")
 		} else {
-			e.valName[c.ssa()] = "zeroinitializer"
+			e.valName[ssaMake(unsafe.Pointer(c))] = "zeroinitializer"
 		}
 		return
 	}
@@ -3972,9 +3972,9 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 			e.nextReg++
 			r := "%cv" | irItoa(e.nextReg)
 			e.w("  ") ; e.w(r) ; e.w(" = extractvalue ") ; e.w(srcType) ; e.w(" ") ; e.w(val) ; e.w(", 1\n")
-			e.valName[c.ssa()] = r
+			e.valName[ssaMake(unsafe.Pointer(c))] = r
 		} else {
-			e.valName[c.ssa()] = "null"
+			e.valName[ssaMake(unsafe.Pointer(c))] = "null"
 		}
 		return
 	}
@@ -3990,21 +3990,21 @@ func (e *irEmitter) emitConvert(c *SSAConvert) {
 	e.w(dstType)
 	e.w("\n")
 	if e.intBits(dstType) > 0 || dstType == "ptr" {
-		e.setRegType(c.ssa(), reg, dstType)
+		e.setRegType(ssaMake(unsafe.Pointer(c)), reg, dstType)
 	}
 }
 
 func (e *irEmitter) emitChangeType(c *SSAChangeType) {
 	srcType := e.llvmType((c.X).SSAType())
-	dstType := e.llvmType((c.ssa()).SSAType())
+	dstType := e.llvmType((ssaMake(unsafe.Pointer(c))).SSAType())
 	if at, ok := e.allocTypes[c.X]; ok && at != "ptr" && at != "void" {
 		srcType = at
 	}
 	if srcType == dstType || (srcType == "ptr" && dstType == "ptr") {
-		e.valName[c.ssa()] = e.operand(c.X)
+		e.valName[ssaMake(unsafe.Pointer(c))] = e.operand(c.X)
 		return
 	}
-	reg := e.regName(c.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(c)))
 	val := e.operand(c.X)
 	e.nextReg++
 	tmp := "%ct" | irItoa(e.nextReg)
@@ -4016,7 +4016,7 @@ func (e *irEmitter) emitChangeType(c *SSAChangeType) {
 // emitTypeDescAddr emits the address of the type-descriptor global for the
 // static type carried by an unsafe.TypeOf call.
 func (e *irEmitter) emitTypeDescAddr(td *SSATypeDesc) {
-	reg := e.regName(td.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(td)))
 	if td.t == nil {
 		e.w("  ") ; e.w(reg) ; e.w(" = ptr null\n")
 		return
@@ -4063,12 +4063,12 @@ func (e *irEmitter) emitFieldAddr(f *SSAFieldAddr) {
 	// (uop.X).SSAType() and die in an interface dispatch thunk that named neither
 	// the member nor the node (region.md 0.3ab). Stop loud instead.
 	if ssaIsNil(f.X) {
-		e.failNilOperandEmit("fieldaddr.X", f.ssa())
+		e.failNilOperandEmit("fieldaddr.X", ssaMake(unsafe.Pointer(f)))
 	}
 	if uop := (*SSAUnOp)(asSSAUnOp(f.X)); uop != nil && (uop != nil && uop != nil && ssaIsNil(uop.X)) {
-		e.failNilOperandEmit("fieldaddr.X.unop.X", f.ssa())
+		e.failNilOperandEmit("fieldaddr.X.unop.X", ssaMake(unsafe.Pointer(f)))
 	}
-	reg := e.regName(f.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(f)))
 	baseType := e.resolveFieldAddrBase(f)
 	base := e.operand(f.X)
 	if uop := (*SSAUnOp)(asSSAUnOp(f.X)); uop != nil {
@@ -4211,9 +4211,9 @@ func (e *irEmitter) emitIndexBoundsCheck(index, idxLLVM, lenReg string, lenConst
 }
 
 func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
-	reg := e.regName(idx.ssa())
-	elemType := e.llvmType((idx.ssa()).SSAType())
-	if p := types.AsPointer(types.SafeUnderlying((idx.ssa()).SSAType())); p != nil {
+	reg := e.regName(ssaMake(unsafe.Pointer(idx)))
+	elemType := e.llvmType((ssaMake(unsafe.Pointer(idx))).SSAType())
+	if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(idx))).SSAType())); p != nil {
 		elemType = e.llvmType(p.Base)
 	}
 	if idx.byteStep {
@@ -4344,7 +4344,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w(index)
 		e.w("\n")
 		if elemType != "i8" {
-			e.allocTypes[idx.ssa()] = elemType
+			e.allocTypes[ssaMake(unsafe.Pointer(idx))] = elemType
 		}
 		return
 	}
@@ -4366,7 +4366,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 				e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet := e.arrayElemType(arrT)
 				if aet != "" {
-					e.setRegType(idx.ssa(), reg, aet)
+					e.setRegType(ssaMake(unsafe.Pointer(idx)), reg, aet)
 				}
 				return
 			}
@@ -4380,12 +4380,12 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 	}
 	if !isArray {
 		if alloc := (*SSAAlloc)(asSSAAlloc(idx.X)); alloc != nil {
-			if p := types.AsPointer(types.SafeUnderlying((alloc.ssa()).SSAType())); p != nil && (p.Base != nil) {
+			if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(alloc))).SSAType())); p != nil && (p.Base != nil) {
 				if ar := types.AsArray(types.SafeUnderlying(p.Base)); ar != nil && (ar.Len > 0) {
 					isArray = true
 					arrT := e.llvmType(p.Base)
 					if len(arrT) > 0 && arrT[0] == '[' {
-						e.allocTypes[alloc.ssa()] = arrT
+						e.allocTypes[ssaMake(unsafe.Pointer(alloc))] = arrT
 					}
 				}
 			}
@@ -4401,7 +4401,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 				e.w(at) ; e.w(", ptr ") ; e.w(allocBase) ; e.w(", i32 0, ")
 				e.w(e.llvmType((idx.Index).SSAType())) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet := e.arrayElemType(at)
-				if aet != "" { e.setRegType(idx.ssa(), reg, aet) }
+				if aet != "" { e.setRegType(ssaMake(unsafe.Pointer(idx)), reg, aet) }
 				return
 			}
 		}
@@ -4446,7 +4446,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 				e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 				aet0 := e.arrayElemType(arrType)
 				if aet0 != "" {
-					e.setRegType(idx.ssa(), reg, aet0)
+					e.setRegType(ssaMake(unsafe.Pointer(idx)), reg, aet0)
 				}
 				return
 			}
@@ -4460,7 +4460,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
 		aet := e.arrayElemType(arrType)
 		if aet != "" {
-			e.setRegType(idx.ssa(), reg, aet)
+			e.setRegType(ssaMake(unsafe.Pointer(idx)), reg, aet)
 		}
 		return
 	}
@@ -4469,7 +4469,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 		e.w("  ") ; e.w(reg) ; e.w(" = getelementptr inbounds ")
 		e.w(elemType) ; e.w(", ptr ") ; e.w(base) ; e.w(", i32 0, ")
 		e.w(idxType) ; e.w(" ") ; e.w(index) ; e.w("\n")
-		e.setRegType(idx.ssa(), reg, aet)
+		e.setRegType(ssaMake(unsafe.Pointer(idx)), reg, aet)
 		return
 	}
 	e.w("  ")
@@ -4496,7 +4496,7 @@ func (e *irEmitter) emitIndexAddr(idx *SSAIndexAddr) {
 }
 
 func (e *irEmitter) emitExtract(ex *SSAExtract) {
-	reg := e.regName(ex.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(ex)))
 	tupType := e.llvmType((ex.Tuple).SSAType())
 	if at, ok := e.allocTypes[ex.Tuple]; ok {
 		tupType = at
@@ -4526,19 +4526,19 @@ func (e *irEmitter) emitExtract(ex *SSAExtract) {
 	// Track extracted element type for downstream alloc/store consistency
 	extractedType := extractTupleField(tupType, ex.Index)
 	if extractedType != "" {
-		ssaType := e.llvmType((ex.ssa()).SSAType())
+		ssaType := e.llvmType((ssaMake(unsafe.Pointer(ex))).SSAType())
 		if extractedType != ssaType {
-			e.allocTypes[ex.ssa()] = extractedType
+			e.allocTypes[ssaMake(unsafe.Pointer(ex))] = extractedType
 		}
 	}
 	if tupType == "ptr" || tupType == "void" {
-		elemType := e.llvmType((ex.ssa()).SSAType())
+		elemType := e.llvmType((ssaMake(unsafe.Pointer(ex))).SSAType())
 		if elemType == "void" { elemType = "ptr" }
 		e.nextReg++
 		castReg := "%ev" | irItoa(e.nextReg)
 		e.w("  ") ; e.w(castReg) ; e.w(" = getelementptr inbounds i8, ptr ") ; e.w(val) ; e.w(", i32 0\n")
 		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(castReg) ; e.w("\n")
-		e.allocTypes[ex.ssa()] = elemType
+		e.allocTypes[ssaMake(unsafe.Pointer(ex))] = elemType
 		return
 	}
 	e.w("  ")
@@ -4588,7 +4588,7 @@ func (e *irEmitter) emitConstMemCpy(m *SSAConstMemCpy) {
 }
 
 func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
-	reg := e.regName(m.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(m)))
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	lenOp := e.sextToIpt(m.Len, e.operand(m.Len))
@@ -4601,9 +4601,9 @@ func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
 		dataPtr = e.operand(m.Data)
 	} else {
 		elemType := "i8"
-		if sl := types.AsSlice(types.SafeUnderlying((m.ssa()).SSAType())); sl != nil {
+		if sl := types.AsSlice(types.SafeUnderlying((ssaMake(unsafe.Pointer(m))).SSAType())); sl != nil {
 			elemType = e.llvmType(sl.Elem)
-		} else if b := types.AsBasic(types.SafeUnderlying((m.ssa()).SSAType())); b != nil && (b.Info&types.IsString != 0) {
+		} else if b := types.AsBasic(types.SafeUnderlying((ssaMake(unsafe.Pointer(m))).SSAType())); b != nil && (b.Info&types.IsString != 0) {
 			elemType = "i8"
 		}
 		e.nextReg++
@@ -4674,7 +4674,7 @@ func (e *irEmitter) emitMakeSlice(m *SSAMakeSlice) {
 }
 
 func (e *irEmitter) emitSliceOp(s *SSASlice) {
-	reg := e.regName(s.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(s)))
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	src := e.operand(s.X)
@@ -4855,7 +4855,7 @@ func (e *irEmitter) operand(v SSAValue) (s string) {
 		return e.constOperand(c)
 	}
 	if b := (*SSABuiltin)(asSSABuiltin(v)); b != nil {
-		return "@runtime." | (b.ssa()).SSAName()
+		return "@runtime." | (ssaMake(unsafe.Pointer(b))).SSAName()
 	}
 	if f := (*SSAFunction)(asSSAFunction(v)); f != nil {
 		if !e.isPkgFunc(f) {
@@ -4924,7 +4924,7 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 					// bits just as much as a large negative one does
 					// (math.MaxUint64 is V=-1 with the mark).
 					if v < -2147483648 || v > 4294967295 || ci.Unsigned {
-						e.allocTypes[c.ssa()] = "i64"
+						e.allocTypes[ssaMake(unsafe.Pointer(c))] = "i64"
 					}
 				}
 				return irItoa64(v)
@@ -4936,7 +4936,7 @@ func (e *irEmitter) constOperand(c *SSAConst) (s string) {
 				if len(cs.S) == 0 {
 					return "zeroinitializer"
 				}
-				e.allocTypes[c.ssa()] = e.sliceType()
+				e.allocTypes[ssaMake(unsafe.Pointer(c))] = e.sliceType()
 				return e.stringConstOperand(c, cs.S)
 			}
 			return types.ConstText(c.val)

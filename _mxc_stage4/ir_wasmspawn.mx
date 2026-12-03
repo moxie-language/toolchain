@@ -1,6 +1,7 @@
 package main
 
 import (
+	"unsafe"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
 )
@@ -27,16 +28,16 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	mxutil.WriteStr(2, "  wasm-spawn: call\n")
 	ipt := e.intptrType()
 	i32 := "i32"
-	reg := e.regName(c.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(c)))
 
 	targetFn := (*SSAFunction)(asSSAFunction(c.Call.Args[0])); ok := targetFn != nil
 	if !ok {
 		addCompileError("spawn: the target must be a static top-level function")
-		e.emitZeroReg(reg, (c.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
 		return
 	}
 	if !e.checkSpawnTarget(targetFn) {
-		e.emitZeroReg(reg, (c.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
 		return
 	}
 	fnIdx := int32(-1)
@@ -49,12 +50,12 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 		// means the numbering would not match the child's switch, so refuse
 		// rather than hand spawn_domain an index that dispatches nowhere.
 		addCompileError("spawn: " | targetFn.name | " is not in the wasm dispatch table; a wasm spawn target must be a static function in the same package as the spawn call")
-		e.emitZeroReg(reg, (c.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
 		return
 	}
 	mxutil.WriteStr(2, "    call: target=" | targetFn.name | "\n")
 	if targetFn.Signature == nil {
-		e.emitZeroReg(reg, (c.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
 		return
 	}
 	// A function with no parameters has a NIL Params list, not an empty one.
@@ -66,7 +67,7 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 	}
 	if len(c.Call.Args)-1 != nParams {
 		addCompileError("spawn: " | targetFn.name | " argument count does not match its parameters")
-		e.emitZeroReg(reg, (c.ssa()).SSAType())
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
 		return
 	}
 
@@ -192,7 +193,7 @@ func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
 
 	// spawn() yields the domain's lifecycle channel: the parent's end of the
 	// breaker ring, marked spawn-bound so close() and <- reach the child.
-	e.w("  ") ; e.w(e.regName(c.ssa())) ; e.w(" = call ptr @runtime.SpawnChannelWrap(") ; e.w(ipt) ; e.w(" ") ; e.w(brk) ; e.w(", ") ; e.w(ipt) ; e.w(" 0, ptr null)\n")
+	e.w("  ") ; e.w(e.regName(ssaMake(unsafe.Pointer(c)))) ; e.w(" = call ptr @runtime.SpawnChannelWrap(") ; e.w(ipt) ; e.w(" ") ; e.w(brk) ; e.w(", ") ; e.w(ipt) ; e.w(" 0, ptr null)\n")
 }
 
 // emitWasmSpawnEntry emits the child-side dispatch the Worker calls instead of

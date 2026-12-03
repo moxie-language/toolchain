@@ -1,11 +1,12 @@
 package main
 
 import (
+	"unsafe"
 	"moxielang.dev/pkg/types"
 )
 
 func (e *irEmitter) emitRange(r *SSARange) {
-	reg := e.regName(r.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(r)))
 	ipt := e.intptrType()
 	if types.AsTCMap(types.SafeUnderlying((r.X).SSAType())) != nil {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca [48 x i8]\n")
@@ -19,9 +20,9 @@ func (e *irEmitter) emitRange(r *SSARange) {
 }
 
 func (e *irEmitter) emitNext(n *SSANext) {
-	reg := e.regName(n.ssa())
+	reg := e.regName(ssaMake(unsafe.Pointer(n)))
 	rangeInstr := (*SSARange)(asSSARange(n.Iter))
-	iterPtr := e.regName(rangeInstr.ssa())
+	iterPtr := e.regName(ssaMake(unsafe.Pointer(rangeInstr)))
 	collVal := e.operand(rangeInstr.X)
 	if mt := types.AsTCMap(types.SafeUnderlying((rangeInstr.X).SSAType())); mt != nil {
 		e.emitNextMap(reg, iterPtr, collVal, mt, n)
@@ -43,8 +44,8 @@ func (e *irEmitter) emitNext(n *SSANext) {
 	}
 	collLLVM := e.llvmType((rangeInstr.X).SSAType())
 	if len(collLLVM) > 0 && collLLVM[0] == 'i' {
-		tupType := e.llvmType((n.ssa()).SSAType())
-		if at, ok := e.allocTypes[n.ssa()]; ok {
+		tupType := e.llvmType((ssaMake(unsafe.Pointer(n))).SSAType())
+		if at, ok := e.allocTypes[ssaMake(unsafe.Pointer(n))]; ok {
 			tupType = at
 		}
 		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" zeroinitializer, i1 false, 0\n")
@@ -95,7 +96,7 @@ func (e *irEmitter) emitNextInt(reg, iterPtr, collVal string, bound SSAValue, bt
 		}
 	}
 	tupType := "{i1, " | keyLLVM | ", i8}"
-	e.allocTypes[n.ssa()] = tupType
+	e.allocTypes[ssaMake(unsafe.Pointer(n))] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(t1) ; e.w(", ") ; e.w(keyLLVM) ; e.w(" ") ; e.w(key) ; e.w(", 1\n")
@@ -153,7 +154,7 @@ func (e *irEmitter) emitNextSlice(reg, iterPtr, collVal string, rangeInstr *SSAR
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n.ssa()] = tupType
+	e.allocTypes[ssaMake(unsafe.Pointer(n))] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -194,7 +195,7 @@ func (e *irEmitter) emitNextArray(reg, iterPtr, collVal string, arr *types.Array
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n.ssa()] = tupType
+	e.allocTypes[ssaMake(unsafe.Pointer(n))] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -231,7 +232,7 @@ func (e *irEmitter) emitNextPtrArray(reg, iterPtr, collVal string, arr *types.Ar
 	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(idx) ; e.w("\n")
 	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(newCnt) ; e.w(", ptr ") ; e.w(iterPtr) ; e.w("\n")
 	tupType := "{i1, i32, " | elemType | "}"
-	e.allocTypes[n.ssa()] = tupType
+	e.allocTypes[ssaMake(unsafe.Pointer(n))] = tupType
 	t1 := e.nextReg2("rn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("rn")
@@ -255,7 +256,7 @@ func (e *irEmitter) emitNextMap(reg, iterPtr, collVal string, mt *types.TCMap, n
 	e.w("  ") ; e.w(key) ; e.w(" = load ") ; e.w(keyType) ; e.w(", ptr ") ; e.w(keyAlloca) ; e.w("\n")
 	val := e.nextReg2("mn")
 	e.w("  ") ; e.w(val) ; e.w(" = load ") ; e.w(valType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
-	tupType := e.llvmType((n.ssa()).SSAType())
+	tupType := e.llvmType((ssaMake(unsafe.Pointer(n))).SSAType())
 	t1 := e.nextReg2("mn")
 	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" undef, i1 ") ; e.w(ok) ; e.w(", 0\n")
 	t2 := e.nextReg2("mn")
