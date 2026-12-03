@@ -2772,6 +2772,27 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-03, step 54: **the mxh was copied out of a released arena.** `cctx.tcMxh` points into
+  the manual typecheck arena; the code called `ManualArenaExit(arena)` and THEN `keepStr(mxhData)`,
+  a memcpy out of released memory. gdb on the compiler building a small program named it:
+  `runtime.memcpy <- runtime.sliceCopy <- main.keepStr <- CompileToIR`, size 15354, source
+  invalid. The copy now happens while the arena is held. Gated clean: `69e396f1ef7da13606fc`.
+- 2026-12-03, TWO COMPILER BUGS FOUND WHILE BUILDING THE REPRODUCER, both reproducible in minutes:
+  (1) **A field assignment to a PACKAGE-LEVEL variable crashes the compiler.** `var g holder` with
+  slice fields, then `g.keys = unsafe.Slice(...)` in `main`, dies in SSA build at `0x5538d9` in
+  `importNamesOf <- packageImportNames <- CreatePackage`. The language forbids writing a package
+  variable outside `init()`, so this should be a clean error, not a crash. Reproducer:
+  `~/ngwork/tmp/pkgvar-slices-repro.mx`.
+  (2) **The same code through a METHOD produces a bogus diagnostic**: `"runtime" imported as  and
+  not used` for an import the method body uses (`~/ngwork/tmp/rep4/main.mx`). Two spaces after
+  "as" - the local name is empty. That is a separate defect in import-usage tracking.
+  A trivial `mxutil.WriteStr` program builds and runs on the same compiler, so both are specific to
+  those shapes, not general breakage.
+  NEXT: fix (1) first - it is the shape every table in `main.mx` uses (`bst.<field>`), and until it
+  is fixed the table conversions are testing a compiler that cannot compile their shape.
+
+
+
 - 2026-12-03, THE ROOT CAUSE OF THE `main.mx` TABLE GROUP, reproduced in twenty lines. Bisecting the
   harness found it: the same table code works as a LOCAL and crashes the COMPILER when it is a
   PACKAGE-LEVEL variable. Minimal case, kept at `~/ngwork/tmp/pkgvar-slices-repro.mx`:
