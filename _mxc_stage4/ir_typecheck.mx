@@ -1921,7 +1921,11 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	// Generate mxh inside compile arena - type graph is alive. The text is
 	// copied out so it survives ArenaFree.
 	if pkg != nil && file != nil {
-		mxhData := cctx.tcMxh
+		// Copy BEFORE the exit. mxhData points into `arena`, and ManualArenaExit
+		// releases it, so a copy made afterwards reads freed memory: the memcpy
+		// faulted, and where it did not the text came back corrupt.
+		var mxhKept string
+		keepStrInto(&mxhKept, cctx.tcMxh)
 		runtime.ManualArenaExit(arena)
 		// ROOT arena, not this function's frame. `lastMxhData` is read by the
 		// build loop AFTER this call returns, so a copy made in the current
@@ -1931,7 +1935,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		// dependency pre-pass had written for the same package. Measured:
 		// `pkg/unicode/*.mxh` 0 bytes, `undefined: unicode.Tables` in every
 		// importer, on dev as well as on this branch. keepStr is the root copy.
-		cctx.lastMxhData = keepStr(mxhData)
+		cctx.lastMxhData = mxhKept
 		runtime.ManualArenaEnter(arena)
 	}
 
