@@ -2772,6 +2772,20 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-03, NINTH AND LAST ATTEMPT ON THIS GROUP FOR THE SESSION. Bound `pkgCacheKey` to a
+  local before the concatenation (the aliasing hypothesis from the previous round) AND converted
+  `pkgExportKeyMemo`: legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted; maps 213,
+  push 280, tree clean, legacy `rc=0`.
+  CLOSING THE VEIN. Nine attempts, four genuine bugs fixed (steps 49, 50, 51 plus the test-file
+  extractor), seven hypotheses eliminated, and the conversion still fails. What is PROVEN is that
+  everything `pkgExportHash` reads now owns its bytes and the table owns what it stores; what
+  remains unexplained is the `alloc: implausible allocation size` panic itself.
+  THE ONE THING NOT YET DONE, and it is the honest next step: find which allocation panics, not
+  which string is bad. `runtimePanic` names the message; the call site is one `bt` deeper than
+  the panic handler, and the earlier gdb run stopped at `runtimePanicAt` without asking for the
+  frame that CALLED it. `frame 6` and up from that backtrace is where the size comes from.
+  Do that before any further conversion attempt.
+
 - 2026-12-02, A FALSE POSITIVE CAUGHT BEFORE IT COST ANYTHING. Instrumented the concatenation
   (`ck := pkgCacheKey(...)` bound before the concat, plus a length print) and the gate returned
   `s2 rc=0` with no probe line - which looks like the fix. It is not: that run had NO memo
