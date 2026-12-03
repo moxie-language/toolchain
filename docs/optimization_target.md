@@ -1,8 +1,9 @@
 # Optimization targets: what the compiler's own build spends its arena on
 
-Status: the descriptor-collection fix landed 2026-12-03 and §6 records the
-measured result. The first version of this document measured the wrong thing; §2
-says how that happened, and it is the part worth keeping. §8 is what remains.
+Status: done 2026-12-03. Descriptor collection went from 278MB to 5MB and the
+compiler's build arena from 508MB to 228MB (§6). The first version of this
+document measured the wrong thing; §2 says how, and that is the part worth
+keeping. §8 is what is left.
 
 ## 1. The question
 
@@ -127,7 +128,7 @@ There are two multipliers on top:
 `joinStrs` in `ir_rewrite.mx` already exists for exactly this, and its comment
 says so: "Replaces Schlemiel x = x | y loops." `typeDescName` was never converted.
 
-**The fix, in three parts:**
+**The fix, in four parts:**
 
 1. Convert every `|` chain inside a loop in `typeDescNameInner` (struct fields,
    interface methods, signature parameters, signature results) to a presized
@@ -140,6 +141,9 @@ says so: "Replaces Schlemiel x = x | y loops." `typeDescName` was never converte
    uint64) instead of a byte loop. Measured on 200 segments of 200 bytes, 300
    iterations: the `x = x | y` chain 1247ms, the byte-loop join 76ms, the CopyAt
    join 32ms.
+4. Memoise `typeDescName` by `types.Type` identity, inserting only while the
+   compile arena is current. Parts 1-3 make each build linear; this stops the
+   442 distinct names from being built ~3,000 times.
 
 ### 5.1 The same pattern elsewhere
 
@@ -174,20 +178,30 @@ with the package. It belongs in a separate change.
 
 ## 6. Result
 
-Measured on the same protocol, before and after, on two independent builds:
+Measured on the same protocol, three stages, each a separate commit:
 
-    metric                                  before    after    change
-    total compile-arena growth, 39 pkgs       508MB     415MB     -93MB  -18%
-    descriptor collection, all packages       278MB     190MB     -88MB  -32%
-    descriptor collection, main               186MB     113MB     -73MB  -39%
-    main's emit prologue (eaf0 - ci-ssa)      193MB     119MB     -74MB  -38%
-    main's compile arena at first member      288MB     210MB     -78MB  -27%
-    descriptors emitted, main                   442       442        same
-    members, main                              1767      1767        same
+    metric                                 baseline   linear    +memo
+    total compile-arena growth, 39 pkgs       508MB     415MB    228MB
+    descriptor collection, all packages       278MB     190MB      5MB
+    descriptor collection, main               186MB     113MB      1MB
+    main's compile arena at first member      288MB     210MB     98MB
+    descriptors emitted, main                   442       442      442
+    members, main                              1767      1767     1767
 
-The descriptor count and the member counts are unchanged, so the change removed
-allocation and nothing else. Two independent builds of the new source measured the
-same MB, which is what makes the numbers usable; §7 says why the wall clock is not.
+- **linear** - every collection branch of `typeDescNameInner` writes a presized
+  `[]string` through a cursor and joins once; `joinStrs` copies through
+  `mxutil.CopyAt`; `collectAllTypeDescs` drops its per-member `strSet`.
+- **+memo** - `typeDescName` memoises by `types.Type` identity, but only while the
+  compile arena is current.
+
+The descriptor and member counts are identical at every stage, which is the
+evidence that this removed allocation and nothing else.
+
+The memo is where the remaining cost was, and it is worth stating why in one
+number: 442 distinct descriptors were being built about 3,000 times, because
+`collectAllTypeDescs` returns early on a known type only *after* building its
+name, and every rebuild recursed through every child. Making construction linear
+halved the cost of each build; not repeating the build removed 98% of them.
 
 ## 7. Wall clock on this machine is not a usable signal
 
@@ -199,17 +213,31 @@ run-to-run factor of two is ordinary. Do not attribute a wall-clock change to a
 compiler change without several runs. Prefer the `ci-ssa` / `EAF0` / `EM4` arena
 numbers, which are deterministic: the same source measured twice gives the same MB.
 
-## 8. What this plan does not claim
+## 8. What is left
 
-- The remaining 113MB in `main` is redundant tail construction, not quadratic
-  allocation: 442 distinct descriptors but roughly 3,000 builds, because
-  `collectAllTypeDescs` returns early on a known type only after building its
-  name, and `typeDescName` has no cache. That is the next lever, and it is not in
-  this change.
-- It does not propose caching `typeDescName` by `types.Type` identity. Type
-  pointers can be transient (see `emitTypeDesc`'s comment), and a freed fn-arena
-  type whose address is reused would poison a pointer-keyed cache. Linear
-  construction needs no identity.
+The build's compile-arena growth is now 228MB, down from 508MB. What remains is
+spread thin:
+
+    main (_mxc_stage4)     98MB   front end, mostly the SSA graph itself
+    runtime                36MB
+    syscall                15MB
+    moxielang.dev/pkg/syntax  9MB
+    time                    9MB
+    everything else        ~61MB
+
+`main`'s 98MB is `ci-ssa` (91MB) - the typecheck and SSA construction of 1767
+members. That is the representation of the program, not overhead around it, and it
+is not a target for the same kind of fix: the graph has to exist.
+
+The Schlemiel loops listed in §5.1 are the remaining cheap work, and
+`serializePkgMeta` (24 sites, once per package export) is the largest of them.
+
+## 9. What this plan does not claim
+
+- The memo assumes a compile-arena `types.Type` address is never reused before the
+  arena dies. That holds because the compile arena is freed whole at the end of
+  the package and the cache lives in it. A fn-arena type is looked up but never
+  inserted, so the transient pointers `emitTypeDesc` warns about cannot poison it.
 - The 42 `.ssa()` methods were converted to free functions because they existed
   only to write one field, not for the codec cost this document used to claim.
 - No runtime performance claim is made. This is compile-time allocation.

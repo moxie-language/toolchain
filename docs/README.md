@@ -34,7 +34,7 @@ a rule.
 | 20 | [globals-push.md](globals-push.md) | archived: the change-set handoff, kept as the detail for 22 - what landed, the boundary rule, the subslice audit, `push` out of nano |
 | 21 | [plan-stage-two-pipeline.md](plan-stage-two-pipeline.md) | the stage-two pipeline burn-down: the line, the feature fixture stack, the gates |
 | 22 | [plan-nano-burndown.md](plan-nano-burndown.md) | the current plan: state, markers, the next command, and the orde
-| 23 | [optimization_target.md](optimization_target.md) | compile-time codegen volume: the receiver store-back codec, the `.ssa()` worked example (297 MB, 57% of a package's `sel`), and the three types that are 80% of what remains |r of work for the nano burndown |
+| 23 | [optimization_target.md](optimization_target.md) | where the compiler's own build spends its compile arena: the `nf=1` trap in PH4, the per-package `ci-ssa`/`EAF0` breakdown, and descriptor collection taken from 278 MB to 5 MB (508 MB -> 228 MB of build arena) |
 
 `claude.md` at the repository root is the same normative content as 1-6 in rule
 form, for an agent that must act without reading the set. Where it disagrees

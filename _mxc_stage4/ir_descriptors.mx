@@ -89,11 +89,36 @@ func basicTypeDescName(k types.BasicKind) (s string) {
 // descriptor collection pass after SSA grew main's compile arena 186MB for 442
 // descriptors. joinStrs already existed for this and says so in its comment.
 //
-// Not memoised by types.Type identity: a Type pointer can be transient (see
-// emitTypeDesc), so a freed fn-arena type whose address is reused would poison a
-// pointer-keyed cache. Linear construction needs no identity.
+// Memoised by types.Type identity, but only while the COMPILE arena is current.
+// That restriction is the whole safety argument: an entry is therefore always a
+// compile-arena type, whose address cannot be reused before the arena dies, and
+// the cache dies with the same arena. A fn-arena type (see emitTypeDesc's comment
+// on transient Type pointers) is looked up but never inserted, so a freed address
+// cannot be mistaken for a cached one.
+//
+// The memo is what removes the redundant work: 442 distinct descriptors were
+// built about 3,000 times, because collectAllTypeDescs returns early on a known
+// type only after building its name, and the recursion rebuilt every child's name
+// on the way. With the memo the total construction is one pass over the type
+// graph.
 func (e *irEmitter) typeDescName(t types.Type) (s string) {
-	return e.typeDescNameInner(t)
+	if t == nil {
+		return "basic:invalid"
+	}
+	if e.descNames != nil {
+		if hit, ok := e.descNames[t]; ok {
+			return hit
+		}
+	}
+	if e.compileArena == nil || runtime.CurrentArena() != e.compileArena {
+		return e.typeDescNameInner(t)
+	}
+	if e.descNames == nil {
+		e.descNames = map[types.Type]string{}
+	}
+	s = e.typeDescNameInner(t)
+	e.descNames[t] = s
+	return s
 }
 
 func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
