@@ -2772,6 +2772,39 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-03, THE PACKAGE-VARIABLE CRASH, MINIMAL. Four-line reproducer, kept at
+  `~/ngwork/tmp/pkgvar-scalar-repro.mx`:
+
+      package main
+      import "moxielang.dev/pkg/mxutil"
+      var g int32
+      func main() { g = 1; mxutil.WriteStr(2, "g="|mxutil.SimpleItoa(g)|"\n") }
+
+  gdb, both on the current compiler and on the one from before steps 52-54 (so this PREDATES
+  them):
+
+      #0 main[importNamesOf]        <- iterating f.DeclList
+      #1 main[packageImportNames]
+      #2 main.(*SSAProgram).CreatePackage
+      #3 main[CompileToIR]
+      #4 main[compileSource]
+      #5 main[compilePkgSource]
+      #6 main[buildPkgsSerial]
+
+  The AST File's `DeclList` slice header is garbage by the time `CreatePackage` walks it, and the
+  File comes from `cctx.tcFile`, parsed earlier in the typecheck context. A struct-FIELD assignment
+  (`g.n = 1`) produces the intended diagnostic instead ("package globals are immutable outside
+  init"), so the checker's global-store path is not the crashing one - the crash is in package
+  creation, before SSA.
+  CONTROL: a trivial `mxutil.WriteStr` program builds and runs on the same compiler, so the AST
+  is not corrupt in general; this shape reaches a lifetime bug that the trivial one does not.
+  NEXT: the question is who owns `cctx.tcFile`'s memory and what releases it between the typecheck
+  and `CreatePackage`. `ManualArenaExit` alone does not free (only `ArenaFree` does), so the exit at
+  `ir_typecheck.mx:1942` is not it by itself - trace `cctx.tcFile`'s assignment and any `ArenaFree`
+  that follows it.
+
+
+
 - 2026-12-03, step 54: **the mxh was copied out of a released arena.** `cctx.tcMxh` points into
   the manual typecheck arena; the code called `ManualArenaExit(arena)` and THEN `keepStr(mxhData)`,
   a memcpy out of released memory. gdb on the compiler building a small program named it:
