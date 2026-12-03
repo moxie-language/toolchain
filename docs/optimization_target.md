@@ -1,200 +1,215 @@
-# Optimization targets: the receiver store-back codec
+# Optimization targets: what the compiler's own build spends its arena on
 
-Status: plan, opened 2026-12-03. Nothing here is implemented except the worked
-example that produced it.
+Status: the descriptor-collection fix landed 2026-12-03 and §6 records the
+measured result. The first version of this document measured the wrong thing; §2
+says how that happened, and it is the part worth keeping. §8 is what remains.
 
-## 1. The pattern
+## 1. The question
 
-A **mutating method** - one whose body assigns to a field of its receiver - makes
-the compiler emit a **receiver store-back codec** for that method. The codec
-serialises the receiver at return so the caller's copy is updated. What it
-serialises is not the receiver's own bytes: it walks the receiver's **reachable
-type closure** through every pointer and slice field, and it emits a dispatch
-arm per type it reaches.
+The stage4 compiler building itself grows its per-package compile arena to 487MB
+across 40 packages. That arena is retained for the life of each package, so it is
+the compiler's memory floor and the reason a 1GB box is tight. This document
+answers where the 487MB goes and which part of it is a defect.
 
-The cost is therefore
+## 2. The measurement that was wrong
 
-    per method   O(reachable type closure of the receiver)
-    per type     O(mutating methods) x O(closure)
+The first version of this document claimed a receiver store-back codec cost of
+297MB, 57% of the `_mxc_stage4` package, attributable to 42 `.ssa()` methods. That
+was a misreading of the `PH4` line, and the trap it fell into is worth recording
+because it is easy to fall into again.
 
-and it is paid at **compile time of the compiler**, in generated IR, not at
-runtime. A type that reaches a union - an SSA instruction, an AST node, a
-member - reaches *every* variant of that union, so a modest-looking struct can
-carry a closure of fifty types.
+`PH4 nf=N fn=NAME sel=XKB` prints `sel` as the compile arena's growth since the
+**previous member**. Every member builds in its own arena, which is dropped before
+the next `PH4` line, so the compile arena does not grow during a member body at
+all. Measured over a whole build: **every non-first member in the log has
+`sel=0KB`**. The entire 487MB appears on the `nf=1` line of each package, which
+absorbs the package's whole front end - parse, typecheck, SSA, emitter setup.
 
-The fix is the one the codebase already documents twice: **a callee that needs
-to mutate state for its caller does not have to be a method.** A free function
-taking `*T` as its first parameter writes the same memory (a parameter points
-into the caller's arena, so the write is visible), and it has **no receiver**,
-so no store-back codec is emitted. `setInstrBlock` was converted for exactly
-this reason and says so in a comment; the `.ssa()` family was converted in
-step 55.
+Consequently `sel` can rank **packages** and nothing else. The pre-fix log showed
+`(*SSAAlloc).ssa sel=304724KB` only because that member happened to be `nf=1`;
+after the `.ssa()` conversion the same 295MB moved to `(*SSAAlloc).toInstr`, the
+member that became `nf=1`. The conversion changed the build total from 518MB to
+509MB, which is the `nf=1` delta and nothing more. It removed 42 methods and cost
+nothing, but it did not remove a codec, because there was no per-method codec cost
+to remove: the return and store-back paths emit a **call** to
+`runtime.codecEncodeValue` with a descriptor global, and descriptor globals are
+deduped per package by `emittedTails`.
 
-## 2. The worked example: `.ssa()`
+## 3. How to measure, correctly
 
-42 methods of the shape
+The package compile already prints the three marks that matter, and they are the
+instrument to use:
 
-    func (v *SSAAlloc) ssa() (x SSAValue) {
-        (*ssaInstr)(unsafe.Pointer(v)).kind = instrAlloc
-        return SSAValue{p: unsafe.Pointer(v)}
+    ci-ssa <pkg> ... cau=NMB     compile arena after typecheck + SSA
+    EAF0 enter ... cau=NMB       compile arena at the top of emitAllFunctions
+    PH4 nf=1 ... sel=NKB         compile arena after emitIR's prologue
+
+`cau` is `runtime.ArenaUsed(compileArena)`. The three marks split a package into
+
+    ci-ssa              typecheck + SSA
+    EAF0 - ci-ssa       emitIR's prologue (members, named types, descriptors)
+    PH4 nf=1 - EAF0     the member loop's own start-up
+
+and `EM1..EM4` inside the prologue narrow it further: `EM4 descs n=K` follows the
+type-descriptor collection loop, and the RSS jump from `EM3 named types` to
+`EM4 descs` is that loop's cost.
+
+Never rank individual members from `PH4`. Sum per package, or use the `ci-ssa` /
+`EAF0` / `nf=1` triple.
+
+## 4. Where the arena goes
+
+From the build log before the fix, per package, in MB of compile arena:
+
+    package                       ssa   eaf0    nf1   prologue
+    main (_mxc_stage4)             95    288    288        193
+    runtime                        29     51     51         22
+    syscall                        11     32     32         21
+    moxielang.dev/pkg/syntax        7     24     24         17
+    moxielang.dev/pkg/types         7     16     16          9
+    time                            8     17     17          9
+    strconv                         5      8      8          3
+    os                              4     11     11          7
+    math                            4      9      9          5
+    moxielang.dev/pkg/mxexact       1      3      3          2
+    moxielang.dev/pkg/token         1      2      2          1
+    everything else                 7     26     26         19
+    TOTAL                         179    487    487        308
+
+Three facts follow.
+
+**`main` is 59% of the build's arena and 63% of the prologue.** Nothing else is
+within a factor of eight. Optimising anything below `syscall` is noise.
+
+**The prologue is bigger than the front end.** 308MB of the 487MB is spent after
+SSA, in `emitIR`'s set-up, before a single body is built. That is not the cost of
+representing the program; it is the cost of preparing to emit it.
+
+**Inside the prologue, descriptor collection is the whole of it.** For `main`:
+
+    EM3 named types   rss=395MB
+    EM4 descs n=442   rss=581MB     +186MB, for 442 descriptors
+
+and `EAF0 enter cau=288MB` against `ci-ssa cau=95MB`, a 193MB prologue. The
+186MB and the 193MB are the same number seen from two sides.
+
+## 5. The defect: descriptor collection is quadratic in type size
+
+`emitIR`'s prologue collects a type descriptor for every type reachable from every
+member's signature, receiver and global:
+
+    for _, m := range e.members {
+        seen := newStrSet(runtime.CurrentArena(), 512)     // per result, per member
+        e.collectAllTypeDescs(fn.Signature.Results.At(i).Typ, &seen)
+        ...
     }
 
-one per SSA instruction kind. Each writes the receiver (through a cast, which
-the compiler still counts as a receiver write), so each emitted a store-back
-codec over `SSAAlloc -> ssaRegister -> block *SSABasicBlock -> Instrs
-[]SSAInstruction -> every instruction variant`.
+`collectAllTypeDescs` calls `typeDescName(t)`, which builds the descriptor's name
+tail by **recursive string concatenation**:
 
-**Measured, from the pre-fix build log** (`~/ngwork/tmp/tc2-s2.log`, the
-`_mxc_stage4` package, `PH4` lines):
+    out = "struct:{"
+    for i := 0; i < st.NumFields(); i++ {
+        out = out | f.Name | ":" | e.typeDescName(f.Typ)
+    }
+    return out | "}"
 
-    total sel across all functions      530,370 KB   (518 MB)
-    of which the 42 .ssa() methods      304,724 KB   (297 MB)   57%
-    single largest: (*SSAAlloc).ssa     304,724 KB   (297 MB)   57%
+In Moxie `|` allocates. A struct of N fields therefore allocates N intermediate
+strings whose lengths sum to O(N^2) bytes, and the recursion multiplies that by
+the depth of the type graph. A struct with 40 fields and 200-byte field tails
+builds an 8KB name out of roughly 160KB of garbage.
 
-After conversion to `ssaTag(p, kind)` free function:
+There are two multipliers on top:
 
-    total sel, same package             222,873 KB   (218 MB)   -57%
-    largest remaining single function    52,353 KB    (51 MB)
+- the tail is recomputed for every member that mentions the type, with no cache;
+- a fresh 8.5KB `strSet(512)` is allocated per result and per receiver, per member
+  - about 3,000 of them for `main`.
 
-and the `.ssa()` family no longer appears at all. The build went from roughly
-twenty minutes to reach member 237 to reaching member 530 in five.
+`joinStrs` in `ir_rewrite.mx` already exists for exactly this, and its comment
+says so: "Replaces Schlemiel x = x | y loops." `typeDescName` was never converted.
 
-The conversion was mechanical: 42 method definitions removed, 564 call sites
-`x.ssa()` -> `ssaMake(unsafe.Pointer(x))`, 132 `ssaTag` calls added after the
-struct literals that previously relied on the method to set `kind`. The `kind`
-field cannot be set in a composite literal (it is promoted through two
-embeddings), which is why the tagging is a separate call.
+**The fix, in three parts:**
 
-## 3. How to measure, and one trap
+1. Convert every `|` chain inside a loop in `typeDescNameInner` (struct fields,
+   interface methods, signature parameters, signature results) to a presized
+   `[]string` written through a cursor plus one `joinStrs`. Linear allocation per
+   name instead of quadratic.
+2. Drop the per-member `seen` set from `collectAllTypeDescs`. It held exactly the
+   same keys as `pendTypeDescs` and answered a question the map already answers;
+   dedupe is now the map lookup itself.
+3. `joinStrs` copies through `mxutil.CopyAt` (eight bytes at a time through a
+   uint64) instead of a byte loop. Measured on 200 segments of 200 bytes, 300
+   iterations: the `x = x | y` chain 1247ms, the byte-loop join 76ms, the CopyAt
+   join 32ms.
 
-`PH4 nf=N fn=NAME sel=XKB mark=YKB fsel=ZKB enter=WKB` is printed by
-`emitAllFunctions` **before** `e.pkg.BuildBody(name)`, and `sel` is the compile
-arena's growth since the previous member.
+### 5.1 The same pattern elsewhere
 
-**Trap: the first member of every package absorbs the whole package setup.**
-`(*Cleanup).Stop` - an empty method on `type Cleanup struct{}` - shows 52,353 KB
-for exactly this reason (`nf=1`). Ranking functions from `PH4` therefore
-attributes setup cost to whoever happens to be first.
+Every `x = x | y` inside a loop over a collection is the same defect. Scanned over
+`_mxc_stage4`, ranked by how hot the containing function is:
 
-Use one of these instead:
+    function                        file                  sites   hot?
+    serializePkgMeta                main.mx                  24    yes - once per package export
+    emitArenaPrologue               ir_deepcopy.mx            3    per function
+    markReturnEscapes               ir_scope.mx               3    per function
+    emitCall                        ir_call.mx                2    per call instruction
+    emitFuncDecl                    ir_emit.mx                2    per function
+    collectIfaceMethodInfo          ir_iface.mx               2    per interface
+    emitIfaceChain                  ir_iface.mx               2    per dispatch
+    injectFieldsText                ir_typecheck.mx           2    per generic field list
+    mangleGenericName               ssa_builder.mx            2    per instantiation
+    llvmStructType                  ir_types.mx               1    cached by typeCache, once per type
+    funcRetType                     ir_types.mx               1    per function return
+    ~22 others                      various                   1    cold
 
-- **sum `sel` per package**, which is offset-immune, and compare the same
-  package before and after a change;
-- **wall clock per package** from the `compile <pkg>` lines;
-- **total generated IR size** for the package, if a cheap count exists.
+`typeDescNameInner` was the second entry, at 8 sites, and is converted. Its
+remaining siblings are cold by comparison: each runs once per function, per call
+or per instantiation rather than once per descriptor reference.
 
-Never rank individual members from `PH4`.
+`llvmTypeInner` and `llvmStructType` are already memoised by `e.typeCache`, so
+their quadratic term is paid once per distinct type and they are not targets.
+`funcRetType` is not cached but a function has few results.
 
-## 4. Candidates
+`serializePkgMeta` is the largest single cluster and is not part of the arena
+question this document answers - it runs once per package and its garbage dies
+with the package. It belongs in a separate change.
 
-Structural score = mutating methods x reachable type closure, computed over the
-392 files the build actually compiles (`_mxc_stage4`, the nine `pkg/*`, and the
-`src/*` stdlib the compiler imports). This is a *static* count and is the
-reliable part; the measured numbers above are the only runtime evidence.
+## 6. Result
 
-    type              mutating  closure   units   share of 4,805
-    irEmitter               43       57    2451        51.0%
-    ssaFuncBuilder          26       48    1248        26.0%
-    ssaPkgBuilder            7       45     315         6.6%
-    Parser                  13       11     143         3.0%
-    Scanner                  8       11      88         1.8%
-    Source                   7       11      77         1.6%
-    SSAProgram               1       45      45         0.9%
-    SSAPackage               1       45      45         0.9%
-    Cmd                      4       11      44         0.9%
-    Int                     29        1      29         0.6%
-    compilerState            7        4      28         0.6%
-    Float                   23        1      23         0.5%
+Measured on the same protocol, before and after, on two independent builds:
 
-**Three types are 80% of the total.** Everything below `Cmd` is noise and should
-not be touched.
+    metric                                  before    after    change
+    total compile-arena growth, 39 pkgs       508MB     415MB     -93MB  -18%
+    descriptor collection, all packages       278MB     190MB     -88MB  -32%
+    descriptor collection, main               186MB     113MB     -73MB  -39%
+    main's emit prologue (eaf0 - ci-ssa)      193MB     119MB     -74MB  -38%
+    main's compile arena at first member      288MB     210MB     -78MB  -27%
+    descriptors emitted, main                   442       442        same
+    members, main                              1767      1767        same
 
-### 4.1 irEmitter - 51% of all codec units
+The descriptor count and the member counts are unchanged, so the change removed
+allocation and nothing else. Two independent builds of the new source measured the
+same MB, which is what makes the numbers usable; §7 says why the wall clock is not.
 
-Closure driver: `members []SSAMember` and `pkg *SSAPackage`. `SSAMember` is a
-union over every member kind, so the closure covers the whole SSA surface.
-263 method calls across `_mxc_stage4`.
+## 7. Wall clock on this machine is not a usable signal
 
-Two levers, in order of value:
+The same build measured 37, 45, 60 and 136 minutes across runs. Two of those, 45
+and 136, were the same source with the same compiler binary. The build is not
+hermetic - each run rewrites the `pkg/**/*.mxh` type exports, which are inputs to
+the next run - and the box is shared with a `dsh` server and a `bitcoind`, so a
+run-to-run factor of two is ordinary. Do not attribute a wall-clock change to a
+compiler change without several runs. Prefer the `ci-ssa` / `EAF0` / `EM4` arena
+numbers, which are deterministic: the same source measured twice gives the same MB.
 
-1. **Make `members` and `pkg` opaque to the codec.** The emitter reads them
-   through accessors already; if the fields were `unsafe.Pointer` or an index
-   into a table the emitter does not own, the closure collapses to the
-   emitter's own scalars and every one of the 43 mutating methods gets cheap at
-   once. This is one change, not 43. **This is the highest-value item in the
-   plan.**
-2. Convert the leaf mutating methods to free functions. Cheap ones first:
-   `setRegType`, `regName`, `flush`, `flushDedup`, `dedupBuf`,
-   `stringConstOperand`, `assembleSegs`, `mergeAccumulators`. Each is a few
-   lines and is called from a bounded set of sites.
+## 8. What this plan does not claim
 
-Do not convert all 43 blindly: `init`, `collectAllTypeDescs`, `emitTypeDesc`
-and the `emit*` family are large and their call sites are spread across the
-emitter's own files. Lever 1 makes them cheap without touching them.
-
-### 4.2 ssaFuncBuilder - 26%
-
-Closure driver: `fn *SSAFunction` (which reaches blocks, instructions, values,
-types). 1568 `fb.` call sites - the largest refactor surface in the tree, so
-lever 1 applies here too: if `fn` were held opaquely and reached through
-accessors, the 26 mutating methods stop paying for the SSA graph.
-
-### 4.3 ssaPkgBuilder - 6.6%
-
-Same shape (`pkg *SSAPackage`), 7 mutating methods, 25 total. Low risk.
-
-### 4.4 Parser / Scanner / Source - 6.4% combined
-
-Closure 11 each. `Parser` reaches `Scanner` reaches `Source`. These are small
-enough that converting the trivial mutators (`trace`, `traceEnd`,
-`clearPragma`, `rewind`, `release`, `assignOp`, `SetLit`, `Init`, `InitBytes`)
-to free functions would remove most of it. Optional.
-
-### 4.5 The 76 trivial mutating methods
-
-Bodies under 120 characters that write a receiver field. Full list is
-reproducible with the script in §6. These are the direct `.ssa()` analogues and
-are individually low risk. The ones on large-closure receivers matter; the ones
-with closure 1-4 (`Int`, `Float`, `decimal`, `Iovec`, `Cmsghdr`) do not and
-should be left alone - they are not the problem and churning them is pure risk.
-
-## 5. Order of work
-
-1. **irEmitter closure reduction** (§4.1 lever 1). One change, ~51% of the
-   units. Measure per-package `sel` sum and wall clock before and after.
-2. **ssaFuncBuilder closure reduction** (§4.2). ~26%.
-3. **ssaPkgBuilder** (§4.3). ~6.6%.
-4. Re-measure. If the top is now Parser/Scanner, decide then whether 6% is
-   worth the churn.
-5. Only if a specific method is still hot after the closure work, convert that
-   method to a free function.
-
-Rationale for that order: reducing a closure is one edit that fixes every
-method on the type; converting methods is one edit per method and the call
-sites multiply it. Do the multiplying change first.
-
-## 6. Reproducing the analysis
-
-The structural numbers in §4 come from a throwaway script: parse `type X struct`
-for every file in the build closure, build a name -> referenced-types graph from
-the field types, close it transitively (depth cap 12), then for every
-`func (r *T) m(...)` whose body assigns `r.field`, record `len(closure(T))`.
-Score = mutating methods x closure.
-
-The package list to scan is the one the build compiles, not the whole tree:
-`array errors io math os path runtime strconv syscall time unicode/utf8`,
-`moxielang.dev/pkg/{mxcover,mxexact,mxregexp,mxsrc,mxutil,syntax,token,typeapi,types}`,
-and `./_mxc_stage4`. Scanning all of `src/**` pulls in `h2_bundle.mx`, whose
-types reach 195 types and are not in the compiler's build at all - they will
-dominate a naive ranking and mean nothing.
-
-## 7. What this plan does not claim
-
-- The static score is a **proxy**. It assumes codec cost scales with closure
-  size and method count. That is consistent with the `.ssa()` result but it has
-  not been demonstrated on `irEmitter` or `ssaFuncBuilder`.
-- The 57% / 297 MB figure is measured. The 51% / 26% / 6.6% shares are
-  computed, not measured, and must be confirmed by the §3 protocol before and
-  after each step.
-- No runtime performance claim is made. This is compile-time code generation
-  volume.
+- The remaining 113MB in `main` is redundant tail construction, not quadratic
+  allocation: 442 distinct descriptors but roughly 3,000 builds, because
+  `collectAllTypeDescs` returns early on a known type only after building its
+  name, and `typeDescName` has no cache. That is the next lever, and it is not in
+  this change.
+- It does not propose caching `typeDescName` by `types.Type` identity. Type
+  pointers can be transient (see `emitTypeDesc`'s comment), and a freed fn-arena
+  type whose address is reused would poison a pointer-keyed cache. Linear
+  construction needs no identity.
+- The 42 `.ssa()` methods were converted to free functions because they existed
+  only to write one field, not for the codec cost this document used to claim.
+- No runtime performance claim is made. This is compile-time allocation.

@@ -80,6 +80,18 @@ func basicTypeDescName(k types.BasicKind) (s string) {
 
 // typeDescName returns the descriptor name tail (without the
 // "reflect/types.type:" prefix), matching the legacy getTypeCodeName.
+//
+// Every collection branch of typeDescNameInner presizes a []string and writes it
+// through a cursor, then joins once. The `out = out | x` form it replaced
+// allocated an intermediate of the running length on every iteration, so one
+// struct name of N fields cost O(N^2) bytes, and the recursion multiplied that by
+// the depth of the type graph. Measured on the compiler's own build: the
+// descriptor collection pass after SSA grew main's compile arena 186MB for 442
+// descriptors. joinStrs already existed for this and says so in its comment.
+//
+// Not memoised by types.Type identity: a Type pointer can be transient (see
+// emitTypeDesc), so a freed fn-arena type whose address is reused would poison a
+// pointer-keyed cache. Linear construction needs no identity.
 func (e *irEmitter) typeDescName(t types.Type) (s string) {
 	return e.typeDescNameInner(t)
 }
@@ -192,10 +204,19 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCInterface\n")
 			return "interface:{}"
 		}
-		out := "interface:{"
-		for i := int32(0); i < iface.NumMethods(); i++ {
+		// Presized cursor, one join. `out = out | x` inside a loop allocates an
+		// intermediate of the running length every iteration, so a name of N
+		// parts costs O(N^2) bytes. See the note on typeDescName.
+		cnt := iface.NumMethods()
+		nparts := 4*cnt + 2
+		parts := []string{:nparts}
+		k := int32(0)
+		parts[k] = "interface:{"
+		k++
+		for i := int32(0); i < cnt; i++ {
 			if i > 0 {
-				out = out | ","
+				parts[k] = ","
+				k++
 			}
 			m := iface.Method(i)
 			if m == nil {
@@ -205,19 +226,30 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 			if !(len(nm) > 0 && nm[0] >= 'A' && nm[0] <= 'Z') {
 				nm = "?" | "." | nm
 			}
-			out = out | nm | ":" | e.typeDescName(m.Sig.Type())
+			parts[k] = nm
+			parts[k+1] = ":"
+			parts[k+2] = e.typeDescName(m.Sig.Type())
+			k += 3
 		}
-		return out | "}"
+		parts[k] = "}"
+		k++
+		return joinStrs(parts[:k])
 	}
 	if st := types.AsTCStruct(t); st != nil {
 		if st == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil TCStruct\n")
 			return "struct:{}"
 		}
-		out := "struct:{"
-		for i := int32(0); i < st.NumFields(); i++ {
+		nf := st.NumFields()
+		nparts := 6*nf + 2
+		parts := []string{:nparts}
+		k := int32(0)
+		parts[k] = "struct:{"
+		k++
+		for i := int32(0); i < nf; i++ {
 			if i > 0 {
-				out = out | ","
+				parts[k] = ","
+				k++
 			}
 			f := st.Field(i)
 			if f == nil {
@@ -225,47 +257,68 @@ func (e *irEmitter) typeDescNameInner(t types.Type) (s string) {
 				continue
 			}
 			if f.Anonymous {
-				out = out | "#"
+				parts[k] = "#"
+				k++
 			}
-			out = out | f.Name | ":" | e.typeDescName(f.Typ)
+			parts[k] = f.Name
+			parts[k+1] = ":"
+			parts[k+2] = e.typeDescName(f.Typ)
+			k += 3
 			if tag := st.Tag(i); tag != "" {
-				out = out | "`" | tag | "`"
+				parts[k] = "`" | tag | "`"
+				k++
 			}
 		}
-		return out | "}"
+		parts[k] = "}"
+		k++
+		return joinStrs(parts[:k])
 	}
 	if sig := types.AsSignature(t); sig != nil {
 		if sig == nil {
 			mxutil.WriteStr(2, "DBG DESC typed-nil Signature\n")
 			return "func:{}{}"
 		}
-		out := "func:{"
+		np, nr := int32(0), int32(0)
 		if sig.Params != nil {
-			for i := int32(0); i < sig.Params.Len(); i++ {
-				if i > 0 {
-					out = out | ","
-				}
-				pt := sig.Params.At(i)
-				if pt == nil || pt.Typ == nil {
-					continue
-				}
-				out = out | e.typeDescName(pt.Typ)
-			}
+			np = int32(sig.Params.Len())
 		}
-		out = out | "}{"
 		if sig.Results != nil {
-			for i := int32(0); i < sig.Results.Len(); i++ {
-				if i > 0 {
-					out = out | ","
-				}
-				rt := sig.Results.At(i)
-				if rt == nil || rt.Typ == nil {
-					continue
-				}
-				out = out | e.typeDescName(rt.Typ)
-			}
+			nr = int32(sig.Results.Len())
 		}
-		return out | "}"
+		nparts := 2*np + 2*nr + 4
+		parts := []string{:nparts}
+		k := int32(0)
+		parts[k] = "func:{"
+		k++
+		for i := int32(0); i < np; i++ {
+			if i > 0 {
+				parts[k] = ","
+				k++
+			}
+			pt := sig.Params.At(i)
+			if pt == nil || pt.Typ == nil {
+				continue
+			}
+			parts[k] = e.typeDescName(pt.Typ)
+			k++
+		}
+		parts[k] = "}{"
+		k++
+		for i := int32(0); i < nr; i++ {
+			if i > 0 {
+				parts[k] = ","
+				k++
+			}
+			rt := sig.Results.At(i)
+			if rt == nil || rt.Typ == nil {
+				continue
+			}
+			parts[k] = e.typeDescName(rt.Typ)
+			k++
+		}
+		parts[k] = "}"
+		k++
+		return joinStrs(parts[:k])
 	}
 	return "basic:invalid"
 }

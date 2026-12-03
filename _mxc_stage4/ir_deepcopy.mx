@@ -1245,32 +1245,38 @@ func (e *irEmitter) emitRetWithCodec(llvmType string, val string) {
 	e.w("  ret ") ; e.w(llvmType) ; e.w(" ") ; e.w(cur) ; e.w("\n")
 }
 
-// emitCodecEncode generates code to encode a value into the CodecBuf.
-func (e *irEmitter) collectAllTypeDescs(t types.Type, seen *strSet) {
+// collectAllTypeDescs records a descriptor for t and for everything t reaches.
+//
+// The dedupe is pendTypeDescs itself. A type is recorded BEFORE its children are
+// walked, so a type already present has already had its closure collected, and a
+// cyclic graph stops on the ancestor that opened the cycle. The `seen *strSet`
+// this replaces held exactly the same keys as pendTypeDescs and cost an 8.5KB
+// set per member result - roughly 3,000 of them for the compiler's own main
+// package - to answer a question the map already answers.
+func (e *irEmitter) collectAllTypeDescs(t types.Type) {
 	if t == nil { return }
 	u := types.SafeUnderlying(t)
 	if u == nil { return }
 	tail := e.typeDescName(t)
-	if seen.has(tail) { return }
-	seen.add(tail)
+	if _, ok := e.pendTypeDescs[tail]; ok { return }
 	if e.pendTypeDescs == nil { e.pendTypeDescs = map[string]types.Type{} }
 	e.pendTypeDescs[tail] = t
 	if tt := types.AsPointer(u); tt != nil {
-		e.collectAllTypeDescs(tt.Base, seen)
+		e.collectAllTypeDescs(tt.Base)
 	}
 	if tt := types.AsSlice(u); tt != nil {
-		e.collectAllTypeDescs(tt.Elem, seen)
+		e.collectAllTypeDescs(tt.Elem)
 	}
 	if tt := types.AsTCMap(u); tt != nil {
-		e.collectAllTypeDescs(tt.Key, seen)
-		e.collectAllTypeDescs(tt.Elem, seen)
+		e.collectAllTypeDescs(tt.Key)
+		e.collectAllTypeDescs(tt.Elem)
 	}
 	if tt := types.AsTCChan(u); tt != nil {
-		e.collectAllTypeDescs(tt.Elem, seen)
+		e.collectAllTypeDescs(tt.Elem)
 	}
 	if tt := types.AsTCStruct(u); tt != nil {
 		for i := int32(0); i < tt.NumFields(); i++ {
-			e.collectAllTypeDescs(tt.Field(i).Typ, seen)
+			e.collectAllTypeDescs(tt.Field(i).Typ)
 		}
 	}
 	if tt := types.AsTCInterface(u); tt != nil {
