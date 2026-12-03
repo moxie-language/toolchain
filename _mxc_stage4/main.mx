@@ -232,6 +232,25 @@ func keepStrs(ss []string) (out []string) {
 // leaves the struct holding a pointer into memory that is released when that
 // frame returns: the next reader gets a dangling string, and the cache-dir path
 // crashed on exactly that (a dead 8-byte build id read back out of bst).
+// keepStrInto writes a root-arena copy through a POINTER. keepStr RETURNS the
+// copy, and a returned pointer-bearing value is relocated into the caller's arena
+// by the return protocol, so the copy can be re-pointed at memory that dies with
+// the caller - the opposite of what the name promises. Measured: an import entry
+// reached pkgExportHash's sort with a 1.4GB length after four keepStr "fixes", all
+// of which returned their copy.
+func keepStrInto(dst *string, s string) {
+	if s == "" {
+		*dst = ""
+		return
+	}
+	prev := runtime.CurrentArena()
+	runtime.SovereignSetArena(runtime.RootArena())
+	cp := []byte{:len(s)}
+	copy(cp, s)
+	*dst = string(cp)
+	runtime.SovereignRestoreArena(prev)
+}
+
 func keepStr(s string) (out string) {
 	if s == "" {
 		return ""
@@ -2667,7 +2686,9 @@ func appendUniq(ss strlist, s string) (ss2 []string) {
 	// keepStr: the callers pass import paths parsed out of a file buffer that
 	// dies with their frame, and this list is the package's imports for the rest
 	// of the build. A bare header dangles and a later probe dies in stringEqual.
-	ss.add(keepStr(s))
+	var kept string
+	keepStrInto(&kept, s)
+	ss.add(kept)
 	return []string(ss)
 }
 
