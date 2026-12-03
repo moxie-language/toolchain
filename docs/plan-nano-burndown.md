@@ -2771,6 +2771,29 @@ slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions f
 handful of maps each.
 
 ## 8. Session log
+
+- 2026-12-03, THE ROOT CAUSE OF THE `main.mx` TABLE GROUP, reproduced in twenty lines. Bisecting the
+  harness found it: the same table code works as a LOCAL and crashes the COMPILER when it is a
+  PACKAGE-LEVEL variable. Minimal case, kept at `~/ngwork/tmp/pkgvar-slices-repro.mx`:
+
+      type holder struct { keys []string; used []uint8; n int32 }
+      var g holder
+      func main() {
+          a := runtime.RootArena()
+          g.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(8)*unsafe.Sizeof(""))), 8)
+          g.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, 8)), 8)
+          g.keys[0] = "x"; g.used[0] = 1; g.n = 1
+          mxutil.WriteStr(2, "k="|g.keys[0]|" n="|mxutil.SimpleItoa(g.n)|"\n")
+      }
+
+  With `g` a local it builds and prints `k=x n=1`. With `g` package-level, `mxc` dies in SSA build
+  with SIGSEGV at `0x553a89`.
+  WHY THIS OUTRANKS EVERY CONVERSION: every table in that group lives in a package-level struct
+  field (`bst.pkgExportKeyMemo`, `bst.bcTwin`, `bst.manifestCommits`). If the compiler mishandles a
+  package-level struct with slice fields, those tables were never sound and ten conversion attempts
+  were fighting a compiler defect, not a conversion defect.
+  NEXT: fix this first. Twenty lines and a `gdb` run on `mxc` building it names the SSA site; every
+  conversion after that is a re-test, not a re-investigation.
 - 2026-12-02, THE MINIMAL REPRODUCER IS BLOCKED BY A COMPILER CRASH OF ITS OWN. Wrote a
   standalone `.mx` program mirroring `pkgExportHash`: a `holder` struct with a `strStrGrow`, filled
   and read across functions, the same insertion sort, the same recursion with a depth guard, and
