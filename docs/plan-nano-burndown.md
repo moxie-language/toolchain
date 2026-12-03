@@ -2772,6 +2772,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-03, step 53: **every `keepStr` call site now writes through a pointer.** Fifteen sites
+  converted to `keepStrInto`: manifest pins and commits, the package key and dispatch
+  fingerprints, `bcTwin`, the deserializer's files/bcfiles/imports, two `fnvHash` results, and
+  `lastCtxMxhData`. Nested forms needed temporaries - `set(keepStr(a), keepStr(b))` and
+  `m[keepStr(k)] = keepStr(v)` cannot compose the pointer form inline.
+  Gated clean: legacy `rc=0`, `s1 -> s2` `rc=0` (5,235,160), `s2 -> s3` `rc=0`, `s3 = s2` sha
+  `2d62df06be3dfb4f8e30`. Maps stay at 213.
+  WHY IT MATTERS: this was a compiler-wide correctness bug, not a conversion obstacle. Every one
+  of those sites believed it had a root-arena copy and had a header into a dying frame instead.
+  The memo conversion is the next gate's question, and it now runs against a tree where the
+  copies actually survive.
+
 - 2026-12-03, step 52: **`keepStrInto` - and the reason four earlier fixes did nothing.**
   `keepStr` copies a string into the root arena and RETURNS it, and a returned pointer-bearing
   value is relocated into the caller's arena by the return protocol. So the "root copy" can be
