@@ -7,10 +7,10 @@ keeping. §8 is what is left.
 
 ## 1. The question
 
-The stage4 compiler building itself grows its per-package compile arena to 487MB
-across 40 packages. That arena is retained for the life of each package, so it is
+The stage4 compiler building itself grows its per-package compile arena to 508MB
+across 39 packages. That arena is retained for the life of each package, so it is
 the compiler's memory floor and the reason a 1GB box is tight. This document
-answers where the 487MB goes and which part of it is a defect.
+answers where the 508MB went and which part of it was a defect.
 
 ## 2. The measurement that was wrong
 
@@ -23,7 +23,7 @@ because it is easy to fall into again.
 **previous member**. Every member builds in its own arena, which is dropped before
 the next `PH4` line, so the compile arena does not grow during a member body at
 all. Measured over a whole build: **every non-first member in the log has
-`sel=0KB`**. The entire 487MB appears on the `nf=1` line of each package, which
+`sel=0KB`**. The entire 508MB appears on the `nf=1` line of each package, which
 absorbs the package's whole front end - parse, typecheck, SSA, emitter setup.
 
 Consequently `sel` can rank **packages** and nothing else. The pre-fix log showed
@@ -82,9 +82,13 @@ Three facts follow.
 **`main` is 59% of the build's arena and 63% of the prologue.** Nothing else is
 within a factor of eight. Optimising anything below `syscall` is noise.
 
-**The prologue is bigger than the front end.** 308MB of the 487MB is spent after
-SSA, in `emitIR`'s set-up, before a single body is built. That is not the cost of
-representing the program; it is the cost of preparing to emit it.
+**The prologue is bigger than the front end.** 308MB of the 487MB in this table
+is spent after SSA, in `emitIR`'s set-up, before a single body is built. That is
+not the cost of representing the program; it is the cost of preparing to emit it.
+
+(The table totals 487MB because it keeps one row per package and some packages are
+compiled twice - once by the dependency pre-pass, once for real. The direct sum
+over every `nf=1` line is 508MB, and that is the number §6 uses.)
 
 **Inside the prologue, descriptor collection is the whole of it.** For `main`:
 
