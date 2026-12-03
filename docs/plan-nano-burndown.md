@@ -2772,6 +2772,21 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-03, step 52: **`keepStrInto` - and the reason four earlier fixes did nothing.**
+  `keepStr` copies a string into the root arena and RETURNS it, and a returned pointer-bearing
+  value is relocated into the caller's arena by the return protocol. So the "root copy" can be
+  re-pointed at memory that dies with the caller - the opposite of what the name promises. Every
+  `keepStr` "fix" in steps 49-51 was therefore a no-op, which is exactly what the evidence showed:
+  four fixes, no behaviour change.
+  MEASURED: an import entry reached `pkgExportHash`'s insertion sort with length **1449421935**
+  after all four, and that sort is where `stringLess` crashed in every backtrace. With
+  `keepStrInto` writing through a pointer, the sort's input has no implausible entry. Gated clean:
+  `d33ec685edd9a9eec5f3`.
+  WHAT IS NOT DONE: only `appendUniq` is converted; the other `keepStr` call sites still return
+  their copy and are still broken by the same rule. The memo conversion fails later, elsewhere.
+  THE RULE, for every remaining site: a callee that builds pointer-containing state for its caller
+  writes it through a POINTER into caller-owned memory; it does not return it.
+
 - 2026-12-03, NINTH AND LAST ATTEMPT ON THIS GROUP FOR THE SESSION. Bound `pkgCacheKey` to a
   local before the concatenation (the aliasing hypothesis from the previous round) AND converted
   `pkgExportKeyMemo`: legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted; maps 213,
