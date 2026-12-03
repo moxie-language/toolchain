@@ -2770,7 +2770,21 @@ memory question in §7.9 above, and until it is solved nothing else can be gated
 slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions for a
 handful of maps each.
 
-## 2026-12-03, TENTH ATTEMPT: STILL FAILS, AND THE VEIN IS CLOSED FOR THIS SESSION.
+## 8. Session log
+- 2026-12-02, THE MINIMAL REPRODUCER IS BLOCKED BY A COMPILER CRASH OF ITS OWN. Wrote a
+  standalone `.mx` program mirroring `pkgExportHash`: a `holder` struct with a `strStrGrow`, filled
+  and read across functions, the same insertion sort, the same recursion with a depth guard, and
+  `keepStrInto`. Building it with a clean compiler died in **SSA build** with SIGSEGV - the
+  COMPILER crashed on the test program, before the program could run.
+  SO THE HARNESS AS WRITTEN CANNOT SERVE AS THE MINIMAL CASE. The likely trigger is a
+  package-level variable of struct type (`var h holder`) holding a table, or the recursion;
+  either way that is a SECOND defect and a separate investigation from the conversion.
+  NEXT: bisect the harness until it builds - drop the package-level holder first, then the
+  recursion - because a harness that compiles is the only thing that turns this group into a
+  minutes-long loop instead of a four-hour one.
+
+
+- 2026-12-03, TENTH ATTEMPT: STILL FAILS, AND THE VEIN IS CLOSED FOR THIS SESSION.
   `pkgExportKeyMemo` converted on top of step 53 (every `keepStr` site writing through a pointer,
   so the copies survive): legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted; maps 213,
   push 280, tree clean, legacy `rc=0`.
