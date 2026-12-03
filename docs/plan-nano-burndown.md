@@ -2770,7 +2770,19 @@ memory question in §7.9 above, and until it is solved nothing else can be gated
 slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions for a
 handful of maps each.
 
-## 8. Session log
+## 2026-12-03, TENTH ATTEMPT: STILL FAILS, AND THE VEIN IS CLOSED FOR THIS SESSION.
+  `pkgExportKeyMemo` converted on top of step 53 (every `keepStr` site writing through a pointer,
+  so the copies survive): legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted; maps 213,
+  push 280, tree clean, legacy `rc=0`.
+  WHAT THAT MEANS: the crash is NOT explained by the dangling-copy class at all. Six fixes closed
+  real bugs on that path (steps 49-53 plus the test extractor) and the conversion fails the same
+  way, so whatever breaks `pkgExportKeyMemo` is a defect of the CONVERSION itself, not of the
+  memory around it.
+  THE NEXT ATTEMPT SHOULD STOP INSTRUMENTING THE COMPILER and reduce the conversion to a minimal
+  case: a `.mx` program that builds a `strStrGrow`, fills it from one function, reads it from
+  another, and mirrors `pkgExportHash`'s recursion and sort exactly. If that reproduces, the bug is
+  in the table or the pattern and is debuggable in minutes; if it does not, the difference is in
+  how `main.mx` uses it, and the harness can be grown toward that one difference at a time.
 
 - 2026-12-03, step 53: **every `keepStr` call site now writes through a pointer.** Fifteen sites
   converted to `keepStrInto`: manifest pins and commits, the package key and dispatch
