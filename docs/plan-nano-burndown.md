@@ -2772,6 +2772,18 @@ handful of maps each.
 
 ## 8. Session log
 
+- 2026-12-02, A FALSE POSITIVE CAUGHT BEFORE IT COST ANYTHING. Instrumented the concatenation
+  (`ck := pkgCacheKey(...)` bound before the concat, plus a length print) and the gate returned
+  `s2 rc=0` with no probe line - which looks like the fix. It is not: that run had NO memo
+  conversion in the tree (it was reverted the round before), so `s2` passing is just the normal
+  build. Reverted; maps 213, push 280, tree clean, legacy `rc=0`.
+  THE ONE THING WORTH KEEPING from it: `acc = acc | []byte(pkgCacheKey(p.dir, p.files))` computes
+  the key INLINE inside a concatenation, and binding it to a local first is semantically
+  identical but changes when its bytes are produced relative to the concat's own allocation. If
+  the corruption is an aliasing hazard inside a nested concatenation, the local binding is the
+  fix - and it is a one-line change worth testing WITH the memo converted, which is the gate this
+  round did not run.
+
 - 2026-12-02, THE MEMO STILL FAILS AFTER ALL FOUR STRING-OWNERSHIP FIXES. Converted
   `pkgExportKeyMemo` on top of steps 49, 50 and 51 (bcfiles, imports, appendUniq, files all
   `keepStr`d): legacy `rc=0`, maps 213 -> 212, **`s2` segfaulted**. Reverted the conversion; the
