@@ -452,12 +452,17 @@ func cNproc() (n int32)
 func cFreeMem() (n int64)
 
 // workerMemBudget is the estimated peak physical memory per parallel build
-// unit: the per-package compile arena dominates (hundreds of MB for ordinary
-// packages, more for generated ones), plus the IR emitter and a transient
-// clang child. 2GB under-counted the real per-worker peak (~4GB), so
-// adaptiveJobs over-subscribed and a full stdlib run could exhaust RAM+swap
-// and lock the machine. 4GB keeps concurrent workers within half of
-// available memory.
+// unit: the per-package compile arena dominates, plus the IR emitter and a
+// transient clang child.
+//
+// STAYS AT 4GB until the pool works. The real per-worker peak is ~600MB now
+// (the build's compile arena was 508MB across 39 packages before the descriptor
+// and member work and is 228MB after), so 4GB is a 6x over-estimate and it is
+// the binding constraint on this 15GB box: (free/2)/4GB is one worker, which is
+// why the pool has never run above one job here. Lowering it to 1.5GB makes
+// adaptiveJobs return 3 on four CPUs - and every worker then dies in
+// initDomain's first 1MB root-segment mmap, so a 1.5GB budget would make the
+// default build crash. Fix the pool first, then lower this.
 workerMemBudget = int64(4 * 1024 * 1024 * 1024)
 
 // adaptiveJobs returns the default parallel job count: all online CPUs
