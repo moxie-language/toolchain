@@ -16,7 +16,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 
 # The nine pkg/* packages in the compiler's closure.
-PKGS=${*:-"_mxc_stage4 pkg/types pkg/syntax pkg/mxcover pkg/mxutil pkg/mxsrc pkg/typeapi pkg/token pkg/mxregexp pkg/mxexact"}
+PKGS=${*:-"_mxc_stage4 pkg/types pkg/syntax pkg/mxcover pkg/mxutil pkg/mxsrc pkg/typeapi pkg/token pkg/mxregexp pkg/mxexact pkg/mxbits pkg/mxutf8 pkg/mxmath"}
 
 
 # code_only drops comment lines before counting: an inventory of what the
