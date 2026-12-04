@@ -26,7 +26,7 @@ type irEmitter struct {
 	// wasmSpawnTargets/wasmSpawnIndex mirror the package's spawn dispatch
 	// table for the package this emitter is compiling.
 	wasmSpawnTargets []*wasmSpawnTarget
-	wasmSpawnIndex   map[string]int32
+	wasmSpawnIndex   mxutil.StrTab
 	pendKeepIface []types.Type // fn-arena: interfaces boxed during the current function
 	keepIfaceTypes []types.Type // compile-arena: merged; module-tail llvm.used
 	triple     string
@@ -46,7 +46,7 @@ type irEmitter struct {
 	extDecls   strStrGrow
 	extGlobals strStrGrow
 	strConst     []string
-	strMap       map[string]int32
+	strMap       mxutil.StrTab
 	// strLitIndex maps a string CONSTANT VALUE to its .str global, so one literal
 	// occurrence is one mutable object and two occurrences of the same text stay
 	// two objects. Keyed by the SSA constant, never by its text: content dedup
@@ -59,7 +59,7 @@ type irEmitter struct {
 	arrConsts    []string // constant array global bodies (compile arena)
 	pendArrConsts []string // fn-arena pending, merged by mergeAccumulators
 	curFunc    *SSAFunction
-	typeIDs      map[string]int32
+	typeIDs      mxutil.StrTab
 	typeIDNext   int32
 	allocTypes  map[SSAValue]string
 	regTypes    strStrGrow
@@ -92,7 +92,7 @@ type irEmitter struct {
 	// three inferAllocTypeFrom* helpers rescanned every instruction of the
 	// member per call site, which is quadratic in the member: the compiler's
 	// own emitBinOp (736 blocks) spent minutes there, ~30 ms per instruction.
-	retLoadIdx map[string]int32
+	retLoadIdx mxutil.StrTab
 	calls      []*SSACall
 	// dispCache memoises findIfaceImpls for the member being emitted. One
 	// member invokes the same method many times (the compiler's emitBinOp
@@ -203,9 +203,9 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.valName = map[SSAValue]string{}
 	e.extDecls = newStrStrGrow(runtime.RootArena())
 	e.extGlobals = newStrStrGrow(runtime.RootArena())
-	e.strMap = map[string]int32{}
+	e.strMap = mxutil.StrTab{}
 	e.strLitIndex = map[*SSAConst]int32{}
-	e.typeIDs = map[string]int32{}
+	e.typeIDs = mxutil.StrTab{}
 	e.globalDeclTypes = newStrStrGrow(runtime.RootArena())
 	e.globalTypes = newStrStrGrow(runtime.RootArena())
 	e.allocTypes = map[SSAValue]string{}
@@ -756,7 +756,7 @@ func (e *irEmitter) declareExternalFunc(fn *SSAFunction) {
 }
 
 func (e *irEmitter) addStringConst(s string) (n int32) {
-	if existing, ok := e.strMap[s]; ok {
+	if existing, ok := e.strMap.Get(s); ok {
 		return existing
 	}
 	// Check pending list (not yet merged).
@@ -957,7 +957,7 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.mulByBase = nil
 	e.devByAddr = nil
 	e.ldByName = nil
-	e.retLoadIdx = nil
+	e.retLoadIdx = mxutil.StrTab{}
 	e.calls = nil
 	e.dispCache = nil
 	e.missingStores.Clear()
@@ -1211,7 +1211,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 					hist = hist | " " | mxutil.SimpleItoa(bi) | ":" | mxutil.SimpleItoa(int32((byts[bi] >> 20)))
 				}
 			}
-			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(len(e.strMap)))|" edecl="|mxutil.SimpleItoa(int32(e.extDecls.len()))|" eglob="|mxutil.SimpleItoa(int32(e.extGlobals.len()))|" tid="|mxutil.SimpleItoa(int32(len(e.typeIDs)))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
+			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(e.strMap.Len()))|" edecl="|mxutil.SimpleItoa(int32(e.extDecls.len()))|" eglob="|mxutil.SimpleItoa(int32(e.extGlobals.len()))|" tid="|mxutil.SimpleItoa(int32(e.typeIDs.Len()))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
 		}
 		// Fork C: the durable counters cover the member that was just built plus
 		// whatever the previous member's emit opened; printed here and zeroed so
@@ -1867,8 +1867,8 @@ func (e *irEmitter) mergeAccumulators() {
 		// strings are MUTABLE in Moxie, so two table slots pointing at one text
 		// let a rewrite through either corrupt the other. The compiler caught it
 		// at link with "unknown special variable with appending linkage: @0".
-		if _, ok := e.strMap[cs]; !ok {
-			e.strMap[cs] = len(e.strConst)
+		if !e.strMap.Has(cs) {
+			e.strMap.Set(cs, len(e.strConst))
 		}
 		push(e.strConst, cs)
 	}
@@ -1883,8 +1883,8 @@ func (e *irEmitter) mergeAccumulators() {
 	e.pendKeepIface = nil
 	for _, p := range e.pendTypeIDs {
 		ck := copyStr(p.k)
-		if _, ok := e.typeIDs[ck]; !ok {
-			e.typeIDs[ck] = p.v
+		if !e.typeIDs.Has(ck) {
+			e.typeIDs.Set(ck, p.v)
 		}
 	}
 	e.pendTypeIDs = nil
@@ -2514,7 +2514,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.mulByBase = map[string][]string{}
 	e.devByAddr = map[string][]*SSAStore{}
 	e.ldByName = map[string][]*SSAUnOp{}
-	e.retLoadIdx = map[string]int32{}
+	e.retLoadIdx = mxutil.StrTab{}
 	e.calls = []*SSACall{}
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
@@ -2565,8 +2565,8 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 					for ri, rv := range i.Results {
 						if uop := (*SSAUnOp)(asSSAUnOp(rv)); uop != nil && (uop != nil && uop.Op == OpMul && !ssaIsNil(uop.X)) {
 							k := (uop.X).SSAName()
-							if _, seen := e.retLoadIdx[k]; !seen {
-								e.retLoadIdx[k] = int32(ri)
+							if !e.retLoadIdx.Has(k) {
+								e.retLoadIdx.Set(k, int32(ri))
 							}
 						}
 					}
