@@ -1974,6 +1974,60 @@ func (t *lblTab) set(k string, b *SSABasicBlock) {
 	t.n++
 }
 
+// cstEnt is one named local constant, sorted by key.
+type cstEnt struct {
+	key string
+	c   *SSAConst
+}
+
+// cstTab maps a local constant name to its constant. get and set only, so it
+// is the same sorted-slice shape as lblTab: no hashing, no growth path, a
+// declared capacity and a named refusal past it.
+type cstTab struct {
+	ents []cstEnt
+	n    int32
+}
+
+func (t *cstTab) get(k string) (c *SSAConst) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		return t.ents[lo].c
+	}
+	return nil
+}
+
+func (t *cstTab) set(k string, c *SSAConst) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		t.ents[lo].c = c
+		return
+	}
+	if t.n >= int32(len(t.ents)) {
+		panic("cstTab: declared capacity exceeded")
+	}
+	for i := t.n; i > lo; i-- {
+		t.ents[i] = t.ents[i-1]
+	}
+	t.ents[lo] = cstEnt{key: k, c: c}
+	t.n++
+}
+
 type ssaFuncBuilder struct {
 	fn           *SSAFunction
 	info         *types.Info
@@ -1982,7 +2036,7 @@ type ssaFuncBuilder struct {
 	vars         map[types.Object]SSAValue
 	varScope     map[types.Object]int32
 	localTypes   map[string]types.Type
-	localConsts  map[string]*SSAConst
+	localConsts  cstTab
 	lastConstGroup *syntax.Group // iota tracking: the group of the last const decl
 	iotaVal      int64           // iota position within the current const group
 	quietTypeErr bool            // suppress "undefined" type errors (buildCall conversion probe)
@@ -4109,8 +4163,8 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 		}
 	case syntax.DeclConst:
 		dd, _ := syntax.AsConstDecl(d)
-		if fb.localConsts == nil {
-			fb.localConsts = map[string]*SSAConst{}
+		if len(fb.localConsts.ents) == 0 {
+			fb.localConsts.ents = []cstEnt{:1024}
 		}
 		// iota: the parser emits one ConstDecl per line; bare lines have
 		// Values == nil. Track the position within the const group.
@@ -4124,19 +4178,19 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			fb.iotaVal = 0
 		}
 		if dd.Values.IsNil() && len(dd.NameList) == 1 {
-			fb.localConsts[dd.NameList[0].Value] = &SSAConst{kind: ValKindConst, typ: types.Typ[types.UntypedInt].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: fb.iotaVal}).Const()}
+			fb.localConsts.set(dd.NameList[0].Value, &SSAConst{kind: ValKindConst, typ: types.Typ[types.UntypedInt].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V: fb.iotaVal}).Const()})
 		} else if !dd.Values.IsNil() {
 			if list, ok := syntax.AsListExpr(dd.Values); ok {
 				for i, name := range dd.NameList {
 					if i < len(list.ElemList) {
 						if cv := fb.evalLocalConstExpr(list.ElemList[i], fb.iotaVal); cv != nil {
-							fb.localConsts[name.Value] = &SSAConst{kind: ValKindConst, typ: constValType(cv), val: cv}
+							fb.localConsts.set(name.Value, &SSAConst{kind: ValKindConst, typ: constValType(cv), val: cv})
 						}
 					}
 				}
 			} else if len(dd.NameList) == 1 {
 				if cv := fb.evalLocalConstExpr(dd.Values, fb.iotaVal); cv != nil {
-					fb.localConsts[dd.NameList[0].Value] = &SSAConst{kind: ValKindConst, typ: constValType(cv), val: cv}
+					fb.localConsts.set(dd.NameList[0].Value, &SSAConst{kind: ValKindConst, typ: constValType(cv), val: cv})
 				}
 			}
 		}
@@ -4236,7 +4290,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		if ev.Value == "iota" {
 			return (&types.ConstInt{Kind: types.ConstIntKind, V: iotaVal}).Const()
 		}
-		if lc, ok := fb.localConsts[ev.Value]; ok && lc != nil && lc.val != nil {
+		if lc := fb.localConsts.get(ev.Value); lc != nil && lc.val != nil {
 			return lc.val
 		}
 		return tcEvalConstExpr(e, fb.fn.Pkg.Pkg.Scope, iotaVal)
@@ -6055,16 +6109,16 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 	if e.Value == "_" || e.Value == "nil" {
 		return ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: nil, val: nil})))
 	}
-	if fb.localConsts != nil {
-		if c, ok := fb.localConsts[e.Value]; ok {
+	if len(fb.localConsts.ents) > 0 {
+		if c := fb.localConsts.get(e.Value); c != nil {
 			return ssaMake(unsafe.Pointer(c))
 		}
 	}
 	// Local constants of enclosing functions are compile-time values, not
 	// captured state: a closure may read them without an explicit parameter.
 	for p := fb.parent; p != nil; p = p.parent {
-		if p.localConsts != nil {
-			if c, ok := p.localConsts[e.Value]; ok {
+		if len(p.localConsts.ents) > 0 {
+			if c := p.localConsts.get(e.Value); c != nil {
 				return ssaMake(unsafe.Pointer(c))
 			}
 		}
@@ -10188,8 +10242,8 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 	if n.Value == "nil" {
 		return true
 	}
-	if fb.localConsts != nil {
-		if _, haveConst := fb.localConsts[n.Value]; haveConst {
+	if len(fb.localConsts.ents) > 0 {
+		if fb.localConsts.get(n.Value) != nil {
 			return true
 		}
 	}
@@ -10203,8 +10257,8 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 	}
 	if fb.parent != nil {
 		for p := fb.parent; p != nil; p = p.parent {
-			if p.localConsts != nil {
-				if _, parentConst := p.localConsts[n.Value]; parentConst {
+			if len(p.localConsts.ents) > 0 {
+				if p.localConsts.get(n.Value) != nil {
 					return true
 				}
 			}
@@ -11129,7 +11183,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 				n = ssaParseInt64(lit.Value)
 			} else if !ev.Len.IsNil() {
 				cv := tcEvalConstExpr(ev.Len, fb.fn.Pkg.Pkg.Scope, -1)
-				if cv == nil && fb.localConsts != nil {
+				if cv == nil && len(fb.localConsts.ents) > 0 {
 					cv = fb.evalLocalConstExpr(ev.Len, -1)
 				}
 				if ci2 := types.AsConstInt(cv); ci2 != nil {
