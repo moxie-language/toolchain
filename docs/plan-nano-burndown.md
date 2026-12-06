@@ -731,14 +731,22 @@ func (t *pairTab) len() (n int32) { return t.n }
 - The finder returns the VALUE (a pointer or scalar) taken from the owner's rows,
   never the table itself, so the return protocol never relocates the rows.
 
-STILL BLOCKED IN THIS PHASE, and it is the next design question: a map whose
-VALUE is a growing slice (`map[string][]string` - `type_db`'s `byHash`,
-`pkgFacts`, `pkgIface`, `ifaceMethods`, the per-kind `fwd`/`rev`) needs the value
-slice to grow somewhere the owner controls. The row can be presized like the key
-table, or the values can live in one arena-backed byte/slot pool addressed from
-the row, but neither has been measured. Convert the pointer-valued and
-scalar-valued tables first; they are the bulk of the `map[string]*` (40) and
-`map[string]int32`/`bool` shapes.
+ANSWERED 2026-12-06 (`b835110d`), and the answer is not a presized row pool: a
+map whose VALUE is a growing slice (`map[string][]string` - `type_db`'s
+`byHash`, `pkgFacts`, `pkgIface`, `ifaceMethods`, the per-kind `fwd`/`rev`) is
+served by a table that NAMES ITS ARENA. `strsTab`/`strIntTab` carry an
+`*runtime.Arena` and enter it (`ManualArenaEnter`/`Exit`) around the row
+allocation and around the list append, so both grow in the owner's arena and
+outlive the typecheck frame that triggered them. The table still grows, which
+the fixed-capacity template cannot do for a count that is only known as the
+facts arrive. RULE 1 is satisfied in substance: the allocation is at the
+owner's site even though a method performs it, because the owner is named by
+the table rather than by the caller's frame.
+
+Same shape serves the pointer-valued tables (`ptrTab`, `ssaTab`, `strBySSA`,
+`strByType`, `ssaBySSA`): one hash table keyed by the raw pointer, because
+`types.Type` and `types.Object` are named pointers and an `SSAValue` is a struct
+wrapping one.
 
 #### THE SINGLE HIGHEST-VALUE ITEM, AND IT IS ONE DECISION
 
@@ -2771,6 +2779,29 @@ slices) holds 120 push sites; the `typeSubst`/`typeMap` webs are ~35 functions f
 handful of maps each.
 
 ## 8. Session log
+
+- 2026-12-06, nano round: **the parallel build's cache was never hit**, and that
+  was the "warm builds should be seconds" complaint. `pkgHash` folds the
+  link-set key, the per-package dispatch fingerprint, the cover salt and the
+  allow-captures salt; `serializePkgMeta` carried none of them, so a worker
+  hashed with an empty link set and no fingerprint while the parent hashed with
+  both. Measured `MOXIE_CACHE_DIAG=1`: parent `look array 939e5dc4`, worker
+  `wrote array 82e5f0f9`. Fixed (`14c3c3d9`); a populated generation now
+  rebuilds in 4.06 s (39 cached, one object pass) where it compiled all 40
+  packages in 5 minutes. A generation is still keyed on the compiler binary, so
+  every compiler EDIT is a cold 5-minute rebuild by design; the warm loop only
+  helps re-runs of an unchanged compiler.
+- 2026-12-06, measured row (`scripts/nano_audit.sh`): `_mxc_stage4` 132 maps /
+  203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
+  fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
+  stale.
+- 2026-12-06, maps converted this round, each its own gated commit:
+  `loadToGlobal` (`b7c55d6f`, sorted `gtTab`, and the finder returns an INDEX
+  because a `*SSAGlobal` returned from a function is a pointer-bearing value the
+  protocol copies at the static type), `valName`+`allocTypes` (`8e78f78b`,
+  `strBySSA`), one `ptrTab` behind every pointer-keyed map (`f68715fb`: the two
+  receiver-write `seen` sets, the alloca-to-value walk map, `typeCache`,
+  `descNames`), and `type_db`'s seven indexes (`b835110d`, arena-named tables).
 
 - 2026-12-03, THE PACKAGE-VARIABLE CRASH, MINIMAL. Four-line reproducer, kept at
   `~/ngwork/tmp/pkgvar-scalar-repro.mx`:
