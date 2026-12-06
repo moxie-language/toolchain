@@ -117,7 +117,7 @@ type irEmitter struct {
 	// made two unrelated literals share their bytes, so writing through
 	// `b := []byte("abc")` changed a `c := []byte("abc")` elsewhere in the
 	// program. Legacy's createConst cache uses the same key.
-	strLitIndex map[*SSAConst]int32
+	strLitIndex intByConst
 	strPushCount  int32 // diagnostic: distinct constants pushed into .str
 	strStaleCount int32 // diagnostic: memo hits naming another constant's text
 	arrConsts    []string // constant array global bodies (compile arena)
@@ -209,7 +209,7 @@ type irEmitter struct {
 	// current (see typeDescName), so every key is a compile-arena type and dies
 	// with the arena the cache lives in.
 	descNames     strByType
-	pendTypeDescs     map[string]types.Type
+	pendTypeDescs     typeByStr
 	emittedPkgpaths   strSetGrow
 	emittedTails      []string
 	compileArena      *runtime.Arena
@@ -268,7 +268,7 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.extDecls = newStrStrGrow(runtime.RootArena())
 	e.extGlobals = newStrStrGrow(runtime.RootArena())
 	e.strMap = mxutil.StrTab{}
-	e.strLitIndex = map[*SSAConst]int32{}
+	e.strLitIndex.clear()
 	e.typeIDs = mxutil.StrTab{}
 	e.globalDeclTypes = newStrStrGrow(runtime.RootArena())
 	e.globalTypes = newStrStrGrow(runtime.RootArena())
@@ -845,11 +845,11 @@ func (e *irEmitter) addStringConst(s string) (n int32) {
 // the fn arena: caching the text handed later functions a header whose bytes the
 // flush had already reclaimed.
 func (e *irEmitter) stringConstOperand(c *SSAConst, s string) (txt string) {
-	idx, ok := e.strLitIndex[c]
+	idx, ok := e.strLitIndex.get(c)
 	if !ok {
 		idx = int32(len(e.strConst) + len(e.pendStrConsts))
 		push(e.pendStrConsts, s)
-		e.strLitIndex[c] = idx
+		e.strLitIndex.set(c, idx)
 		e.strPushCount++
 		if e.strPushCount%20000 == 0 {
 			mxutil.WriteStr(2, "  STRPUSH n=" | mxutil.SimpleItoa(e.strPushCount) | " pend=" | mxutil.SimpleItoa(int32(len(e.pendStrConsts))) | " strconst=" | mxutil.SimpleItoa(int32(len(e.strConst))) | "\n")
@@ -997,7 +997,7 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	// the end of the previous member is freed by that member's ArenaReset
 	// before this member's first constant looks it up (measured: SIGSEGV in
 	// (*parser).parseAtom's emit).
-	e.strLitIndex = map[*SSAConst]int32{}
+	e.strLitIndex.clear()
 	emitFunctionOf(e, fn)
 	emitAnonFuncsOf(e, fn)
 	e.flush()
@@ -1287,7 +1287,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 					hist = hist | " " | mxutil.SimpleItoa(bi) | ":" | mxutil.SimpleItoa(int32((byts[bi] >> 20)))
 				}
 			}
-			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(e.strMap.Len()))|" edecl="|mxutil.SimpleItoa(int32(e.extDecls.len()))|" eglob="|mxutil.SimpleItoa(int32(e.extGlobals.len()))|" tid="|mxutil.SimpleItoa(int32(e.typeIDs.Len()))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
+			mxutil.WriteStr(2, "    EAF nf="|mxutil.SimpleItoa(nf)|" in rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB cau="|mxutil.SimpleItoa(int32(cau2>>20))|"MB cac="|mxutil.SimpleItoa(int32(cac2>>20))|"MB net="|mxutil.SimpleItoa(int32(runtime.SysMapNet()>>20))|"MB acap="|mxutil.SimpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB na="|mxutil.SimpleItoa(int32(totAlloc/1000))|"k hist"|hist|" durN="|mxutil.SimpleItoa(cctx.durScopes)|" dur="|mxutil.SimpleItoa(int32(cctx.durBytes>>20))|"MB ptd="|mxutil.SimpleItoa(e.pendTypeDescs.len())|" dsym="|mxutil.SimpleItoa(int32(len(e.definedSyms)))|" arr="|mxutil.SimpleItoa(int32(len(e.arrConsts)))|" kif="|mxutil.SimpleItoa(int32(len(e.keepIfaceTypes)))|" smap="|mxutil.SimpleItoa(int32(e.strMap.Len()))|" edecl="|mxutil.SimpleItoa(int32(e.extDecls.len()))|" eglob="|mxutil.SimpleItoa(int32(e.extGlobals.len()))|" tid="|mxutil.SimpleItoa(int32(e.typeIDs.Len()))|" fb="|mxutil.SimpleItoa(int32(fB>>20))|"MB fn="|fn.name|" blocks="|mxutil.SimpleItoa(int32(len(fn.Blocks)))|"\n")
 		}
 		// Fork C: the durable counters cover the member that was just built plus
 		// whatever the previous member's emit opened; printed here and zeroed so
@@ -1634,7 +1634,7 @@ func emitIR(e *irEmitter) (s string) {
 	e.resolveAllNamedTypes()
 	mxutil.WriteStr(2, "    EM3 named types rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
 
-	e.pendTypeDescs = map[string]types.Type{}
+	e.pendTypeDescs.clear()
 	for _, m := range e.members {
 		fn := (*SSAFunction)(memberFunc(m))
 		if fn != nil && e.pkg.HasBody(fn.name) && fn.Signature != nil {
@@ -1652,7 +1652,7 @@ func emitIR(e *irEmitter) (s string) {
 			e.collectAllTypeDescs(g.typ)
 		}
 	}
-	mxutil.WriteStr(2, "    EM4 descs n="|mxutil.SimpleItoa(int32(len(e.pendTypeDescs)))|" rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
+	mxutil.WriteStr(2, "    EM4 descs n="|mxutil.SimpleItoa(e.pendTypeDescs.len())|" rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
 	// Also declare type descriptors for this package's own named types,
 	// since interface dispatch may reference them. Deterministic per
 	// package: parallel workers compile packages in arbitrary order with
@@ -1673,12 +1673,12 @@ func emitIR(e *irEmitter) (s string) {
 			}
 			path := normalizePkgPath(e.pkg.Pkg.Path)
 			tail := "named:" | path | "." | name
-			if _, exists := e.pendTypeDescs[tail]; !exists {
-				e.pendTypeDescs[tail] = types.Typ[types.Invalid].Type()
+			if _, exists := e.pendTypeDescs.get(tail); !exists {
+				e.pendTypeDescs.set(tail, types.Typ[types.Invalid].Type())
 			}
 			tailPtr := "pointer:" | tail
-			if _, exists := e.pendTypeDescs[tailPtr]; !exists {
-				e.pendTypeDescs[tailPtr] = types.Typ[types.Invalid].Type()
+			if _, exists := e.pendTypeDescs.get(tailPtr); !exists {
+				e.pendTypeDescs.set(tailPtr, types.Typ[types.Invalid].Type())
 			}
 		}
 	}
@@ -1698,12 +1698,12 @@ func emitIR(e *irEmitter) (s string) {
 				continue
 			}
 			tail := "basic:" | basicTypeDescName(b.Kind)
-			if _, exists := e.pendTypeDescs[tail]; !exists {
-				e.pendTypeDescs[tail] = types.Typ[types.Invalid].Type()
+			if _, exists := e.pendTypeDescs.get(tail); !exists {
+				e.pendTypeDescs.set(tail, types.Typ[types.Invalid].Type())
 			}
 			ptail := "pointer:" | tail
-			if _, exists := e.pendTypeDescs[ptail]; !exists {
-				e.pendTypeDescs[ptail] = types.Typ[types.Invalid].Type()
+			if _, exists := e.pendTypeDescs.get(ptail); !exists {
+				e.pendTypeDescs.set(ptail, types.Typ[types.Invalid].Type())
 			}
 		}
 	}

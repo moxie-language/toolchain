@@ -687,15 +687,12 @@ func (e *irEmitter) collectTypeDesc(t types.Type) {
 	// stored still has to be durable: the tail is a view into the caller's fn
 	// arena and the map is read at module tail.
 	tail := e.typeDescName(t)
-	if _, ok := e.pendTypeDescs[tail]; ok {
+	if _, ok := e.pendTypeDescs.get(tail); ok {
 		return
 	}
 	saved := runtime.CurrentArena()
 	runtime.SetCurrentArena(e.compileArena)
-	if e.pendTypeDescs == nil {
-		e.pendTypeDescs = map[string]types.Type{}
-	}
-	e.pendTypeDescs[e.arenaString(tail)] = t
+	e.pendTypeDescs.set(e.arenaString(tail), t)
 	runtime.SetCurrentArena(saved)
 }
 
@@ -734,10 +731,10 @@ func registerLocalType(named *types.Named) {
 // every instantiation of the type reuses (they all carry the origin's Obj), so
 // a generic local type is covered too.
 func localTypeTagOf(tn *types.TypeName) (tag string) {
-	if tn == nil || cctx == nil || cctx.localTypeTag == nil {
+	if tn == nil || cctx == nil {
 		return ""
 	}
-	if v, ok := cctx.localTypeTag[tn]; ok {
+	if v, ok := cctx.localTypeTag.get(tn); ok {
 		return v
 	}
 	return ""
@@ -751,12 +748,9 @@ func tagLocalType(tn *types.TypeName) {
 	}
 	saved := runtime.CurrentArena()
 	runtime.SetCurrentArena(cctx.compileArena)
-	if cctx.localTypeTag == nil {
-		cctx.localTypeTag = map[*types.TypeName]string{}
-	}
-	if _, ok := cctx.localTypeTag[tn]; !ok {
+	if _, ok := cctx.localTypeTag.get(tn); !ok {
 		cctx.localTypeSeq++
-		cctx.localTypeTag[tn] = compileArenaString("#" | simpleItoa(cctx.localTypeSeq))
+		cctx.localTypeTag.set(tn, compileArenaString("#" | simpleItoa(cctx.localTypeSeq)))
 	}
 	runtime.SetCurrentArena(saved)
 }
@@ -804,25 +798,25 @@ func (e *irEmitter) emitBasicIdentities() {
 // without having a Type object. Used by the iface dispatch codegen when
 // implTypeID resolves an extTypeID string directly.
 func (e *irEmitter) collectTypeDescFromTail(tail string) {
-	if tail == "" || e.pendTypeDescs == nil || e.fingerprintOnly {
+	if tail == "" || e.fingerprintOnly {
 		return
 	}
 	saved := runtime.CurrentArena()
 	runtime.SetCurrentArena(e.compileArena)
-	if _, ok := e.pendTypeDescs[tail]; !ok {
-		e.pendTypeDescs[e.arenaString(tail)] = types.Typ[types.Invalid].Type()
+	if _, ok := e.pendTypeDescs.get(tail); !ok {
+		e.pendTypeDescs.set(e.arenaString(tail), types.Typ[types.Invalid].Type())
 	}
 	runtime.SetCurrentArena(saved)
 }
 
 func (e *irEmitter) emitTypeDescs() {
-	if e.pendTypeDescs == nil {
-		return
-	}
 	e.w("%runtime.structField = type { ptr, ptr }\n")
 	var tails []string
-	for t := range e.pendTypeDescs {
-		push(tails, t)
+	for si := int32(0); si < e.pendTypeDescs.idx.Slots(); si++ {
+		t, okT := e.pendTypeDescs.idx.KeyAt(si)
+		if okT {
+			push(tails, t)
+		}
 	}
 	for i := 1; i < len(tails); i++ {
 		for j := i; j > 0 && tails[j] < tails[j-1]; j-- {
