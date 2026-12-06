@@ -413,7 +413,8 @@ func ssaIsSovereignNamedType(p *SSAPackage, named *types.Named) (ok bool) {
 }
 
 func ssaFuncHasReceiverWrite(fn *SSAFunction) (ok bool) {
-	return ssaFuncHasReceiverWriteSeen(fn, map[*SSAFunction]bool{}, 0)
+	seen := ptrTab{}
+	return ssaFuncHasReceiverWriteSeen(fn, &seen, 0)
 }
 
 // ssaFuncHasReceiverWriteDirectly is the direct-only query, the mirror of
@@ -439,7 +440,8 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 		return false
 	}
 	recvParam := fn.Params[0]
-	localStore := map[SSAValue]SSAValue{}
+	ls := ssaBySSA{}
+	localStore := &ls
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			store := (*SSAStore)(asStore(instr))
@@ -449,7 +451,7 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil {
 				continue
 			}
-			localStore[store.Addr] = store.Val
+			localStore.set(store.Addr, store.Val)
 		}
 	}
 	for _, block := range fn.Blocks {
@@ -479,19 +481,20 @@ func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
 // that reached fn. A cycle (a method calling another method of the same type
 // that calls back) is cut by the seen set: the inner visit answers false,
 // which is conservative for the cycle and exact for every acyclic path.
-func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, depth int32) (ok bool) {
+func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen *ptrTab, depth int32) (ok bool) {
 	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil || len(fn.Params) == 0 || depth > 8 {
 		return false
 	}
-	if seen[fn] {
+	if seen.Has(unsafe.Pointer(fn)) {
 		return false
 	}
-	seen[fn] = true
+	seen.Add(unsafe.Pointer(fn))
 	recvParam := fn.Params[0]
 	// The stage4 SSA spills the receiver and locals into allocas and reloads
 	// them. Map each alloca to the value stored into it so the walk can follow
 	// a load back to its source (e.g. xLimbs := x.limbs[:size]).
-	localStore := map[SSAValue]SSAValue{}
+	ls := ssaBySSA{}
+	localStore := &ls
 	for _, block := range fn.Blocks {
 		for _, instr := range block.Instrs {
 			store := (*SSAStore)(asStore(instr))
@@ -501,7 +504,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil {
 				continue
 			}
-			localStore[store.Addr] = store.Val
+			localStore.set(store.Addr, store.Val)
 		}
 	}
 	for _, block := range fn.Blocks {
@@ -553,7 +556,7 @@ func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen map[*SSAFunction]bool, de
 
 // ssaCallHasReceiverWrite reports whether a call in fn mutates fn's receiver by
 // calling a method on it.
-func ssaCallHasReceiverWrite(call *SSACall, recvParam SSAValue, localStore map[SSAValue]SSAValue, seen map[*SSAFunction]bool, depth int32) (ok bool) {
+func ssaCallHasReceiverWrite(call *SSACall, recvParam SSAValue, localStore *ssaBySSA, seen *ptrTab, depth int32) (ok bool) {
 	if call == nil || ssaIsNil(recvParam) || len(call.Call.Args) == 0 {
 		return false
 	}
@@ -610,20 +613,20 @@ type recvWalkItem struct {
 // it): the compiler must obey the rule it enforces. Reachability is the same
 // question either way - the first node popped that IS the receiver param
 // answers it - and seen keeps the worklist bounded.
-func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore map[SSAValue]SSAValue) (ok bool) {
+func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore *ssaBySSA) (ok bool) {
 	if ssaIsNil(v) {
 		return false
 	}
-	seen := map[SSAValue]bool{}
+	seen := ssaTab{}
 	work := recvWalkList{:0:16}
 	work.add(recvWalkItem{v: v, depth: 0})
 	for i := int32(0); i < len(work); i++ {
 		x := work[i].v
 		depth := work[i].depth + 1
-		if ssaIsNil(x) || depth > 64 || seen[x] {
+		if ssaIsNil(x) || depth > 64 || seen.Has(x) {
 			continue
 		}
-		seen[x] = true
+		seen.Add(x)
 		if x == recvParam {
 			return true
 		}
@@ -639,7 +642,7 @@ func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore map[SSAValue]SSAVa
 		if vv := (*SSAUnOp)(asSSAUnOp(x)); vv != nil {
 			next := vv.X
 			if vv.Op == OpMul {
-				if sv, has := localStore[vv.X]; has && !ssaIsNil(sv) {
+				if sv, has := localStore.get(vv.X); has && !ssaIsNil(sv) {
 					next = sv
 				}
 			}
