@@ -20,16 +20,54 @@ type UniverseState struct {
 	Uintptr       *TypeName
 	Registry      map[string]*TCPackage
 	DirectImports mxutil.StrStrs
-	ByName        map[string]*TCPackage // name -> package cache
+	ByName        pkgByName // name -> package cache
 	byNameSeq     int32
 }
 
+// pkgByName is the short-name to package cache. A slot table rather than a map,
+// and the lookups take the row: a *TCPackage returned from a method is
+// deep-copied by the protocol, and this cache is consulted once per resolved
+// type name.
+type pkgByName struct {
+	idx  mxutil.StrTab
+	vals []*TCPackage
+	n    int32
+}
+
+func (t *pkgByName) slotOf(k string) (i int32) {
+	if v, ok := t.idx.Get(k); ok {
+		return v
+	}
+	return -1
+}
+
+func (t *pkgByName) set(k string, v *TCPackage) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *pkgByName) len() (n int32) { return t.idx.Len() }
+
 // LookupByName returns the package with the given short name, or nil.
 func (u *UniverseState) LookupByName(name string) (pkg *TCPackage) {
-	if u.ByName == nil || u.byNameSeq != int32(len(u.Registry)) {
+	if u.ByName.len() == 0 || u.byNameSeq != int32(len(u.Registry)) {
 		u.rebuildByName()
 	}
-	p := u.ByName[name]
+	var p *TCPackage
+	if si := u.ByName.slotOf(name); si >= 0 {
+		p = u.ByName.vals[si]
+	}
 	if p == nil {
 		return nil
 	}
@@ -46,7 +84,10 @@ func (u *UniverseState) LookupByName(name string) (pkg *TCPackage) {
 		return p
 	}
 	u.rebuildByName()
-	return u.ByName[name]
+	if si := u.ByName.slotOf(name); si >= 0 {
+		return u.ByName.vals[si]
+	}
+	return nil
 }
 
 // rebuildByName rebuilds the name->package cache.
@@ -63,7 +104,7 @@ func (u *UniverseState) rebuildByName() {
 	// the root arena (the caller's arena owns the state).
 	saved := runtime.CurrentArena()
 	runtime.SetCurrentArena(runtime.RootArena())
-	u.ByName = map[string]*TCPackage{}
+	u.ByName = pkgByName{}
 	// Scratch declared OUTSIDE the loop: a `:=` in the body of a loop in a
 	// self-mutating method lands in the sovereign arena on every iteration, which
 	// the compiler rejects by name.
@@ -72,9 +113,12 @@ func (u *UniverseState) rebuildByName() {
 		if p == nil {
 			continue
 		}
-		cur = u.ByName[p.Name]
+		cur = nil
+		if si := u.ByName.slotOf(p.Name); si >= 0 {
+			cur = u.ByName.vals[si]
+		}
 		if cur == nil || betterPkgName(p, cur) {
-			u.ByName[p.Name] = p
+			u.ByName.set(p.Name, p)
 		}
 	}
 	u.byNameSeq = int32(len(u.Registry))
