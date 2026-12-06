@@ -2758,6 +2758,19 @@ func (st *fnvState) hex() (s string) {
 	return fnvHex(st.h)
 }
 
+// cacheDiagOn is MOXIE_CACHE_DIAG: print every cache key the parent looked for
+// and every key a worker wrote, so a key split between the two is visible.
+func cacheDiagOn() (on bool) {
+	return getenv("MOXIE_CACHE_DIAG") != ""
+}
+
+func boolStr(b bool) (s string) {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
 func pkgCacheDir() (s string) {
 	return mxutil.JoinPath(moxieCacheDir(), "pkg")
 }
@@ -2919,6 +2932,19 @@ func pkgHash(p *pkgInfo) (s string) {
 	// symptom is a cache path built from garbage - measured as a .bc file named
 	// `3191000-.bc` and as `llc: ... /pkg/<name>/: Is a directory` when the
 	// freed bytes read back as the empty string.
+	if cacheDiagOn() {
+		fp := "none"
+		if f, hasFP := bst.pkgDispFingerprint.get2(p.path); hasFP {
+			fp = f
+			if fp == "" {
+				fp = "empty"
+			}
+		}
+		mxutil.WriteStr(2, "  DIAG acc " | p.path | " ck=" | pkgCacheKey(p.dir, p.files) |
+			" ls=" | bst.linkSetKey | " fp=" | fp | " caps=" | boolStr(bst.allowCaptures) |
+			" nm=" | boolStr(bst.noMainArena) | " ns=" | boolStr(bst.noSov) |
+			" cov=" | boolStr(bst.cover) | "\n")
+	}
 	var hv string
 	keepStrInto(&hv, fnvHash(acc))
 	var kPath string
@@ -4259,6 +4285,17 @@ type pkgInfo struct {
 	imports []string
 	version string
 	baked   bool // types preloaded from the sysroot bake; symbols come from runtime_go.bc at link time
+	// dispFP is the parent's measured interface-dispatch arm set for this
+	// package (bst.pkgDispFingerprint), carried to a worker so its pkgHash
+	// produces the key the parent looks up. Without it the worker's key fell
+	// back to the link-set salt, the parent's did not, and every parallel
+	// build missed the cache it had just written.
+	dispFP string
+	// dispFPSet distinguishes "measured, and the arm set is empty" from "not
+	// measured". Both are an empty string, and pkgHash salts them differently
+	// ("|A" + fp versus "|L" + link set), so collapsing them put the parent and
+	// the worker on opposite branches of the key.
+	dispFPSet bool
 }
 
 func discoverPkg(pkgPath, root string) (p *pkgInfo) {
@@ -8820,6 +8857,14 @@ func main() {
 	// With the site pass complete, every package's dispatch arms can be
 	// measured - and the measurement must happen before the first pkgHash.
 	measureDispFingerprints(pkgs)
+	// Hand the measurement to the workers: it is part of every package's cache
+	// key, so the worker must key with the same value the parent looks up.
+	for _, p := range pkgs {
+		if fp, ok := bst.pkgDispFingerprint.get2(p.path); ok {
+			p.dispFP = fp
+			p.dispFPSet = true
+		}
+	}
 	memLine("  fingerprints")
 
 	var allBcFiles []string
@@ -9687,6 +9732,24 @@ func serializePkgMeta(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase, root, m
 		b = b | "0"
 	}
 	b.Add('\n')
+	// The rest of pkgHash's salt, field for field. A worker that reconstructs
+	// the key from a subset writes objects the parent never reads: the
+	// link-set key and the dispatch fingerprint are both in the key, and both
+	// were absent here.
+	b = b | bst.linkSetKey
+	b.Add('\n')
+	if bst.cover {
+		b = b | "1"
+	} else {
+		b = b | "0"
+	}
+	b.Add('\n')
+	if bst.allowCaptures {
+		b = b | "1"
+	} else {
+		b = b | "0"
+	}
+	b.Add('\n')
 	for _, p := range pkgs {
 		b = b | p.path
 		b.Add('\n')
@@ -9695,6 +9758,12 @@ func serializePkgMeta(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase, root, m
 		b = b | p.dir
 		b.Add('\n')
 		b = b | p.version
+		b.Add('\n')
+		if p.dispFPSet {
+			b = b | "1" | p.dispFP
+		} else {
+			b = b | "0"
+		}
 		b.Add('\n')
 		b = b | simpleItoa(len(p.files))
 		b.Add('\n')
@@ -9770,6 +9839,12 @@ type workerMeta struct {
 	// plain function in the serial one.
 	noSov       bool
 	noMainArena bool
+	// linkSetKey, cover and allowCaptures are the remaining pkgHash salts. The
+	// worker hashed without them, so its key differed from the parent's for
+	// every package and the parallel build never hit the cache.
+	linkSetKey    string
+	cover         bool
+	allowCaptures bool
 }
 
 // deserializePkgMeta fills a caller-owned struct. It returns nothing on
@@ -9807,6 +9882,12 @@ func deserializePkgMeta(data []byte, m *workerMeta) {
 	if nma == "1" {
 		m.noMainArena = true
 	}
+	lsKey, pos := deserLine(data, pos)
+	keepStrInto(&m.linkSetKey, lsKey)
+	cov, pos := deserLine(data, pos)
+	m.cover = cov == "1"
+	caps, pos := deserLine(data, pos)
+	m.allowCaptures = caps == "1"
 	m.pkgs = pkgList{:numPkgs}
 	for i := int32(0); i < numPkgs; i++ {
 		p := &pkgInfo{}
@@ -9814,6 +9895,12 @@ func deserializePkgMeta(data []byte, m *workerMeta) {
 		p.name, pos = deserLine(data, pos)
 		p.dir, pos = deserLine(data, pos)
 		p.version, pos = deserLine(data, pos)
+		fpLine, fpn := deserLine(data, pos)
+		pos = fpn
+		if mxutil.HasPrefix(fpLine, "1") {
+			p.dispFPSet = true
+			keepStrInto(&p.dispFP, fpLine[1:])
+		}
 		nf, np := deserInt(data, pos)
 		pos = np
 		if nf > 0 {
@@ -9921,6 +10008,22 @@ func workerEntryExport(arg unsafe.Pointer) {
 	bst.noSov = meta.noSov
 	bst.noMainArena = meta.noMainArena
 	bst.quietDiscover = true
+	// Every salt pkgHash reads has to arrive, or the worker writes objects
+	// under a key the parent never looks up. The parent measured these before
+	// the first hash; they are per link, not per package, except dispFP.
+	bst.linkSetKey = meta.linkSetKey
+	// The parent derives the .ll scratch subdirectory from the link set; a
+	// worker that leaves it at the default writes bitcode whose module path
+	// disagrees with the serial path's for the same package.
+	setLlSubDir(bst.linkSetKey)
+	bst.cover = meta.cover
+	bst.allowCaptures = meta.allowCaptures
+	rootStrTable(&bst.pkgDispFingerprint)
+	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
+		if meta.pkgs[i].dispFPSet {
+			bst.pkgDispFingerprint.set(meta.pkgs[i].path, meta.pkgs[i].dispFP)
+		}
+	}
 
 	// The target comes from the metadata, never from the triple string: both
 	// wasm targets share "wasm32-unknown-wasi", and "not wasm" used to mean
@@ -10107,6 +10210,9 @@ func workerCompilePkg(pkg *pkgInfo, hash string, meta *workerMeta, idxByPath *pa
 	cacheDir := mxutil.JoinPath(meta.cacheBase, safeName(pkg.path))
 	mkdirAll(cacheDir, 0755)
 	cached := cachedBcPath(meta.cacheBase, pkg.path, hash, pkg.version)
+	if cacheDiagOn() {
+		mxutil.WriteStr(2, "  DIAG wrote " | pkg.path | " " | hash | " " | cached | "\n")
+	}
 	bcData, rok := mxutil.ReadFile(bcFile)
 	if rok {
 		cacheWrite(cached, bcData)
@@ -10172,6 +10278,9 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 		cachedMxh := cachedMxhPath(cacheBase, pkg)
 		bcOk := mxutil.FileExists(cached)
 		mxhOk := mxhValid(cachedMxh)
+		if cacheDiagOn() {
+			mxutil.WriteStr(2, "  DIAG look " | pkg.path | " " | hash | " bc=" | boolStr(bcOk) | " mxh=" | boolStr(mxhOk) | " " | cached | "\n")
+		}
 		if bcOk && mxhOk && !forceRebuild {
 			done[i] = true
 			mxutil.WriteStr(2, "  cached " | pkg.path)
