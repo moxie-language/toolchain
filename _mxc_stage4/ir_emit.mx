@@ -130,7 +130,7 @@ type irEmitter struct {
 	hoisted     ssaTab // set: allocas safe to hoist to the entry block
 	wasmAttrID  int32
 	wasmAttrs   [][]string
-	blockExitLabel map[int32]string
+	blockExitLabel strByI32
 	nameUsed   mxutil.StrTab
 	missingStores ssaTab       // set: a load whose ArrayAlloc store was lost
 	missingVals   []SSAValue    // the slot's destination alloc
@@ -274,7 +274,7 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.globalTypes = newStrStrGrow(runtime.RootArena())
 	e.allocTypes.clear()
 	e.regTypes = newStrStrGrow(runtime.RootArena())
-	e.blockExitLabel = map[int32]string{}
+	e.blockExitLabel.clear()
 	e.nameUsed = mxutil.StrTab{}
 	e.compileArena = runtime.CurrentArena()
 	e.typeCache.clear()
@@ -318,7 +318,7 @@ func (e *irEmitter) w(s string) {
 			top = top | " " | mxutil.SimpleItoa(bs) | ":" | mxutil.SimpleItoa(int32(bc))
 			lim = bc - 1
 		}
-		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(e.valName.len())|" rt="|mxutil.SimpleItoa(int32(e.regTypes.len()))|" at="|mxutil.SimpleItoa(e.allocTypes.len())|" tc="|mxutil.SimpleItoa(e.typeCache.len())|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(e.ldByName.len())|" dv="|mxutil.SimpleItoa(e.devByAddr.len())|" fb="|mxutil.SimpleItoa(e.faByBase.len())|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
+		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(e.valName.len())|" rt="|mxutil.SimpleItoa(int32(e.regTypes.len()))|" at="|mxutil.SimpleItoa(e.allocTypes.len())|" tc="|mxutil.SimpleItoa(e.typeCache.len())|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(e.ldByName.len())|" dv="|mxutil.SimpleItoa(e.devByAddr.len())|" fb="|mxutil.SimpleItoa(e.faByBase.len())|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(e.blockExitLabel.len())|" cnt"|hc|" top"|top|"\n")
 	}
 }
 
@@ -375,7 +375,7 @@ func (e *irEmitter) emitCallCheckpoint() {
 	// The block's exit is now the continuation, not its header: PHI nodes in
 	// successor blocks must reference the continuation label.
 	if e.currentEmitBlock != nil {
-		e.blockExitLabel[e.currentEmitBlock.Index] = "%" | cont
+		e.blockExitLabel.set(e.currentEmitBlock.Index, "%" | cont)
 	}
 	e.deferCheckpointOn = true
 }
@@ -1009,7 +1009,7 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.nameUsed = mxutil.StrTab{}
 	e.allocTypes.clear()
 	e.regTypes = strStrGrow{}
-	e.blockExitLabel = nil
+	e.blockExitLabel.clear()
 	e.typeCache.clear()
 	e.hoisted.Clear()
 	e.pendingPhiTruncs = nil
@@ -2468,7 +2468,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.nameUsed = mxutil.StrTab{}
 	e.allocTypes.clear()
 	e.regTypes = newStrStrGrow(runtime.RootArena())
-	e.blockExitLabel = map[int32]string{}
+	e.blockExitLabel.clear()
 	e.typeCache.clear()
 	usedNames := mxutil.StrTab{}
 	for i, p := range f.Params {
@@ -3051,7 +3051,7 @@ func emitBlockOf(e *irEmitter, b *SSABasicBlock) {
 	}
 	e.w(label)
 	e.w(":\n")
-	e.blockExitLabel[b.Index] = "%" | label
+	e.blockExitLabel.set(b.Index, "%" | label)
 	e.currentEmitBlock = b
 
 	if b.Index == 0 && len(e.curFunc.FreeVars) > 0 {
@@ -3470,7 +3470,7 @@ func (e *irEmitter) emitPhiPred(blk *SSABasicBlock, i int32) {
 	if i < len(blk.Preds) {
 		pred := blk.Preds[i]
 		if pred != nil {
-			if exitLbl, ok := e.blockExitLabel[pred.Index]; ok {
+			if exitLbl, ok := e.blockExitLabel.get(pred.Index); ok {
 				e.w(exitLbl)
 			} else {
 				e.w(e.blockLabel(pred))

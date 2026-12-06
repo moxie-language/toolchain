@@ -597,6 +597,166 @@ func (t *pkgByStr) clear() {
 	t.n = 0
 }
 
+// i32Tab is ptrTab keyed by an int32: block indices and field numbers.
+type i32Tab struct {
+	keys  []int32
+	slots []int32
+	used  []uint8
+	mask  int32
+	count int32
+}
+
+func i32Hash(k int32) (h uint32) {
+	h = uint32(k) * 2654435761
+	h = h ^ (h >> 13)
+	return h
+}
+
+func (t *i32Tab) grow() {
+	if len(t.keys) == 0 {
+		t.keys = []int32{:8}
+		t.slots = []int32{:8}
+		t.used = []uint8{:8}
+		t.mask = 7
+		return
+	}
+	oldKeys := t.keys
+	oldSlots := t.slots
+	oldUsed := t.used
+	n := int32(len(oldKeys)) * 2
+	t.keys = []int32{:n}
+	t.slots = []int32{:n}
+	t.used = []uint8{:n}
+	t.mask = n - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 {
+			t.Slot(oldKeys[i], oldSlots[i])
+		}
+	}
+}
+
+func (t *i32Tab) Slot(k int32, next int32) (slot int32, isNew bool) {
+	if len(t.keys) == 0 || (t.count+1)*4 > int32(len(t.keys))*3 {
+		t.grow()
+	}
+	i := int32(i32Hash(k) & uint32(t.mask))
+	dead := int32(-1)
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			if dead >= 0 {
+				i = dead
+			}
+			t.keys[i] = k
+			t.slots[i] = next
+			t.used[i] = 1
+			t.count = t.count + 1
+			return next, true
+		}
+		if u == 2 {
+			if dead < 0 {
+				dead = i
+			}
+		} else if t.keys[i] == k {
+			return t.slots[i], false
+		}
+		i = (i + 1) & t.mask
+	}
+	t.grow()
+	return t.Slot(k, next)
+}
+
+func (t *i32Tab) Add(k int32) { t.Slot(k, t.count) }
+
+func (t *i32Tab) Set(k int32, v int32) {
+	if slot, isNew := t.Slot(k, v); !isNew {
+		t.slots[slot] = v
+	}
+}
+
+func (t *i32Tab) Get(k int32) (slot int32, ok bool) {
+	if len(t.keys) == 0 {
+		return 0, false
+	}
+	i := int32(i32Hash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			return 0, false
+		}
+		if u == 1 && t.keys[i] == k {
+			return t.slots[i], true
+		}
+		i = (i + 1) & t.mask
+	}
+	return 0, false
+}
+
+func (t *i32Tab) Has(k int32) (ok bool) {
+	_, ok = t.Get(k)
+	return ok
+}
+
+func (t *i32Tab) Len() (n int32) { return t.count }
+
+func (t *i32Tab) Slots() (n int32) { return int32(len(t.keys)) }
+
+func (t *i32Tab) KeyAt(i int32) (k int32, ok bool) {
+	if i < 0 || i >= int32(len(t.keys)) || t.used[i] != 1 {
+		return 0, false
+	}
+	return t.keys[i], true
+}
+
+func (t *i32Tab) Clear() {
+	t.keys = nil
+	t.slots = nil
+	t.used = nil
+	t.mask = 0
+	t.count = 0
+}
+
+// strByI32 is a map[int32]string: the per-block exit labels and the field
+// number to LLVM type table.
+type strByI32 struct {
+	idx  i32Tab
+	vals []string
+	n    int32
+}
+
+func (t *strByI32) get(k int32) (v string, ok bool) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return "", false
+	}
+	return t.vals[slot], true
+}
+
+func (t *strByI32) set(k int32, v string) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *strByI32) len() (n int32) { return t.idx.Len() }
+
+func (t *strByI32) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
 // ptrsByStr is a map[string][]*T: the emitter's per-base instruction indexes.
 // The element type is not named because the table cannot name it; the three
 // readers cast, which is where the type is known.
