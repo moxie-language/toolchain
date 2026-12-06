@@ -2028,6 +2028,81 @@ func (t *cstTab) set(k string, c *SSAConst) {
 	t.n++
 }
 
+// typEnt is one local type name, sorted by key.
+type typEnt struct {
+	key string
+	typ types.Type
+}
+
+// typTab maps a local type name to its type. get, set, del and an ordered
+// walk: a delete shifts the tail down so the array stays sorted and the
+// iterator is an index. The capacity is declared and past it is a named
+// refusal, not a silent overwrite.
+type typTab struct {
+	ents []typEnt
+	n    int32
+}
+
+func (t *typTab) len() (n int32) { return t.n }
+
+func (t *typTab) at(i int32) (k string, v types.Type) {
+	if i < 0 || i >= t.n {
+		return "", nil
+	}
+	return t.ents[i].key, t.ents[i].typ
+}
+
+func (t *typTab) find(k string) (i int32) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+func (t *typTab) get(k string) (v types.Type) {
+	i := t.find(k)
+	if i < t.n && t.ents[i].key == k {
+		return t.ents[i].typ
+	}
+	return nil
+}
+
+func (t *typTab) set(k string, v types.Type) {
+	if len(t.ents) == 0 {
+		t.ents = []typEnt{:256}
+	}
+	i := t.find(k)
+	if i < t.n && t.ents[i].key == k {
+		t.ents[i].typ = v
+		return
+	}
+	if t.n >= int32(len(t.ents)) {
+		panic("typTab: declared capacity exceeded")
+	}
+	for j := t.n; j > i; j-- {
+		t.ents[j] = t.ents[j-1]
+	}
+	t.ents[i] = typEnt{key: k, typ: v}
+	t.n++
+}
+
+func (t *typTab) del(k string) {
+	i := t.find(k)
+	if i >= t.n || t.ents[i].key != k {
+		return
+	}
+	for j := i; j < t.n-1; j++ {
+		t.ents[j] = t.ents[j+1]
+	}
+	t.n--
+}
+
 type ssaFuncBuilder struct {
 	fn           *SSAFunction
 	info         *types.Info
@@ -2035,7 +2110,7 @@ type ssaFuncBuilder struct {
 	currentBlock *SSABasicBlock
 	vars         map[types.Object]SSAValue
 	varScope     map[types.Object]int32
-	localTypes   map[string]types.Type
+	localTypes   typTab
 	localConsts  cstTab
 	lastConstGroup *syntax.Group // iota tracking: the group of the last const decl
 	iotaVal      int64           // iota position within the current const group
@@ -2080,7 +2155,6 @@ func newSSAFuncBuilder(fn *SSAFunction, info *types.Info) (p *ssaFuncBuilder) {
 		info:       info,
 		vars:       map[types.Object]SSAValue{},
 		varScope:    map[types.Object]int32{},
-		localTypes:  map[string]types.Type{},
 		scopeParent: map[int32]int32{},
 	}
 }
@@ -4213,7 +4287,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			savedArena := runtime.CurrentArena()
 			runtime.SetCurrentArena(cctx.compileArena)
 			placeholder := types.NewNamed(types.NewTypeName(fb.fn.Pkg.Pkg, dd.Name.Value, nil), nil)
-			fb.localTypes[dd.Name.Value] = placeholder.Type()
+			fb.localTypes.set(dd.Name.Value, placeholder.Type())
 			resolved := fb.resolveTypeAST(dd.Type)
 			if resolved != nil {
 				placeholder.Under = resolved
@@ -4231,7 +4305,8 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				// not called undefined. A generic body is excluded: its type
 				// parameters are not names in any scope here.
 				ls := types.NewScope(fb.fn.Pkg.Pkg.Scope)
-				for ln, lt := range fb.localTypes {
+				for lti := int32(0); lti < fb.localTypes.len(); lti++ {
+					ln, lt := fb.localTypes.at(lti)
 					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt).Object())
 				}
 				if resolved != nil {
@@ -4254,7 +4329,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			// did not resolve is dropped entirely - the error is recorded and the
 			// body must not build a value of it.
 			if bad || resolved == nil {
-				delete(fb.localTypes, dd.Name.Value)
+				fb.localTypes.del(dd.Name.Value)
 			} else {
 				tagLocalType(placeholder.Obj)
 				registerLocalType(placeholder)
@@ -9760,9 +9835,10 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	// local type names in a child scope. Scoping is Go's, so fb.localTypes is
 	// exactly what is visible at this point in the body.
 	litScope := fb.fn.Pkg.Pkg.Scope
-	if len(fb.localTypes) > 0 || len(fb.typeSubst) > 0 {
+	if fb.localTypes.len() > 0 || len(fb.typeSubst) > 0 {
 		ls := types.NewScope(litScope)
-		for ln, lt := range fb.localTypes {
+		for lti := int32(0); lti < fb.localTypes.len(); lti++ {
+			ln, lt := fb.localTypes.at(lti)
 			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt).Object())
 		}
 		// The enclosing instantiation's type ARGUMENTS, so a literal inside a
@@ -11137,7 +11213,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 				return t2
 			}
 		}
-		if t3, ok45 := fb.localTypes[ev.Value]; ok45 {
+		if t3 := fb.localTypes.get(ev.Value); t3 != nil {
 			return t3
 		}
 		obj := fb.lookupObject(ev.Value)
