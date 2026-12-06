@@ -2795,6 +2795,26 @@ handful of maps each.
   203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
   fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
   stale.
+- 2026-12-06, later the same day, measured row: `_mxc_stage4` 30 maps / 218 push,
+  `pkg/types` 12/27, `pkg/mxcover` 0/2, TOTAL **42 maps / 279 push**. The push
+  count rose because each new table grows its value slice with `push`; that is
+  the growth the push phase replaces with a per-type grow helper, and it is one
+  `push` per table rather than one per call site.
+- 2026-12-06, what the conversions cost, for whoever does the next one. A slot
+  table is StrTab plus a value slice plus a row counter, and the two traps are:
+  a probe slot is NOT a row (KeyAt(i) and vals[i] name different things when the
+  table has been reserved), and a table that outlives the frame that fills it
+  must name its arena (`reserve`, or `ManualArenaEnter` around the growth) or
+  the rows it added die with that frame. Both were measured: the first emitted
+  16 of 29 descriptors (`use of undefined value '@reflect/types.type:named:errors.joinError'`),
+  the second lost the descriptor rows a member added.
+- 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
+  `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
+  `UniverseState.ByName`/`Registry` (the last has ~15 sites across
+  `compile_exports.mx` and `ir_iface.mx`). All of them need the slot pattern
+  rather than a value-returning getter, because `SSAMember`, `SSAValue` and
+  `*TCFunc` are pointer-bearing and a value return is deep-copied by the
+  protocol.
 - 2026-12-06, maps converted this round, each its own gated commit:
   `loadToGlobal` (`b7c55d6f`, sorted `gtTab`, and the finder returns an INDEX
   because a `*SSAGlobal` returned from a function is a pointer-bearing value the
