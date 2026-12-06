@@ -88,8 +88,8 @@ type compileCtx struct {
 	constErrPkg          []string // the 8 most recent const errors, as a ring
 	constErrMsg          []string
 	constValMap          map[string]int64
-	embedVars            map[string]*embedInfo
-	linkDataVars         map[string]*linkDataInfo
+	embedVars            embedByStr
+	linkDataVars         linkDataByStr
 	linknameMap          []strPair
 	externGlobals        []strPair // local var name -> C symbol from //:extern
 	wasmImportMap        map[string][]string
@@ -97,7 +97,7 @@ type compileCtx struct {
 	compilePkgDir        string
 	compileTargetTriple  string
 	concatSourceMap      []srcSpan
-	genericPkgLocalDecls map[string]*syntax.FuncDecl
+	genericPkgLocalDecls declByStr
 	// genericMethodInsts maps a monomorphized method CLONE's symbol, prefixed
 	// with the package whose module emitted it ("<caller>|<symbol>"), to the
 	// instantiated receiver type it belongs to. Interface dispatch enumerates
@@ -111,7 +111,7 @@ type compileCtx struct {
 	genericMethodInsts map[string]types.Type
 	mxhGenerics          map[string]map[string]bool // pkgPath -> generic decl names (from mxh)
 	pkgGenerics          []string                   // generic decl names collected for the current package
-	genericPkgScopes     map[string]*types.Scope
+	genericPkgScopes     scopeByStr
 	// sigDeclPkgImports: the import list of the package whose generic signature
 	// is being resolved. A qualified type in that signature must resolve through
 	// THESE imports. The package being compiled is not in Universe.Registry (only
@@ -125,8 +125,8 @@ type compileCtx struct {
 	genManifestPath      string
 	genManifestBuf       []byte
 	genManifestN         int32
-	genericFuncDecls     map[string]*syntax.FuncDecl
-	genericMethodDecls   map[string]*syntax.FuncDecl
+	genericFuncDecls     declByStr
+	genericMethodDecls   declByStr
 	irResults            []string
 	compileExportMap     []strPair
 	compileArena         *runtime.Arena
@@ -205,7 +205,7 @@ type compileCtx struct {
 	typeDB               *TypeDB
 	dispIfaceMethods     mxutil.StrTab
 	dispLastUse          mxutil.StrTab
-	dispTier2Arena       map[string]*runtime.Arena
+	dispTier2Arena       arenaByStr
 	// dispProviders: one entry per method name any closure package declares,
 	// holding the package keys that declare it; dispProvIndex maps the name to
 	// its index so a dispatch's lookup stays one probe.
@@ -1328,18 +1328,12 @@ func fileHasGeneric(file *syntax.File) (ok bool) {
 // points into a freed mapping and the next `len()` or insert faults. Measured
 // as a SIGSEGV in runtime.hashmapLen from memLine's `len(cctx.genericFuncDecls)`.
 // scannedGeneric and genericMethodInsts already did this; these four did not.
-func rootFuncDeclMap(out *map[string]*syntax.FuncDecl) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]*syntax.FuncDecl{}
-	runtime.SovereignRestoreArena(prev)
+func rootFuncDeclMap(out *declByStr) {
+	out.reserve(4096)
 }
 
-func rootScopeMap(out *map[string]*types.Scope) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]*types.Scope{}
-	runtime.SovereignRestoreArena(prev)
+func rootScopeMap(out *scopeByStr) {
+	out.reserve(1024)
 }
 
 func ScanGenericDecls(src []byte, name string) {
@@ -1497,24 +1491,15 @@ func ScanGenericDecls(src []byte, name string) {
 			dd, _ := syntax.AsFuncDecl(d)
 			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
 				if len(dd.TParamList) > 0 {
-					if cctx.genericFuncDecls == nil {
-						rootFuncDeclMap(&cctx.genericFuncDecls)
-					}
-					cctx.genericFuncDecls[name|"."|dd.Name.Value] = dd
+					cctx.genericFuncDecls.set(name|"."|dd.Name.Value, dd)
 				} else {
-					if cctx.genericPkgLocalDecls == nil {
-						rootFuncDeclMap(&cctx.genericPkgLocalDecls)
-					}
-					cctx.genericPkgLocalDecls[name|"."|dd.Name.Value] = dd
+					cctx.genericPkgLocalDecls.set(name|"."|dd.Name.Value, dd)
 				}
 			}
 			if dd.Recv != nil && dd.Name != nil && recvTypeHasIndex(dd.Recv.Type) {
 				rn := genericRecvTypeName(dd.Recv.Type)
 				if rn != "" {
-					if cctx.genericMethodDecls == nil {
-						rootFuncDeclMap(&cctx.genericMethodDecls)
-					}
-					cctx.genericMethodDecls[name|"."|rn|"."|dd.Name.Value] = dd
+					cctx.genericMethodDecls.set(name|"."|rn|"."|dd.Name.Value, dd)
 				}
 			}
 			if dd.Recv == nil && dd.Name != nil {
@@ -1654,10 +1639,7 @@ func ScanGenericDecls(src []byte, name string) {
 			}
 		}
 	}
-	if cctx.genericPkgScopes == nil {
-		rootScopeMap(&cctx.genericPkgScopes)
-	}
-	cctx.genericPkgScopes[name] = scope
+	cctx.genericPkgScopes.set(name, scope)
 	u2 := runtime.ArenaUsed(cctx.genericArena)
 	mxutil.WriteStr(2, "  genscan "|name|" src="|simpleItoa(int32(len(src)>>10))|"KB parse="|simpleItoa(int32((u1-u0)>>10))|"KB scope="|simpleItoa(int32((u2-u1)>>10))|"KB tot="|simpleItoa(int32(u2>>20))|"MB\n")
 }

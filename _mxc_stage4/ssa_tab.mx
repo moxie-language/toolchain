@@ -2,8 +2,10 @@ package main
 
 import (
 	"unsafe"
+	"runtime"
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
+	"moxielang.dev/pkg/syntax"
 )
 
 // ptrTab is the nano replacement for every map whose key is a pointer: an
@@ -237,6 +239,7 @@ func (t *ssaTab) KeyAt(i int32) (k SSAValue, ok bool) {
 type strByType struct {
 	idx  ptrTab
 	vals []string
+	n    int32
 }
 
 func (t *strByType) get(k types.Type) (v string, ok bool) {
@@ -248,9 +251,14 @@ func (t *strByType) get(k types.Type) (v string, ok bool) {
 }
 
 func (t *strByType) set(k types.Type, v string) {
-	slot, isNew := t.idx.Slot(unsafe.Pointer(k), int32(len(t.vals)))
+	slot, isNew := t.idx.Slot(unsafe.Pointer(k), t.n)
 	if isNew {
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -261,6 +269,332 @@ func (t *strByType) len() (n int32) { return t.idx.Len() }
 func (t *strByType) clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.n = 0
+}
+
+// The pointer-valued string indexes. Each is ptrTab's slot table plus the
+// value slice for one pointee type, because the table cannot name the type and
+// a cast at every read site would be the same information written worse.
+type declByStr struct {
+	idx  mxutil.StrTab
+	vals []*syntax.FuncDecl
+	n    int32
+	a    *runtime.Arena
+}
+
+func (t *declByStr) get(k string) (v *syntax.FuncDecl) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *declByStr) has(k string) (ok bool) { return t.idx.Has(k) }
+
+func (t *declByStr) set(k string, v *syntax.FuncDecl) {
+	if t.a == nil {
+		t.reserve(4096)
+	}
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			if t.a != nil {
+				runtime.ManualArenaEnter(t.a)
+			}
+			t.vals = push(t.vals, v)
+			if t.a != nil {
+				runtime.ManualArenaExit(t.a)
+			}
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *declByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *declByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+// reserve makes room for cap rows in the ROOT arena, and remembers it: these
+// tables are filled in a scan frame and read after it returns, so both the
+// backing and any later growth have to belong to something that outlives it.
+func (t *declByStr) reserve(rows int32) {
+	t.a = runtime.RootArena()
+	runtime.ManualArenaEnter(t.a)
+	t.idx.Reserve(rows)
+	t.vals = []*syntax.FuncDecl{:rows}
+	runtime.ManualArenaExit(t.a)
+	t.n = 0
+}
+
+type scopeByStr struct {
+	idx  mxutil.StrTab
+	vals []*types.Scope
+	n    int32
+	a    *runtime.Arena
+}
+
+func (t *scopeByStr) get(k string) (v *types.Scope) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *scopeByStr) set(k string, v *types.Scope) {
+	if t.a == nil {
+		t.reserve(4096)
+	}
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			if t.a != nil {
+				runtime.ManualArenaEnter(t.a)
+			}
+			t.vals = push(t.vals, v)
+			if t.a != nil {
+				runtime.ManualArenaExit(t.a)
+			}
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *scopeByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *scopeByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+func (t *scopeByStr) reserve(rows int32) {
+	t.a = runtime.RootArena()
+	runtime.ManualArenaEnter(t.a)
+	t.idx.Reserve(rows)
+	t.vals = []*types.Scope{:rows}
+	runtime.ManualArenaExit(t.a)
+	t.n = 0
+}
+
+type embedByStr struct {
+	idx  mxutil.StrTab
+	vals []*embedInfo
+	n    int32
+}
+
+func (t *embedByStr) get(k string) (v *embedInfo) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *embedByStr) set(k string, v *embedInfo) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *embedByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+type linkDataByStr struct {
+	idx  mxutil.StrTab
+	vals []*linkDataInfo
+	n    int32
+}
+
+func (t *linkDataByStr) get(k string) (v *linkDataInfo) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *linkDataByStr) set(k string, v *linkDataInfo) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *linkDataByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+type arenaByStr struct {
+	idx  mxutil.StrTab
+	vals []*runtime.Arena
+	n    int32
+	a    *runtime.Arena
+}
+
+func (t *arenaByStr) get(k string) (v *runtime.Arena) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *arenaByStr) set(k string, v *runtime.Arena) {
+	if t.a == nil {
+		t.reserve(4096)
+	}
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			if t.a != nil {
+				runtime.ManualArenaEnter(t.a)
+			}
+			t.vals = push(t.vals, v)
+			if t.a != nil {
+				runtime.ManualArenaExit(t.a)
+			}
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *arenaByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+func (t *arenaByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *arenaByStr) reserve(rows int32) {
+	t.a = runtime.RootArena()
+	runtime.ManualArenaEnter(t.a)
+	t.idx.Reserve(rows)
+	t.vals = []*runtime.Arena{:rows}
+	runtime.ManualArenaExit(t.a)
+	t.n = 0
+}
+
+type freeVarByStr struct {
+	idx  mxutil.StrTab
+	vals []*SSAFreeVar
+	n    int32
+}
+
+func (t *freeVarByStr) get(k string) (v *SSAFreeVar) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *freeVarByStr) has(k string) (ok bool) { return t.idx.Has(k) }
+
+func (t *freeVarByStr) set(k string, v *SSAFreeVar) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *freeVarByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+type pkgByStr struct {
+	idx  mxutil.StrTab
+	vals []*SSAPackage
+	n    int32
+}
+
+func (t *pkgByStr) get(k string) (v *SSAPackage) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *pkgByStr) set(k string, v *SSAPackage) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *pkgByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
 }
 
 // typeByStr is a map[string]types.Type: the descriptor collection's pending
@@ -268,6 +602,7 @@ func (t *strByType) clear() {
 type typeByStr struct {
 	idx  mxutil.StrTab
 	vals []types.Type
+	n    int32
 }
 
 func (t *typeByStr) get(k string) (v types.Type, ok bool) {
@@ -281,9 +616,14 @@ func (t *typeByStr) get(k string) (v types.Type, ok bool) {
 func (t *typeByStr) set(k string, v types.Type) {
 	slot, isNew := t.idx.Get(k)
 	if !isNew {
-		slot = int32(len(t.vals))
+		slot = t.n
 		t.idx.Set(k, slot)
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -294,6 +634,7 @@ func (t *typeByStr) len() (n int32) { return t.idx.Len() }
 func (t *typeByStr) clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.n = 0
 }
 
 // strByTypeName is a map[*types.TypeName]string: the discriminator assigned to
@@ -301,6 +642,7 @@ func (t *typeByStr) clear() {
 type strByTypeName struct {
 	idx  ptrTab
 	vals []string
+	n    int32
 }
 
 func (t *strByTypeName) get(k *types.TypeName) (v string, ok bool) {
@@ -312,9 +654,14 @@ func (t *strByTypeName) get(k *types.TypeName) (v string, ok bool) {
 }
 
 func (t *strByTypeName) set(k *types.TypeName, v string) {
-	slot, isNew := t.idx.Slot(unsafe.Pointer(k), int32(len(t.vals)))
+	slot, isNew := t.idx.Slot(unsafe.Pointer(k), t.n)
 	if isNew {
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -325,12 +672,14 @@ func (t *strByTypeName) len() (n int32) { return t.idx.Len() }
 func (t *strByTypeName) clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.n = 0
 }
 
 // intByConst is a map[*SSAConst]int32: the string-literal index.
 type intByConst struct {
 	idx  ptrTab
 	vals []int32
+	n    int32
 }
 
 func (t *intByConst) get(k *SSAConst) (v int32, ok bool) {
@@ -342,9 +691,14 @@ func (t *intByConst) get(k *SSAConst) (v int32, ok bool) {
 }
 
 func (t *intByConst) set(k *SSAConst, v int32) {
-	slot, isNew := t.idx.Slot(unsafe.Pointer(k), int32(len(t.vals)))
+	slot, isNew := t.idx.Slot(unsafe.Pointer(k), t.n)
 	if isNew {
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -355,6 +709,7 @@ func (t *intByConst) len() (n int32) { return t.idx.Len() }
 func (t *intByConst) clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.n = 0
 }
 
 // ssaBySSA is a map[SSAValue]SSAValue: the receiver-write walks map each
@@ -362,6 +717,7 @@ func (t *intByConst) clear() {
 type ssaBySSA struct {
 	idx  ssaTab
 	vals []SSAValue
+	n    int32
 }
 
 func (t *ssaBySSA) get(k SSAValue) (v SSAValue, ok bool) {
@@ -373,9 +729,14 @@ func (t *ssaBySSA) get(k SSAValue) (v SSAValue, ok bool) {
 }
 
 func (t *ssaBySSA) set(k SSAValue, v SSAValue) {
-	slot, isNew := t.idx.Slot(k, int32(len(t.vals)))
+	slot, isNew := t.idx.Slot(k, t.n)
 	if isNew {
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -387,6 +748,7 @@ func (t *ssaBySSA) set(k SSAValue, v SSAValue) {
 type strBySSA struct {
 	idx  ssaTab
 	vals []string
+	n    int32
 }
 
 func (t *strBySSA) get(k SSAValue) (v string, ok bool) {
@@ -398,9 +760,14 @@ func (t *strBySSA) get(k SSAValue) (v string, ok bool) {
 }
 
 func (t *strBySSA) set(k SSAValue, v string) {
-	slot, isNew := t.idx.Slot(k, int32(len(t.vals)))
+	slot, isNew := t.idx.Slot(k, t.n)
 	if isNew {
-		t.vals = push(t.vals, v)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
 		return
 	}
 	t.vals[slot] = v
@@ -411,4 +778,5 @@ func (t *strBySSA) len() (n int32) { return t.idx.Len() }
 func (t *strBySSA) clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.n = 0
 }

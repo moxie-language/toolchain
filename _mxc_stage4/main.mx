@@ -46,11 +46,8 @@ func rootFlagMap(out *pathIdx) {
 	out.n = 0
 }
 
-func rootArenaMap(out *map[string]*runtime.Arena) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]*runtime.Arena{}
-	runtime.SovereignRestoreArena(prev)
+func rootArenaMap(out *arenaByStr) {
+	out.reserve(1024)
 }
 
 // rootNestedFlagMap roots a map whose values are maps. The outer map must be
@@ -5608,7 +5605,7 @@ func graphNeedsInit(pkgs []*pkgInfo) {
 	if cctx.pkgNeeds == nil {
 		computeGraphNeeds(pkgs)
 	}
-	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(int32(len(cctx.pkgNeeds)))|" bypath="|simpleItoa(int32(cctx.pkgByPath.len()))|" lastuse="|simpleItoa(cctx.dispLastUse.Len())|" arenas="|simpleItoa(int32(len(cctx.dispTier2Arena)))|"\n")
+	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(int32(len(cctx.pkgNeeds)))|" bypath="|simpleItoa(int32(cctx.pkgByPath.len()))|" lastuse="|simpleItoa(cctx.dispLastUse.Len())|" arenas="|simpleItoa(cctx.dispTier2Arena.len())|"\n")
 	retainGraphsOnly(nil)
 	resetParseScope()
 }
@@ -9232,9 +9229,9 @@ func memLine(tag string) {
 		}
 		mxhg = int32(len(cctx.mxhGenerics))
 		scang = cctx.scannedGeneric.Len()
-		genS = int32(len(cctx.genericPkgScopes))
-		genF = int32(len(cctx.genericFuncDecls))
-		genM = int32(len(cctx.genericMethodDecls))
+		genS = cctx.genericPkgScopes.len()
+		genF = cctx.genericFuncDecls.len()
+		genM = cctx.genericMethodDecls.len()
 		iren = int32(len(cctx.irResults))
 	}
 	maps, mapKB := mapCensus()
@@ -9288,20 +9285,18 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		retainGraphsOnly(nil)
 		resetParseScope()
 		cctx.genericMethodInsts = nil
-		cctx.genericPkgScopes = nil
-		cctx.genericFuncDecls = nil
-		cctx.genericMethodDecls = nil
-		cctx.genericPkgLocalDecls = nil
+		rootScopeMap(&cctx.genericPkgScopes)
+		rootFuncDeclMap(&cctx.genericFuncDecls)
+		rootFuncDeclMap(&cctx.genericMethodDecls)
+		rootFuncDeclMap(&cctx.genericPkgLocalDecls)
 		cctx.scannedGeneric.Clear()
 		cctx.sigDeclPkgImports = nil
 	}
-	if cctx.dispTier2Arena == nil {
-		// Root arena, like graphArenaFor's own creation. This site used to
-		// build the map in whatever arena was current, which is this function's
-		// frame: the header and every bucket then died when it returned, and a
-		// later lookup read them as a garbage *Arena.
-		rootArenaMap(&cctx.dispTier2Arena)
-	}
+	// Root arena, like graphArenaFor's own creation. This site used to build
+	// the map in whatever arena was current, which is this function's frame:
+	// the header and every bucket then died when it returned, and a later
+	// lookup read them as a garbage *Arena. reserve names the root.
+	rootArenaMap(&cctx.dispTier2Arena)
 	// The base is after the one-time build maps (needs, last-use, path index);
 	// only per-package growth from here is a leak.
 	cctx.arenaCheckBase = runtime.ArenaUsed(cctx.buildArena)
@@ -9380,7 +9375,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 					continue
 				}
 				ik := dispPkgKey(ip)
-				if cctx.dispTier2Arena[ik] != nil || cctx.universe.Registry[ik] != nil {
+				if cctx.dispTier2Arena.get(ik) != nil || cctx.universe.Registry[ik] != nil {
 					continue
 				}
 				if tier1(ik, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg) {
@@ -9396,16 +9391,16 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 					cctx.loadArena = ar
 					loadMxhInto(data)
 					cctx.loadArena = nil
-					cctx.dispTier2Arena[ik] = ar
+					cctx.dispTier2Arena.set(ik, ar)
 				}
 			}
-			if isTier2 && cctx.dispTier2Arena[pkgKey] == nil {
+			if isTier2 && cctx.dispTier2Arena.get(pkgKey) == nil {
 				// Registered here, but NOT made the ambient arena: that is set
 				// only around the call that materialises THIS package's graph.
 				// Leaving it set would direct every later load into an arena
 				// that is freed when this package's last user passes, leaving
 				// dangling registry entries behind.
-				cctx.dispTier2Arena[pkgKey] = runtime.ArenaNew(4 * 1024 * 1024)
+				cctx.dispTier2Arena.set(pkgKey, runtime.ArenaNew(4 * 1024 * 1024))
 			}
 		}
 		// Baked packages: types already loaded into the registry by the
@@ -9455,7 +9450,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 
 		if isStdlib(pkg.path) && bcOk && !forceRebuild {
 			mxutil.WriteStr(2, "  cached " | pkg.path | "\n")
-			cctx.loadArena = cctx.dispTier2Arena[pkgKey]
+			cctx.loadArena = cctx.dispTier2Arena.get(pkgKey)
 			typeCheckPkgSource(cacheBase, pkg.dir, pkg.files, pkg.path, compilePath, cachedMxh)
 			cctx.loadArena = nil
 			if cctx.compileArena != nil {
@@ -9471,7 +9466,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		// Stream IR directly to .ll file to avoid accumulating entire
 		// package IR in memory (unicode/tables.mx produces ~10MB IR).
 		cctx.irOutputFile = llFile
-		cctx.loadArena = cctx.dispTier2Arena[pkgKey]
+		cctx.loadArena = cctx.dispTier2Arena.get(pkgKey)
 		ir := compilePkgSource(pkg.dir, pkg.files, compilePath, triple)
 		cctx.loadArena = nil
 		cctx.irOutputFile = ""

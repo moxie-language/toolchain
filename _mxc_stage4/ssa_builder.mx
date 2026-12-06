@@ -409,10 +409,10 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 		ImportNames: packageImportNames(files),
 	}
 	prog.packages[pkg] = p
-	prog.imported[pkg.Path] = p
+	prog.imported.set(pkg.Path, p)
 
 	pb := &ssaPkgBuilder{pkg: p, info: info, prog: prog,
-		funcDecls: map[string]*syntax.FuncDecl{}, hasBody: newStrSetGrow(runtime.CurrentArena())}
+		funcDecls: declByStr{}, hasBody: newStrSetGrow(runtime.CurrentArena())}
 	p.b = pb
 
 	// Imports are file-scoped: each file gets a scope (parent = pkg scope)
@@ -558,7 +558,7 @@ type ssaPkgBuilder struct {
 	// funcDecls maps a member name to the declaration whose body builds it.
 	// A name in neither this map nor hasBody has no body to build: an extern,
 	// a generic base, or a declaration without a body.
-	funcDecls map[string]*syntax.FuncDecl
+	funcDecls declByStr
 	// hasBody marks the synthesised members - __varinit and the synthetic main
 	// a library gets for its package-var initialisers - which have a body but
 	// no declaration.
@@ -1627,7 +1627,7 @@ func (pb *ssaPkgBuilder) prepareBodies(files []*syntax.File) {
 			if name == "" || memberIsNone(pb.pkg.Members[name]) {
 				continue
 			}
-			pb.funcDecls[name] = fd
+			pb.funcDecls.set(name, fd)
 		}
 	}
 	pb.curFileScope = nil
@@ -1666,7 +1666,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 	if len(pb.varInits) == 0 && pb.initFn == nil {
 		return
 	}
-	if pb.funcDecls["main"] != nil {
+	if pb.funcDecls.get("main") != nil {
 		initSig := types.NewSignature(nil, types.NewTuple(), types.NewTuple(), false)
 		initFn := &SSAFunction{kind: ValKindFunc, 
 			name:      "__varinit",
@@ -1704,7 +1704,7 @@ func (pb *ssaPkgBuilder) buildBody(name string) {
 		pb.buildVarInitBody()
 		return
 	}
-	if d := pb.funcDecls[name]; d != nil {
+	if d := pb.funcDecls.get(name); d != nil {
 		pb.curFileScope = pb.declScope(syntax.NewDecl(unsafe.Pointer(d), syntax.DeclFunc))
 		pb.buildFunc(d)
 		pb.curFileScope = nil
@@ -2180,7 +2180,7 @@ type ssaFuncBuilder struct {
 	iotaVal      int64           // iota position within the current const group
 	quietTypeErr bool            // suppress "undefined" type errors (buildCall conversion probe)
 	pushStmt     bool            // the call being built is a statement-level push/resize
-	freeVarPtrs  map[string]*SSAFreeVar
+	freeVarPtrs  freeVarByStr
 	namedResults []*SSAAlloc
 	paramAllocas []*SSAAlloc
 	tailBlock    *SSABasicBlock
@@ -3798,7 +3798,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		if alloc, ok2 := fb.vars[obj]; ok2 {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(alloc, val)
-		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
+		} else if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(ssaMake(unsafe.Pointer(fv)), val)
 		} else if g2 := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g2 != nil {
@@ -6273,11 +6273,9 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 					return fb.emitLoad(fv, types.ObjectType(pobj))
 				}
 			}
-			if p.freeVarPtrs != nil {
-				if pfv, ok := p.freeVarPtrs[e.Value]; ok {
-					fv := fb.getOrCreateFreeVar(e.Value, pfv.typ)
-					return fb.emitLoad(fv, pfv.typ)
-				}
+			if pfv := p.freeVarPtrs.get(e.Value); pfv != nil {
+				fv := fb.getOrCreateFreeVar(e.Value, pfv.typ)
+				return fb.emitLoad(fv, pfv.typ)
 			}
 		}
 	}
@@ -6306,7 +6304,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		if alloc, ok := fb.vars[ob.Object()]; ok {
 			return fb.emitLoad(alloc, ob.Typ)
 		}
-		if fv, ok := fb.freeVarPtrs[e.Value]; ok {
+		if fv := fb.freeVarPtrs.get(e.Value); fv != nil {
 			return fb.emitLoad(ssaMake(unsafe.Pointer(fv)), ob.Typ)
 		}
 		for p := fb.parent; p != nil; p = p.parent {
@@ -6322,10 +6320,8 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 					}
 				}
 			}
-			if !found && p.freeVarPtrs != nil {
-				if _, ok := p.freeVarPtrs[e.Value]; ok {
-					found = true
-				}
+			if !found && p.freeVarPtrs.has(e.Value) {
+				found = true
 			}
 			if found {
 				fv := fb.getOrCreateFreeVar(e.Value, ob.Typ)
@@ -8222,7 +8218,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		if alloc, ok := fb.vars[obj]; ok {
 			return alloc
 		}
-		if fv, ok := fb.freeVarPtrs[lv.Value]; ok {
+		if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
 			return ssaMake(unsafe.Pointer(fv))
 		}
 		if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g != nil {
@@ -8398,8 +8394,8 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		pkgPath = named.Obj.Pkg.Path
 	}
 	key := pkgPath | "." | named.Obj.Name | "." | methodName
-	fd, ok2 := cctx.genericMethodDecls[key]
-	if !ok2 || fd == nil || fd.Recv == nil {
+	fd := cctx.genericMethodDecls.get(key)
+	if fd == nil || fd.Recv == nil {
 		return nil, nil, false
 	}
 	tparamNames := extractRecvTParamNames(fd.Recv.Type)
@@ -8415,10 +8411,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		callerPkg = fb.fn.Pkg.Pkg.Path
 	}
 	recordGen("M", pkgPath, named.Obj.Name, methodName, callerPkg, named.TArgs, token.Pos{})
-	var srcScope *types.Scope
-	if cctx.genericPkgScopes != nil {
-		srcScope = cctx.genericPkgScopes[pkgPath]
-	}
+	srcScope := cctx.genericPkgScopes.get(pkgPath)
 	savedImports := cctx.sigDeclPkgImports
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && fb.fn.Pkg.Pkg.Path == pkgPath {
 		cctx.sigDeclPkgImports = fb.fn.Pkg.Pkg.Imports
@@ -8591,7 +8584,7 @@ func (fb *ssaFuncBuilder) ensureImportedSSAPackage(imported *types.TCPackage) (s
 			Pkg:     imported,
 			Members: map[string]SSAMember{},
 		}
-		fb.fn.Prog.imported[imported.Path] = impPkg
+		fb.fn.Prog.imported.set(imported.Path, impPkg)
 		fb.fn.Prog.packages[imported] = impPkg
 		durableEnd(saveDurable)
 	}
@@ -8814,10 +8807,8 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 					baseAddr = alloc
 				} else if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lookName])); g != nil {
 					baseAddr = ssaMake(unsafe.Pointer(g))
-				} else if fb.freeVarPtrs != nil {
-					if fv2, ok26 := fb.freeVarPtrs[lookName]; ok26 {
-						baseAddr = ssaMake(unsafe.Pointer(fv2))
-					}
+				} else if fv2 := fb.freeVarPtrs.get(lookName); fv2 != nil {
+					baseAddr = ssaMake(unsafe.Pointer(fv2))
 				}
 			}
 		}
@@ -9127,7 +9118,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		if alloc, ok := fb.vars[obj]; ok {
 			return alloc
 		}
-		if fv, ok := fb.freeVarPtrs[ex.Value]; ok {
+		if fv := fb.freeVarPtrs.get(ex.Value); fv != nil {
 			return ssaMake(unsafe.Pointer(fv))
 		}
 		if fb.fn.Pkg != nil {
@@ -9558,7 +9549,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 		}
 		if alloc, ok2 := fb.vars[obj]; ok2 {
 			dst = alloc
-		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
+		} else if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
 			dst = ssaMake(unsafe.Pointer(fv))
 		} else if g2 := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g2 != nil {
 			dst = ssaMake(unsafe.Pointer(g2))
@@ -9988,7 +9979,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 					alloc.Heap = true
 				}
 				bindings.add(addr)
-			} else if pfv2, ok28 := fb.freeVarPtrs[fv.name]; ok28 {
+			} else if pfv2 := fb.freeVarPtrs.get(fv.name); pfv2 != nil {
 				bindings.add(ssaMake(unsafe.Pointer(pfv2)))
 			} else {
 				// No live slot for this captured name. Binding a nil pointer
@@ -9999,7 +9990,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 				addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
 				bindings.add(ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: types.NewPointer(fv.typ).Type(), val: nil}))))
 			}
-		} else if pfv, ok := fb.freeVarPtrs[fv.name]; ok {
+		} else if pfv := fb.freeVarPtrs.get(fv.name); pfv != nil {
 			bindings.add(ssaMake(unsafe.Pointer(pfv)))
 		} else {
 			addCompileError(fb.fn.name | ": closure capture '" | fv.name | "' has no live slot")
@@ -10407,10 +10398,8 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 					return true
 				}
 			}
-			if p.freeVarPtrs != nil {
-				if _, isFree := p.freeVarPtrs[n.Value]; isFree {
-					return true
-				}
+			if p.freeVarPtrs.has(n.Value) {
+				return true
 			}
 		}
 	}
@@ -10438,9 +10427,9 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 	}
 	push(fb.fn.FreeVars, fv)
 	if fb.freeVarPtrs == nil {
-		fb.freeVarPtrs = map[string]*SSAFreeVar{}
+		fb.freeVarPtrs.clear()
 	}
-	fb.freeVarPtrs[name] = fv
+	fb.freeVarPtrs.set(name, fv)
 	// Propagate the capture through every enclosing closure up to the frame
 	// that owns the name. A grandchild's reference used to stop here, so an
 	// intermediate closure held no slot for it and the make-closure binding
@@ -10453,10 +10442,8 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 	{
 		var zzq40 *SSAFreeVar
 	for p := fb.parent; p != nil; p = p.parent {
-		if p.freeVarPtrs != nil {
-			if _, have := p.freeVarPtrs[name]; have {
-				break
-			}
+		if p.freeVarPtrs.has(name) {
+			break
 		}
 		owns := false
 		for pobj := range p.vars {
@@ -10471,9 +10458,9 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 		zzq40 = &SSAFreeVar{kind: ValKindFreeVar, name: name, typ: typ, parent: p.fn}
 		push(p.fn.FreeVars, zzq40)
 		if p.freeVarPtrs == nil {
-			p.freeVarPtrs = map[string]*SSAFreeVar{}
+			p.freeVarPtrs.clear()
 		}
-		p.freeVarPtrs[name] = zzq40
+		p.freeVarPtrs.set(name, zzq40)
 	}
 	}
 	return ssaMake(unsafe.Pointer(fv))
@@ -12388,8 +12375,12 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 			path = fb.fn.Pkg.Pkg.Path
 			fname = fun.Value
 			if fb.srcScope != nil {
-				for gPkg, gScope := range cctx.genericPkgScopes {
-					if gScope == fb.srcScope {
+				for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
+					gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+					if !okK {
+						continue
+					}
+					if cctx.genericPkgScopes.vals[si] == fb.srcScope {
 						path = gPkg
 						break
 					}
@@ -12399,17 +12390,14 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 		if fname == "" {
 			return syntax.Expr{}, nil, nil
 		}
-		callee, ok := cctx.genericPkgLocalDecls[path|"."|fname]
-		if !ok {
+		callee := cctx.genericPkgLocalDecls.get(path|"."|fname)
+		if callee == nil {
 			return syntax.Expr{}, nil, nil
 		}
 		if callee.Type == nil || len(callee.Type.ResultList) != 1 {
 			return syntax.Expr{}, nil, nil
 		}
-		var scope *types.Scope
-		if cctx.genericPkgScopes != nil {
-			scope = cctx.genericPkgScopes[path]
-		}
+		scope := cctx.genericPkgScopes.get(path)
 		return callee.Type.ResultList[0].Type, map[string]types.Type{}, scope
 	case syntax.ExprName:
 		a, _ := syntax.AsName(arg)
@@ -12552,10 +12540,8 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && srcPkgPath == fb.fn.Pkg.Pkg.Path {
 		srcScope = fb.fn.Pkg.Pkg.Scope
 	}
-	if srcScope == nil && cctx.genericPkgScopes != nil {
-		if sc, ok := cctx.genericPkgScopes[srcPkgPath]; ok {
-			srcScope = sc
-		}
+	if srcScope == nil {
+		srcScope = cctx.genericPkgScopes.get(srcPkgPath)
 	}
 	savedImports2 := cctx.sigDeclPkgImports
 	// Only replace the context when the declaring package could be identified.
@@ -12651,28 +12637,32 @@ func (fb *ssaFuncBuilder) emitCallToSSAFunc(fn *SSAFunction, args []SSAValue, ha
 func (fb *ssaFuncBuilder) tryGenericLocalCall(funcName string, argList []syntax.Expr, hasDots bool, site token.Pos) (s SSAValue, handled bool) {
 	pkgPath := fb.fn.Pkg.Pkg.Path
 	key := pkgPath | "." | funcName
-	fd, ok := cctx.genericFuncDecls[key]
-	if !ok && fb.srcScope != nil {
-		for gPkg, gScope := range cctx.genericPkgScopes {
-			if gScope == fb.srcScope {
+	fd := cctx.genericFuncDecls.get(key)
+	if fd == nil && fb.srcScope != nil {
+		for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
+			gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+			if !okK {
+				continue
+			}
+			if cctx.genericPkgScopes.vals[si] == fb.srcScope {
 				key = gPkg | "." | funcName
-				fd, ok = cctx.genericFuncDecls[key]
-				if !ok && gPkg != fb.fn.Pkg.Pkg.Path {
+				fd = cctx.genericFuncDecls.get(key)
+				if fd == nil && gPkg != fb.fn.Pkg.Pkg.Path {
 					// Package-local non-generic helper called from a
 					// monomorphized body in ANOTHER package: instantiate it
 					// here, its symbol is unexported in the source package's
 					// object. Within the source package itself the local
 					// function is directly available.
-					fd, ok = cctx.genericPkgLocalDecls[key]
+					fd = cctx.genericPkgLocalDecls.get(key)
 				}
-				if ok {
+				if fd != nil {
 					pkgPath = gPkg
 					break
 				}
 			}
 		}
 	}
-	if !ok {
+	if fd == nil {
 		return SSAValue{}, false
 	}
 	args := fb.buildArgs(argList)
@@ -12688,8 +12678,8 @@ func (fb *ssaFuncBuilder) tryGenericPkgCall(pn *types.PkgName, funcName string, 
 		return SSAValue{}, false
 	}
 	key := imported.Path | "." | funcName
-	fd, ok := cctx.genericFuncDecls[key]
-	if !ok {
+	fd := cctx.genericFuncDecls.get(key)
+	if fd == nil {
 		return SSAValue{}, false
 	}
 	args := fb.buildArgs(argList)
@@ -12704,20 +12694,24 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 		x, _ := syntax.AsName(ie.X)
 		pkgPath := fb.fn.Pkg.Pkg.Path
 		key := pkgPath | "." | x.Value
-		fd, ok := cctx.genericFuncDecls[key]
-		if !ok && fb.srcScope != nil {
-			for gPkg, gScope := range cctx.genericPkgScopes {
-				if gScope == fb.srcScope {
+		fd := cctx.genericFuncDecls.get(key)
+		if fd == nil && fb.srcScope != nil {
+			for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
+				gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+				if !okK {
+					continue
+				}
+				if cctx.genericPkgScopes.vals[si] == fb.srcScope {
 					key = gPkg | "." | x.Value
-					fd, ok = cctx.genericFuncDecls[key]
-					if ok {
+					fd = cctx.genericFuncDecls.get(key)
+					if fd != nil {
 						pkgPath = gPkg
 						break
 					}
 				}
 			}
 		}
-		if !ok {
+		if fd == nil {
 			return SSAValue{}, false
 		}
 		typeArgs := fb.resolveExplicitTypeArgs(ie.Index, fd)
@@ -12729,8 +12723,8 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 			obj := fb.lookupObject(pkgName.Value)
 			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
 				key := pn.Imported.Path | "." | x.Sel.Value
-				fd, ok4 := cctx.genericFuncDecls[key]
-				if !ok4 {
+				fd := cctx.genericFuncDecls.get(key)
+				if fd == nil {
 					return SSAValue{}, false
 				}
 				typeArgs := fb.resolveExplicitTypeArgs(ie.Index, fd)
