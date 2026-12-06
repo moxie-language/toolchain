@@ -1,6 +1,9 @@
 package types
 
-import "moxielang.dev/pkg/typeapi"
+import (
+	"moxielang.dev/pkg/mxutil"
+	"moxielang.dev/pkg/typeapi"
+)
 
 // predeclaredAlias returns the underlying type of the predeclared aliases
 // byte (uint8) and rune (int32), or ok=false for anything else.
@@ -376,7 +379,10 @@ func Implements(T Type, I *TCInterface) (ok bool) {
 	ms := methodSet(T)
 	for _, im := range I.AllMethods {
 		var m *TCFunc
-		m, ok = ms[im.Name]
+		if si := ms.slotOf(im.Name); si >= 0 {
+			m = ms.vals[si]
+			ok = true
+		}
 		if !ok {
 			return false
 		}
@@ -387,15 +393,48 @@ func Implements(T Type, I *TCInterface) (ok bool) {
 	return true
 }
 
-// methodSet returns the named method set of T as a name->Func map.
+// funcByStr is a method set: the method name to its *TCFunc, in a slot table.
+// The lookup returns a ROW INDEX rather than the *TCFunc, because a
+// pointer-bearing return is deep-copied by the protocol and a method set is
+// consulted once per interface method per conversion.
+type funcByStr struct {
+	idx  mxutil.StrTab
+	vals []*TCFunc
+	n    int32
+}
+
+func (t *funcByStr) slotOf(k string) (i int32) {
+	if v, ok := t.idx.Get(k); ok {
+		return v
+	}
+	return -1
+}
+
+func (t *funcByStr) set(k string, v *TCFunc) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+// methodSet returns the named method set of T.
 // Includes methods from *T if T is a named type (pointer receiver methods).
-func methodSet(T Type) (m map[string]*TCFunc) {
-	ms := map[string]*TCFunc{}
-	collectMethods(T, ms, false)
+func methodSet(T Type) (m funcByStr) {
+	ms := funcByStr{}
+	collectMethods(T, &ms, false)
 	return ms
 }
 
-func collectMethods(T Type, ms map[string]*TCFunc, ptrOk bool) {
+func collectMethods(T Type, ms *funcByStr, ptrOk bool) {
 	collectMethodsDepth(T, ms, ptrOk, 0)
 }
 
@@ -406,7 +445,7 @@ func collectMethods(T Type, ms map[string]*TCFunc, ptrOk bool) {
 // "missing method Read" for a type that has had Read all along. Each level
 // costs two steps through the chain (a Named and its underlying struct), and
 // pkg/syntax's ExprStmt reaches node's Pos() six steps down.
-func collectMethodsDepth(T Type, ms map[string]*TCFunc, ptrOk bool, depth int32) {
+func collectMethodsDepth(T Type, ms *funcByStr, ptrOk bool, depth int32) {
 	if depth > 12 {
 		return
 	}
@@ -425,15 +464,15 @@ func collectMethodsDepth(T Type, ms map[string]*TCFunc, ptrOk bool, depth int32)
 		// Every predeclared type declares String() string (the runtime owns the
 		// bodies), so an int32 IS a Stringer.
 		for _, m := range t.Methods {
-			if _, dup := ms[m.Name]; !dup {
-				ms[m.Name] = m
+			if ms.slotOf(m.Name) < 0 {
+				ms.set(m.Name, m)
 			}
 		}
 	}
 	if t := AsNamed(T); t != nil {
 		for _, m := range t.Methods {
-			if _, dup := ms[m.Name]; !dup {
-				ms[m.Name] = m
+			if ms.slotOf(m.Name) < 0 {
+				ms.set(m.Name, m)
 			}
 		}
 		if ptrOk {
@@ -444,8 +483,8 @@ func collectMethodsDepth(T Type, ms map[string]*TCFunc, ptrOk bool, depth int32)
 	if t := AsPointer(T); t != nil {
 		if named := AsNamed(t.Base); named != nil {
 			for _, m := range named.Methods {
-				if _, dup := ms[m.Name]; !dup {
-					ms[m.Name] = m
+				if ms.slotOf(m.Name) < 0 {
+					ms.set(m.Name, m)
 				}
 			}
 		}
@@ -471,8 +510,8 @@ func collectMethodsDepth(T Type, ms map[string]*TCFunc, ptrOk bool, depth int32)
 			if m == nil {
 				continue
 			}
-			if _, dup := ms[m.Name]; !dup {
-				ms[m.Name] = NewTCFunc(nil, m.Name, m.Sig.Type())
+			if ms.slotOf(m.Name) < 0 {
+				ms.set(m.Name, NewTCFunc(nil, m.Name, m.Sig.Type()))
 			}
 		}
 	}
