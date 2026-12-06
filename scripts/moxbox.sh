@@ -88,15 +88,11 @@ set -u
 # temporary, reviewable exception, authorised and recorded; the compiler's own
 # self-build still belongs at 1GB, so put this back to 1G once the emitter
 # reclaims per-fragment scratch.
-MEM=1G
-HIGH=900M
-CPUS=${MXBOX_CPUS:-0-1}
+# CONTAINMENT REMOVED 2026-12-05 on the owner's instruction, to be restored
+# once the CPU consumer is named. The scope itself stays: the compiler refuses
+# to run outside a cgroup named mxbuild. No memory limit, no cpuset.
 systemctl --user stop mxbuild.scope 2>/dev/null
 if [ $# -eq 0 ]; then
-	exec systemd-run --user --scope --quiet --collect --unit=mxbuild \
-		-p MemoryMax=$MEM -p MemoryHigh=$HIGH -p MemorySwapMax=0 \
-		-p AllowedCPUs=$CPUS -- taskset -c $CPUS "${SHELL:-/bin/sh}"
+	exec systemd-run --user --scope --quiet --collect --unit=mxbuild -- "${SHELL:-/bin/sh}"
 fi
-exec systemd-run --user --scope --quiet --collect --unit=mxbuild \
-	-p MemoryMax=$MEM -p MemoryHigh=$HIGH -p MemorySwapMax=0 \
-		-p AllowedCPUs=$CPUS -- taskset -c $CPUS "$@"
+exec systemd-run --user --scope --quiet --collect --unit=mxbuild -- "$@"

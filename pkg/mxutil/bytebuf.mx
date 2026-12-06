@@ -8,21 +8,29 @@ package mxutil
 // by the return protocol.
 type ByteBuf []byte
 
-func (s ByteBuf) Add(v byte) {
-	if len(s) == cap(s) {
-		n := len(s) * 2
+// Add appends one byte. The receiver is a POINTER: a value receiver on a named
+// slice does not write the grown header back, so the append was lost and every
+// Add was a no-op. Reproduced in isolation: bb.Add('b') on a one-byte buffer
+// left it at one byte, and the package metadata serialiser therefore produced
+// one newline-free line - the worker parsed numPkgs=0 and rejected every
+// dispatch with "invalid package index".
+func (s *ByteBuf) Add(v byte) {
+	b := *s
+	if len(b) == cap(b) {
+		n := len(b) * 2
 		if n < 4 {
 			n = 4
 		}
 		// []T{:0:n} is CAPACITY n with length 0, and the resize is what makes
 		// it writable: []T{:n} would start full and overflow on the next resize.
 		ns := []byte{:0:n}
-		resize(ns, len(s))
-		for i := int32(0); i < len(s); i++ {
-			ns[i] = s[i]
+		resize(ns, len(b))
+		for i := int32(0); i < len(b); i++ {
+			ns[i] = b[i]
 		}
-		s = ns
+		b = ns
 	}
-	resize(s, len(s)+1)
-	s[len(s)-1] = v
+	b = resize(b, len(b)+1)
+	b[len(b)-1] = v
+	*s = b
 }

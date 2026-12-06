@@ -455,15 +455,15 @@ func cFreeMem() (n int64)
 // unit: the per-package compile arena dominates, plus the IR emitter and a
 // transient clang child.
 //
-// STAYS AT 4GB until the pool works. The real per-worker peak is ~600MB now
-// (the build's compile arena was 508MB across 39 packages before the descriptor
-// and member work and is 228MB after), so 4GB is a 6x over-estimate and it is
-// the binding constraint on this 15GB box: (free/2)/4GB is one worker, which is
-// why the pool has never run above one job here. Lowering it to 1.5GB makes
-// adaptiveJobs return 3 on four CPUs - and every worker then dies in
-// initDomain's first 1MB root-segment mmap, so a 1.5GB budget would make the
-// default build crash. Fix the pool first, then lower this.
-workerMemBudget = int64(4 * 1024 * 1024 * 1024)
+// 1.5GB is the measured figure, not the old 4GB guess. The per-worker peak is
+// the compile arena plus the IR emitter (~228MB after the descriptor and member
+// work) and a transient clang child, so 1.5GB is still a 5x margin. On four
+// CPUs it gives adaptiveJobs 3: nproc-1 is 3, and (free/2)/1.5GB is 3 on a
+// 15GB box. The old comment said lowering it made every worker die in
+// initDomain's first root-segment mmap; that was the zeroed package variables
+// (pkgVarInit), fixed, and a -j 3 build now reproduces the serial binary
+// byte for byte (d8f4c5b4...).
+workerMemBudget = int64(1536 * 1024 * 1024)
 
 // adaptiveJobs returns the default parallel job count: all online CPUs
 // minus one (leave a core for the coordinator/OS), capped so the build
@@ -9659,6 +9659,21 @@ func serializePkgMeta(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase, root, m
 		b = b | "0"
 	}
 	b.Add('\n')
+	// -no-sov and -no-main-arena decide package main's codegen; a worker that
+	// compiles main without them emits the sovereign prologue the serial build
+	// was told to skip.
+	if bst != nil && bst.noSov {
+		b = b | "1"
+	} else {
+		b = b | "0"
+	}
+	b.Add('\n')
+	if bst != nil && bst.noMainArena {
+		b = b | "1"
+	} else {
+		b = b | "0"
+	}
+	b.Add('\n')
 	for _, p := range pkgs {
 		b = b | p.path
 		b.Add('\n')
@@ -9734,12 +9749,25 @@ type workerMeta struct {
 	targetPkgPath string
 	// noSovNotes is the parent's -no-sov-notes.
 	noSovNotes bool
+	// noSov and noMainArena are the parent's -no-sov and -no-main-arena. They
+	// decide codegen for package main (the sovereign prologue, and whether main
+	// keeps its function arena), so a worker that compiled main without them
+	// emitted a different binary from the serial path: measured as a sovereign
+	// prologue on main.(*compilerState).enterTail in the parallel build and a
+	// plain function in the serial one.
+	noSov       bool
+	noMainArena bool
 }
 
-func deserializePkgMeta(data []byte) (m *workerMeta) {
+// deserializePkgMeta fills a caller-owned struct. It returns nothing on
+// purpose: a *workerMeta return is a pointer-bearing value, so the return
+// protocol encodes the whole package list - every path, file and import - and
+// the worker got a partially built copy (its len(pkgs) came back 0, so every
+// dispatched index was "invalid package index"). Filling a local struct has no
+// return protocol at all.
+func deserializePkgMeta(data []byte, m *workerMeta) {
 	pos := int32(0)
 	numPkgs, pos := deserInt(data, pos)
-	m = &workerMeta{}
 	m.triple, pos = deserLine(data, pos)
 	m.targetOS, pos = deserLine(data, pos)
 	m.targetArch, pos = deserLine(data, pos)
@@ -9755,6 +9783,16 @@ func deserializePkgMeta(data []byte) (m *workerMeta) {
 	m.noSovNotes = false
 	if sov == "1" {
 		m.noSovNotes = true
+	}
+	sovMain, pos := deserLine(data, pos)
+	m.noSov = false
+	if sovMain == "1" {
+		m.noSov = true
+	}
+	nma, pos := deserLine(data, pos)
+	m.noMainArena = false
+	if nma == "1" {
+		m.noMainArena = true
 	}
 	m.pkgs = pkgList{:numPkgs}
 	for i := int32(0); i < numPkgs; i++ {
@@ -9810,7 +9848,17 @@ func deserializePkgMeta(data []byte) (m *workerMeta) {
 		}
 		m.pkgs[i] = p
 	}
-	return m
+}
+
+// pkgVarInit runs THIS package's package-variable initialisers. No source can
+// name the synthesised __varinit, so the builder binds this function's body to
+// it (see the injection in ssa_builder.buildBody). main() gets the same call
+// injected at its entry; a raw thread entry, which is neither main nor a
+// package initialiser in initAll, calls this explicitly after InitCShared.
+// Without it a worker domain reads zero for every package variable - pkgTabCap
+// was the first to bite, as "pkgTab: declared capacity exceeded".
+func pkgVarInit() {
+	mxutil.WriteStr(2, "  pkgVarInit cap=" | simpleItoa(pkgTabCap) | " big=" | simpleItoa(int32(bigAggregateElems)) | "\n")
 }
 
 // --- Worker entry (runs in a new thread) ---
@@ -9830,6 +9878,7 @@ func workerEntryExport(arg unsafe.Pointer) {
 	// region, initHeap() sets the bump pointer, initAll() runs package inits.
 	// Mirrors the parent main() init order: compile ctx, universe, build state.
 	runtime.InitCShared()
+	pkgVarInit()
 	initCompilerState()
 	initObjectFlags()
 	initCompileCtx()
@@ -9845,7 +9894,9 @@ func workerEntryExport(arg unsafe.Pointer) {
 	if !metaOk {
 		return
 	}
-	meta := deserializePkgMeta(metaData)
+	meta := &workerMeta{}
+	deserializePkgMeta(metaData, meta)
+	mxutil.WriteStr(2, "  worker meta bytes=" | simpleItoa(int32(len(metaData))) | " pkgs=" | simpleItoa(int32(len(meta.pkgs))) | "\n")
 	metaData = nil
 
 	// Set up module context from metadata
@@ -9854,6 +9905,8 @@ func workerEntryExport(arg unsafe.Pointer) {
 	bst.rootModPrefix = meta.rootModPrefix
 	bst.targetPkgPath = meta.targetPkgPath
 	bst.noSovNotes = meta.noSovNotes
+	bst.noSov = meta.noSov
+	bst.noMainArena = meta.noMainArena
 	bst.quietDiscover = true
 
 	// The target comes from the metadata, never from the triple string: both
@@ -9911,6 +9964,7 @@ func workerEntryExport(arg unsafe.Pointer) {
 			break // ring closed, shutdown
 		}
 		if idx < 0 || idx >= int32(len(meta.pkgs)) {
+			mxutil.WriteStr(2, "  worker idx=" | simpleItoa(idx) | " pkgs=" | simpleItoa(int32(len(meta.pkgs))) | "\n")
 			workerSendResult(ringB, idx, "invalid package index")
 			continue
 		}

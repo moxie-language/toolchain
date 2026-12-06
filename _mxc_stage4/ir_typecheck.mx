@@ -152,6 +152,25 @@ type compileCtx struct {
 	// receiver-write classification, so the clone loop does not emit them
 	// without their checks.
 	recvClassProvisional mxutil.StrTab
+	// sovTypeCache remembers ssaIsSovereignNamedType's answer per type name for
+	// the life of one package's emit. Without it the query re-runs for every
+	// mutating method: it ranges the package's whole member map and walks each
+	// method of the type transitively (ssaFuncHasReceiverWrite allocates a map
+	// per call). Measured on this compiler's own build: 45% of the per-member
+	// time, 123.6s of runtime's 266.4s and 205.5s of main's first 341 members.
+	// The answer cannot change within a package once ensureRecvBodies has built
+	// the type's methods, which the query does before it scans.
+	sovTypeCache mxutil.StrTab
+	// scanDrainTick counts scanGlobalTypesOf calls in this package. The scan
+	// borrows the emitter's sovereign arena for every e.*() it makes, so its
+	// scratch is abandoned there and has to be compacted. Doing that on EVERY
+	// member cost 126ms a member on runtime and 227ms on math - a walk of the
+	// group's whole live set, 251s of the 583s member total in the last
+	// measurement - because the group grows with the package. Draining every
+	// eighth member keeps the peak at eight members' scratch (measured 29MB a
+	// member on strconv before the drain existed) and pays the walk an eighth
+	// as often; the package's last drain runs after the member loop.
+	scanDrainTick int32
 	parseArena           *runtime.Arena
 	// scanPhase distinguishes the whole-link typecheck pass (1) from the compile
 	// pass (2). It exists because generic-AST retention has to be decided
@@ -1973,7 +1992,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	// per-function blk/ins arrive in the EAF lines.
 	nfn, nbody := int32(0), int32(0)
 	for _, mem := range ssaPkg.Members {
-		if fn := memberFunc(mem); fn != nil {
+		if fn := (*SSAFunction)(memberFunc(mem)); fn != nil {
 			nfn++
 			if ssaPkg.HasBody(fn.name) {
 				nbody++

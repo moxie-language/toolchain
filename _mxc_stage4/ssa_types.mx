@@ -923,16 +923,28 @@ func newMemberConst(c *SSANamedConst) (m SSAMember) {
 // nothing returns.
 func memberIsNone(m SSAMember) (ok bool) { return m.kind == memNone }
 
-func memberFunc(m SSAMember) (f *SSAFunction) {
+// memberFunc returns the member's function as an OPAQUE handle, not as a
+// *SSAFunction. A pointer-bearing return is deep-copied by the return protocol
+// whenever any field of the pointee looks transient, and an SSAFunction's graph
+// reaches the whole package - its Members map, every signature, the parent
+// chain. Measured on the compiler's own build: every accessor return copied the
+// package graph, the copy's seen table outgrew codecSeenCap so cycle detection
+// stopped, and the encode recursed until the stack died (gdb: 220 frames of
+// codecEncodeValue under memberFunc, one level per member). unsafe.Pointer is a
+// basic value: the return protocol passes it through, and the caller casts it
+// back locally.
+func memberFunc(m SSAMember) (p unsafe.Pointer) {
 	if m.kind == memFunc {
-		return m.fn
+		return unsafe.Pointer(m.fn)
 	}
 	return nil
 }
 
-func memberGlobal(m SSAMember) (g *SSAGlobal) {
+// memberGlobal is memberFunc's twin for the same reason: an opaque handle, so
+// the return protocol does not copy the global's initialiser graph.
+func memberGlobal(m SSAMember) (p unsafe.Pointer) {
 	if m.kind == memGlobal {
-		return m.glob
+		return unsafe.Pointer(m.glob)
 	}
 	return nil
 }
@@ -962,8 +974,8 @@ func NewSSAProgram() (s *SSAProgram) {
 	}
 }
 
-func (prog *SSAProgram) ImportedPackage(path string) (s *SSAPackage) {
-	return prog.imported[path]
+func (prog *SSAProgram) ImportedPackage(path string) (s unsafe.Pointer) {
+	return unsafe.Pointer(prog.imported[path])
 }
 
 func (prog *SSAProgram) release() {
@@ -999,7 +1011,7 @@ type SSAPackage struct {
 // body was built already (a monomorphised clone created during another
 // member's build) counts too.
 func (p *SSAPackage) HasBody(name string) (ok bool) {
-	if f := p.Func(name); f != nil && f.Blocks != nil {
+	if f := (*SSAFunction)(p.Func(name)); f != nil && f.Blocks != nil {
 		return true
 	}
 	if p.b == nil {
@@ -1055,21 +1067,23 @@ func (p *SSAPackage) SetMember(name string, m SSAMember) {
 	p.Members[dn] = m
 	// Compare by IDENTITY, not by content: a copy is equal by content, so a
 	// content test would leave the struct pointing at the dead bytes.
-	if mf := memberFunc(m); mf != nil {
+	if mf := (*SSAFunction)(memberFunc(m)); mf != nil {
 		mf.name = dn
-	} else if mg := memberGlobal(m); mg != nil {
+	} else if mg := (*SSAGlobal)(memberGlobal(m)); mg != nil {
 		mg.name = dn
 	}
 	durableEnd(saveNm)
 }
 
-func (p *SSAPackage) Func(name string) (s *SSAFunction) {
+// Func is memberFunc by name, and returns the same opaque handle for the same
+// reason: a *SSAFunction return would copy the graph behind it.
+func (p *SSAPackage) Func(name string) (s unsafe.Pointer) {
 	return memberFunc(p.Members[name])
 }
 
-func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s *SSAFunction) {
-	if existing := p.Func(name); existing != nil {
-		return existing
+func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s unsafe.Pointer) {
+	if existing := (*SSAFunction)(p.Func(name)); existing != nil {
+		return unsafe.Pointer(existing)
 	}
 	// A member entry is compile state: it is read by later bodies and by
 	// emission, so it is allocated in the package arena even when this is
@@ -1083,12 +1097,12 @@ func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s *SSAFunc
 	}
 	p.SetMember(name, newMemberFunc(fn))
 	durableEnd(saveDurable)
-	return fn
+	return unsafe.Pointer(fn)
 }
 
 func (p *SSAPackage) release() {
 	for _, m := range p.Members {
-		if fn := memberFunc(m); fn != nil {
+		if fn := (*SSAFunction)(memberFunc(m)); fn != nil {
 			// Deep-free: each block contains instructions that are
 			// individually heap-allocated. Free them before freeing
 			// the block slice.
@@ -1160,14 +1174,22 @@ type SSABasicBlock struct {
 
 func (b *SSABasicBlock) Parent() (s *SSAFunction) { return b.parent }
 
-func NewSSABasicBlock(parent *SSAFunction, comment string) (s *SSABasicBlock) {
+// NewSSABasicBlock returns the block as an OPAQUE handle. A *SSABasicBlock
+// return is a pointer-bearing value, and its `parent` field reaches the whole
+// package (function -> Pkg -> Members -> every function). The return protocol
+// therefore deep-copied the package graph on every block created, which is
+// where the compiler's own build spent its time and memory: the copy's seen
+// table outgrew codecSeenCap, cycle detection stopped, and the encode recursed
+// until the stack died. unsafe.Pointer is a basic value: passed through, cast
+// back at the call site.
+func NewSSABasicBlock(parent *SSAFunction, comment string) (s unsafe.Pointer) {
 	b := &SSABasicBlock{
 		Index:   len(parent.Blocks),
 		Comment: comment,
 		parent:  parent,
 	}
 	push(parent.Blocks, b)
-	return b
+	return unsafe.Pointer(b)
 }
 
 // ssaRegister - shared base for instructions that produce a value.

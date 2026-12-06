@@ -903,7 +903,7 @@ func importSpecAlias(spec string) (s string) {
 }
 
 func (pb *ssaPkgBuilder) resolveImportTarget(path string) (t *types.TCPackage) {
-	impPkg := pb.prog.ImportedPackage(path)
+	impPkg := (*SSAPackage)(pb.prog.ImportedPackage(path))
 	if impPkg != nil && impPkg.Pkg != nil {
 		return impPkg.Pkg
 	}
@@ -1538,8 +1538,10 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 // newSSAParameter builds one parameter node in its own frame arena, so a
 // builder that fills a parameter list in a loop accumulates the nodes it
 // returns and nothing else.
-func newSSAParameter(name string, typ types.Type, pos int32, parent *SSAFunction) (p *SSAParameter) {
-	return &SSAParameter{kind: ValKindParam, name: name, typ: typ, pos: pos, parent: parent}
+// newSSAParameter returns an opaque handle for the same reason as
+// NewSSABasicBlock: the parameter's `parent` reaches the package graph.
+func newSSAParameter(name string, typ types.Type, pos int32, parent *SSAFunction) (p unsafe.Pointer) {
+	return unsafe.Pointer(&SSAParameter{kind: ValKindParam, name: name, typ: typ, pos: pos, parent: parent})
 }
 
 // varDeclType is the declared type of a package variable: the scope's object
@@ -1693,7 +1695,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 // arena the caller made current, which is what lets the emitter build, check,
 // emit and drop one function at a time.
 func (pb *ssaPkgBuilder) buildBody(name string) {
-	if f := pb.pkg.Func(name); f != nil && f.Blocks != nil {
+	if f := (*SSAFunction)(pb.pkg.Func(name)); f != nil && f.Blocks != nil {
 		// Already built: a monomorphised clone created while another member
 		// was being built.
 		return
@@ -1706,8 +1708,28 @@ func (pb *ssaPkgBuilder) buildBody(name string) {
 		pb.curFileScope = pb.declScope(syntax.NewDecl(unsafe.Pointer(d), syntax.DeclFunc))
 		pb.buildFunc(d)
 		pb.curFileScope = nil
-		if name == "main" && pb.hasBody.has("__varinit") {
-			pb.injectVarInitCalls()
+		// Package variable initialisers live in __varinit, which no source
+		// function can name. Two functions get the call injected: the target
+		// package's main, and the runtime package's domainVarsHook.
+		//
+		// The runtime is the exception to the main rule because its main IS the
+		// C entry: initDomain runs before initAll and reads runtime bindings, so
+		// the runtime's initialisers must run at the domain entry, not from the
+		// package-initialiser list. domainVarsHook is called by
+		// runtime.ensureDomainVars, which both entry points call first.
+		if pb.hasBody.has("__varinit") {
+			if name == "main" && pb.pkg.Pkg.Path != "runtime" {
+				pb.injectVarInitCalls("main")
+			} else if name == "domainVarsHook" && pb.pkg.Pkg.Path == "runtime" {
+				pb.injectVarInitCalls("domainVarsHook")
+			} else if name == "pkgVarInit" && pb.pkg.Pkg.Path != "runtime" {
+				// A raw thread entry (the parallel build worker) is neither
+				// main nor covered by initAll, which skips the target package:
+				// its domain would read zero for every package variable. The
+				// source declares an empty pkgVarInit for the worker to call
+				// after InitCShared, and the builder binds it here.
+				pb.injectVarInitCalls("pkgVarInit")
+			}
 		}
 		return
 	}
@@ -1765,12 +1787,12 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 // buildVarInitBody builds __varinit, the member that runs a package's
 // variable initialisers when the package has a real main to call it.
 func (pb *ssaPkgBuilder) buildVarInitBody() {
-	fn := pb.pkg.Func("__varinit")
+	fn := (*SSAFunction)(pb.pkg.Func("__varinit"))
 	if fn == nil {
 		return
 	}
 	fb := newSSAFuncBuilder(fn, pb.info)
-	fb.currentBlock = fb.newBlock("entry")
+	fb.currentBlock = (*SSABasicBlock)(fb.newBlock("entry"))
 	pb.buildVarInitStores(fb)
 	fb.emit((&SSAReturn{}).toInstr())
 }
@@ -1779,12 +1801,12 @@ func (pb *ssaPkgBuilder) buildVarInitBody() {
 // variable initialisers itself, because there is no declared main to call a
 // __varinit. runtime.initAll calls this entry.
 func (pb *ssaPkgBuilder) buildSyntheticMain() {
-	fn := pb.pkg.Func("main")
+	fn := (*SSAFunction)(pb.pkg.Func("main"))
 	if fn == nil {
 		return
 	}
 	fb := newSSAFuncBuilder(fn, pb.info)
-	fb.currentBlock = fb.newBlock("entry")
+	fb.currentBlock = (*SSABasicBlock)(fb.newBlock("entry"))
 	pb.buildVarInitStores(fb)
 	// Package-level variable initializers run first, then init(), as in Go.
 	if pb.initFn != nil {
@@ -1797,18 +1819,20 @@ func (pb *ssaPkgBuilder) buildSyntheticMain() {
 }
 
 // injectVarInitCalls puts the __varinit and, when the package has one, init()
-// at the start of main, in that order. The synthetic-main case does both
-// itself; this is the target package, whose main already has a body. A
+// at the start of fnName, in that order. The synthetic-main case does both
+// itself; this is the target package, whose main already has a body, and the
+// runtime's domainVarsHook, which is the domain entry's route to the runtime's
+// own initialisers. A
 // program's main package cannot declare init(), so a normal build never needed
 // the second call - but the synthetic main that `moxie test` builds around a
 // library can, and it was skipped: a library's init() never ran in its own test
 // (scalar global = 0, want 42).
-func (pb *ssaPkgBuilder) injectVarInitCalls() {
-	fn := pb.pkg.Func("main")
+func (pb *ssaPkgBuilder) injectVarInitCalls(fnName string) {
+	fn := (*SSAFunction)(pb.pkg.Func(fnName))
 	if fn == nil || len(fn.Blocks) == 0 {
 		return
 	}
-	initFn := pb.pkg.Func("__varinit")
+	initFn := (*SSAFunction)(pb.pkg.Func("__varinit"))
 	if initFn == nil {
 		return
 	}
@@ -1875,7 +1899,7 @@ func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 		mxutil.WriteStr(2, "WARN: buildFunc no member for " | name | "\n")
 		return
 	}
-	fn := memberFunc(member)
+	fn := (*SSAFunction)(memberFunc(member))
 	if fn == nil {
 		mxutil.WriteStr(2, "WARN: buildFunc member not SSAFunction for " | name | "\n")
 		return
@@ -1950,10 +1974,10 @@ func newSSAFuncBuilder(fn *SSAFunction, info *types.Info) (p *ssaFuncBuilder) {
 	}
 }
 
-func (fb *ssaFuncBuilder) newBlock(comment string) (s *SSABasicBlock) {
-	b := NewSSABasicBlock(fb.fn, comment)
+func (fb *ssaFuncBuilder) newBlock(comment string) (s unsafe.Pointer) {
+	b := (*SSABasicBlock)((*SSABasicBlock)(NewSSABasicBlock(fb.fn, comment)))
 	b.Line = fb.curLine
-	return b
+	return unsafe.Pointer(b)
 }
 
 func (fb *ssaFuncBuilder) enterScope() (prev int32) {
@@ -2008,16 +2032,16 @@ func (fb *ssaFuncBuilder) bindingShadows(obj types.Object) (ok bool) {
 	return true
 }
 
-func (fb *ssaFuncBuilder) labelBlock(name string) (s *SSABasicBlock) {
+func (fb *ssaFuncBuilder) labelBlock(name string) (s unsafe.Pointer) {
 	if fb.labels == nil {
 		fb.labels = map[string]*SSABasicBlock{}
 	}
 	if lb := fb.labels[name]; lb != nil {
-		return lb
+		return unsafe.Pointer(lb)
 	}
-	nb := fb.newBlock("label." | name)
+	nb := (*SSABasicBlock)(fb.newBlock("label." | name))
 	fb.labels[name] = nb
-	return nb
+	return unsafe.Pointer(nb)
 }
 
 func (fb *ssaFuncBuilder) emit(instr SSAInstruction) {
@@ -2050,7 +2074,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 	// declaration's own line.
 	dp := d.Pos()
 	fb.curLine = int32(dp.Line())
-	entry := fb.newBlock("entry")
+	entry := (*SSABasicBlock)(fb.newBlock("entry"))
 	fb.currentBlock = entry
 
 	sig := fb.fn.Signature
@@ -2112,7 +2136,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 	if params != nil {
 		for i := 0; i < params.Len(); i++ {
 			pvar := params.At(i)
-			p := newSSAParameter(pvar.Name, pvar.Typ, fb.fn.pos, fb.fn)
+			p := (*SSAParameter)(newSSAParameter(pvar.Name, pvar.Typ, fb.fn.pos, fb.fn))
 			push(fb.fn.Params, p)
 			if pvar.Name != "" && pvar.Name != "_" {
 				obj := types.NewTCVar(fb.fn.Pkg.Pkg, pvar.Name, pvar.Typ)
@@ -2139,7 +2163,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 	}
 
 	if len(fb.paramAllocas) > 0 {
-		fb.tailBlock = fb.newBlock("tailcall")
+		fb.tailBlock = (*SSABasicBlock)(fb.newBlock("tailcall"))
 		fb.emit((&SSAJump{Comment: "enter.body"}).toInstr())
 		fb.pushSucc(fb.currentBlock, fb.tailBlock)
 		fb.pushPred(fb.tailBlock, fb.currentBlock)
@@ -2216,7 +2240,7 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 	// with deferred calls. Without it the landing pad label is never
 	// defined and clang rejects the module.
 	if fb.deferred > 0 && fb.fn.Recover == nil {
-		recBlock := fb.newBlock("recover")
+		recBlock := (*SSABasicBlock)(fb.newBlock("recover"))
 		fb.currentBlock = recBlock
 		fb.emitReturn(nil, 0)
 		fb.fn.Recover = recBlock
@@ -2365,7 +2389,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 	if ls, ok := syntax.AsLabeledStmt(s); ok {
 		if ls.Label != nil {
 			fb.pendingLabel = ls.Label.Value
-			lblBlock := fb.labelBlock(ls.Label.Value)
+			lblBlock := (*SSABasicBlock)(fb.labelBlock(ls.Label.Value))
 			if fb.currentBlock != nil {
 				fb.emit((&SSAJump{Comment: "goto.label." | ls.Label.Value}).toInstr())
 				fb.pushSucc(fb.currentBlock, lblBlock)
@@ -3529,15 +3553,15 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(ssaMake(unsafe.Pointer(fv)), val)
-		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
+		} else if g2 := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g2 != nil {
 			if p := types.AsPointer((ssaMake(unsafe.Pointer(g2))).SSAType()); p != nil && (p.Base != nil) {
 				val = fb.coerceToInterface(val, p.Base)
 			}
 			fb.emitStore(ssaMake(unsafe.Pointer(g2)), val)
 		} else if v := types.AsTCVar(obj); v != nil && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
 			// dot-imported global from another package
-			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
-			g3 := memberGlobal(impPkg.Members[lv.Value])
+			impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(v.Pkg))
+			g3 := (*SSAGlobal)(memberGlobal(impPkg.Members[lv.Value]))
 			ok7 := g3 != nil
 			if !ok7 {
 				// A package member outlives this member's arena: allocate it in the package arena.
@@ -3607,7 +3631,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			if obj != nil {
 				if alloc, ok2 := fb.vars[obj]; ok2 {
 					baseAddr = alloc
-				} else if g4 := memberGlobal(fb.fn.Pkg.Members[n.Value]); g4 != nil {
+				} else if g4 := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[n.Value])); g4 != nil {
 					baseAddr = ssaMake(unsafe.Pointer(g4))
 				}
 			}
@@ -4418,12 +4442,12 @@ func (fb *ssaFuncBuilder) buildIf(s *syntax.IfStmt) {
 	}
 	fb.requireBool(cond, "if")
 
-	thenBlock := fb.newBlock("if.then")
+	thenBlock := (*SSABasicBlock)(fb.newBlock("if.then"))
 	var elseBlock *SSABasicBlock
-	doneBlock := fb.newBlock("if.done")
+	doneBlock := (*SSABasicBlock)(fb.newBlock("if.done"))
 
 	if !s.Else.IsNil() {
-		elseBlock = fb.newBlock("if.else")
+		elseBlock = (*SSABasicBlock)(fb.newBlock("if.else"))
 	} else {
 		elseBlock = doneBlock
 	}
@@ -4473,10 +4497,10 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 		fb.buildStmt(s.Init)
 	}
 
-	condBlock := fb.newBlock("for.cond")
-	bodyBlock := fb.newBlock("for.body")
-	postBlock := fb.newBlock("for.post")
-	doneBlock := fb.newBlock("for.done")
+	condBlock := (*SSABasicBlock)(fb.newBlock("for.cond"))
+	bodyBlock := (*SSABasicBlock)(fb.newBlock("for.body"))
+	postBlock := (*SSABasicBlock)(fb.newBlock("for.post"))
+	doneBlock := (*SSABasicBlock)(fb.newBlock("for.done"))
 
 	fb.emit((&SSAJump{Comment: "for.cond"}).toInstr())
 	fb.pushSucc(fb.currentBlock, condBlock)
@@ -4538,10 +4562,10 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 	r.name = fb.nextName()
 	fb.emit(r.toInstr())
 
-	bodyBlock := fb.newBlock("range.body")
-	doneBlock := fb.newBlock("range.done")
+	bodyBlock := (*SSABasicBlock)(fb.newBlock("range.body"))
+	doneBlock := (*SSABasicBlock)(fb.newBlock("range.done"))
 
-	condBlock := fb.newBlock("range.cond")
+	condBlock := (*SSABasicBlock)(fb.newBlock("range.cond"))
 
 	push(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: condBlock, done: doneBlock})
 	fb.pendingLabel = ""
@@ -4690,7 +4714,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 		return
 	}
 
-	doneBlock := fb.newBlock("switch.done")
+	doneBlock := (*SSABasicBlock)(fb.newBlock("switch.done"))
 	savedLoops := fb.loops
 	push(fb.loops, ssaLoopState{label: fb.pendingLabel, done: doneBlock})
 	fb.pendingLabel = ""
@@ -4725,7 +4749,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 	}
 	var defaultBlock *SSABasicBlock
 	if defaultClause != nil {
-		defaultBlock = fb.newBlock("switch.default")
+		defaultBlock = (*SSABasicBlock)(fb.newBlock("switch.default"))
 	}
 
 	{
@@ -4734,8 +4758,8 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 		if clause.Cases.IsNil() {
 			continue
 		}
-		caseBlock := fb.newBlock("switch.case")
-		nextBlock := fb.newBlock("switch.next")
+		caseBlock := (*SSABasicBlock)(fb.newBlock("switch.case"))
+		nextBlock := (*SSABasicBlock)(fb.newBlock("switch.next"))
 
 		if !clause.Cases.IsNil() && !ssaIsNil(tag) {
 			var cond SSAValue
@@ -4958,8 +4982,8 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 		var zzq16 []syntax.Expr
 		var zzq21 *SSAExtract
 	for _, clause := range s.Body {
-		caseBlock := fb.newBlock("typeswitch.case")
-		nextBlock := fb.newBlock("typeswitch.next")
+		caseBlock := (*SSABasicBlock)(fb.newBlock("typeswitch.case"))
+		nextBlock := (*SSABasicBlock)(fb.newBlock("typeswitch.next"))
 
 		if !clause.Cases.IsNil() {
 			zzq16 = []syntax.Expr{clause.Cases}
@@ -5175,7 +5199,7 @@ func rootMapKind(t types.Type) (kind, words int32) {
 }
 
 func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
-	doneBlock := fb.newBlock("select.done")
+	doneBlock := (*SSABasicBlock)(fb.newBlock("select.done"))
 
 	var states []*SSASelectState
 	caseBlocks := [](*SSABasicBlock){:0:len(s.Body)}
@@ -5184,7 +5208,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		states = push(states, &SSASelectState{})
 	}
 	for i, clause := range s.Body {
-		cb := fb.newBlock("select.case")
+		cb := (*SSABasicBlock)(fb.newBlock("select.case"))
 		push(caseBlocks, cb)
 		// The node for this clause was created once, above; its per-clause
 		// fields are written once, here. Rebuilding it per iteration
@@ -5338,7 +5362,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 			fb.pushPred(caseBlocks[i], entryBlock)
 			break
 		}
-		nextCheck := fb.newBlock("select.check")
+		nextCheck := (*SSABasicBlock)(fb.newBlock("select.check"))
 		zzq23 = &SSAConst{kind: ValKindConst, typ: types.Typ[types.Int32].Type(), val: (&types.ConstInt{Kind: types.ConstIntKind, V:int64(i)}).Const()}
 		zzq24 = &SSABinOp{Op: OpEql, X: ssaMake(unsafe.Pointer(idxExt)), Y: ssaMake(unsafe.Pointer(zzq23))}
 		ssaTag(unsafe.Pointer(zzq24), instrBinOp)
@@ -5448,7 +5472,7 @@ func (fb *ssaFuncBuilder) isSelfTailCall(e syntax.Expr) (ce *syntax.CallExpr, fo
 	if !ok || tc == nil {
 		return nil, false
 	}
-	fn := memberFunc(fb.fn.Pkg.Members[name.Value])
+	fn := (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[name.Value]))
 	if fn != fb.fn {
 		return nil, false
 	}
@@ -5664,7 +5688,7 @@ func (fb *ssaFuncBuilder) buildBranch(s *syntax.BranchStmt) {
 		}
 	case token.Goto:
 		if s.Label != nil {
-			target := fb.labelBlock(s.Label.Value)
+			target := (*SSABasicBlock)(fb.labelBlock(s.Label.Value))
 			if target != nil {
 				fb.emit((&SSAJump{Comment: "goto"}).toInstr())
 				fb.pushSucc(fb.currentBlock, target)
@@ -5845,7 +5869,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		push(thunk.Params, zzq28)
 	}
 	}
-	entry := NewSSABasicBlock(thunk, "entry")
+	entry := (*SSABasicBlock)(NewSSABasicBlock(thunk, "entry"))
 	var retType types.Type
 	if results != nil && results.Len() == 1 {
 		retType = results.At(0).Typ
@@ -6010,10 +6034,10 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 	}
 	if obj == nil {
 		if fb.fn.Pkg != nil {
-			if fn := memberFunc(fb.fn.Pkg.Members[e.Value]); fn != nil {
+			if fn := (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[e.Value])); fn != nil {
 				return ssaMake(unsafe.Pointer(fn))
 			}
-			if g := memberGlobal(fb.fn.Pkg.Members[e.Value]); g != nil {
+			if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[e.Value])); g != nil {
 				return fb.emitLoad(ssaMake(unsafe.Pointer(g)), g.typ)
 			}
 			if nc := memberConst(fb.fn.Pkg.Members[e.Value]); nc != nil {
@@ -6059,13 +6083,13 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 				return fb.emitLoad(fv, ob.Typ)
 			}
 		}
-		if g := memberGlobal(fb.fn.Pkg.Members[e.Value]); g != nil {
+		if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[e.Value])); g != nil {
 			return fb.emitLoad(ssaMake(unsafe.Pointer(g)), ob.Typ)
 		}
 		// dot-imported variable from another package
 		if ob.Pkg != nil && ob.Pkg != fb.fn.Pkg.Pkg {
-			impPkg := fb.ensureImportedSSAPackage(ob.Pkg)
-			g := memberGlobal(impPkg.Members[e.Value])
+			impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(ob.Pkg))
+			g := (*SSAGlobal)(memberGlobal(impPkg.Members[e.Value]))
 		ok := g != nil
 			if !ok {
 				// A package member outlives this member's arena: allocate it in the package arena.
@@ -6086,14 +6110,14 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		return ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)})))
 	}
 	if ob := types.AsTCFunc(obj); ob != nil {
-		fn := memberFunc(fb.fn.Pkg.Members[e.Value])
+		fn := (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[e.Value]))
 		if fn != nil {
 			return ssaMake(unsafe.Pointer(fn))
 		}
 		// dot-imported function from another package
 		if ob.Pkg != nil && ob.Pkg != fb.fn.Pkg.Pkg {
-			impPkg := fb.ensureImportedSSAPackage(ob.Pkg)
-			fn = impPkg.Func(e.Value)
+			impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(ob.Pkg))
+			fn = (*SSAFunction)(impPkg.Func(e.Value))
 			if fn == nil {
 				sig := types.AsSignature(ob.Typ)
 				// A package member outlives this member's arena: allocate it in the package arena.
@@ -6169,7 +6193,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 				}
 				return addr
 			}
-			if g := memberGlobal(fb.fn.Pkg.Members[x.Value]); g != nil {
+			if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[x.Value])); g != nil {
 				return ssaMake(unsafe.Pointer(g))
 			}
 		}
@@ -6347,8 +6371,8 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 		if ssaIsNil(xv4) {
 			return SSAValue{}
 		}
-		rhsBlock := fb.newBlock("sc.rhs")
-		mergeBlock := fb.newBlock("sc.merge")
+		rhsBlock := (*SSABasicBlock)(fb.newBlock("sc.rhs"))
+		mergeBlock := (*SSABasicBlock)(fb.newBlock("sc.merge"))
 		entryBlock := fb.currentBlock
 		fb.emit((&SSAIf{Cond: xv4}).toInstr())
 		if op == OpLand {
@@ -7835,7 +7859,7 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 		}
 		}
 	}
-	entry := NewSSABasicBlock(wrapper, "entry")
+	entry := (*SSABasicBlock)(NewSSABasicBlock(wrapper, "entry"))
 	args := ssaList{:0:1 + len(wrapper.Params)}
 	args.add(ssaMake(unsafe.Pointer(fv)))
 	for _, p := range wrapper.Params {
@@ -7906,7 +7930,7 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 		params[i] = ssaMake(unsafe.Pointer(zzq33))
 	}
 	}
-	entry := NewSSABasicBlock(w, "entry")
+	entry := (*SSABasicBlock)(NewSSABasicBlock(w, "entry"))
 	var retType types.Type
 	if methodSig.Results != nil && methodSig.Results.Len() == 1 {
 		retType = methodSig.Results.At(0).Typ
@@ -7952,7 +7976,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		if fv, ok := fb.freeVarPtrs[lv.Value]; ok {
 			return ssaMake(unsafe.Pointer(fv))
 		}
-		if g := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g != nil {
+		if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g != nil {
 			return ssaMake(unsafe.Pointer(g))
 		}
 	case syntax.ExprOperation:
@@ -8182,7 +8206,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		}
 		mangledName = pfx | "." | mangledName
 	}
-	if fn5 := memberFunc(fb.fn.Pkg.Members[mangledName]); fn5 != nil {
+	if fn5 := (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[mangledName])); fn5 != nil {
 		durableEnd(saveDurable)
 		return fn5, sig, true
 	}
@@ -8307,8 +8331,8 @@ func resolveMethodSigWithSubst(fd *syntax.FuncDecl, typeSubst map[string]types.T
 	return s
 }
 
-func (fb *ssaFuncBuilder) ensureImportedSSAPackage(imported *types.TCPackage) (s *SSAPackage) {
-	impPkg := fb.fn.Prog.ImportedPackage(imported.Path)
+func (fb *ssaFuncBuilder) ensureImportedSSAPackage(imported *types.TCPackage) (s unsafe.Pointer) {
+	impPkg := (*SSAPackage)(fb.fn.Prog.ImportedPackage(imported.Path))
 	if impPkg == nil {
 		// The registry entry outlives every function arena: this is compile
 		// state, so it is allocated in the package arena.
@@ -8322,7 +8346,7 @@ func (fb *ssaFuncBuilder) ensureImportedSSAPackage(imported *types.TCPackage) (s
 		fb.fn.Prog.packages[imported] = impPkg
 		durableEnd(saveDurable)
 	}
-	return impPkg
+	return unsafe.Pointer(impPkg)
 }
 
 func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (s SSAValue) {
@@ -8348,8 +8372,8 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 		return ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: ob.Typ, val: localizeConstVal(ob.Val, ob.Typ)})))
 	}
 	if ob := types.AsTCVar(obj); ob != nil {
-		impPkg := fb.ensureImportedSSAPackage(imported)
-		g := memberGlobal(impPkg.Members[memberName])
+		impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(imported))
+		g := (*SSAGlobal)(memberGlobal(impPkg.Members[memberName]))
 	ok := g != nil
 		if !ok {
 			// A package member outlives this member's arena: allocate it in the package arena.
@@ -8365,8 +8389,8 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 		return fb.emitLoad(ssaMake(unsafe.Pointer(g)), ob.Typ)
 	}
 	if ob := types.AsTCFunc(obj); ob != nil {
-		impPkg := fb.ensureImportedSSAPackage(imported)
-		fn := impPkg.Func(memberName)
+		impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(imported))
+		fn := (*SSAFunction)(impPkg.Func(memberName))
 		if fn == nil {
 			// Materialize the imported function for use as a value; the
 			// direct-call path does the same lazily, but a func referenced
@@ -8538,7 +8562,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 			if obj != nil {
 				if alloc, ok2 := fb.vars[obj]; ok2 {
 					baseAddr = alloc
-				} else if g := memberGlobal(fb.fn.Pkg.Members[lookName]); g != nil {
+				} else if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lookName])); g != nil {
 					baseAddr = ssaMake(unsafe.Pointer(g))
 				} else if fb.freeVarPtrs != nil {
 					if fv2, ok26 := fb.freeVarPtrs[lookName]; ok26 {
@@ -8857,7 +8881,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 			return ssaMake(unsafe.Pointer(fv))
 		}
 		if fb.fn.Pkg != nil {
-			if g := memberGlobal(fb.fn.Pkg.Members[ex.Value]); g != nil {
+			if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[ex.Value])); g != nil {
 				return ssaMake(unsafe.Pointer(g))
 			}
 		}
@@ -9286,11 +9310,11 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			dst = alloc
 		} else if fv, ok3 := fb.freeVarPtrs[lv.Value]; ok3 {
 			dst = ssaMake(unsafe.Pointer(fv))
-		} else if g2 := memberGlobal(fb.fn.Pkg.Members[lv.Value]); g2 != nil {
+		} else if g2 := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[lv.Value])); g2 != nil {
 			dst = ssaMake(unsafe.Pointer(g2))
 		} else if v := types.AsTCVar(obj); v != nil && v.Pkg != nil && v.Pkg != fb.fn.Pkg.Pkg {
-			impPkg := fb.ensureImportedSSAPackage(v.Pkg)
-			g3 := memberGlobal(impPkg.Members[lv.Value])
+			impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(v.Pkg))
+			g3 := (*SSAGlobal)(memberGlobal(impPkg.Members[lv.Value]))
 			ok7 := g3 != nil
 			if !ok7 {
 				g3 = &SSAGlobal{kind: ValKindGlobal, name: lv.Value, typ: types.NewPointer(v.Typ).Type(), pkg: impPkg}
@@ -9809,8 +9833,8 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 		return SSAValue{}
 	}
 	if ob := types.AsTCVar(obj); ob != nil {
-		impPkg := fb.ensureImportedSSAPackage(imported)
-		g := memberGlobal(impPkg.Members[memberName])
+		impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(imported))
+		g := (*SSAGlobal)(memberGlobal(impPkg.Members[memberName]))
 	ok := g != nil
 		if !ok {
 			// A package member outlives this member's arena: allocate it in the package arena.
@@ -9991,8 +10015,8 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 	if !ok {
 		return SSAValue{}
 	}
-	impPkg := fb.ensureImportedSSAPackage(imported)
-	ssaFn := impPkg.Func(funcName)
+	impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(imported))
+	ssaFn := (*SSAFunction)(impPkg.Func(funcName))
 	if ssaFn == nil {
 		// A package member outlives this member's arena: allocate it in the package arena.
 		saveDurable := durableBegin()
@@ -10338,11 +10362,11 @@ func (fb *ssaFuncBuilder) resolveBuiltinMethod(t types.Type, typeName string, se
 		// piece of the wasm Stringer gap: the bodies must also be SELECTED for
 		// the target (buildTagTrue("moxie.stringer")), which they now are.
 		stub := types.NewTCPackage("runtime", "runtime")
-		stubPkg := fb.ensureImportedSSAPackage(stub)
-		return stubPkg.ExternalFunc(mangled, m.Signature()), target, true
+		stubPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(stub))
+		return (*SSAFunction)(stubPkg.ExternalFunc(mangled, m.Signature())), target, true
 	}
-	impPkg := fb.ensureImportedSSAPackage(rtPkg)
-	return impPkg.ExternalFunc(mangled, m.Signature()), target, true
+	impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(rtPkg))
+	return (*SSAFunction)(impPkg.ExternalFunc(mangled, m.Signature())), target, true
 }
 
 func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, recv SSAValue) (rfn *SSAFunction, rrecv SSAValue) {
@@ -10492,7 +10516,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 	}
 	var fn *SSAFunction
 	if samePackage {
-		fn = memberFunc(fb.fn.Pkg.Members[mangledName])
+		fn = (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[mangledName]))
 	}
 	if fn == nil {
 		for i := 0; i < resolveNamed.NumMethods(); i++ {
@@ -10503,10 +10527,10 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 					// emitter uses the moxie convention (value receivers passed
 					// by value, trailing ctx param). The externalSymbol path is
 					// C-export ABI and drops the ctx argument.
-					impPkg := fb.ensureImportedSSAPackage(resolveNamed.Obj.Pkg)
-					fn = impPkg.ExternalFunc(recvName|"."|sel.Sel.Value, m.Signature())
+					impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(resolveNamed.Obj.Pkg))
+					fn = (*SSAFunction)(impPkg.ExternalFunc(recvName|"."|sel.Sel.Value, m.Signature()))
 				} else {
-					fn = fb.fn.Pkg.ExternalFunc(mangledName, m.Signature())
+					fn = (*SSAFunction)(fb.fn.Pkg.ExternalFunc(mangledName, m.Signature()))
 					if resolveNamed.Obj != nil && resolveNamed.Obj.Pkg == nil {
 						fn.externalSymbol = "runtime." | mangledName
 					}
@@ -10525,8 +10549,8 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 						for i := int32(0); i < named3.NumMethods(); i++ {
 							m := named3.Method(i)
 							if m.Name == sel.Sel.Value {
-								impSSA2 := fb.ensureImportedSSAPackage(impPkg3)
-								fn = impSSA2.ExternalFunc(recvName|"."|sel.Sel.Value, m.Signature())
+								impSSA2 := (*SSAPackage)(fb.ensureImportedSSAPackage(impPkg3))
+								fn = (*SSAFunction)(impSSA2.ExternalFunc(recvName|"."|sel.Sel.Value, m.Signature()))
 								break
 							}
 						}
@@ -10552,11 +10576,11 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 				}
 				// Receiver is a package-level global: pass its address.
 				// The global itself is emitted as its address (@pkg.global).
-				if g := memberGlobal(fb.fn.Pkg.Members[nameExpr.Value]); g != nil {
+				if g := (*SSAGlobal)(memberGlobal(fb.fn.Pkg.Members[nameExpr.Value])); g != nil {
 					recv = ssaMake(unsafe.Pointer(g))
 				} else if tv := types.AsTCVar(obj); tv != nil && tv.Pkg != nil && tv.Pkg != fb.fn.Pkg.Pkg {
-					impPkg := fb.ensureImportedSSAPackage(tv.Pkg)
-					if ig := memberGlobal(impPkg.Members[nameExpr.Value]); ig != nil {
+					impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(tv.Pkg))
+					if ig := (*SSAGlobal)(memberGlobal(impPkg.Members[nameExpr.Value])); ig != nil {
 						recv = ssaMake(unsafe.Pointer(ig))
 					}
 				}
@@ -10637,17 +10661,17 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		}
 		var embedFn *SSAFunction
 		if embedSamePkg {
-			embedFn = memberFunc(fb.fn.Pkg.Members[embedMangledName])
+			embedFn = (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[embedMangledName]))
 		}
 		if embedFn == nil {
 			for mi := int32(0); mi < int32(embedNamed.NumMethods()); mi++ {
 				m := embedNamed.Method(int32(mi))
 				if m.Name == sel.Sel.Value {
 					if !embedSamePkg && embedNamed.Obj.Pkg != nil {
-						impPkg := fb.ensureImportedSSAPackage(embedNamed.Obj.Pkg)
-						embedFn = impPkg.ExternalFunc(embedName|"."|sel.Sel.Value, m.Signature())
+						impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(embedNamed.Obj.Pkg))
+						embedFn = (*SSAFunction)(impPkg.ExternalFunc(embedName|"."|sel.Sel.Value, m.Signature()))
 					} else {
-						embedFn = fb.fn.Pkg.ExternalFunc(embedMangledName, m.Signature())
+						embedFn = (*SSAFunction)(fb.fn.Pkg.ExternalFunc(embedMangledName, m.Signature()))
 					}
 					break
 				}
@@ -10710,17 +10734,17 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			}
 			var embed2Fn *SSAFunction
 			if embed2SamePkg {
-				embed2Fn = memberFunc(fb.fn.Pkg.Members[embed2Mangled])
+				embed2Fn = (*SSAFunction)(memberFunc(fb.fn.Pkg.Members[embed2Mangled]))
 			}
 			if embed2Fn == nil {
 				for mi := int32(0); mi < int32(embed2Named.NumMethods()); mi++ {
 					m := embed2Named.Method(int32(mi))
 					if m.Name == sel.Sel.Value {
 						if !embed2SamePkg && embed2Named.Obj.Pkg != nil {
-							impPkg := fb.ensureImportedSSAPackage(embed2Named.Obj.Pkg)
-							embed2Fn = impPkg.ExternalFunc(embed2Name|"."|sel.Sel.Value, m.Signature())
+							impPkg := (*SSAPackage)(fb.ensureImportedSSAPackage(embed2Named.Obj.Pkg))
+							embed2Fn = (*SSAFunction)(impPkg.ExternalFunc(embed2Name|"."|sel.Sel.Value, m.Signature()))
 						} else {
-							embed2Fn = fb.fn.Pkg.ExternalFunc(embed2Mangled, m.Signature())
+							embed2Fn = (*SSAFunction)(fb.fn.Pkg.ExternalFunc(embed2Mangled, m.Signature()))
 						}
 						break
 					}
@@ -12256,7 +12280,7 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 		}
 		mangledName = pfx | "." | mangledName
 	}
-	if fn5 := memberFunc(targetPkg.Members[mangledName]); fn5 != nil {
+	if fn5 := (*SSAFunction)(memberFunc(targetPkg.Members[mangledName])); fn5 != nil {
 		durableEnd(saveDurable)
 		return fb.emitCallToSSAFunc(fn5, args, hasDots), true
 	}

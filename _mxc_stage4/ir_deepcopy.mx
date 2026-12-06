@@ -172,6 +172,7 @@ func recvClassReset() {
 	cctx.recvClassCache.Clear()
 	cctx.recvClassBusy = false
 	cctx.recvClassProvisional.Clear()
+	cctx.sovTypeCache.Clear()
 }
 
 // recvMethodName reports whether mname names a method of the type called tname,
@@ -251,7 +252,7 @@ func ensureRecvBodies(p *SSAPackage, named *types.Named) {
 		if !recvMethodName(mname, named.Obj.Name) {
 			continue
 		}
-		fn := memberFunc(member)
+		fn := (*SSAFunction)(memberFunc(member))
 		if fn == nil || fn.Blocks != nil {
 			continue
 		}
@@ -318,7 +319,7 @@ func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
 		if !recvMethodName(mname, named.Obj.Name) {
 			continue
 		}
-		mfn := memberFunc(member)
+		mfn := (*SSAFunction)(memberFunc(member))
 		if mfn == nil || len(mfn.Blocks) == 0 {
 			continue
 		}
@@ -371,25 +372,44 @@ func ssaIsSovereignNamedType(p *SSAPackage, named *types.Named) (ok bool) {
 	if !typeNeedsCodec(named.Type()) {
 		return false
 	}
+	// The answer is a property of the package's method set, so it is asked once
+	// per type. Without the cache every mutating method of the type re-ranged
+	// the whole member map and re-walked the type's methods transitively.
+	if cctx != nil {
+		if v, hit := cctx.sovTypeCache.Get(named.Obj.Name); hit {
+			return v != 0
+		}
+	}
 	// The scan below skips a method whose body is not live, so the type's
 	// methods have to be alive before it runs - otherwise a type whose ONLY
 	// mutating method is transitive looks read-only and the whole sovereign
 	// machinery is skipped for it.
 	ensureRecvBodies(p, named)
 	mangledPrefix := "(*" | named.Obj.Name | ")."
+	sov := false
 	for mname, member := range p.Members {
 		if !mxutil.HasPrefix(mname, mangledPrefix) {
 			continue
 		}
-		fn := memberFunc(member)
+		fn := (*SSAFunction)(memberFunc(member))
 		if fn == nil || fn.Blocks == nil {
 			continue
 		}
 		if ssaFuncHasReceiverWrite(fn) {
-			return true
+			sov = true
+			break
 		}
 	}
-	return false
+	if cctx != nil {
+		v := int32(0)
+		if sov {
+			v = 1
+		}
+		saveD := durableBegin()
+		cctx.sovTypeCache.Set(named.Obj.Name, v)
+		durableEnd(saveD)
+	}
+	return sov
 }
 
 func ssaFuncHasReceiverWrite(fn *SSAFunction) (ok bool) {
