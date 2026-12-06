@@ -16,6 +16,37 @@ import (
 	"moxielang.dev/pkg/mxutil"
 )
 
+// hitsByID is the site id text to its hit count. A missing id reads as zero,
+// which is what the map it replaces returned.
+type hitsByID struct {
+	idx  mxutil.StrTab
+	vals []uint64
+	n    int32
+}
+
+func (t *hitsByID) get(k string) (v uint64) {
+	if slot, ok := t.idx.Get(k); ok {
+		return t.vals[slot]
+	}
+	return 0
+}
+
+func (t *hitsByID) set(k string, v uint64) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
 // rec is one site from the table with its hit count.
 type rec struct {
 	fn   string
@@ -177,8 +208,7 @@ func prefixNote(prefix string) (s string) {
 
 // parseCounts reads the runtime's dump: one "coversite <id> count=<n>" line per
 // site that ran, keyed by the id as text.
-func parseCounts(data string) (m map[string]uint64) {
-	m = map[string]uint64{}
+func parseCounts(data string) (m hitsByID) {
 	for _, line := range mxutil.SplitLines(data) {
 		line = mxutil.TrimSpace(line)
 		if !mxutil.HasPrefix(line, "coversite ") {
@@ -197,7 +227,7 @@ func parseCounts(data string) (m map[string]uint64) {
 		if !mxutil.HasPrefix(rest, "count=") {
 			continue
 		}
-		m[id] = parseU64(rest[int32(len("count=")):])
+		m.set(id, parseU64(rest[int32(len("count=")):]))
 	}
 	return
 }
@@ -215,7 +245,7 @@ func parseU64(s string) (v uint64) {
 // parseSites reads the compiler's table: [{"id":N,"name":"fn@file:line"}, ...].
 // Hand-parsed because the shape is fixed and the encoder writes no escaped
 // characters.
-func parseSites(data string, hits map[string]uint64, prefix string) (rs []rec) {
+func parseSites(data string, hits hitsByID, prefix string) (rs []rec) {
 	i := int32(0)
 	for i < int32(len(data)) {
 		k := indexOf(data, i, "\"id\":")
@@ -237,7 +267,7 @@ func parseSites(data string, hits map[string]uint64, prefix string) (rs []rec) {
 		name := data[i:end]
 		i = end + 1
 
-		r := rec{hits: hits[id]}
+		r := rec{hits: hits.get(id)}
 		at := lastIndexOf(name, '@')
 		if at < 0 {
 			continue
