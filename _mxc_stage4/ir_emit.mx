@@ -13,6 +13,70 @@ type emitKV struct{ k, v string }
 // emitKVI is a key-int32 pair for accumulating type ID products.
 type emitKVI struct{ k string; v int32 }
 
+// gtEnt is one SSA register that names a load of a global, sorted by register.
+type gtEnt struct {
+	name string
+	g    *SSAGlobal
+}
+
+// gtTab answers "which global does this register load" for one function. The
+// rows are collected in a single scan and every read follows it, so the table
+// is filled unsorted and ordered once: a lookup is a binary search over SSA
+// names, and the loads a function holds are tens, not thousands.
+//
+// The lookup returns an INDEX, not the row. A *SSAGlobal returned from a
+// function is a pointer-bearing value crossing a return boundary, and the
+// protocol copies what it points at into the caller's arena - once per lookup,
+// at eight call sites per instruction scan.
+type gtTab struct {
+	ents []gtEnt
+	n    int32
+}
+
+func (t *gtTab) reset(capacity int32) {
+	t.ents = []gtEnt{:capacity}
+	t.n = 0
+}
+
+func (t *gtTab) add(name string, g *SSAGlobal) {
+	if t.n >= int32(len(t.ents)) {
+		panic("loadToGlobal: declared capacity exceeded")
+	}
+	t.ents[t.n] = gtEnt{name: name, g: g}
+	t.n++
+}
+
+// sort orders the rows by register name. Insertion sort, because the rows
+// arrive in block order and a block's registers are close to sorted already.
+func (t *gtTab) sort() {
+	for i := int32(1); i < t.n; i++ {
+		e := t.ents[i]
+		j := i - 1
+		for j >= 0 && t.ents[j].name > e.name {
+			t.ents[j+1] = t.ents[j]
+			j--
+		}
+		t.ents[j+1] = e
+	}
+}
+
+// find returns the row index for a register name, or -1.
+func (t *gtTab) find(name string) (i int32) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].name < name {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].name == name {
+		return lo
+	}
+	return -1
+}
+
 type irEmitter struct {
 	members    []SSAMember // the package's members, built once by emitIR
 	segs       []string // accumulated segments; joined in flush()
@@ -72,7 +136,7 @@ type irEmitter struct {
 	missingVals   []SSAValue    // the slot's destination alloc
 	globalTypes     strStrGrow
 	globalDeclTypes strStrGrow
-	loadToGlobal    map[string]*SSAGlobal
+	loadToGlobal    gtTab
 	allocBlock      ssaTab    // which block declares each alloc
 	allocBlocks     []int32  // the slot's block index
 	storedTo        mxutil.StrTab // per-function: names stored through
@@ -1388,16 +1452,26 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				}
 			}
 		}
-		e.loadToGlobal = map[string]*SSAGlobal{}
+		loads := int32(0)
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				load := (*SSAUnOp)(asUnOp(instr))
 				if load == nil || load.Op != OpMul { continue }
-				g := (*SSAGlobal)(asSSAGlobal(load.X)); ok3 := g != nil
-				if !ok3 { continue }
-				e.loadToGlobal[(ssaMake(unsafe.Pointer(load))).SSAName()] = g
+				if asSSAGlobal(load.X) == nil { continue }
+				loads++
 			}
 		}
+		e.loadToGlobal.reset(loads)
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				load := (*SSAUnOp)(asUnOp(instr))
+				if load == nil || load.Op != OpMul { continue }
+				g := (*SSAGlobal)(asSSAGlobal(load.X))
+				if g == nil { continue }
+				e.loadToGlobal.add((ssaMake(unsafe.Pointer(load))).SSAName(), g)
+			}
+		}
+		e.loadToGlobal.sort()
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if ret := (*SSAReturn)(asReturn(instr)); ret != nil {
@@ -1406,7 +1480,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					if rets == nil || rets.Len() == 0 { continue }
 					for i, res := range ret.Results {
 						if i >= rets.Len() { break }
-						if g, ok3 := e.loadToGlobal[(res).SSAName()]; ok3 {
+						if gi := e.loadToGlobal.find((res).SSAName()); gi >= 0 {
+							g := e.loadToGlobal.ents[gi].g
 							rt := rets.At(i)
 							if rt == nil { continue }
 							expectType := e.llvmType(rt.Typ)
@@ -1445,8 +1520,9 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					if sigIdx < 0 || sigIdx >= params.Len() { continue }
 					pt := params.At(sigIdx)
 					if pt == nil { continue }
-					g, found := e.loadToGlobal[(arg).SSAName()]
-					if !found { continue }
+					gi := e.loadToGlobal.find((arg).SSAName())
+					if gi < 0 { continue }
+					g := e.loadToGlobal.ents[gi].g
 					expectType := e.llvmType(pt.Typ)
 					name := e.globalName(g)
 					if expectType != "void" && expectType != "i1" && expectType != "" {
@@ -1460,7 +1536,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 		for _, b := range fn.Blocks {
 			for _, instr := range b.Instrs {
 				if rng := (*SSARange)(asRange(instr)); rng != nil && !ssaIsNil(rng.X) {
-					if g, ok3 := e.loadToGlobal[(rng.X).SSAName()]; ok3 {
+					if gi := e.loadToGlobal.find((rng.X).SSAName()); gi >= 0 {
+						g := e.loadToGlobal.ents[gi].g
 						name := e.globalName(g)
 						if !e.globalTypes.has(name) {
 							e.globalTypes.set(name, "ptr")
@@ -1468,7 +1545,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					}
 				}
 				if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil && !ssaIsNil(mu.Map) {
-					if g, ok3 := e.loadToGlobal[(mu.Map).SSAName()]; ok3 {
+					if gi := e.loadToGlobal.find((mu.Map).SSAName()); gi >= 0 {
+						g := e.loadToGlobal.ents[gi].g
 						name := e.globalName(g)
 						if !e.globalTypes.has(name) {
 							e.globalTypes.set(name, "ptr")
@@ -1476,7 +1554,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 					}
 				}
 				if lu := (*SSALookup)(asLookup(instr)); lu != nil && !ssaIsNil(lu.X) {
-					if g, ok3 := e.loadToGlobal[(lu.X).SSAName()]; ok3 {
+					if gi := e.loadToGlobal.find((lu.X).SSAName()); gi >= 0 {
+						g := e.loadToGlobal.ents[gi].g
 						name := e.globalName(g)
 						if !e.globalTypes.has(name) {
 							e.globalTypes.set(name, "ptr")
@@ -1486,9 +1565,10 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 				bop := (*SSABinOp)(asBinOp(instr))
 				if bop == nil { continue }
 				if ssaIsNil(bop.X) || ssaIsNil(bop.Y) { continue }
-				gx, xIsGlobal := e.loadToGlobal[(bop.X).SSAName()]
-				gy, yIsGlobal := e.loadToGlobal[(bop.Y).SSAName()]
-				if xIsGlobal {
+				gix := e.loadToGlobal.find((bop.X).SSAName())
+				giy := e.loadToGlobal.find((bop.Y).SSAName())
+				if gix >= 0 {
+					gx := e.loadToGlobal.ents[gix].g
 					yt := e.llvmType((bop.Y).SSAType())
 					if yt != "ptr" && yt != "void" && yt != "i1" && yt != "" {
 						name := e.globalName(gx)
@@ -1497,7 +1577,8 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 						}
 					}
 				}
-				if yIsGlobal {
+				if giy >= 0 {
+					gy := e.loadToGlobal.ents[giy].g
 					xt := e.llvmType((bop.X).SSAType())
 					if xt != "ptr" && xt != "void" && xt != "i1" && xt != "" {
 						name := e.globalName(gy)
