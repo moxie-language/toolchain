@@ -5076,11 +5076,21 @@ func (b *builder) emitCodecEncodeReturn(val llvm.Value, t types.Type, cb, ss llv
 		}
 
 	case *types.Map:
+		// codecEncodeValue, not the removed codecEncodeMapValue. The runtime
+		// deleted that helper when the map branch of codecEncodeValue took over
+		// the wire format (it registers the map in the seen set so a repeated
+		// map is a backref); a map return that encoded through the old name
+		// emitted nothing at all, and the caller's codecDecodeValue read the
+		// next field as a cursor. Measured as a legacy-built compiler dying in
+		// codecReadVarint with cb=0x2 on the first package it compiled.
+		slt := b.getLLVMType(t)
+		tmp := b.CreateAlloca(slt, "cemap")
+		b.CreateStore(val, tmp)
 		typeDesc := b.getTypeCode(t)
-		if encFn, ok := rtPkg.Members["codecEncodeMapValue"].(*ssa.Function); ok {
+		if encFn, ok := rtPkg.Members["codecEncodeValue"].(*ssa.Function); ok {
 			encType, encFnVal := b.getFunction(encFn)
 			b.CreateCall(encType, encFnVal, []llvm.Value{
-				cb, ss, val, typeDesc, llvm.Undef(b.dataPtrType),
+				cb, ss, tmp, typeDesc, llvm.Undef(b.dataPtrType),
 			}, "")
 		}
 
