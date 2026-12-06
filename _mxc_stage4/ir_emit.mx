@@ -148,10 +148,10 @@ type irEmitter struct {
 	// string results are copies. strconv.initPow10, one block with a table
 	// initialiser, turned that into 2 GB. Built once per function instead; the
 	// scan ORDER is unchanged, so the inference is identical.
-	faByBase   map[string][]*SSAFieldAddr
-	mulByBase  map[string][]string
-	devByAddr  map[string][]*SSAStore
-	ldByName   map[string][]*SSAUnOp
+	faByBase   ptrsByStr
+	mulByBase  strsTab
+	devByAddr  ptrsByStr
+	ldByName   ptrsByStr
 	// retLoadIdx and calls complete the per-member index set. Without them the
 	// three inferAllocTypeFrom* helpers rescanned every instruction of the
 	// member per call site, which is quadratic in the member: the compiler's
@@ -165,7 +165,7 @@ type irEmitter struct {
 	// per invoke, 183 s for those 29. It is per MEMBER, not per package,
 	// because monomorphised method clones are registered while bodies are
 	// built and an arm list computed before one existed would miss it.
-	dispCache map[string][]ifaceImpl
+	dispCache implByStr
 	deferList  []*SSADefer
 	deferID    int32
 	deferFrame string    // deferFrame alloca reg for functions with defers
@@ -318,7 +318,7 @@ func (e *irEmitter) w(s string) {
 			top = top | " " | mxutil.SimpleItoa(bs) | ":" | mxutil.SimpleItoa(int32(bc))
 			lim = bc - 1
 		}
-		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(e.valName.len())|" rt="|mxutil.SimpleItoa(int32(e.regTypes.len()))|" at="|mxutil.SimpleItoa(e.allocTypes.len())|" tc="|mxutil.SimpleItoa(e.typeCache.len())|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(int32(len(e.ldByName)))|" dv="|mxutil.SimpleItoa(int32(len(e.devByAddr)))|" fb="|mxutil.SimpleItoa(int32(len(e.faByBase)))|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
+		mxutil.WriteStr(2, "    W segs="|mxutil.SimpleItoa(int32(len(e.segs)))|" text="|mxutil.SimpleItoa(e.segBytes>>10)|"KB farena="|mxutil.SimpleItoa(int32(runtime.ArenaUsed(runtime.CurrentArena())>>20))|"MB vn="|mxutil.SimpleItoa(e.valName.len())|" rt="|mxutil.SimpleItoa(int32(e.regTypes.len()))|" at="|mxutil.SimpleItoa(e.allocTypes.len())|" tc="|mxutil.SimpleItoa(e.typeCache.len())|" st="|mxutil.SimpleItoa(e.storedTo.Len())|" ua="|mxutil.SimpleItoa(e.usedAs.Len())|" ln="|mxutil.SimpleItoa(e.ldByName.len())|" dv="|mxutil.SimpleItoa(e.devByAddr.len())|" fb="|mxutil.SimpleItoa(e.faByBase.len())|" ho="|mxutil.SimpleItoa(e.hoisted.Len())|" hb="|mxutil.SimpleItoa(int32(len(e.blockExitLabel)))|" cnt"|hc|" top"|top|"\n")
 	}
 }
 
@@ -1017,13 +1017,13 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	e.allocBlock.Clear()
 	e.storedTo.Clear()
 	e.usedAs.Clear()
-	e.faByBase = nil
-	e.mulByBase = nil
-	e.devByAddr = nil
-	e.ldByName = nil
+	e.faByBase.clear()
+	e.mulByBase.clear()
+	e.devByAddr.clear()
+	e.ldByName.clear()
 	e.retLoadIdx = mxutil.StrTab{}
 	e.calls = nil
-	e.dispCache = nil
+	e.dispCache.clear()
 	e.missingStores.Clear()
 	e.missingVals = nil
 	fn.Blocks = nil
@@ -2639,10 +2639,10 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	}
 	e.usedAs.Clear()
 	instrNo := int32(0)
-	e.faByBase = map[string][]*SSAFieldAddr{}
-	e.mulByBase = map[string][]string{}
-	e.devByAddr = map[string][]*SSAStore{}
-	e.ldByName = map[string][]*SSAUnOp{}
+	e.mulByBase = newStrsTab(runtime.CurrentArena())
+	e.faByBase = ptrsByStr{}
+	e.devByAddr = ptrsByStr{}
+	e.ldByName = ptrsByStr{}
 	e.retLoadIdx = mxutil.StrTab{}
 	e.calls = []*SSACall{}
 	for _, b := range f.Blocks {
@@ -2661,30 +2661,18 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			case instrFieldAddr:
 				i := (*SSAFieldAddr)(asFieldAddr(instr))
 				if !ssaIsNil(i.X) {
-					k := (i.X).SSAName()
-					sl := e.faByBase[k]
-					push(sl, i)
-					e.faByBase[k] = sl
+					e.faByBase.append((i.X).SSAName(), unsafe.Pointer(i))
 				}
 			case instrUnOp:
 				i := (*SSAUnOp)(asUnOp(instr))
 				if i.Op == OpMul && !ssaIsNil(i.X) {
-					k := (i.X).SSAName()
-					sl := e.mulByBase[k]
-					push(sl, (ssaMake(unsafe.Pointer(i))).SSAName())
-					e.mulByBase[k] = sl
+					e.mulByBase.append((i.X).SSAName(), (ssaMake(unsafe.Pointer(i))).SSAName())
 				}
-				ln := (ssaMake(unsafe.Pointer(i))).SSAName()
-				ls := e.ldByName[ln]
-				push(ls, i)
-				e.ldByName[ln] = ls
+				e.ldByName.append((ssaMake(unsafe.Pointer(i))).SSAName(), unsafe.Pointer(i))
 			case instrStore:
 				i := (*SSAStore)(asStore(instr))
 				if !ssaIsNil(i.Addr) {
-					k := (i.Addr).SSAName()
-					sl := e.devByAddr[k]
-					push(sl, i)
-					e.devByAddr[k] = sl
+					e.devByAddr.append((i.Addr).SSAName(), unsafe.Pointer(i))
 				}
 			case instrReturn:
 				// The first return slot that loads an alloc is the one the

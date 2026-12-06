@@ -191,6 +191,10 @@ func (t *strsTab) grow() {
 	oldVals := t.vals
 	oldUsed := t.used
 	oldLen := int32(len(oldKeys))
+	if oldLen == 0 {
+		t.alloc(strsTabCap)
+		return
+	}
 	t.alloc(oldLen * 2)
 	for i := int32(0); i < oldLen; i++ {
 		if oldUsed[i] == 1 {
@@ -294,6 +298,60 @@ func (t *strsTab) del(k string) {
 }
 
 func (t *strsTab) len() (n int32) { return t.n }
+
+// clear empties the table and keeps the arena: the next insert grows in the
+// same one. A per-member table is re-made with newStrsTab instead, because its
+// arena is the member's.
+func (t *strsTab) clear() {
+	t.keys = nil
+	t.vals = nil
+	t.used = nil
+	t.mask = 0
+	t.n = 0
+}
+
+// slotOf is find as a row index, so a caller that iterates the list reads the
+// row directly: a []string returned from a function crosses a return boundary,
+// and the protocol copies what it points at.
+func (t *strsTab) slotOf(k string) (i int32) {
+	i = int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			return -1
+		}
+		if t.keys[i] == k {
+			return i
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+// append adds v to k's list without the uniqueness test: the emitter's per-base
+// indexes record every instruction, and two instructions can share a name.
+func (t *strsTab) append(k, v string) {
+	if (t.n+1)*4 >= int32(len(t.keys))*3 {
+		t.grow()
+	}
+	i := int32(factHash(k)) & t.mask
+	for {
+		if t.used[i] == 0 {
+			runtime.ManualArenaEnter(t.a)
+			t.vals[i] = push(t.vals[i], v)
+			runtime.ManualArenaExit(t.a)
+			t.keys[i] = k
+			t.used[i] = 1
+			t.n++
+			return
+		}
+		if t.keys[i] == k {
+			runtime.ManualArenaEnter(t.a)
+			t.vals[i] = push(t.vals[i], v)
+			runtime.ManualArenaExit(t.a)
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
 
 // strIntTab is strsTab with int32 values: the per-kind edge site counts.
 type strIntTab struct {
