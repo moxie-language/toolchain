@@ -30,10 +30,12 @@ func rootStrTable(out *strStrGrow) {
 	*out = newStrStrGrow(runtime.RootArena())
 }
 
-func rootStrMap(out *map[string]string) {
+func rootStrMap(out *strStrGrow) {
 	prev := runtime.CurrentArena()
 	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]string{}
+	if out.a == nil {
+		*out = newStrStrGrow(runtime.RootArena())
+	}
 	runtime.SovereignRestoreArena(prev)
 }
 
@@ -292,7 +294,7 @@ type buildState struct {
 	tlsFailed       bool // TLS probe failed: globals shared, workers forced serial
 	quietDiscover   bool
 	builtinOnly     []string
-	pkgKeyMemo      map[string]string
+	pkgKeyMemo      strStrGrow
 	// pkgByPath resolves an import path to its package, so a cache key can
 	// hash a dependency that the memo does not hold yet (pkgHash).
 	pkgByPath   pkgTab
@@ -300,7 +302,7 @@ type buildState struct {
 	// pkgExportKeyMemo caches the EXPORT key (pkgExportHash): sources plus
 	// imports' export keys, with no dispatch fingerprint and no link-set
 	// fallback. Separate memo because that key is a different value.
-	pkgExportKeyMemo map[string]string
+	pkgExportKeyMemo strStrGrow
 	pkgExportBusy    pathIdx
 	// clangVer is the toolchain's version line, read once. The object cache
 	// keys on it, so an object made by one clang is never reused by another
@@ -313,7 +315,7 @@ type buildState struct {
 	// bcTwin maps a package's scratch bitcode path to the cached copy written
 	// this build, so its object is built (and kept) beside the cached one
 	// rather than in the scratch directory (objFiles).
-	bcTwin map[string]string
+	bcTwin strStrGrow
 	linkSetKey      string // hash of the whole link set; interface dispatch impls depend on it
 	// llSubDir is a stable subdirectory of the per-process scratch dir, derived
 	// from the link set. The path of a package's .ll file is embedded in the
@@ -822,7 +824,7 @@ func objFiles(clang, triple string, bcFiles []string) (objs strlist) {
 		// cached copy of that bitcode instead, or every build after a change
 		// pays for all of them again (round 273).
 		src := bf
-		if twin, ok := bst.bcTwin[bf]; ok && mxutil.FileExists(twin) {
+		if twin, ok := bst.bcTwin.get2(bf); ok && mxutil.FileExists(twin) {
 			src = twin
 		}
 		o := src | ".o"
@@ -2831,10 +2833,8 @@ func pkgCacheKey(dir string, files []string) (s string) {
 // reusable with a stale ABI - silent struct-offset corruption at link time.
 
 func pkgHash(p *pkgInfo) (s string) {
-	if bst.pkgKeyMemo == nil {
-		rootStrMap(&bst.pkgKeyMemo)
-	}
-	if h, ok := bst.pkgKeyMemo[p.path]; ok {
+	rootStrMap(&bst.pkgKeyMemo)
+	if h, ok := bst.pkgKeyMemo.get2(p.path); ok {
 		return h
 	}
 	sorted := strlist{:0:len(p.imports)}
@@ -2866,7 +2866,7 @@ func pkgHash(p *pkgInfo) (s string) {
 	}
 	acc = acc | []byte(pkgCacheKey(p.dir, p.files))
 	for _, imp := range sorted {
-		if dh, ok := bst.pkgKeyMemo[imp]; ok {
+		if dh, ok := bst.pkgKeyMemo.get2(imp); ok {
 			acc = acc | []byte("|") | dh
 			continue
 		}
@@ -2946,7 +2946,7 @@ func pkgHash(p *pkgInfo) (s string) {
 	keepStrInto(&hv, fnvHash(acc))
 	var kPath string
 	keepStrInto(&kPath, p.path)
-	bst.pkgKeyMemo[kPath] = hv
+	bst.pkgKeyMemo.set(kPath, hv)
 	return hv
 }
 
@@ -2968,10 +2968,8 @@ func pkgHash(p *pkgInfo) (s string) {
 // methods, so fmt printed '?' for every Stringer. Deterministic per binary and
 // masked by any warm cache, which is how it survived every gate.
 func pkgExportHash(p *pkgInfo) (s string) {
-	if bst.pkgExportKeyMemo == nil {
-		rootStrMap(&bst.pkgExportKeyMemo)
-	}
-	if h, ok := bst.pkgExportKeyMemo[p.path]; ok {
+	rootStrMap(&bst.pkgExportKeyMemo)
+	if h, ok := bst.pkgExportKeyMemo.get2(p.path); ok {
 		return h
 	}
 	sorted := strlist{:0:len(p.imports)}
@@ -2986,7 +2984,7 @@ func pkgExportHash(p *pkgInfo) (s string) {
 	acc := mxutil.TargetOS() | "/" | mxutil.TargetArch() | "|"
 	acc = acc | []byte(pkgCacheKey(p.dir, p.files))
 	for _, imp := range sorted {
-		if dh, ok := bst.pkgExportKeyMemo[imp]; ok {
+		if dh, ok := bst.pkgExportKeyMemo.get2(imp); ok {
 			acc = acc | []byte("|") | dh
 			continue
 		}
@@ -3014,7 +3012,7 @@ func pkgExportHash(p *pkgInfo) (s string) {
 	// cachedMxhPath is built from durable bytes.
 	var hv string
 	keepStrInto(&hv, fnvHash(acc))
-	bst.pkgExportKeyMemo[p.path] = hv
+	bst.pkgExportKeyMemo.set(p.path, hv)
 	return hv
 }
 
@@ -4465,7 +4463,7 @@ func discoverPkg(pkgPath, root string) (p *pkgInfo) {
 }
 
 type resolver struct {
-	visited map[string]bool
+	visited mxutil.StrTab
 	order   []*pkgInfo
 	root    string
 	// rootPkg is the package the build was asked for. It is named in the
@@ -4474,10 +4472,10 @@ type resolver struct {
 }
 
 func (r *resolver) walk(path, importer string) {
-	if r.visited[path] {
+	if r.visited.Has(path) {
 		return
 	}
-	r.visited[path] = true
+	r.visited.Set(path, 1)
 	if isBuiltinOnly(path) {
 		return
 	}
@@ -4513,7 +4511,7 @@ func (r *resolver) walk(path, importer string) {
 
 func resolveAll(rootPkg string, root string) (ss []*pkgInfo) {
 	r := &resolver{
-		visited: map[string]bool{},
+		visited: mxutil.StrTab{},
 		order:   []*pkgInfo{:0:64},
 		root:    root,
 		rootPkg: rootPkg,
@@ -7604,7 +7602,7 @@ func hasImportStr(imports []string, pkg string) (ok bool) {
 
 func resolveTestDeps(testPkg *pkgInfo, root string) (ss []*pkgInfo) {
 	r := &resolver{
-		visited: map[string]bool{},
+		visited: mxutil.StrTab{},
 		root:    root,
 	}
 	for _, imp := range testPkg.imports {
@@ -9555,9 +9553,7 @@ func cacheCompiledBc(cacheBase, tmpdir, pkgPath, hash, version string) {
 		// it - leaving the next build to compile all objects again. The cached
 		// copy is byte-identical (optBc ran above, before the copy), so the
 		// object can be built from the copy and published beside it.
-		if bst.bcTwin == nil {
-			rootStrMap(&bst.bcTwin)
-		}
+		rootStrMap(&bst.bcTwin)
 		// keepStr the path: the map is root-lifetime and hashmapSet stores a
 		// string VALUE as a raw header, so the bytes must be root-arena bytes.
 		// Measured: FileExists(twin) in objFiles memcpy'd 111 bytes from a
@@ -9566,7 +9562,7 @@ func cacheCompiledBc(cacheBase, tmpdir, pkgPath, hash, version string) {
 		var kBc, kCp string
 		keepStrInto(&kBc, bcFile)
 		keepStrInto(&kCp, cp)
-		bst.bcTwin[kBc] = kCp
+		bst.bcTwin.set(kBc, kCp)
 	}
 }
 
