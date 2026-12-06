@@ -2808,6 +2808,15 @@ handful of maps each.
   the rows it added die with that frame. Both were measured: the first emitted
   16 of 29 descriptors (`use of undefined value '@reflect/types.type:named:errors.joinError'`),
   the second lost the descriptor rows a member added.
+- 2026-12-06, `Scope.elems` was tried and REVERTED. A slot table per scope is
+  the wrong shape: the compiler creates scopes by the thousand, and three
+  arrays per scope (StrTab keys/values/used plus the row slice) put its own
+  typecheck at 3 GB RSS and a twenty-minute crawl, where the map version builds
+  the same tree at 340 MB. `Reserve(8)` on the first insert cut the
+  compile-only cost but not the compiler's own, which is the one that matters.
+  The right shape for a scope is a small inline array of name/object pairs (most
+  scopes hold fewer than eight names) with an overflow table, not a hash table
+  per scope.
 - 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
   `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
   `UniverseState.ByName`/`Registry` (the last has ~15 sites across
