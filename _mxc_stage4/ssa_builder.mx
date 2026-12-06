@@ -2103,6 +2103,70 @@ func (t *typTab) del(k string) {
 	t.n--
 }
 
+// scpEnt is one scope's parent, sorted by the child's id.
+type scpEnt struct {
+	id     int32
+	parent int32
+}
+
+// scpTab records the enclosing scope of each entered scope. Ids are handed out
+// in order, so the rows are near-sorted on insert and the binary search costs
+// almost nothing; a missing id answers 0, which is what the ancestry walk
+// expects at the root.
+type scpTab struct {
+	ents []scpEnt
+	n    int32
+}
+
+func (t *scpTab) get(id int32) (parent int32) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].id < id {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].id == id {
+		return t.ents[lo].parent
+	}
+	return 0
+}
+
+func (t *scpTab) set(id, parent int32) {
+	if len(t.ents) == 0 {
+		t.ents = []scpEnt{:4096}
+	}
+	i := int32(0)
+	if t.n > 0 && t.ents[t.n-1].id < id {
+		i = t.n
+	} else {
+		lo, hi := int32(0), t.n
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if t.ents[mid].id < id {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		i = lo
+	}
+	if i < t.n && t.ents[i].id == id {
+		t.ents[i].parent = parent
+		return
+	}
+	if t.n >= int32(len(t.ents)) {
+		panic("scpTab: declared capacity exceeded")
+	}
+	for j := t.n; j > i; j-- {
+		t.ents[j] = t.ents[j-1]
+	}
+	t.ents[i] = scpEnt{id: id, parent: parent}
+	t.n++
+}
+
 type ssaFuncBuilder struct {
 	fn           *SSAFunction
 	info         *types.Info
@@ -2139,7 +2203,7 @@ type ssaFuncBuilder struct {
 	// scopeParent records the enclosing scope of each entered scope, so a
 	// declaration can tell an enclosing binding (shadowing) from one in a
 	// sibling scope (an earlier case of the same switch), which is not.
-	scopeParent  map[int32]int32
+	scopeParent  scpTab
 }
 
 type ssaLoopState struct {
@@ -2155,7 +2219,6 @@ func newSSAFuncBuilder(fn *SSAFunction, info *types.Info) (p *ssaFuncBuilder) {
 		info:       info,
 		vars:       map[types.Object]SSAValue{},
 		varScope:    map[types.Object]int32{},
-		scopeParent: map[int32]int32{},
 	}
 }
 
@@ -2168,7 +2231,7 @@ func (fb *ssaFuncBuilder) newBlock(comment string) (s unsafe.Pointer) {
 func (fb *ssaFuncBuilder) enterScope() (prev int32) {
 	fb.nextScopeID++
 	prev = fb.scopeID
-	fb.scopeParent[fb.nextScopeID] = prev
+	fb.scopeParent.set(fb.nextScopeID, prev)
 	fb.scopeID = fb.nextScopeID
 	return prev
 }
@@ -2185,7 +2248,7 @@ func (fb *ssaFuncBuilder) scopeIsAncestor(a, b int32) (ok bool) {
 		if s == 0 {
 			return false
 		}
-		s = fb.scopeParent[s]
+		s = fb.scopeParent.get(s)
 	}
 }
 
