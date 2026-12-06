@@ -2190,7 +2190,7 @@ type ssaFuncBuilder struct {
 	pendingLabel string
 	labels       lblTab
 	deferred     int32
-	typeSubst    map[string]types.Type
+	typeSubst    typeByStr
 	srcScope     *types.Scope
 	srcPkgPath   string // package DECLARING the body being built; differs from fn.Pkg for a monomorphized body
 	fileScope    *types.Scope // imports of the file declaring this function
@@ -4357,7 +4357,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			}
 			runtime.SetCurrentArena(savedArena)
 			bad := false
-			if fb.typeSubst == nil && !dd.Type.IsNil() {
+			if fb.typeSubst.len() == 0 && !dd.Type.IsNil() {
 				// A local type declaration's fields are otherwise unchecked:
 				// `type inner struct { n Undefined }` inside a function left the
 				// field type nil and the compiler DIED in the SSA build (SIGSEGV
@@ -8402,9 +8402,9 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	if len(tparamNames) == 0 || len(tparamNames) > len(named.TArgs) {
 		return nil, nil, false
 	}
-	typeSubst := map[string]types.Type{}
+	typeSubst := typeByStr{}
 	for i, tn := range tparamNames {
-		typeSubst[tn] = named.TArgs[i]
+		typeSubst.set(tn, named.TArgs[i])
 	}
 	callerPkg := ""
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil {
@@ -8424,8 +8424,10 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	// The instantiated receiver's arguments are package state once the clone's
 	// signature is; copy any that were built in a per-member arena first.
 	dmemo := typeByType{}
-	for k, v := range typeSubst {
-		typeSubst[k] = durableType(v, &dmemo)
+	for dsi := int32(0); dsi < typeSubst.idx.Slots(); dsi++ {
+		if _, okD := typeSubst.idx.KeyAt(dsi); okD {
+			typeSubst.vals[dsi] = durableType(typeSubst.vals[dsi], &dmemo)
+		}
 	}
 	sig = resolveMethodSigWithSubst(fd, typeSubst, srcScope)
 	cctx.sigDeclPkgImports = savedImports
@@ -8554,7 +8556,7 @@ func extractRecvTParamNames(t syntax.Expr) (names strlist) {
 
 // resolveMethodSigWithSubst resolves a method's full signature including
 // the receiver, substituting type params via typeSubst.
-func resolveMethodSigWithSubst(fd *syntax.FuncDecl, typeSubst map[string]types.Type, pkgScope *types.Scope) (s *types.Signature) {
+func resolveMethodSigWithSubst(fd *syntax.FuncDecl, typeSubst typeByStr, pkgScope *types.Scope) (s *types.Signature) {
 	if fd == nil || fd.Type == nil {
 		return nil
 	}
@@ -9890,7 +9892,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	// local type names in a child scope. Scoping is Go's, so fb.localTypes is
 	// exactly what is visible at this point in the body.
 	litScope := fb.fn.Pkg.Pkg.Scope
-	if fb.localTypes.len() > 0 || len(fb.typeSubst) > 0 {
+	if fb.localTypes.len() > 0 || fb.typeSubst.len() > 0 {
 		ls := types.NewScope(litScope)
 		for lti := int32(0); lti < fb.localTypes.len(); lti++ {
 			ln, lt := fb.localTypes.at(lti)
@@ -9904,8 +9906,11 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		// "null function or function signature mismatch" because the closure
 		// value was stored void). This is the generic-literal trap recorded in
 		// the wasm section.
-		for tn, tt := range fb.typeSubst {
-			ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, tt).Object())
+		for tsi := int32(0); tsi < fb.typeSubst.idx.Slots(); tsi++ {
+			tn, okT := fb.typeSubst.idx.KeyAt(tsi)
+			if okT {
+				ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, fb.typeSubst.vals[tsi]).Object())
+			}
 		}
 		litScope = ls
 	}
@@ -9922,7 +9927,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		}
 	}
 
-	if fb.typeSubst == nil && e.Type != nil {
+	if fb.typeSubst.len() == 0 && e.Type != nil {
 		// A literal whose enclosing body is NOT a generic instantiation cannot
 		// name a type parameter of its own, so every name in its signature must
 		// resolve, exactly as for a non-generic function or method. `f := func(x
@@ -11259,18 +11264,16 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 	switch e.KindOf() {
 	case syntax.ExprName:
 		ev, _ := syntax.AsName(e)
-		if fb.typeSubst != nil {
-			if t2, ok44 := fb.typeSubst[ev.Value]; ok44 {
-				return t2
-			}
+		if t2, ok44 := fb.typeSubst.get(ev.Value); ok44 {
+			return t2
 		}
 		if t3 := fb.localTypes.get(ev.Value); t3 != nil {
 			return t3
 		}
 		obj := fb.lookupObject(ev.Value)
 		if tn := types.AsTypeName(obj); tn != nil {
-			if tp := types.AsTypeParam(tn.Typ); tp != nil && (fb.typeSubst != nil) {
-				if t4, ok46 := fb.typeSubst[tp.String()]; ok46 {
+			if tp := types.AsTypeParam(tn.Typ); tp != nil {
+				if t4, ok46 := fb.typeSubst.get(tp.String()); ok46 {
 					return t4
 				}
 			}
@@ -11609,16 +11612,18 @@ func (fb *ssaFuncBuilder) fieldType(t types.Type, idx int32) (tv types.Type) {
 	// (*queue).pop at all.
 	if gn := types.AsNamed(t); gn != nil && (len(gn.TArgs) > 0 && len(namedTParams(gn)) > 0) {
 		tparams := namedTParams(gn)
-		merged := map[string]types.Type{}
-		for k, v := range fb.typeSubst {
-			merged[k] = v
+		merged := typeByStr{}
+		for msi := int32(0); msi < fb.typeSubst.idx.Slots(); msi++ {
+			if mk, okM := fb.typeSubst.idx.KeyAt(msi); okM {
+				merged.set(mk, fb.typeSubst.vals[msi])
+			}
 		}
 		n := len(tparams)
 		if len(gn.TArgs) < n {
 			n = len(gn.TArgs)
 		}
 		for i := int32(0); i < int32(n); i++ {
-			merged[tparams[i].String()] = gn.TArgs[i]
+			merged.set(tparams[i].String(), gn.TArgs[i])
 		}
 		saved := fb.typeSubst
 		fb.typeSubst = merged
@@ -11634,10 +11639,10 @@ func (fb *ssaFuncBuilder) fieldType(t types.Type, idx int32) (tv types.Type) {
 // bodies, so a field like newPoint func() P still carries the TypeParam; the
 // concrete binding lives in fb.typeSubst.
 func (fb *ssaFuncBuilder) substTypeParams(t types.Type) (tv types.Type) {
-	if t == nil || fb.typeSubst == nil {
+	if t == nil || fb.typeSubst.len() == 0 {
 		return t
 	}
-	sub := tabFromMap(fb.typeSubst)
+	sub := tabFromTable(&fb.typeSubst)
 	return substTypeIn(t, &sub)
 }
 
@@ -11905,14 +11910,14 @@ func mangleGenericName(plainName string, typeArgs []types.Type) (s string) {
 	return s
 }
 
-func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pkgScope *types.Scope) (t types.Type) {
+func resolveTypeExprWithSubst(e syntax.Expr, typeSubst typeByStr, pkgScope *types.Scope) (t types.Type) {
 	if e.IsNil() {
 		return nil
 	}
 	switch e.KindOf() {
 	case syntax.ExprName:
 		ev, _ := syntax.AsName(e)
-		if t5, ok51 := typeSubst[ev.Value]; ok51 {
+		if t5, ok51 := typeSubst.get(ev.Value); ok51 {
 			return t5
 		}
 		_, obj := types.Universe.LookupParent(ev.Value)
@@ -12079,7 +12084,7 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst map[string]types.Type, pk
 
 // resolveTypeArgsExpr resolves the type arguments of a generic
 // instantiation expression (single type or ListExpr of types).
-func resolveTypeArgsExpr(indexExpr syntax.Expr, typeSubst map[string]types.Type, pkgScope *types.Scope) (ts []types.Type) {
+func resolveTypeArgsExpr(indexExpr syntax.Expr, typeSubst typeByStr, pkgScope *types.Scope) (ts []types.Type) {
 	if indexExpr.IsNil() {
 		return nil
 	}
@@ -12093,7 +12098,7 @@ func resolveTypeArgsExpr(indexExpr syntax.Expr, typeSubst map[string]types.Type,
 	return ts
 }
 
-func resolveSignatureWithSubst(ft *syntax.FuncType, typeSubst map[string]types.Type, pkgScope *types.Scope) (s *types.Signature) {
+func resolveSignatureWithSubst(ft *syntax.FuncType, typeSubst typeByStr, pkgScope *types.Scope) (s *types.Signature) {
 	if ft == nil {
 		return nil
 	}
@@ -12137,7 +12142,7 @@ func resolveSignatureWithSubst(ft *syntax.FuncType, typeSubst map[string]types.T
 	return types.NewSignature(nil, paramTuple, resultTuple, variadic)
 }
 
-func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax.Field, typeMap map[string]types.Type) {
+func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax.Field, typeMap *typeByStr) {
 	if paramType.IsNil() || argType == nil {
 		return
 	}
@@ -12146,7 +12151,7 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 		pt, _ := syntax.AsName(paramType)
 		for _, tp := range tparams {
 			if tp.Name != nil && tp.Name.Value == pt.Value {
-				typeMap[pt.Value] = argType
+				typeMap.set(pt.Value, argType)
 				return
 			}
 		}
@@ -12213,12 +12218,12 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 	}
 }
 
-func inferFromConstraints(tparams []*syntax.Field, typeMap map[string]types.Type) {
+func inferFromConstraints(tparams []*syntax.Field, typeMap *typeByStr) {
 	for _, tp := range tparams {
 		if tp.Name == nil || tp.Type.IsNil() {
 			continue
 		}
-		knownType, ok := typeMap[tp.Name.Value]
+		knownType, ok := typeMap.get(tp.Name.Value)
 		if !ok {
 			continue
 		}
@@ -12226,7 +12231,7 @@ func inferFromConstraints(tparams []*syntax.Field, typeMap map[string]types.Type
 	}
 }
 
-func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type, tparams []*syntax.Field, typeMap map[string]types.Type) {
+func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type, tparams []*syntax.Field, typeMap *typeByStr) {
 	if constraint.IsNil() || concreteType == nil {
 		return
 	}
@@ -12250,8 +12255,8 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 			if name, ok2 := syntax.AsName(c.Elem); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
-						if _, already := typeMap[name.Value]; !already {
-							typeMap[name.Value] = sl.Elem
+						if _, already := typeMap.get(name.Value); !already {
+							typeMap.set(name.Value, sl.Elem)
 						}
 					}
 				}
@@ -12265,8 +12270,8 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 			if name, ok2 := syntax.AsName(c.Key); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
-						if _, already := typeMap[name.Value]; !already {
-							typeMap[name.Value] = m.Key
+						if _, already := typeMap.get(name.Value); !already {
+							typeMap.set(name.Value, m.Key)
 						}
 					}
 				}
@@ -12274,8 +12279,8 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 			if name, ok2 := syntax.AsName(c.Value); ok2 {
 				for _, tp := range tparams {
 					if tp.Name != nil && tp.Name.Value == name.Value {
-						if _, already := typeMap[name.Value]; !already {
-							typeMap[name.Value] = m.Elem
+						if _, already := typeMap.get(name.Value); !already {
+							typeMap.set(name.Value, m.Elem)
 						}
 					}
 				}
@@ -12285,21 +12290,23 @@ func extractConstraintTypeParams(constraint syntax.Expr, concreteType types.Type
 }
 
 func inferTypeArgsFromFunc(fd *syntax.FuncDecl, args []SSAValue) (ts []types.Type) {
-	typeMap := map[string]types.Type{}
+	typeMap := typeByStr{}
 	if fd.Type != nil {
 		for i, param := range fd.Type.ParamList {
 			if i >= len(args) || ssaIsNil(args[i]) || (args[i]).SSAType() == nil {
 				continue
 			}
-			matchTypeParam(param.Type, (args[i]).SSAType(), fd.TParamList, typeMap)
+			matchTypeParam(param.Type, (args[i]).SSAType(), fd.TParamList, &typeMap)
 		}
 	}
 
-	inferFromConstraints(fd.TParamList, typeMap)
+	inferFromConstraints(fd.TParamList, &typeMap)
 	var result typeList
 	for _, tp := range fd.TParamList {
 		if tp.Name != nil {
-			result.add(typeMap[tp.Name.Value])
+			if tv, okTV := typeMap.get(tp.Name.Value); okTV {
+				result.add(tv)
+			}
 		}
 	}
 	return result
@@ -12322,10 +12329,10 @@ func (fb *ssaFuncBuilder) inferTypeArgsFromArgASTs(fd *syntax.FuncDecl, argList 
 	if !anyNil {
 		return typeArgs
 	}
-	typeMap := map[string]types.Type{}
+	typeMap := typeByStr{}
 	for i, tp := range fd.TParamList {
 		if tp.Name != nil && i < len(typeArgs) && typeArgs[i] != nil {
-			typeMap[tp.Name.Value] = typeArgs[i]
+			typeMap.set(tp.Name.Value, typeArgs[i])
 		}
 	}
 	if fd.Type != nil {
@@ -12337,14 +12344,16 @@ func (fb *ssaFuncBuilder) inferTypeArgsFromArgASTs(fd *syntax.FuncDecl, argList 
 			if argAST.IsNil() {
 				continue
 			}
-			fb.unifyParamAST(param.Type, argAST, fd.TParamList, typeMap, argSubst, argScope)
+			fb.unifyParamAST(param.Type, argAST, fd.TParamList, &typeMap, argSubst, argScope)
 		}
 	}
-	inferFromConstraints(fd.TParamList, typeMap)
+	inferFromConstraints(fd.TParamList, &typeMap)
 	var result typeList
 	for _, tp := range fd.TParamList {
 		if tp.Name != nil {
-			result.add(typeMap[tp.Name.Value])
+			if tv, okTV := typeMap.get(tp.Name.Value); okTV {
+				result.add(tv)
+			}
 		}
 	}
 	return result
@@ -12355,7 +12364,7 @@ func (fb *ssaFuncBuilder) inferTypeArgsFromArgASTs(fd *syntax.FuncDecl, argList 
 // inside it. Two shapes matter: a call to a function whose FuncDecl AST is
 // recorded (its result type AST carries the un-erased generic instantiation),
 // and a bare name referring to a parameter of the enclosing function.
-func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map[string]types.Type, sc *types.Scope) {
+func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m typeByStr, sc *types.Scope) {
 	switch arg.KindOf() {
 	case syntax.ExprCall:
 		a, _ := syntax.AsCallExpr(arg)
@@ -12398,7 +12407,7 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 			return syntax.Expr{}, nil, nil
 		}
 		scope := cctx.genericPkgScopes.get(path)
-		return callee.Type.ResultList[0].Type, map[string]types.Type{}, scope
+		return callee.Type.ResultList[0].Type, typeByStr{}, scope
 	case syntax.ExprName:
 		a, _ := syntax.AsName(arg)
 		// Walk the closure parent chain: a free variable captured by a
@@ -12421,7 +12430,7 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m map
 // unifyParamAST structurally unifies a callee parameter type AST against an
 // argument's declared type AST, binding callee type params in typeMap. Leaf
 // exprs on the arg side are resolved with (argSubst, argScope).
-func (fb *ssaFuncBuilder) unifyParamAST(paramAST syntax.Expr, argAST syntax.Expr, tparams []*syntax.Field, typeMap map[string]types.Type, argSubst map[string]types.Type, argScope *types.Scope) {
+func (fb *ssaFuncBuilder) unifyParamAST(paramAST syntax.Expr, argAST syntax.Expr, tparams []*syntax.Field, typeMap *typeByStr, argSubst typeByStr, argScope *types.Scope) {
 	if paramAST.IsNil() || argAST.IsNil() {
 		return
 	}
@@ -12430,12 +12439,12 @@ func (fb *ssaFuncBuilder) unifyParamAST(paramAST syntax.Expr, argAST syntax.Expr
 		pt, _ := syntax.AsName(paramAST)
 		for _, tp := range tparams {
 			if tp.Name != nil && tp.Name.Value == pt.Value {
-				if _, already := typeMap[pt.Value]; already {
+				if _, already := typeMap.get(pt.Value); already {
 					return
 				}
 				t := resolveTypeExprWithSubst(argAST, argSubst, argScope)
 				if t != nil {
-					typeMap[pt.Value] = t
+					typeMap.set(pt.Value, t)
 				}
 				return
 			}
@@ -12523,10 +12532,10 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 		durableEnd(saveDurable)
 		return fb.emitCallToSSAFunc(fn5, args, hasDots), true
 	}
-	typeSubst := map[string]types.Type{}
+	typeSubst := typeByStr{}
 	for i, tp := range fd.TParamList {
 		if tp.Name != nil && i < len(typeArgs) && typeArgs[i] != nil {
-			typeSubst[tp.Name.Value] = typeArgs[i]
+			typeSubst.set(tp.Name.Value, typeArgs[i])
 		}
 	}
 	var srcScope *types.Scope
@@ -12750,17 +12759,19 @@ func (fb *ssaFuncBuilder) resolveExplicitTypeArgs(indexExpr syntax.Expr, fd *syn
 		result.add(t)
 	}
 	if len(result) < len(fd.TParamList) {
-		typeMap := map[string]types.Type{}
+		typeMap := typeByStr{}
 		for i, tp := range fd.TParamList {
 			if tp.Name != nil && i < len(result) && result[i] != nil {
-				typeMap[tp.Name.Value] = result[i]
+				typeMap.set(tp.Name.Value, result[i])
 			}
 		}
-		inferFromConstraints(fd.TParamList, typeMap)
+		inferFromConstraints(fd.TParamList, &typeMap)
 		result = nil
 		for _, tp := range fd.TParamList {
 			if tp.Name != nil {
-				result.add(typeMap[tp.Name.Value])
+				if tv, okTV := typeMap.get(tp.Name.Value); okTV {
+				result.add(tv)
+			}
 			}
 		}
 	}
