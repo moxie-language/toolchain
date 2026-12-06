@@ -5600,10 +5600,10 @@ func retainGraphsOnly(needed []string) {
 // materialised. Needs are in dependency order, so loading them in that order
 // lets each mxh resolve its imports' names while it parses.
 func graphNeedsInit(pkgs []*pkgInfo) {
-	if cctx.pkgNeeds == nil {
+	if cctx.pkgNeeds.len() == 0 {
 		computeGraphNeeds(pkgs)
 	}
-	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(int32(len(cctx.pkgNeeds)))|" bypath="|simpleItoa(int32(cctx.pkgByPath.len()))|" lastuse="|simpleItoa(cctx.dispLastUse.Len())|" arenas="|simpleItoa(cctx.dispTier2Arena.len())|"\n")
+	mxutil.WriteStr(2, "  gni pkgs="|simpleItoa(int32(len(pkgs)))|" needs="|simpleItoa(cctx.pkgNeeds.len())|" bypath="|simpleItoa(int32(cctx.pkgByPath.len()))|" lastuse="|simpleItoa(cctx.dispLastUse.Len())|" arenas="|simpleItoa(cctx.dispTier2Arena.len())|"\n")
 	retainGraphsOnly(nil)
 	resetParseScope()
 }
@@ -7889,7 +7889,10 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		// parses - and nothing beyond it. Everything outside this package's
 		// closure is released first, so the working set is the closure rather
 		// than the whole build.
-		needs := cctx.pkgNeeds[dispPkgKey(pkg)]
+		var needs []string
+		if ni := cctx.pkgNeeds.slotOf(dispPkgKey(pkg)); ni >= 0 {
+			needs = cctx.pkgNeeds.vals[ni]
+		}
 		retainGraphsOnly(needs)
 		resetParseScope()
 		before := int32(len(cctx.universe.Registry))
@@ -8050,8 +8053,8 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 		order.Set(dispPkgKey(p), int32(i))
 	}
 	runtime.ManualArenaExit(runtime.RootArena())
-	if cctx.pkgNeeds == nil {
-		cctx.pkgNeeds = map[string][]string{}
+	if cctx.pkgNeeds.len() == 0 {
+		cctx.pkgNeeds = newStrsTab(runtime.RootArena())
 	}
 	cctx.pkgByPath = byPath
 	cctx.pkgOrder = order
@@ -8074,7 +8077,7 @@ func computeGraphNeeds(pkgs []*pkgInfo) {
 			ks.add(k)
 		}
 		sortByPkgOrder(ks)
-		cctx.pkgNeeds[key] = ks
+		cctx.pkgNeeds.set(key, ks)
 		for _, k := range ks {
 			dispLastUseSet(k, int32(i))
 		}
@@ -9275,7 +9278,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 	if cctx.buildArena == nil {
 		cctx.buildArena = runtime.CurrentArena()
 		cctx.graphCacheBase = cacheBase
-		if cctx.pkgNeeds == nil {
+		if cctx.pkgNeeds.len() == 0 {
 			computeGraphNeeds(pkgs)
 		}
 		// Release every graph materialised by the pre-pass; the loop below
@@ -9326,7 +9329,10 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		// releasing outside it cannot dangle a type: see retainGraphsOnly.
 		pkgKey := dispPkgKey(pkg)
 		cctx.curPkgIdx = int32(pi)
-		needs := cctx.pkgNeeds[pkgKey]
+		var needs []string
+		if ni := cctx.pkgNeeds.slotOf(pkgKey); ni >= 0 {
+			needs = cctx.pkgNeeds.vals[ni]
+		}
 		resetParseScope()
 		// The release is NOT applied in this loop. It has now been measured to
 		// fail in two independent ways, and each is a distinct class:
