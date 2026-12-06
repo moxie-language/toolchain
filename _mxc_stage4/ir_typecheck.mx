@@ -87,7 +87,7 @@ type compileCtx struct {
 	constErrN            int32
 	constErrPkg          []string // the 8 most recent const errors, as a ring
 	constErrMsg          []string
-	constValMap          map[string]int64
+	constValMap          int64ByStr
 	embedVars            embedByStr
 	linkDataVars         linkDataByStr
 	linknameMap          []strPair
@@ -108,7 +108,7 @@ type compileCtx struct {
 	// bytes and randomPoint retried forever. The clone's own signature already
 	// carries the substituted receiver; this keeps it reachable from the arm
 	// scan, which only has member names to go on.
-	genericMethodInsts map[string]types.Type
+	genericMethodInsts typeByStr
 	mxhGenerics          map[string]map[string]bool // pkgPath -> generic decl names (from mxh)
 	pkgGenerics          []string                   // generic decl names collected for the current package
 	genericPkgScopes     scopeByStr
@@ -294,7 +294,7 @@ type compileCtx struct {
 	// internal/trace did not compile at all ("use of undefined value
 	// '@reflect/types.type:slice:named:trace.perP'"). Entries live in
 	// cctx.compileArena, so reading them at module tail is safe.
-	localTypeReg         map[string]types.Type
+	localTypeReg         typeByStr
 	// localTypeTag gives each function-local type declaration a unique
 	// discriminator ("#1", "#2", ...) keyed by its TypeName. A local type's
 	// Obj.Name is only "T", so two declarations named T in one package were
@@ -767,7 +767,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 
 	cctx.parseErrors = nil
 	cctx.pkgGenerics = nil
-	cctx.constValMap = nil
+	cctx.constValMap.clear()
 	cctx.tcPkgSrc = []byte{:len(src)}; copy(cctx.tcPkgSrc, src)
 	cctx.compileExportMap = scanExportPragmas(cctx.tcPkgSrc)
 	file, _ := syntax.ParseBytesArena(token.NewFileBase(name|".mx"), src, collectParseError, nil, 0, arena)
@@ -1028,10 +1028,10 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 							// create and grow in the root arena.
 							saved := runtime.CurrentArena()
 							runtime.SetCurrentArena(runtime.RootArena())
-							if cctx.constValMap == nil {
-								cctx.constValMap = map[string]int64{}
+							if cctx.constValMap.len() == 0 {
+								cctx.constValMap.reserve(256)
 							}
-							cctx.constValMap[n.Value] = ci.V
+							cctx.constValMap.set(n.Value, ci.V)
 							runtime.SetCurrentArena(saved)
 						}
 					}
@@ -1955,7 +1955,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
-		cctx.localTypeReg = nil
+		cctx.localTypeReg.clear()
 		cctx.localTypeTag.clear()
 		return string(resCopy)
 	}
@@ -2004,7 +2004,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
-		cctx.localTypeReg = nil
+		cctx.localTypeReg.clear()
 		cctx.localTypeTag.clear()
 		return string(resCopy)
 	}
@@ -2053,7 +2053,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 		}
 		runtime.ArenaFree(arena)
 		cctx.compileArena = nil
-		cctx.localTypeReg = nil
+		cctx.localTypeReg.clear()
 		cctx.localTypeTag.clear()
 		return string(resCopy)
 	}
@@ -2075,7 +2075,7 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	}
 	runtime.ArenaFree(arena)
 	cctx.compileArena = nil
-	cctx.localTypeReg = nil
+	cctx.localTypeReg.clear()
 	cctx.localTypeTag.clear()
 	memLine("   ci-free "|name)
 	return result
@@ -2426,7 +2426,7 @@ func compileTargetOS() (s string) {
 	return "linux"
 }
 
-func resolveArrayLenFromSrc(p token.Pos, cmap map[string]int64) (n int64) {
+func resolveArrayLenFromSrc(p token.Pos, cmap int64ByStr) (n int64) {
 	line := p.Line()
 	col := p.Col()
 	if line == 0 || col == 0 || cctx.tcPkgSrc == nil {
@@ -2461,7 +2461,7 @@ func resolveArrayLenFromSrc(p token.Pos, cmap map[string]int64) (n int64) {
 		return -1
 	}
 	name := string(cctx.tcPkgSrc[start:off])
-	if v, ok := cmap[name]; ok {
+	if v, ok := cmap.get(name); ok {
 		if off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == '+' {
 			off++
 			for off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == ' ' {
@@ -2511,7 +2511,7 @@ func resolveArrayLenFromSrc(p token.Pos, cmap map[string]int64) (n int64) {
 	return -1
 }
 
-func resolveLocalConst(src []byte, off int32, cmap map[string]int64) (n int64) {
+func resolveLocalConst(src []byte, off int32, cmap int64ByStr) (n int64) {
 	start := off
 	for off < len(src) && ((src[off] >= 'a' && src[off] <= 'z') || (src[off] >= 'A' && src[off] <= 'Z') || (src[off] >= '0' && src[off] <= '9') || src[off] == '_') {
 		off++
@@ -2520,7 +2520,7 @@ func resolveLocalConst(src []byte, off int32, cmap map[string]int64) (n int64) {
 		return -1
 	}
 	name := string(src[start:off])
-	if v, ok := cmap[name]; ok {
+	if v, ok := cmap.get(name); ok {
 		return v
 	}
 	n := int64(0)
@@ -2612,10 +2612,8 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 				return k.Val
 			}
 		}
-		if cctx.constValMap != nil {
-			if v, ok := cctx.constValMap[ex.Value]; ok {
-				return (&types.ConstInt{Kind: types.ConstIntKind, V:v}).Const()
-			}
+		if v, ok := cctx.constValMap.get(ex.Value); ok {
+			return (&types.ConstInt{Kind: types.ConstIntKind, V:v}).Const()
 		}
 	case syntax.ExprOperation:
 		ex, _ := syntax.AsOperation(e)
@@ -3090,7 +3088,7 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 						n = ci.V
 					}
 				}
-				if n == -1 && cctx.constValMap != nil {
+				if n == -1 && cctx.constValMap.len() > 0 {
 					epos := ex.Pos()
 					n = resolveArrayLenFromSrc(epos, cctx.constValMap)
 				}

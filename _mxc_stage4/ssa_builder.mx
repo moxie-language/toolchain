@@ -8425,8 +8425,8 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	// signature is; copy any that were built in a per-member arena first.
 	dmemo := typeByType{}
 	for dsi := int32(0); dsi < typeSubst.idx.Slots(); dsi++ {
-		if _, okD := typeSubst.idx.KeyAt(dsi); okD {
-			typeSubst.vals[dsi] = durableType(typeSubst.vals[dsi], &dmemo)
+		if _, drow, okD := typeSubst.rowAt(dsi); okD {
+			typeSubst.vals[drow] = durableType(typeSubst.vals[drow], &dmemo)
 		}
 	}
 	sig = resolveMethodSigWithSubst(fd, typeSubst, srcScope)
@@ -8470,21 +8470,20 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	// *hmacDRBG[sha256.Digest] has no arm and the invoke falls through to the
 	// zero value.
 	if sig.Recv != nil && sig.Recv.Typ != nil {
-		if cctx.genericMethodInsts == nil {
-			// The map outlives this frame and every frame after it, so it must
-			// not be allocated in the current one: a map created here dies with
-			// buildBody's arena and the NEXT insert crashes in
-			// hashmapContentSet on the dead buckets.
+		if cctx.genericMethodInsts.len() == 0 {
+			// The table outlives this frame and every frame after it, so its
+			// backing is taken in the root arena: a table grown here dies with
+			// buildBody's arena and the NEXT insert writes into the dead rows.
 			savedArena := runtime.CurrentArena()
 			runtime.SetCurrentArena(runtime.RootArena())
-			cctx.genericMethodInsts = map[string]types.Type{}
+			cctx.genericMethodInsts.reserve(1024)
 			runtime.SetCurrentArena(savedArena)
 		}
 		ownerPath := ""
 		if fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil {
 			ownerPath = fb.fn.Pkg.Pkg.Path
 		}
-		cctx.genericMethodInsts[ownerPath | "|" | mangledName] = sig.Recv.Typ
+		cctx.genericMethodInsts.set(ownerPath | "|" | mangledName, sig.Recv.Typ)
 	}
 	durableEnd(saveDurable)
 	subFb := newSSAFuncBuilder(fn, fb.info)
@@ -9907,9 +9906,9 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 		// value was stored void). This is the generic-literal trap recorded in
 		// the wasm section.
 		for tsi := int32(0); tsi < fb.typeSubst.idx.Slots(); tsi++ {
-			tn, okT := fb.typeSubst.idx.KeyAt(tsi)
+			tn, trow, okT := fb.typeSubst.rowAt(tsi)
 			if okT {
-				ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, fb.typeSubst.vals[tsi]).Object())
+				ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, tn, fb.typeSubst.vals[trow]).Object())
 			}
 		}
 		litScope = ls
@@ -11614,8 +11613,8 @@ func (fb *ssaFuncBuilder) fieldType(t types.Type, idx int32) (tv types.Type) {
 		tparams := namedTParams(gn)
 		merged := typeByStr{}
 		for msi := int32(0); msi < fb.typeSubst.idx.Slots(); msi++ {
-			if mk, okM := fb.typeSubst.idx.KeyAt(msi); okM {
-				merged.set(mk, fb.typeSubst.vals[msi])
+			if mk, mrow, okM := fb.typeSubst.rowAt(msi); okM {
+				merged.set(mk, fb.typeSubst.vals[mrow])
 			}
 		}
 		n := len(tparams)
@@ -11721,7 +11720,7 @@ func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 		if len(tparams) == 0 {
 			return t
 		}
-		inner := map[string]types.Type{}
+		inner := typeByStr{}
 		changed := false
 		if len(tt.TArgs) > 0 {
 			n := len(tparams)
@@ -11733,7 +11732,7 @@ func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 				if a != tt.TArgs[i] {
 					changed = true
 				}
-				inner[tparams[i].String()] = a
+				inner.set(tparams[i].String(), a)
 			}
 		} else {
 			// A generic type written inside a generic declaration carries no
@@ -11745,7 +11744,7 @@ func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 			// substituted struct.
 			for i := int32(0); i < int32(len(tparams)); i++ {
 				if r, ok := sub.get(tparams[i].String()); ok {
-					inner[tparams[i].String()] = r
+					inner.set(tparams[i].String(), r)
 					changed = true
 				}
 			}
@@ -11763,7 +11762,7 @@ func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 		// emitter agree on the arguments.
 		args := typeList{}
 		for i := int32(0); i < int32(len(tt.TParams)); i++ {
-			if r, ok := inner[tt.TParams[i].String()]; ok {
+			if r, ok := inner.get(tt.TParams[i].String()); ok {
 				args.add(r)
 			} else {
 				args.add(tt.TParams[i].Type())
@@ -12385,11 +12384,11 @@ func (fb *ssaFuncBuilder) declaredTypeAST(arg syntax.Expr) (e syntax.Expr, m typ
 			fname = fun.Value
 			if fb.srcScope != nil {
 				for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
-					gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+					gPkg, grow, okK := cctx.genericPkgScopes.rowAt(si)
 					if !okK {
 						continue
 					}
-					if cctx.genericPkgScopes.vals[si] == fb.srcScope {
+					if cctx.genericPkgScopes.vals[grow] == fb.srcScope {
 						path = gPkg
 						break
 					}
@@ -12649,11 +12648,11 @@ func (fb *ssaFuncBuilder) tryGenericLocalCall(funcName string, argList []syntax.
 	fd := cctx.genericFuncDecls.get(key)
 	if fd == nil && fb.srcScope != nil {
 		for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
-			gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+			gPkg, grow, okK := cctx.genericPkgScopes.rowAt(si)
 			if !okK {
 				continue
 			}
-			if cctx.genericPkgScopes.vals[si] == fb.srcScope {
+			if cctx.genericPkgScopes.vals[grow] == fb.srcScope {
 				key = gPkg | "." | funcName
 				fd = cctx.genericFuncDecls.get(key)
 				if fd == nil && gPkg != fb.fn.Pkg.Pkg.Path {
@@ -12706,11 +12705,11 @@ func (fb *ssaFuncBuilder) tryGenericCallFromIndex(ie *syntax.IndexExpr, argList 
 		fd := cctx.genericFuncDecls.get(key)
 		if fd == nil && fb.srcScope != nil {
 			for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
-				gPkg, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+				gPkg, grow, okK := cctx.genericPkgScopes.rowAt(si)
 				if !okK {
 					continue
 				}
-				if cctx.genericPkgScopes.vals[si] == fb.srcScope {
+				if cctx.genericPkgScopes.vals[grow] == fb.srcScope {
 					key = gPkg | "." | x.Value
 					fd = cctx.genericFuncDecls.get(key)
 					if fd != nil {

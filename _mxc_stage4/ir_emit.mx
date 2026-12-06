@@ -1059,10 +1059,11 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 	gcap := uint64(0)
 	gn := int32(0)
 	for ai := int32(0); ai < cctx.dispTier2Arena.idx.Slots(); ai++ {
-		if _, okA := cctx.dispTier2Arena.idx.KeyAt(ai); !okA {
+		_, arow, okA := cctx.dispTier2Arena.rowAt(ai)
+		if !okA {
 			continue
 		}
-		ga := cctx.dispTier2Arena.vals[ai]
+		ga := cctx.dispTier2Arena.vals[arow]
 		if ga == nil {
 			continue
 		}
@@ -1092,7 +1093,7 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 	// ahead is the price of generics and no release can touch it at this point.
 	genN := int32(0)
 	for si := int32(0); si < cctx.genericPkgScopes.idx.Slots(); si++ {
-		gn2, okK := cctx.genericPkgScopes.idx.KeyAt(si)
+		gn2, _, okK := cctx.genericPkgScopes.rowAt(si)
 		if !okK {
 			continue
 		}
@@ -1640,7 +1641,13 @@ func emitIR(e *irEmitter) (s string) {
 	e.resolveAllNamedTypes()
 	mxutil.WriteStr(2, "    EM3 named types rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
 
+	// The table is filled from inside member frames and read after the last of
+	// them has been reset, so its rows are taken in the arena that is current
+	// here - the package arena - and every later growth lands there too. A
+	// slice-backed table grown in a member's arena loses the rows that member
+	// added, which is a descriptor referenced but never defined.
 	e.pendTypeDescs.clear()
+	e.pendTypeDescs.reserve(4096)
 	for _, m := range e.members {
 		fn := (*SSAFunction)(memberFunc(m))
 		if fn != nil && e.pkg.HasBody(fn.name) && fn.Signature != nil {

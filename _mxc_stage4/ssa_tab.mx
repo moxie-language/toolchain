@@ -385,6 +385,15 @@ func (t *scopeByStr) set(k string, v *types.Scope) {
 
 func (t *scopeByStr) len() (n int32) { return t.idx.Len() }
 
+func (t *scopeByStr) rowAt(i int32) (k string, row int32, ok bool) {
+	k, ok = t.idx.KeyAt(i)
+	if !ok {
+		return "", 0, false
+	}
+	row, ok = t.idx.Get(k)
+	return k, row, ok
+}
+
 func (t *scopeByStr) clear() {
 	t.idx.Clear()
 	t.vals = nil
@@ -519,6 +528,15 @@ func (t *arenaByStr) clear() {
 }
 
 func (t *arenaByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *arenaByStr) rowAt(i int32) (k string, row int32, ok bool) {
+	k, ok = t.idx.KeyAt(i)
+	if !ok {
+		return "", 0, false
+	}
+	row, ok = t.idx.Get(k)
+	return k, row, ok
+}
 
 func (t *arenaByStr) reserve(rows int32) {
 	t.a = runtime.RootArena()
@@ -670,6 +688,59 @@ func (t *typeByType) set(k types.Type, v types.Type) {
 		return
 	}
 	t.vals[slot] = v
+}
+
+// int64ByStr is a map[string]int64: the checker's named-constant table.
+type int64ByStr struct {
+	idx  mxutil.StrTab
+	vals []int64
+	n    int32
+	a    *runtime.Arena
+}
+
+func (t *int64ByStr) get(k string) (v int64, ok bool) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return 0, false
+	}
+	return t.vals[slot], true
+}
+
+func (t *int64ByStr) set(k string, v int64) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			if t.a != nil {
+				runtime.ManualArenaEnter(t.a)
+			}
+			t.vals = push(t.vals, v)
+			if t.a != nil {
+				runtime.ManualArenaExit(t.a)
+			}
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *int64ByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *int64ByStr) reserve(rows int32) {
+	t.a = runtime.CurrentArena()
+	t.idx.Reserve(rows)
+	t.vals = []int64{:rows}
+	t.n = 0
+}
+
+func (t *int64ByStr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
 }
 
 // i32Tab is ptrTab keyed by an int32: block indices and field numbers.
@@ -906,6 +977,7 @@ type typeByStr struct {
 	idx  mxutil.StrTab
 	vals []types.Type
 	n    int32
+	a    *runtime.Arena
 }
 
 func (t *typeByStr) get(k string) (v types.Type, ok bool) {
@@ -922,7 +994,13 @@ func (t *typeByStr) set(k string, v types.Type) {
 		slot = t.n
 		t.idx.Set(k, slot)
 		if t.n >= int32(len(t.vals)) {
+			if t.a != nil {
+				runtime.ManualArenaEnter(t.a)
+			}
 			t.vals = push(t.vals, v)
+			if t.a != nil {
+				runtime.ManualArenaExit(t.a)
+			}
 		} else {
 			t.vals[t.n] = v
 		}
@@ -932,7 +1010,31 @@ func (t *typeByStr) set(k string, v types.Type) {
 	t.vals[slot] = v
 }
 
+// reserve pins the table to the arena that is current NOW and makes room for
+// rows. A table that outlives the frame that fills it calls this inside the
+// arena window it wants (the compile arena for a per-package registry, the root
+// for a whole-build one), and every later growth lands there too.
+func (t *typeByStr) reserve(rows int32) {
+	t.a = runtime.CurrentArena()
+	t.idx.Reserve(rows)
+	t.vals = []types.Type{:rows}
+	t.n = 0
+}
+
 func (t *typeByStr) len() (n int32) { return t.idx.Len() }
+
+// rowAt maps a PROBE slot to the row it names. KeyAt gives the key at a probe
+// slot and Get gives the row recorded for that key; the probe slot is not the
+// row, so an iteration that indexes vals by the probe slot reads the wrong row
+// or past the end.
+func (t *typeByStr) rowAt(i int32) (k string, row int32, ok bool) {
+	k, ok = t.idx.KeyAt(i)
+	if !ok {
+		return "", 0, false
+	}
+	row, ok = t.idx.Get(k)
+	return k, row, ok
+}
 
 func (t *typeByStr) clear() {
 	t.idx.Clear()
