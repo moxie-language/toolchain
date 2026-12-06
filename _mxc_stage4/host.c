@@ -19,6 +19,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/sysinfo.h>
+#include <linux/futex.h>
 
 __attribute__((constructor))
 static void raise_stack_limit(void) {
@@ -219,6 +220,19 @@ static uint32_t next_pow2(uint32_t v) {
 
 static uint32_t ring_align8(uint32_t n) { return (n + 7) & ~(uint32_t)7; }
 
+/* The rings are process-private mappings, so the futex is PRIVATE and the
+   word is the index the waiter is watching: a reader sleeps on writeIdx, a
+   sender on readIdx. A sender that only polled woke 10000 times a second per
+   idle worker; nothing wakes a worker now except a dispatch, a result or a
+   close. */
+static void ring_wake_write(mxc_ring* r) {
+    syscall(SYS_futex, (uint32_t*)&r->writeIdx, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+}
+
+static void ring_wake_read(mxc_ring* r) {
+    syscall(SYS_futex, (uint32_t*)&r->readIdx, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+}
+
 void* mxc_ring_create(int32_t dataSize) {
     uint32_t cap = next_pow2((uint32_t)dataSize);
     if (cap < 4096) cap = 4096;
@@ -243,6 +257,37 @@ void mxc_ring_destroy(void* ring) {
 void mxc_ring_close(void* ring) {
     mxc_ring* r = (mxc_ring*)ring;
     atomic_store_explicit(&r->closed, 1, memory_order_release);
+    ring_wake_write(r);
+    ring_wake_read(r);
+}
+
+/* Block until a message header is available or the ring is closed.
+   Returns 1 when there is something to peek, -1 when closed and empty.
+   The caller re-peeks: a partial message leaves the header visible and the
+   loop below re-waits on the same index. */
+int32_t mxc_ring_wait(void* ring) {
+    mxc_ring* r = (mxc_ring*)ring;
+    for (;;) {
+        uint32_t w = atomic_load_explicit(&r->writeIdx, memory_order_acquire);
+        uint32_t rd = atomic_load_explicit(&r->readIdx, memory_order_relaxed);
+        if (w - rd >= 4) return 1;
+        if (atomic_load_explicit(&r->closed, memory_order_acquire)) return -1;
+        syscall(SYS_futex, (uint32_t*)&r->writeIdx, FUTEX_WAIT_PRIVATE, w, NULL, NULL, 0);
+    }
+}
+
+/* Block until a message of at most `len` bytes fits. Returns 1 when it fits,
+   -1 when the ring is closed. */
+int32_t mxc_ring_wait_space(void* ring, int32_t size) {
+    mxc_ring* r = (mxc_ring*)ring;
+    uint32_t need = ring_align8(4 + (uint32_t)size);
+    for (;;) {
+        uint32_t rd = atomic_load_explicit(&r->readIdx, memory_order_acquire);
+        uint32_t w = atomic_load_explicit(&r->writeIdx, memory_order_relaxed);
+        if (r->size - (w - rd) >= need) return 1;
+        if (atomic_load_explicit(&r->closed, memory_order_acquire)) return -1;
+        syscall(SYS_futex, (uint32_t*)&r->readIdx, FUTEX_WAIT_PRIVATE, rd, NULL, NULL, 0);
+    }
 }
 
 int32_t mxc_ring_closed(void* ring) {
@@ -302,6 +347,7 @@ int32_t mxc_ring_send(void* ring, const char* data, int32_t len) {
         ring_write_bytes(r, w + padStart, zeros, padEnd - padStart);
     }
     atomic_store_explicit(&r->writeIdx, w + total, memory_order_release);
+    ring_wake_write(r);
     return 0;
 }
 
@@ -352,6 +398,7 @@ int32_t mxc_ring_recv(void* ring, char* buf, int32_t bufcap) {
         ring_read_bytes(r, rd + 4, buf, copyLen);
     }
     atomic_store_explicit(&r->readIdx, rd + total, memory_order_release);
+    ring_wake_read(r);
     return (int32_t)msgLen;
 }
 

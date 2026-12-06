@@ -430,6 +430,10 @@ func cRingSend(ring unsafe.Pointer, data unsafe.Pointer, dlen int32) (n int32)
 func cRingPeekLen(ring unsafe.Pointer) (n int32)
 //export mxc_ring_recv
 func cRingRecv(ring unsafe.Pointer, buf unsafe.Pointer, bufcap int32) (n int32)
+//export mxc_ring_wait
+func cRingWait(ring unsafe.Pointer) (n int32)
+//export mxc_ring_wait_space
+func cRingWaitSpace(ring unsafe.Pointer, size int32) (n int32)
 
 // Thread FFI
 //export mxc_spawn_thread
@@ -9541,7 +9545,12 @@ func ringSend(ring unsafe.Pointer, data []byte) (ok bool) {
 		if rc < 0 {
 			return false
 		}
-		cUsleep(100) // backpressure
+		// Backpressure parks on the ring's read index; the receiver's advance
+		// is the wake. A 100us poll was the sender waking to find the same full
+		// ring, and every idle worker waking 10000 times a second.
+		if cRingWaitSpace(ring, int32(len(data))) < 0 {
+			return false
+		}
 	}
 }
 
@@ -9561,7 +9570,11 @@ func ringRecv(ring unsafe.Pointer) (data []byte, ok bool) {
 		if pn < 0 {
 			return nil, false
 		}
-		cUsleep(100)
+		// Park on the ring's write index. A worker has nothing to do until a
+		// dispatch, a close or a result arrives, and the sender wakes this.
+		if cRingWait(ring) < 0 {
+			return nil, false
+		}
 	}
 }
 
