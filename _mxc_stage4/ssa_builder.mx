@@ -1917,6 +1917,63 @@ func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 }
 
 // ssaFuncBuilder builds one SSAFunction body.
+// lblEnt is one labelled block, sorted by key so a lookup is a binary search
+// and no hashing is involved.
+type lblEnt struct {
+	key   string
+	block *SSABasicBlock
+}
+
+// lblTab maps a source label to the block it names. A function has few labels,
+// so a sorted slice with a declared capacity replaces the map: inserts are O(n)
+// moves, lookups O(log n), and there is no growth path to reason about.
+type lblTab struct {
+	ents []lblEnt
+	n    int32
+}
+
+func (t *lblTab) get(k string) (b *SSABasicBlock) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		return t.ents[lo].block
+	}
+	return nil
+}
+
+func (t *lblTab) set(k string, b *SSABasicBlock) {
+	lo, hi := int32(0), t.n
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if t.ents[mid].key < k {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < t.n && t.ents[lo].key == k {
+		t.ents[lo].block = b
+		return
+	}
+	// The bound is the declaration. Past it the declaration does not describe
+	// the data, so it is refused by name instead of writing past the rows.
+	if t.n >= int32(len(t.ents)) {
+		panic("lblTab: declared capacity exceeded")
+	}
+	for i := t.n; i > lo; i-- {
+		t.ents[i] = t.ents[i-1]
+	}
+	t.ents[lo] = lblEnt{key: k, block: b}
+	t.n++
+}
+
 type ssaFuncBuilder struct {
 	fn           *SSAFunction
 	info         *types.Info
@@ -1938,7 +1995,7 @@ type ssaFuncBuilder struct {
 
 	loops        []ssaLoopState
 	pendingLabel string
-	labels       map[string]*SSABasicBlock
+	labels       lblTab
 	deferred     int32
 	typeSubst    map[string]types.Type
 	srcScope     *types.Scope
@@ -2033,14 +2090,14 @@ func (fb *ssaFuncBuilder) bindingShadows(obj types.Object) (ok bool) {
 }
 
 func (fb *ssaFuncBuilder) labelBlock(name string) (s unsafe.Pointer) {
-	if fb.labels == nil {
-		fb.labels = map[string]*SSABasicBlock{}
+	if len(fb.labels.ents) == 0 {
+		fb.labels.ents = []lblEnt{:1024}
 	}
-	if lb := fb.labels[name]; lb != nil {
+	if lb := fb.labels.get(name); lb != nil {
 		return unsafe.Pointer(lb)
 	}
 	nb := (*SSABasicBlock)(fb.newBlock("label." | name))
-	fb.labels[name] = nb
+	fb.labels.set(name, nb)
 	return unsafe.Pointer(nb)
 }
 
