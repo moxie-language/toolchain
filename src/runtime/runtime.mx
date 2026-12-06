@@ -23,6 +23,37 @@ type timeUnit int64
 // package.
 func initAll()
 
+// domainVarsDone records that THIS domain has run the runtime package's
+// variable initialisers. It is a binding rather than a constant because it is
+// per-domain state: a spawned domain starts with zeroed TLS and must run the
+// initialisers again in its own copies.
+domainVarsDone bool
+
+// ensureDomainVars runs the runtime package's variable initialisers once per
+// domain, before anything reads a runtime binding.
+//
+// A spawned domain starts with zeroed TLS, so every runtime binding is zero in
+// it: initDomain reads arenaRootRegions, fnStackMax and the mmap flags, the
+// codec reads kindMask and flagNamed, printFD selects the descriptor println
+// writes through. None of those may be read before the initialisers have run,
+// and initDomain runs before initAll, so initAll cannot be the place. Both
+// domain entry points (main and InitCShared) call this first.
+//
+// The initialisers themselves have no source-level name: the compiler emits
+// them into the package's __varinit member and injects the call into
+// domainVarsHook below. The hook is empty in the source because a domain entry
+// is the only thing that may call it.
+func ensureDomainVars() {
+	if domainVarsDone {
+		return
+	}
+	domainVarsDone = true
+	domainVarsHook()
+}
+
+func domainVarsHook() {
+}
+
 //:linkname callMain main.main
 func callMain()
 

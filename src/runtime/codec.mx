@@ -984,10 +984,7 @@ type codecSeenSet struct {
 // 137 MILLION allocations re-expanding the same graph. The cap is a runaway
 // guard, so it sits far above any real graph rather than at the size a
 // stdlib package's type universe actually reaches.
-enum (
-	_ = iota
-	codecSeenCap = 1 << 21
-)
+codecSeenCap = 1 << 21
 
 
 
@@ -1388,6 +1385,21 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 			codecWriteVarint(cb, codecTagNil)
 			return
 		}
+		// A graph can cycle through a map, and a map is an object with an
+		// identity: the hashmap pointer. The compiler's SSA package keeps its
+		// members in one, every member's function points back at the package,
+		// and encoding such a value recursed without bound - gdb showed 220
+		// frames of codecEncodeValue at one call site, allocating nothing, one
+		// level per member visited. Registering the map before its entries are
+		// walked turns the repeat into a back-reference, exactly as for a
+		// pointer or a struct base. The decoder registers the hashmap it
+		// creates at the same position, so the indices stay aligned.
+		if idx := codecSeenLookup(ss, m, 1); idx >= 0 {
+			codecWriteVarint(cb, codecTagBackref)
+			codecWriteVarint(cb, uint64(uint32(idx)))
+			return
+		}
+		codecSeenAdd(ss, m, 1)
 		codecWriteVarint(cb, codecTagPtr)
 		hm := (*hashmap)(m)
 		fixupFlags := uint8(0)
@@ -1781,9 +1793,20 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) unsafe.Po
 func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr, alg uint8, flags uint8, kt, vt *RawType) (m *hashmap) {
 	tag := codecReadVarint(cb)
 	if tag == codecTagNil { return nil }
+	if tag == codecTagBackref {
+		// A map already decoded in this payload: the same hashmap, not a copy.
+		idx := int32(codecReadVarint(cb))
+		p := codecDecodeSeenLookup(ds, idx)
+		if p == nil { runtimePanic("codec: map backref out of range") }
+		return (*hashmap)(p)
+	}
 	if tag != codecTagPtr { runtimePanic("codec: map expected ptr tag") }
 	cnt := int32(codecReadVarint(cb))
 	m = hashmapMake(keySz, valSz, uintptr(cnt), alg)
+	// Registered before the entries are filled, at the position the encoder
+	// registered it: a cycle back to this map resolves to it instead of
+	// building it again forever.
+	codecDecodeSeenAdd(ds, unsafe.Pointer(m))
 	if cnt == 0 { return }
 	fixKey := flags&8 != 0; fixStrVal := flags&1 != 0; fixVal := flags&2 != 0; fixIface := flags&4 != 0
 	fixDeep := flags&codecMapValDeep != 0
@@ -2030,25 +2053,6 @@ func codecEncodeIfaceValue(cb *CodecBuf, ss *codecSeenSet, typecode, value unsaf
 			codecEncodeValue(cb, ss, value, ct)
 		}
 	}
-}
-
-// codecEncodeMapValue encodes a map from its pointer value.
-func codecEncodeMapValue(cb *CodecBuf, ss *codecSeenSet, mptr unsafe.Pointer, typ *RawType) {
-	if mptr == nil {
-		codecWriteVarint(cb, codecTagNil)
-		return
-	}
-	codecWriteVarint(cb, codecTagPtr)
-	hm := (*hashmap)(mptr)
-	fixupFlags := uint8(0)
-	kt := hashmapKeyType(typ)
-	vt := typ.Elem()
-	if kt != nil && (kt.Kind() == KindBytes) { fixupFlags |= 8 }
-	if vt != nil && (vt.Kind() == KindBytes) { fixupFlags |= 1 }
-	if vt != nil && (vt.Kind() == KindPointer) { fixupFlags |= 2 }
-	if vt != nil && (vt.Kind() == KindInterface) { fixupFlags |= 4 }
-	if codecMapValNeedsCopy(vt) { fixupFlags |= codecMapValDeep }
-	codecEncodeMap(hm, cb, ss, fixupFlags, vt)
 }
 
 // codecDecodeString decodes a string from the buffer.
