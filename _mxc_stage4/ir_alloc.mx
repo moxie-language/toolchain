@@ -29,7 +29,7 @@ func (e *irEmitter) allocBlockTypeDesc(a *SSAAlloc) (td string) {
 
 func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 	reg := e.regName(ssaMake(unsafe.Pointer(a)))
-	if at, ok := e.allocTypes[ssaMake(unsafe.Pointer(a))]; ok && len(at) > 0 && at[0] == '[' {
+	if at, ok := e.allocTypes.get(ssaMake(unsafe.Pointer(a))); ok && len(at) > 0 && at[0] == '[' {
 		if a.Heap {
 			ipt := e.intptrType()
 			e.nextReg++
@@ -50,7 +50,7 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		}
 		return
 	}
-	if at, ok := e.allocTypes[ssaMake(unsafe.Pointer(a))]; ok && !a.Heap && len(at) > 0 && at[0] == '{' {
+	if at, ok := e.allocTypes.get(ssaMake(unsafe.Pointer(a))); ok && !a.Heap && len(at) > 0 && at[0] == '{' {
 		e.w("  ") ; e.w(reg) ; e.w(" = alloca ") ; e.w(at) ; e.w("\n")
 		if !a.NoZero {
 			e.emitZeroInit(reg, at)
@@ -76,17 +76,17 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		}
 	}
 	if isDoublePtr && elemType == "ptr" {
-		e.allocTypes[ssaMake(unsafe.Pointer(a))] = elemType
+		e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 	} else if elemType == "void" {
 		inferred := e.inferAllocTypeFromStores(a)
 		elemType = inferred
-		e.allocTypes[ssaMake(unsafe.Pointer(a))] = elemType
+		e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 	} else if elemType == "ptr" && nilElem {
 		inferred := e.inferAllocTypeFromStores(a)
 		if inferred != "ptr" && (len(inferred) == 0 || inferred[0] != '{') {
 			elemType = inferred
 		}
-		e.allocTypes[ssaMake(unsafe.Pointer(a))] = elemType
+		e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 	} else {
 		isSimple := elemType == "i1" || elemType == "i8" || elemType == "i16" || elemType == "i32" || elemType == "i64" || elemType == "float" || elemType == "double" || elemType == "ptr"
 		if !isSimple {
@@ -98,7 +98,7 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 				isAggToScalar := len(elemType) > 0 && elemType[0] == '{' && len(override) > 0 && (override[0] == 'i' || override == "double" || override == "float")
 				if !bothScalar && !isFloatToInt && !isAggToScalar {
 					elemType = override
-					e.allocTypes[ssaMake(unsafe.Pointer(a))] = elemType
+					e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 				}
 			}
 		}
@@ -115,11 +115,11 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			ei2 := ei == "i1" || ei == "i8" || ei == "i16" || ei == "i32" || ei == "i64" || ei == "float" || ei == "double"
 			if inf != "" && inf[0] == '{' && ei2 {
 				elemType = inf
-				e.allocTypes[ssaMake(unsafe.Pointer(a))] = inf
+				e.allocTypes.set(ssaMake(unsafe.Pointer(a)), inf)
 			}
 		} else if ei == "i1" || ei == "i8" || ei == "i16" || ei == "i32" || ei == "i64" || ei == "float" || ei == "double" || ei == "ptr" {
 			elemType = sst
-			e.allocTypes[ssaMake(unsafe.Pointer(a))] = sst
+			e.allocTypes.set(ssaMake(unsafe.Pointer(a)), sst)
 		}
 	}
 	isSimple2 := elemType == "i1" || elemType == "i8" || elemType == "i16" || elemType == "i32" || elemType == "i64" || elemType == "float" || elemType == "double" || elemType == "ptr"
@@ -136,7 +136,7 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			}
 			if elemType != best {
 				elemType = best
-				e.allocTypes[ssaMake(unsafe.Pointer(a))] = elemType
+				e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 			}
 		}
 	}
@@ -147,7 +147,7 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		ei2 := elemType
 		if ei2 == "i1" || ei2 == "i8" || ei2 == "i16" || ei2 == "i32" || ei2 == "i64" || ei2 == "float" || ei2 == "double" || ei2 == "ptr" {
 			elemType = sst2
-			e.allocTypes[ssaMake(unsafe.Pointer(a))] = sst2
+			e.allocTypes.set(ssaMake(unsafe.Pointer(a)), sst2)
 		}
 	}
 	if a.Heap {
@@ -184,7 +184,7 @@ func (e *irEmitter) inferAllocTypeFromStores(a *SSAAlloc) (s string) {
 	// the member per call site - O(instructions) each time, on the compiler's
 	// own emitBinOp (736 blocks) that was ~30 ms per instruction.
 	for _, sv := range e.devByAddr[(ssaMake(unsafe.Pointer(a))).SSAName()] {
-		if at, ok2 := e.allocTypes[sv.Val]; ok2 && at != "ptr" && at != "void" {
+		if at, ok2 := e.allocTypes.get(sv.Val); ok2 && at != "ptr" && at != "void" {
 			return at
 		}
 		vt := e.llvmType((sv.Val).SSAType())
