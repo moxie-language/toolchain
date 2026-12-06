@@ -1090,7 +1090,7 @@ func checkShadowing(files []*syntax.File) {
 		}
 		for _, d := range f.DeclList {
 			fd, ok := syntax.AsFuncDecl(d)
-			if !ok || fd.Body == nil || fd.Name == nil {
+			if !ok || fd.Name == nil {
 				continue
 			}
 			shMark()
@@ -1101,7 +1101,16 @@ func checkShadowing(files []*syntax.File) {
 			w := &shadowWalker{fn: fd.Name.Value, outer: outer, scopes: [][]string{[]string{}}}
 			shDeclField(w, fd.Recv)
 			shDeclSig(w, fd.Type)
-			shStmts(w, fd.Body.List)
+			// A bodyless declaration is an extern: its parameters still occupy
+			// a scope, and legacy's go/types walk checks every scope it can
+			// see. Skipping the body was skipping the whole function, so
+			// `func cRingWaitSpace(ring unsafe.Pointer, len int32)` compiled
+			// here and was rejected by legacy as "'len' shadows declaration in
+			// enclosing scope" - the predeclared universe is part of the
+			// enclosing scopes.
+			if fd.Body != nil {
+				shStmts(w, fd.Body.List)
+			}
 			shMarkReport(fd.Name.Value)
 			checkPointReset()
 		}
