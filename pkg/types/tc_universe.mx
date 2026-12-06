@@ -113,9 +113,20 @@ func InitUniverse() (u *UniverseState) {
 	// every package compile in this process. Build it in the root arena
 	// in manual-arena mode so the allocations below survive this
 	// function's own fn-arena pop.
-	runtime.SovereignSetArena(runtime.RootArena())
+	//
+	// ManualArenaEnter, not a sovereign borrow. The borrow only redirects the
+	// slots that are pushed while it is on top, and every callee pushes its own
+	// fn arena over it - so `stringFn := NewTCFunc(...)` in addStringMethod
+	// landed in a frame that died at the next return, while the root-arena
+	// Named.Method list went on holding the pointer. Measured: the rebuilt
+	// compiler's first measureDispFingerprints read `rune.Methods[0]` out of
+	// memory a package source buffer had since been written into, and the
+	// return codec segfaulted in retPointeeDies on the string it found there.
+	// In manual mode FnArenaPush returns the manual arena for the whole
+	// subtree, so every allocation the universe graph reaches is in the root.
+	runtime.ManualArenaEnter(runtime.RootArena())
 	u = buildUniverse()
-	runtime.SovereignRestoreArena(runtime.RootArena())
+	runtime.ManualArenaExit(runtime.RootArena())
 	return u
 }
 
