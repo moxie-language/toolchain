@@ -131,6 +131,12 @@ func (t *ptrTab) Add(k unsafe.Pointer) {
 	t.Slot(k, t.count)
 }
 
+func (t *ptrTab) Set(k unsafe.Pointer, v int32) {
+	if slot, isNew := t.Slot(k, v); !isNew {
+		t.slots[slot] = v
+	}
+}
+
 // Get returns the slot stored for k.
 func (t *ptrTab) Get(k unsafe.Pointer) (slot int32, ok bool) {
 	if len(t.keys) == 0 {
@@ -595,6 +601,75 @@ func (t *pkgByStr) clear() {
 	t.idx.Clear()
 	t.vals = nil
 	t.n = 0
+}
+
+// scopeByPtr is a map[*syntax.File or *syntax.VarDecl]*types.Scope: the
+// builder's per-file and per-var-decl scope tables.
+type scopeByPtr struct {
+	idx  ptrTab
+	vals []*types.Scope
+	n    int32
+}
+
+func (t *scopeByPtr) get(k unsafe.Pointer) (v *types.Scope) {
+	slot, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return t.vals[slot]
+}
+
+func (t *scopeByPtr) set(k unsafe.Pointer, v *types.Scope) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *scopeByPtr) clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
+}
+
+// typeByType is a map[types.Type]types.Type: durableType's memo.
+type typeByType struct {
+	idx  ptrTab
+	vals []types.Type
+	n    int32
+}
+
+func (t *typeByType) get(k types.Type) (v types.Type, ok bool) {
+	slot, found := t.idx.Get(unsafe.Pointer(k))
+	if !found {
+		return nil, false
+	}
+	return t.vals[slot], true
+}
+
+func (t *typeByType) set(k types.Type, v types.Type) {
+	slot, isNew := t.idx.Get(unsafe.Pointer(k))
+	if !isNew {
+		slot = t.n
+		t.idx.Set(unsafe.Pointer(k), slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
 }
 
 // i32Tab is ptrTab keyed by an int32: block indices and field numbers.

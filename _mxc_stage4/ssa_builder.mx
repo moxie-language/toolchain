@@ -75,15 +75,15 @@ func typeDurable(t types.Type) (ok bool) {
 // comparable (sameRecvType compares Named pointers), so they are returned as
 // they are - a copy of a Named would be a second authority for one name, which
 // is region.md 0.3x all over again.
-func durableType(t types.Type, memo map[types.Type]types.Type) (out types.Type) {
+func durableType(t types.Type, memo *typeByType) (out types.Type) {
 	if t == nil {
 		return nil
 	}
-	if v, hit := memo[t]; hit {
+	if v, hit := memo.get(t); hit {
 		return v
 	}
 	if typeDurable(t) {
-		memo[t] = t
+		memo.set(t, t)
 		return t
 	}
 	var r types.Type
@@ -124,13 +124,13 @@ func durableType(t types.Type, memo map[types.Type]types.Type) (out types.Type) 
 	if r == nil {
 		return t
 	}
-	memo[t] = r
+	memo.set(t, r)
 	return r
 }
 
 // durableVar copies one *TCVar with its type made durable, keeping its name,
 // package and flags. Used by durableType for signature receivers.
-func durableVar(v *types.TCVar, memo map[types.Type]types.Type) (out *types.TCVar) {
+func durableVar(v *types.TCVar, memo *typeByType) (out *types.TCVar) {
 	if v == nil {
 		return nil
 	}
@@ -138,7 +138,7 @@ func durableVar(v *types.TCVar, memo map[types.Type]types.Type) (out *types.TCVa
 }
 
 // durableTuple copies one *Tuple, recursing into each var's type.
-func durableTuple(t *types.Tuple, memo map[types.Type]types.Type) (out *types.Tuple) {
+func durableTuple(t *types.Tuple, memo *typeByType) (out *types.Tuple) {
 	if t == nil {
 		return nil
 	}
@@ -159,9 +159,9 @@ func durableTypeArgs(ts []types.Type) (out []types.Type) {
 		return ts
 	}
 	out := typeList{:len(ts)}
-	memo := map[types.Type]types.Type{}
+	memo := typeByType{}
 	for i := int32(0); i < int32(len(ts)); i++ {
-		out[i] = durableType(ts[i], memo)
+		out[i] = durableType(ts[i], &memo)
 	}
 	return out
 }
@@ -422,10 +422,10 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 	// per-file association comes from mxutil.ConcatImportSegs (per-file import
 	// specs + concat start line), and decls map to their file's scope by
 	// position.
-	pb.fileScopes = map[*syntax.File]*types.Scope{}
-	pb.varInitScopes = map[*syntax.VarDecl]*types.Scope{}
+	pb.fileScopes.clear()
+	pb.varInitScopes.clear()
 	for _, f := range files {
-		pb.fileScopes[f] = types.NewScope(pkg.Scope)
+		pb.fileScopes.set(unsafe.Pointer(f), types.NewScope(pkg.Scope))
 	}
 	pb.buildImportSegScopes()
 
@@ -433,12 +433,12 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 		if f == nil {
 			continue
 		}
-		pb.curFileScope = pb.fileScopes[f]
+		pb.curFileScope = pb.fileScopes.get(unsafe.Pointer(f))
 		pb.registerImportsAndTypes(f)
 	}
 	memLine("     cp-imports "|pkg.Path)
 	for _, f := range files {
-		pb.curFileScope = pb.fileScopes[f]
+		pb.curFileScope = pb.fileScopes.get(unsafe.Pointer(f))
 		pb.registerFile(f)
 	}
 	memLine("     cp-files "|pkg.Path)
@@ -552,9 +552,9 @@ type ssaPkgBuilder struct {
 	// it through go/types ("main redeclared in this block"), so stage4 accepts
 	// nothing legacy does not.
 	declared      strSetGrow
-	fileScopes    map[*syntax.File]*types.Scope
+	fileScopes    scopeByPtr
 	curFileScope  *types.Scope
-	varInitScopes map[*syntax.VarDecl]*types.Scope
+	varInitScopes scopeByPtr
 	// funcDecls maps a member name to the declaration whose body builds it.
 	// A name in neither this map nor hasBody has no body to build: an extern,
 	// a generic base, or a declaration without a body.
@@ -1531,7 +1531,7 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 	}
 	if !d.Values.IsNil() {
 		push(pb.varInits, d)
-		pb.varInitScopes[d] = pb.curFileScope
+		pb.varInitScopes.set(unsafe.Pointer(d), pb.curFileScope)
 	}
 }
 
@@ -1744,7 +1744,7 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 		if d.Values.IsNil() {
 			continue
 		}
-		fb.fileScope = pb.varInitScopes[d]
+		fb.fileScope = pb.varInitScopes.get(unsafe.Pointer(d))
 		var rhs SSAValue
 		rhsBuilt := false
 		// `var a, b T = x, y` gives each name its own value (see the
@@ -8423,9 +8423,9 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	saveDurable := durableBegin()
 	// The instantiated receiver's arguments are package state once the clone's
 	// signature is; copy any that were built in a per-member arena first.
-	dmemo := map[types.Type]types.Type{}
+	dmemo := typeByType{}
 	for k, v := range typeSubst {
-		typeSubst[k] = durableType(v, dmemo)
+		typeSubst[k] = durableType(v, &dmemo)
 	}
 	sig = resolveMethodSigWithSubst(fd, typeSubst, srcScope)
 	cctx.sigDeclPkgImports = savedImports
