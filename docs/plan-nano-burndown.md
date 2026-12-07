@@ -2844,8 +2844,27 @@ handful of maps each.
   The shape that can work is ONE table per package keyed by (scope id, name),
   sharing a single slot table across all of a package's scopes, so neither the
   per-scope allocation nor the linear scan is needed. That is a scope
-  representation change, not a table conversion, and it is the next step for
-  this map.
+  representation change, not a table conversion.
+  THE SHARED TABLE WAS BUILT AND IT ALSO FAULTS. With the table's arrays in the
+  root arena, deterministic SIGSEGV inside the grow loop after about a second of
+  the compiler's own typecheck (gdb: scopeTab.grow reading a key), and it
+  survives all of these, which are each a real finding:
+  - zeroing the `used` array (arena memory is not zeroed and a frame arena is
+    pooled, so an unzeroed table reads the previous frame's bytes as occupancy);
+  - breaking the grow/slotOf recursion (grow re-added rows through set, set
+    probes through slotOf, slotOf grows when full);
+  - giving the table's operations free-function form so the type is not
+    self-mutating (a mutating method sends allocations to the receiver's
+    sovereign arena, keyed by an address the struct loses when it is relocated -
+    the likely cause of the earlier 3.8 GB and of a previous SIGSEGV);
+  - ManualArenaEnter/Exit on the root arena instead of SetCurrentArena (which
+    docs/memory.md lists as the old broken API).
+  The remaining hypothesis, untested: the table now OUTLIVES ITS KEYS. Its arrays
+  are in the root arena, the key strings and Objects are in per-package arenas
+  that are released, and the map it replaces had table and keys in one arena so
+  they died together. The test is to allocate the table in the package's own
+  arena and create the package scope during the package's check rather than while
+  the package list is assembled.
 - 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
   `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
   `UniverseState.ByName`/`Registry` (the last has ~15 sites across
