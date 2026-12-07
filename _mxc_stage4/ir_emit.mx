@@ -284,7 +284,7 @@ func (e *irEmitter) w(s string) {
 	if e.deferCheckpointOn && !e.noCheckpoint && e.deferFrame != "" && (mxutil.HasPrefix(s, "  call ") || (len(s) >= 8 && mxutil.HasPrefix(s, "  %") && segHasCall(s))) {
 		e.emitCallCheckpoint()
 	}
-	push(e.segs, s)
+	growStrings(&e.segs, s)
 	e.segBytes += int32(len(s))
 	// The segment-count profile that used to run here (AllocHistogram plus 576
 	// FineAllocAt calls every 8192 segments) was diagnostic, not code: it ran
@@ -296,12 +296,12 @@ func (e *irEmitter) w(s string) {
 // appendEmitKV grows the pending-extern-decl accumulator explicitly
 // (no auto-grow) and pushes one entry.
 func (e *irEmitter) appendEmitKV(kv emitKV) {
-	push(e.pendExtDecls, kv)
+	growEmitKVs(&e.pendExtDecls, kv)
 }
 
 // appendEmitKVPend grows the pending-extern-global accumulator explicitly.
 func (e *irEmitter) appendEmitKVPend(kv emitKV) {
-	push(e.pendExtGlobals, kv)
+	growEmitKVs(&e.pendExtGlobals, kv)
 }
 
 // segHasCall reports whether an IR segment contains " = call ".
@@ -515,7 +515,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		}
 	}
 	if insert < 0 {
-		push(e.segs, string(body))
+		growStrings(&e.segs, string(body))
 		return
 	}
 	// Pass 1: count alloca bytes vs rest bytes.
@@ -547,7 +547,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		ls = le
 	}
 	if !moved {
-		push(e.segs, string(body))
+		growStrings(&e.segs, string(body))
 		return
 	}
 	// Pass 2: build output - prefix, then allocas, then rest.
@@ -592,7 +592,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		}
 		ls = le
 	}
-	push(e.segs, string(out))
+	growStrings(&e.segs, string(out))
 }
 
 func (e *irEmitter) regName(v SSAValue) (s string) {
@@ -791,7 +791,7 @@ func (e *irEmitter) addStringConst(s string) (n int32) {
 		}
 	}
 	idx := int32(base + len(e.pendStrConsts))
-	push(e.pendStrConsts, s)
+	growStrings(&e.pendStrConsts, s)
 	return idx
 }
 
@@ -808,7 +808,7 @@ func (e *irEmitter) stringConstOperand(c *SSAConst, s string) (txt string) {
 	idx, ok := e.strLitIndex.get(c)
 	if !ok {
 		idx = int32(len(e.strConst) + len(e.pendStrConsts))
-		push(e.pendStrConsts, s)
+		growStrings(&e.pendStrConsts, s)
 		e.strLitIndex.set(c, idx)
 		e.strPushCount++
 		if e.strPushCount%20000 == 0 {
@@ -1706,7 +1706,7 @@ func emitIR(e *irEmitter) (s string) {
 			if len(defSym) > 0 && defSym[0] == '@' {
 				defSym = defSym[1:]
 			}
-			push(e.definedSyms, defSym)
+			growStrings(&e.definedSyms, defSym)
 		}
 	}
 	mxutil.WriteStr(2, "    M4 syms done rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
@@ -1757,7 +1757,7 @@ func emitIR(e *irEmitter) (s string) {
 		var edKeys []string
 		for i := int32(0); i < int32(len(e.extDecls.used)); i++ {
 			if e.extDecls.used[i] != 0 {
-				push(edKeys, e.extDecls.keys[i])
+				growStrings(&edKeys, e.extDecls.keys[i])
 			}
 		}
 		for i := 1; i < len(edKeys); i++ {
@@ -1789,7 +1789,7 @@ func emitIR(e *irEmitter) (s string) {
 					e.wasmAttrID++
 					aid := e.wasmAttrID
 					e.w(" #" | simpleItoa(aid))
-					push(e.wasmAttrs, []string{simpleItoa(aid), wi[0], wi[1]})
+					growStrLists(&e.wasmAttrs, []string{simpleItoa(aid), wi[0], wi[1]})
 				}
 			}
 			e.w("\n")
@@ -1804,7 +1804,7 @@ func emitIR(e *irEmitter) (s string) {
 				continue
 			}
 			name := e.extGlobals.keys[gi]
-			push(egKeys, name)
+			growStrings(&egKeys, name)
 		}
 		for i := 1; i < len(egKeys); i++ {
 			for j := i; j > 0 && egKeys[j] < egKeys[j-1]; j-- {
@@ -1958,15 +1958,15 @@ func (e *irEmitter) mergeAccumulators() {
 		if !e.strMap.Has(cs) {
 			e.strMap.Set(cs, len(e.strConst))
 		}
-		push(e.strConst, cs)
+		growStrings(&e.strConst, cs)
 	}
 	e.pendStrConsts = nil
 	for _, a := range e.pendArrConsts {
-		push(e.arrConsts, copyStr(a))
+		growStrings(&e.arrConsts, copyStr(a))
 	}
 	e.pendArrConsts = nil
 	for _, it := range e.pendKeepIface {
-		push(e.keepIfaceTypes, it)
+		growTypes(&e.keepIfaceTypes, it)
 	}
 	e.pendKeepIface = nil
 	for _, p := range e.pendTypeIDs {
@@ -1981,11 +1981,11 @@ func (e *irEmitter) mergeAccumulators() {
 	}
 	e.pendGlobalDeclTypes = nil
 	for _, wa := range e.pendWasmAttrs {
-		push(e.wasmAttrs, []string{copyStr(wa[0]), copyStr(wa[1]), copyStr(wa[2])})
+		growStrLists(&e.wasmAttrs, []string{copyStr(wa[0]), copyStr(wa[1]), copyStr(wa[2])})
 	}
 	e.pendWasmAttrs = nil
 	for _, s := range e.pendSpawnWrappers {
-		push(e.spawnWrapperTexts, copyStr(s))
+		growStrings(&e.spawnWrapperTexts, copyStr(s))
 	}
 	e.pendSpawnWrappers = nil
 
@@ -2528,7 +2528,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
 				slot, isNew := e.allocBlock.Slot(ssaMake(unsafe.Pointer(a)), int32(len(e.allocBlocks)))
 				if isNew {
-					e.allocBlocks = push(e.allocBlocks, b.Index)
+					growI32s(&e.allocBlocks, b.Index)
 				} else {
 					e.allocBlocks[slot] = b.Index
 				}
@@ -2650,7 +2650,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				}
 			case instrCall:
 				if c := (*SSACall)(asCall(instr)); c != nil {
-					push(e.calls, c)
+					growSSACalls(&e.calls, c)
 				}
 			}
 		}
@@ -2677,7 +2677,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 				if len(srcType) > 0 && srcType[0] == '[' {
 					slot, isNew := e.missingStores.Slot(ssaMake(unsafe.Pointer(load)), int32(len(e.missingVals)))
 					if isNew {
-						e.missingVals = push(e.missingVals, ssaMake(unsafe.Pointer(alloc)))
+						growValues(&e.missingVals, ssaMake(unsafe.Pointer(alloc)))
 					} else {
 						e.missingVals[slot] = ssaMake(unsafe.Pointer(alloc))
 					}
@@ -3423,7 +3423,7 @@ func (e *irEmitter) emitPhi(p *SSAPhi) {
 		e.w("]")
 	}
 	e.w("\n")
-	push(e.pendingPhiTruncs, phiTrunc{rawReg, reg, "i32", "i1"})
+	growPhiTruncs(&e.pendingPhiTruncs, phiTrunc{rawReg, reg, "i32", "i1"})
 }
 
 func (e *irEmitter) emitPhiPred(blk *SSABasicBlock, i int32) {
@@ -4663,7 +4663,7 @@ func (e *irEmitter) emitConstMemCpy(m *SSAConstMemCpy) {
 	// (copied) after the arena dies - same lifecycle as pendStrConsts. The
 	// global index is base + pending position, matching merge order.
 	idx := int32(len(e.arrConsts) + len(e.pendArrConsts))
-	push(e.pendArrConsts, m.ConstText)
+	growStrings(&e.pendArrConsts, m.ConstText)
 	gname := "@.arr." | irItoa(idx)
 	e.w("  call void @llvm.memcpy.p0.p0.i64(ptr " | e.operand(m.Dst) | ", ptr " | gname | ", i64 " | irItoa64(m.Bytes) | ", i1 false)\n")
 }
