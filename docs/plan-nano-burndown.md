@@ -2817,6 +2817,17 @@ handful of maps each.
   The right shape for a scope is a small inline array of name/object pairs (most
   scopes hold fewer than eight names) with an overflow table, not a hash table
   per scope.
+  THE INLINE SHAPE WAS TRIED TOO and it also reaches 3.8 GB on the fixpoint
+  build, so the allocation is not the whole story. The diagnosis that fits both
+  attempts: `Scope` is a self-mutating type (Insert stores a receiver field), so
+  the growth of the inline rows runs in the receiver's SOVEREIGN arena, and a
+  sovereign arena maps a region per receiver - a hundred thousand scopes is a
+  hundred thousand regions. The map version never did that: its buckets were
+  allocated in the arena the map was created in, shared by every scope. So the
+  conversion needs the rows to be allocated in the CREATION arena (an `a
+  *runtime.Arena` field set by NewScope, entered around the growth), not in the
+  receiver's sovereign arena - the same fix `typeByStr.reserve` applies to the
+  tables that outlive their frame.
 - 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
   `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
   `UniverseState.ByName`/`Registry` (the last has ~15 sites across
