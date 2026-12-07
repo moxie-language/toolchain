@@ -926,7 +926,7 @@ func memberIsNone(m SSAMember) (ok bool) { return m.kind == memNone }
 // memberFunc returns the member's function as an OPAQUE handle, not as a
 // *SSAFunction. A pointer-bearing return is deep-copied by the return protocol
 // whenever any field of the pointee looks transient, and an SSAFunction's graph
-// reaches the whole package - its Members map, every signature, the parent
+// reaches the whole package - its Members table, every signature, the parent
 // chain. Measured on the compiler's own build: every accessor return copied the
 // package graph, the copy's seen table outgrew codecSeenCap so cycle detection
 // stopped, and the encode recursed until the stack died (gdb: 220 frames of
@@ -980,11 +980,87 @@ func (prog *SSAProgram) release() {
 	prog.imported.clear()
 }
 
+// memberByStr is a package's member table: the member name to its SSAMember,
+// in a slot table with a parallel key row so iteration needs no re-hash. The
+// convenience methods return what the member FUNCTIONS return (an opaque
+// handle for a function or global, a pointer for a const) rather than the
+// SSAMember itself, because an SSAMember is four pointers and a value return is
+// deep-copied by the protocol.
+type memberByStr struct {
+	idx  mxutil.StrTab
+	keys []string
+	vals []SSAMember
+	n    int32
+}
+
+func (t *memberByStr) slotOf(k string) (i int32) {
+	if v, ok := t.idx.Get(k); ok {
+		return v
+	}
+	return -1
+}
+
+func (t *memberByStr) set(k string, m SSAMember) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, m)
+			t.keys = push(t.keys, k)
+		} else {
+			t.vals[t.n] = m
+			t.keys[t.n] = k
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = m
+	t.keys[slot] = k
+}
+
+func (t *memberByStr) len() (n int32) { return t.idx.Len() }
+
+func (t *memberByStr) clear() {
+	t.idx.Clear()
+	t.keys = nil
+	t.vals = nil
+	t.n = 0
+}
+
+func (t *memberByStr) funcOf(k string) (p unsafe.Pointer) {
+	if slot, ok := t.idx.Get(k); ok {
+		return memberFunc(t.vals[slot])
+	}
+	return nil
+}
+
+func (t *memberByStr) globalOf(k string) (p unsafe.Pointer) {
+	if slot, ok := t.idx.Get(k); ok {
+		return memberGlobal(t.vals[slot])
+	}
+	return nil
+}
+
+func (t *memberByStr) constOf(k string) (c *SSANamedConst) {
+	if slot, ok := t.idx.Get(k); ok {
+		return memberConst(t.vals[slot])
+	}
+	return nil
+}
+
+func (t *memberByStr) isNone(k string) (none bool) {
+	if slot, ok := t.idx.Get(k); ok {
+		return memberIsNone(t.vals[slot])
+	}
+	return true
+}
+
 // SSA Package.
 type SSAPackage struct {
 	Prog       *SSAProgram
 	Pkg        *types.TCPackage
-	Members map[string]SSAMember
+	Members memberByStr
 	// ImportNames is every name the package's imports bind, across all files.
 	// The collision rule is package-wide: an import in one file reserves that
 	// name for the whole package, the same way the legacy compiler enforces it.
@@ -1057,12 +1133,12 @@ func (p *SSAPackage) SetMember(name string, m SSAMember) {
 	// NUL in a symbol. The member entry is package state, so its name is too:
 	// copy it into the package arena and make it the function's own name.
 	if !durableMemberNames || cctx == nil || cctx.compileArena == nil {
-		p.Members[name] = m
+		p.Members.set(name, m)
 		return
 	}
 	saveNm := durableBegin()
 	dn := copyStr(name)
-	p.Members[dn] = m
+	p.Members.set(dn, m)
 	// Compare by IDENTITY, not by content: a copy is equal by content, so a
 	// content test would leave the struct pointing at the dead bytes.
 	if mf := (*SSAFunction)(memberFunc(m)); mf != nil {
@@ -1076,7 +1152,7 @@ func (p *SSAPackage) SetMember(name string, m SSAMember) {
 // Func is memberFunc by name, and returns the same opaque handle for the same
 // reason: a *SSAFunction return would copy the graph behind it.
 func (p *SSAPackage) Func(name string) (s unsafe.Pointer) {
-	return memberFunc(p.Members[name])
+	return p.Members.funcOf(name)
 }
 
 func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s unsafe.Pointer) {
@@ -1099,7 +1175,8 @@ func (p *SSAPackage) ExternalFunc(name string, sig *types.Signature) (s unsafe.P
 }
 
 func (p *SSAPackage) release() {
-	for _, m := range p.Members {
+	for msi := int32(0); msi < p.Members.n; msi++ {
+		m := p.Members.vals[msi]
 		if fn := (*SSAFunction)(memberFunc(m)); fn != nil {
 			// Deep-free: each block contains instructions that are
 			// individually heap-allocated. Free them before freeing

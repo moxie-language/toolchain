@@ -250,7 +250,7 @@ type phiTrunc struct {
 // main).
 func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	if pkg == nil {
-		pkg = &SSAPackage{Pkg: types.NewTCPackage("", ""), Members: map[string]SSAMember{}}
+		pkg = &SSAPackage{Pkg: types.NewTCPackage("", ""), Members: memberByStr{}}
 	}
 	ptrBits := 64
 	if len(triple) >= 4 && triple[:4] == "wasm" {
@@ -932,7 +932,9 @@ func (e *irEmitter) resolveAllNamedTypes() {
 // body builds, and a method frame would keep the emitter's sovereign group live
 // across the boundary where it is compacted.
 func emitNextMemberName(e *irEmitter, emitted *mxutil.StrTab) (name string) {
-	for k, m := range e.pkg.Members {
+	for mi4 := int32(0); mi4 < e.pkg.Members.n; mi4++ {
+		k := e.pkg.Members.keys[mi4]
+		m := e.pkg.Members.vals[mi4]
 		if emitted.Has(k) {
 			continue
 		}
@@ -1320,7 +1322,9 @@ func emitAllFunctions(e *irEmitter, compileArena *runtime.Arena) {
 		// before the reset, or the reset frees a body that was never written.
 		for {
 			built := ""
-			for k, m := range e.pkg.Members {
+			for mi4 := int32(0); mi4 < e.pkg.Members.n; mi4++ {
+		k := e.pkg.Members.keys[mi4]
+		m := e.pkg.Members.vals[mi4]
 				if emitted.Has(k) {
 					continue
 				}
@@ -2063,14 +2067,17 @@ func buildMembers(e *irEmitter) {
 	keys := sortedMemberKeys(e)
 	n := int32(0)
 	for _, k := range keys {
-		if !memberIsNone(e.pkg.Members[k]) {
+		if !e.pkg.Members.isNone(k) {
 			n++
 		}
 	}
 	e.members = []SSAMember{:n}
 	j := int32(0)
 	for _, k := range keys {
-		m := e.pkg.Members[k]
+		var m SSAMember
+		if mi6 := e.pkg.Members.slotOf(k); mi6 >= 0 {
+			m = e.pkg.Members.vals[mi6]
+		}
 		if !memberIsNone(m) {
 			e.members[j] = m
 			j++
@@ -2083,13 +2090,14 @@ func buildMembers(e *irEmitter) {
 // growth garbage dies with its frame; the []string return is deep-copied by the
 // return protocol, but a name is a few bytes and reaches nothing.
 func sortedMemberKeys(e *irEmitter) (keys []string) {
-	keys = []string{:int32(len(e.pkg.Members))}
+	keys = []string{:e.pkg.Members.n}
 	n := int32(0)
-	for k := range e.pkg.Members {
+	for mi5 := int32(0); mi5 < e.pkg.Members.n; mi5++ {
+		k := e.pkg.Members.keys[mi5]
 		keys[n] = k
 		n++
 	}
-	// keys is presized to exactly len(e.pkg.Members), so n == len(keys).
+	// keys is presized to exactly the member count, so n == len(keys).
 	// Passed whole, not as keys[:n]: a subslice is a copy in this language,
 	// and a sorted copy would leave the caller's slice unsorted.
 	types.SortStrings(keys)
@@ -2321,10 +2329,8 @@ func (e *irEmitter) emitLibMain() {
 		return
 	}
 	hasMain := false
-	if m := e.pkg.Members["main"]; !memberIsNone(m) {
-		if fn := (*SSAFunction)(memberFunc(m)); fn != nil && fn.externalSymbol == "" {
-			hasMain = true
-		}
+	if fn := (*SSAFunction)(e.pkg.Members.funcOf("main")); fn != nil && fn.externalSymbol == "" {
+		hasMain = true
 	}
 	if hasMain {
 		return
