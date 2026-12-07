@@ -212,12 +212,12 @@ func addCompileError(msg string) {
 		return
 	}
 	if cctx == nil || cctx.compileArena == nil {
-		push(cctx.compileErrors, msg)
+		cctx.compileErrors = growStrings(cctx.compileErrors, msg)
 		return
 	}
 	save := runtime.CurrentArena()
 	runtime.SetCurrentArena(cctx.compileArena)
-	push(cctx.compileErrors, copyStr(msg))
+	cctx.compileErrors = growStrings(cctx.compileErrors, copyStr(msg))
 	runtime.SetCurrentArena(save)
 }
 
@@ -857,7 +857,7 @@ func (pb *ssaPkgBuilder) buildImportSegScopes() {
 				// rather than a name, so the check looks for the members. The
 				// target is still resolved, so an unresolved one is treated as
 				// used below rather than reported.
-				push(pb.segImports, segImport{seg: si, path: path, local: ".", dot: true, target: pb.resolveImportTarget(path)})
+				pb.segImports = growSegImports(pb.segImports, segImport{seg: si, path: path, local: ".", dot: true, target: pb.resolveImportTarget(path)})
 				continue
 			}
 			if alias == "_" {
@@ -883,9 +883,9 @@ func (pb *ssaPkgBuilder) buildImportSegScopes() {
 				}
 			}
 			sc.Insert(types.NewPkgName(nil, localName, target).Object())
-			push(pb.segImports, segImport{seg: si, path: path, local: localName})
+			pb.segImports = growSegImports(pb.segImports, segImport{seg: si, path: path, local: localName})
 		}
-		push(pb.segScopes, segScope{outStart: seg.OutStart, scope: sc})
+		pb.segScopes = growSegScopes(pb.segScopes, segScope{outStart: seg.OutStart, scope: sc})
 	}
 }
 
@@ -1531,7 +1531,7 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 		pb.pkg.SetMember(name.Value, newMemberGlobal(newSSAGlobal(pb.pkg, name.Value, obj, varDeclType(pb.pkg, d, obj))))
 	}
 	if !d.Values.IsNil() {
-		push(pb.varInits, d)
+		pb.varInits = growVarDecls(pb.varInits, d)
 		pb.varInitScopes.set(unsafe.Pointer(d), pb.curFileScope)
 	}
 }
@@ -2299,18 +2299,18 @@ func (fb *ssaFuncBuilder) emit(instr SSAInstruction) {
 		return
 	}
 	setInstrBlock(instr, fb.currentBlock)
-	push(fb.currentBlock.Instrs, instr)
+	fb.currentBlock.Instrs = growInstrs(fb.currentBlock.Instrs, instr)
 }
 
 // pushSucc records an edge b -> succ with explicit capacity growth
 // (push never reallocates).
 func (fb *ssaFuncBuilder) pushSucc(b, succ *SSABasicBlock) {
-	push(b.Succs, succ)
+	b.Succs = growBlocks(b.Succs, succ)
 }
 
 // pushPred records an edge pred -> b with explicit capacity growth.
 func (fb *ssaFuncBuilder) pushPred(b, pred *SSABasicBlock) {
-	push(b.Preds, pred)
+	b.Preds = growBlocks(b.Preds, pred)
 }
 
 func (fb *ssaFuncBuilder) nextName() (s string) {
@@ -3381,7 +3381,7 @@ func (fb *ssaFuncBuilder) checkAssignable(val SSAValue, T types.Type, what strin
 							// recorded V/T outlive the arena they were built in -
 							// SIGSEGV in checkIfaceAssignments reading a type from the
 							// previous package's freed arena.
-							push(cstate.pendingIface, ifaceAssign{V: V, T: T, localPkg: fb.fn.Pkg.Pkg, what: what, pos: fb.errPos(), vname: (val).SSAName()})
+							cstate.pendingIface = growIfaceAssigns(cstate.pendingIface, ifaceAssign{V: V, T: T, localPkg: fb.fn.Pkg.Pkg, what: what, pos: fb.errPos(), vname: (val).SSAName()})
 						}
 					}
 				}
@@ -4746,7 +4746,7 @@ func (fb *ssaFuncBuilder) buildFor(s *syntax.ForStmt) {
 	fb.pushSucc(fb.currentBlock, condBlock)
 	fb.pushPred(condBlock, fb.currentBlock)
 
-	push(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: postBlock, done: doneBlock})
+	fb.loops = growLoopStates(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: postBlock, done: doneBlock})
 	fb.pendingLabel = ""
 
 	fb.currentBlock = condBlock
@@ -4807,7 +4807,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 
 	condBlock := (*SSABasicBlock)(fb.newBlock("range.cond"))
 
-	push(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: condBlock, done: doneBlock})
+	fb.loops = growLoopStates(fb.loops, ssaLoopState{label: fb.pendingLabel, body: bodyBlock, post: condBlock, done: doneBlock})
 	fb.pendingLabel = ""
 	fb.emit((&SSAJump{Comment: "range.cond"}).toInstr())
 	fb.pushSucc(fb.currentBlock, condBlock)
@@ -4956,7 +4956,7 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 
 	doneBlock := (*SSABasicBlock)(fb.newBlock("switch.done"))
 	savedLoops := fb.loops
-	push(fb.loops, ssaLoopState{label: fb.pendingLabel, done: doneBlock})
+	fb.loops = growLoopStates(fb.loops, ssaLoopState{label: fb.pendingLabel, done: doneBlock})
 	fb.pendingLabel = ""
 
 	if !s.Tag.IsNil() {
@@ -5442,7 +5442,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	caseBlocks := [](*SSABasicBlock){:0:len(s.Body)}
 	nstates := len(s.Body)
 	for i := int32(0); i < nstates; i++ {
-		states = push(states, &SSASelectState{})
+		states = growSelectStates(states, &SSASelectState{})
 	}
 	for i, clause := range s.Body {
 		cb := (*SSABasicBlock)(fb.newBlock("select.case"))
@@ -5503,7 +5503,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	for _, st := range states {
 		if st.Dir == SelectDirRecv && !ssaIsNil(st.Chan) {
 			elemType := ssaChanElemType((st.Chan).SSAType())
-			push(tupleVars, types.NewTCVar(nil, "recv", elemType))
+			tupleVars = growTCVars(tupleVars, types.NewTCVar(nil, "recv", elemType))
 		}
 	}
 	hasDefault := false
@@ -5535,7 +5535,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 		if kind == 0 {
 			continue
 		}
-		push(roots, &SSARoot{Obj: obj, Val: v, Typ: pt.Base, Kind: kind, Words: words})
+		roots = growRoots(roots, &SSARoot{Obj: obj, Val: v, Typ: pt.Base, Kind: kind, Words: words})
 	}
 	// Deterministic layout: map iteration is unordered and the compiler must
 	// reproduce its own output (stage2 == stage3).
@@ -6103,12 +6103,12 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 	}
 	fb.fn.AnonFuncs = growFuncs(fb.fn.AnonFuncs, thunk)
 	recvParam := &SSAParameter{kind: ValKindParam, name: "recv", typ: recvType, parent: thunk}
-	push(thunk.Params, recvParam)
+	thunk.Params = growParams(thunk.Params, recvParam)
 	{
 		var zzq28 *SSAParameter
 	for i := int32(0); i < int32(len(argVals)); i++ {
 		zzq28 = &SSAParameter{kind: ValKindParam, name: "a" | ssaItoa(i), typ: (argVals[i]).SSAType(), parent: thunk}
-		push(thunk.Params, zzq28)
+		thunk.Params = growParams(thunk.Params, zzq28)
 	}
 	}
 	entry := (*SSABasicBlock)(NewSSABasicBlock(thunk, "entry"))
@@ -6129,7 +6129,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		call.typ = retType
 		call.name = "t1"
 		setInstrBlock(call.toInstr(), entry)
-		push(entry.Instrs, call.toInstr())
+		entry.Instrs = growInstrs(entry.Instrs, call.toInstr())
 		body = ssaMake(unsafe.Pointer(call))
 	} else {
 		// Ensure, not []SSAValue{:0:n-1}: an invoke thunk with no params would
@@ -6143,7 +6143,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		inv.typ = retType
 		inv.name = "t1"
 		setInstrBlock(inv.toInstr(), entry)
-		push(entry.Instrs, inv.toInstr())
+		entry.Instrs = growInstrs(entry.Instrs, inv.toInstr())
 		body = ssaMake(unsafe.Pointer(inv))
 	}
 	ret := &SSAReturn{}
@@ -6152,7 +6152,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 		ret.Results = []SSAValue{body}
 	}
 	setInstrBlock(ret.toInstr(), entry)
-	push(entry.Instrs, ret.toInstr())
+	entry.Instrs = growInstrs(entry.Instrs, ret.toInstr())
 	return thunk
 }
 
@@ -8074,14 +8074,14 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	fb.fn.AnonFuncs = growFuncs(fb.fn.AnonFuncs, wrapper)
 	recvType := (fixedRecv).SSAType()
 	fv := &SSAFreeVar{kind: ValKindFreeVar, name: "recv", typ: recvType, parent: wrapper}
-	push(wrapper.FreeVars, fv)
+	wrapper.FreeVars = growFreeVars(wrapper.FreeVars, fv)
 	if wrapperParams != nil {
 		{
 			var zzq32 *SSAParameter
 		for i := 0; i < wrapperParams.Len(); i++ {
 			v := wrapperParams.At(i)
 			zzq32 = &SSAParameter{kind: ValKindParam, name: v.Name, typ: v.Typ, parent: wrapper}
-			push(wrapper.Params, zzq32)
+			wrapper.Params = growParams(wrapper.Params, zzq32)
 		}
 		}
 	}
@@ -8102,14 +8102,14 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	call.typ = retType
 	call.name = "t1"
 	setInstrBlock(call.toInstr(), entry)
-	push(entry.Instrs, call.toInstr())
+	entry.Instrs = growInstrs(entry.Instrs, call.toInstr())
 	ret := &SSAReturn{}
 	ssaTag(unsafe.Pointer(ret), instrReturn)
 	if retType != nil {
 		ret.Results = []SSAValue{ssaMake(unsafe.Pointer(call))}
 	}
 	setInstrBlock(ret.toInstr(), entry)
-	push(entry.Instrs, ret.toInstr())
+	entry.Instrs = growInstrs(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: ssaMake(unsafe.Pointer(wrapper)), Bindings: []SSAValue{fixedRecv}}
 	ssaTag(unsafe.Pointer(mc), instrMakeClosure)
 	mc.typ = wrapperSig.Type()
@@ -8152,7 +8152,7 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 		var zzq33 *SSAParameter
 	for i := 0; i < len(vars); i++ {
 		zzq33 = &SSAParameter{kind: ValKindParam, name: vars[i].Name, typ: vars[i].Typ, parent: w}
-		push(w.Params, zzq33)
+		w.Params = growParams(w.Params, zzq33)
 		params[i] = ssaMake(unsafe.Pointer(zzq33))
 	}
 	}
@@ -8168,14 +8168,14 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 	call.typ = retType
 	call.name = "t1"
 	setInstrBlock(call.toInstr(), entry)
-	push(entry.Instrs, call.toInstr())
+	entry.Instrs = growInstrs(entry.Instrs, call.toInstr())
 	ret := &SSAReturn{}
 	ssaTag(unsafe.Pointer(ret), instrReturn)
 	if retType != nil {
 		ret.Results = []SSAValue{ssaMake(unsafe.Pointer(call))}
 	}
 	setInstrBlock(ret.toInstr(), entry)
-	push(entry.Instrs, ret.toInstr())
+	entry.Instrs = growInstrs(entry.Instrs, ret.toInstr())
 	mc := &SSAMakeClosure{Fn: ssaMake(unsafe.Pointer(w))}
 	ssaTag(unsafe.Pointer(mc), instrMakeClosure)
 	mc.typ = wrapperSig.Type()
@@ -10051,7 +10051,7 @@ func (fb *ssaFuncBuilder) removeVar(name string) {
 		}
 		o := fb.vars.objs[sv3]
 		if types.ObjectName(o) == name {
-			push(matches, o)
+			matches = growObjects(matches, o)
 		}
 	}
 	for _, o := range matches {
@@ -10126,7 +10126,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		extract.typ = types.NewPointer(elemT).Type()
 		extract.name = fb.nextName()
 		setInstrBlock(extract.toInstr(), fb.currentBlock)
-		push(fb.currentBlock.Instrs, extract.toInstr())
+		fb.currentBlock.Instrs = growInstrs(fb.currentBlock.Instrs, extract.toInstr())
 		return ssaMake(unsafe.Pointer(extract))
 	}
 	if imported.Path == "unsafe" && funcName == "Add" {
@@ -10155,7 +10155,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		idx.byteStep = true
 		idx.name = fb.nextName()
 		setInstrBlock(idx.toInstr(), fb.currentBlock)
-		push(fb.currentBlock.Instrs, idx.toInstr())
+		fb.currentBlock.Instrs = growInstrs(fb.currentBlock.Instrs, idx.toInstr())
 		return ssaMake(unsafe.Pointer(idx))
 	}
 	if imported.Path == "unsafe" && funcName == "Sizeof" {
@@ -10194,7 +10194,7 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 		td.typ = types.Typ[types.UnsafePointer].Type()
 		td.name = fb.nextName()
 		setInstrBlock(td.toInstr(), fb.currentBlock)
-		push(fb.currentBlock.Instrs, td.toInstr())
+		fb.currentBlock.Instrs = growInstrs(fb.currentBlock.Instrs, td.toInstr())
 		return ssaMake(unsafe.Pointer(td))
 	}
 	if imported.Path == "unsafe" && funcName == "Offsetof" {
@@ -10435,7 +10435,7 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 		typ:    typ,
 		parent: fb.fn,
 	}
-	push(fb.fn.FreeVars, fv)
+	fb.fn.FreeVars = growFreeVars(fb.fn.FreeVars, fv)
 	fb.freeVarPtrs.set(name, fv)
 	// Propagate the capture through every enclosing closure up to the frame
 	// that owns the name. A grandchild's reference used to stop here, so an
@@ -10467,7 +10467,7 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 			break
 		}
 		zzq40 = &SSAFreeVar{kind: ValKindFreeVar, name: name, typ: typ, parent: p.fn}
-		push(p.fn.FreeVars, zzq40)
+		p.fn.FreeVars = growFreeVars(p.fn.FreeVars, zzq40)
 		p.freeVarPtrs.set(name, zzq40)
 	}
 	}
@@ -11441,7 +11441,7 @@ func (fb *ssaFuncBuilder) resolveInterfaceTypeAST(e *syntax.InterfaceType) (t *t
 		}
 		sig := fb.resolveFuncTypeAST(ft)
 		if sig != nil {
-			push(methods, types.NewTCIfaceMethod(f.Name.Value, sig))
+			methods = growIfaceMethods(methods, types.NewTCIfaceMethod(f.Name.Value, sig))
 		}
 	}
 	iface := types.NewTCInterface(methods, nil)
@@ -11466,12 +11466,12 @@ func (fb *ssaFuncBuilder) resolveStructTypeAST(e *syntax.StructType) (t *types.T
 				name = types.TypeBaseName(typ)
 			}
 		}
-		push(fields, types.NewTCField(fb.fn.Pkg.Pkg, name, typ, f.Name == nil))
+		fields = growTCVars(fields, types.NewTCField(fb.fn.Pkg.Pkg, name, typ, f.Name == nil))
 		tag := ""
 		if i < len(e.TagList) && e.TagList[i] != nil {
 			tag = types.TagText(e.TagList[i].Value)
 		}
-		push(tags, tag)
+		tags = growStrings(tags, tag)
 	}
 	return types.NewTCStruct(fields, tags)
 }
@@ -11716,7 +11716,7 @@ func substTypeIn(t types.Type, sub *typeStrTab) (tv types.Type) {
 			if nt != f.Typ {
 				changed = true
 			}
-			push(fields, types.NewTCField(f.Pkg, f.Name, nt, f.Anonymous))
+			fields = growTCVars(fields, types.NewTCField(f.Pkg, f.Name, nt, f.Anonymous))
 		}
 		if changed {
 			return types.NewTCStruct(fields, tt.Tags).Type()
@@ -12795,7 +12795,7 @@ func resolveInterfaceFromAST(e *syntax.InterfaceType) (t *types.TCInterface) {
 		for _, f := range e.MethodList {
 			if f.Name != nil {
 				m := types.NewTCIfaceMethod(f.Name.Value, nil)
-				push(methods, m)
+				methods = growIfaceMethods(methods, m)
 			}
 		}
 	}
