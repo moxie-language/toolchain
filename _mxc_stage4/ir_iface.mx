@@ -343,7 +343,7 @@ func (e *irEmitter) keepIfaceImpls(ifaceType types.Type) {
 	if !ok || it.IsEmpty() || it.NumMethods() == 0 {
 		return
 	}
-	push(e.pendKeepIface, ifaceType)
+	growTypes(&e.pendKeepIface, ifaceType)
 }
 
 // emitKeepIfaceUsed writes @llvm.used entries (strong relocations that keep
@@ -388,7 +388,7 @@ func (e *irEmitter) emitKeepIfaceUsed() {
 			if im == nil || im.Sig == nil {
 				continue
 			}
-			push(sigs, im.Sig)
+			growSignatures(&sigs, im.Sig)
 		}
 	}
 	if len(sigs) == 0 {
@@ -654,7 +654,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		if seenPkg.Has(ip.Path) {
 			continue
 		}
-		push(importedPkgs, ip)
+		growTCPackages(&importedPkgs, ip)
 		seenPkg.Set(ip.Path, 1)
 	}
 	scopeNames2 := e.pkg.Pkg.Scope.Names()
@@ -664,7 +664,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		if !ok || pn.Imported == nil || seenPkg.Has(pn.Imported.Path) {
 			continue
 		}
-		push(importedPkgs, pn.Imported)
+		growTCPackages(&importedPkgs, pn.Imported)
 		seenPkg.Set(pn.Imported.Path, 1)
 	}
 	// The build is two-phase: every package in the link set is type-checked
@@ -711,7 +711,7 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		if rPath == "runtime" || rPath == "unsafe" {
 			continue
 		}
-		push(importedPkgs, rPkg)
+		growTCPackages(&importedPkgs, rPkg)
 	}
 	for ipi := 0; ipi < len(importedPkgs); ipi++ {
 		ipkg := importedPkgs[ipi]
@@ -992,7 +992,7 @@ func (e *irEmitter) dispFingerprintForMethods(methods []string) (s string) {
 		impls := e.findIfaceImpls(methods[mi])
 		var ids []string
 		for ii := 0; ii < len(impls); ii++ {
-			push(ids, e.implTypeID(impls[ii]) | " " | e.implFuncSym(impls[ii]))
+			growStrings(&ids, e.implTypeID(impls[ii]) | " " | e.implFuncSym(impls[ii]))
 		}
 		types.SortStrings(ids)
 		hs.add("|")
@@ -1315,7 +1315,7 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 	if impl.strong {
 		linkage = ""
 	}
-	push(e.pendExtDecls, emitKV{sym, linkage | declRet | " " | sym | "(" | params | ")"})
+	growEmitKVs(&e.pendExtDecls, emitKV{sym, linkage | declRet | " " | sym | "(" | params | ")"})
 }
 
 func (e *irEmitter) emitExtInvokeCall(reg, retType, funcSym, recvLLVM, recv string, inv *SSAInvoke, isVoid bool, impl ifaceImpl) {
@@ -1400,8 +1400,8 @@ func (e *irEmitter) emitIfaceAssertOK(ifaceT *types.TCInterface, typeID string) 
 		var keepS []*types.Signature
 		for mi := 0; mi < len(mnames); mi++ {
 			if mnames[mi] != "String" {
-				push(keepN, mnames[mi])
-				push(keepS, msigs[mi])
+				growStrings(&keepN, mnames[mi])
+				growSignatures(&keepS, msigs[mi])
 			}
 		}
 		mnames = keepN
@@ -1564,12 +1564,12 @@ func collectIfaceMethodInfo(ifaceT *types.TCInterface, depth int32) (ss []string
 	if ifaceT.NumMethods() > 0 {
 		for i := int32(0); i < ifaceT.NumMethods(); i++ {
 			names.add(ifaceT.Method(i).Name)
-			push(sigList, ifaceT.Method(i).Sig)
+			growSignatures(&sigList, ifaceT.Method(i).Sig)
 		}
 	} else {
 		for i := int32(0); i < ifaceT.NumExplicitMethods(); i++ {
 			names.add(ifaceT.ExplicitMethod(i).Name)
-			push(sigList, ifaceT.ExplicitMethod(i).Sig)
+			growSignatures(&sigList, ifaceT.ExplicitMethod(i).Sig)
 		}
 		for i := int32(0); i < ifaceT.NumEmbeddeds(); i++ {
 			if em := types.AsTCInterface(types.SafeUnderlying(ifaceT.EmbeddedType(i))); em != nil {
@@ -1589,9 +1589,9 @@ func collectIfaceMethodInfo(ifaceT *types.TCInterface, depth int32) (ss []string
 		seen.Set(names[i], 1)
 		outN.add(names[i])
 		if i < len(sigList) {
-			push(outS, sigList[i])
+			growSignatures(&outS, sigList[i])
 		} else {
-			push(outS, nil)
+			growSignatures(&outS, nil)
 		}
 	}
 	return []string(outN), outS
