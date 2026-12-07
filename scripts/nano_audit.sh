@@ -26,7 +26,10 @@ PKGS=${*:-"_mxc_stage4 pkg/types pkg/syntax pkg/mxcover pkg/mxutil pkg/mxsrc pkg
 # the safe direction for a burndown.
 code_only() { grep -rh --include=*.mx -e '' "$@" 2>/dev/null | grep -vE '^[[:space:]]*//'; }
 
-count_maps() { code_only "$@" | grep -o "map\[" | wc -l; }
+# A map TYPE, not the text "map[" inside a string literal: the type-name
+# renderers emit `"map[" | ... | "]"`, and counting the text over-reported by
+# four at the end of the map phase.
+count_maps() { code_only "$@" | grep -v '"map\[' | grep -o "map\[" | wc -l; }
 count_push() { code_only "$@" | grep -o "push(" | wc -l; }
 # An ARRAY TYPE, not an index expression. The old pattern was `\[[0-9]+\]`,
 # which counts every `x[0]` in the tree: 587 reported against 4 real array-type
