@@ -31,6 +31,7 @@ type UniverseState struct {
 type pkgTab struct {
 	idx  mxutil.StrTab
 	vals []*TCPackage
+	dead []uint8
 	n    int32
 }
 
@@ -62,8 +63,10 @@ func (t *pkgTab) Set(k string, v *TCPackage) {
 		t.idx.Set(k, slot)
 		if t.n >= int32(len(t.vals)) {
 			t.vals = push(t.vals, v)
+			t.dead = push(t.dead, 0)
 		} else {
 			t.vals[t.n] = v
+			t.dead[t.n] = 0
 		}
 		t.n++
 		return
@@ -81,9 +84,26 @@ func (t *pkgTab) KeyAt(i int32) (k string, ok bool) { return t.idx.KeyAt(i) }
 
 func (t *pkgTab) RowAt(i int32) (v *TCPackage) { return t.vals[i] }
 
+func (t *pkgTab) DeadAt(i int32) (dead bool) { return t.dead[i] != 0 }
+
+// Rows is the row count, dead rows included. Row iteration walks Rows() and
+// skips the dead ones; Len() is the live count.
+func (t *pkgTab) Rows() (n int32) { return t.n }
+
+// Del removes a registration. The row stays and is marked dead, because the
+// slot table's values are row indices and a swap would invalidate the row that
+// moved; row iteration walks Rows() and skips DeadAt.
+func (t *pkgTab) Del(k string) {
+	if slot, ok := t.idx.Get(k); ok {
+		t.dead[slot] = 1
+		t.idx.Del(k)
+	}
+}
+
 func (t *pkgTab) Clear() {
 	t.idx.Clear()
 	t.vals = nil
+	t.dead = nil
 	t.n = 0
 }
 

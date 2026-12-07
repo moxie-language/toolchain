@@ -1147,6 +1147,106 @@ func (t *ssaBySSA) set(k SSAValue, v SSAValue) {
 	t.vals[slot] = v
 }
 
+// ssaByObj is a map[types.Object]SSAValue: ptrTab supplies the slot, the value
+// slice is this table's, and a parallel row of the objects makes iteration
+// possible without re-deriving a row from a probe slot.
+type ssaByObj struct {
+	idx  ptrTab
+	objs []types.Object
+	vals []SSAValue
+	dead []uint8
+	n    int32
+}
+
+func (t *ssaByObj) slotOf(o types.Object) (i int32) {
+	if slot, ok := t.idx.Get(unsafe.Pointer(o)); ok {
+		return slot
+	}
+	return -1
+}
+
+func (t *ssaByObj) get(o types.Object) (v SSAValue, ok bool) {
+	if slot, found := t.idx.Get(unsafe.Pointer(o)); found {
+		return t.vals[slot], true
+	}
+	return SSAValue{}, false
+}
+
+func (t *ssaByObj) set(o types.Object, v SSAValue) {
+	slot, isNew := t.idx.Slot(unsafe.Pointer(o), t.n)
+	if isNew {
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+			t.objs = push(t.objs, o)
+			t.dead = push(t.dead, 0)
+		} else {
+			t.vals[t.n] = v
+			t.objs[t.n] = o
+			t.dead[t.n] = 0
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+	t.objs[slot] = o
+}
+
+func (t *ssaByObj) len() (n int32) { return t.idx.Len() }
+
+// del removes a binding. The row stays and is marked dead, because the slots
+// in idx are row indices and a swap would invalidate the row that moved; every
+// row iteration skips dead rows.
+func (t *ssaByObj) del(o types.Object) {
+	if slot, ok := t.idx.Get(unsafe.Pointer(o)); ok {
+		t.dead[slot] = 1
+		t.idx.Del(unsafe.Pointer(o))
+	}
+}
+
+// intByObj is a map[types.Object]int32 (a variable's scope id).
+type intByObj struct {
+	idx  ptrTab
+	objs []types.Object
+	vals []int32
+	dead []uint8
+	n    int32
+}
+
+func (t *intByObj) get(o types.Object) (v int32, ok bool) {
+	if slot, found := t.idx.Get(unsafe.Pointer(o)); found {
+		return t.vals[slot], true
+	}
+	return 0, false
+}
+
+func (t *intByObj) set(o types.Object, v int32) {
+	slot, isNew := t.idx.Slot(unsafe.Pointer(o), t.n)
+	if isNew {
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+			t.objs = push(t.objs, o)
+			t.dead = push(t.dead, 0)
+		} else {
+			t.vals[t.n] = v
+			t.objs[t.n] = o
+			t.dead[t.n] = 0
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+	t.objs[slot] = o
+}
+
+func (t *intByObj) len() (n int32) { return t.idx.Len() }
+
+func (t *intByObj) del(o types.Object) {
+	if slot, ok := t.idx.Get(unsafe.Pointer(o)); ok {
+		t.dead[slot] = 1
+		t.idx.Del(unsafe.Pointer(o))
+	}
+}
+
 // strBySSA is a map[SSAValue]string: ssaTab supplies the slot, the value slice
 // is this table's. The emitter's value names and allocation types are the same
 // shape, so one wrapper serves both.

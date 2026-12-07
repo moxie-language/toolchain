@@ -2175,8 +2175,8 @@ type ssaFuncBuilder struct {
 	fn           *SSAFunction
 	parent       *ssaFuncBuilder
 	currentBlock *SSABasicBlock
-	vars         map[types.Object]SSAValue
-	varScope     map[types.Object]int32
+	vars         ssaByObj
+	varScope     intByObj
 	localTypes   typTab
 	localConsts  cstTab
 	lastConstGroup *syntax.Group // iota tracking: the group of the last const decl
@@ -2219,8 +2219,8 @@ type ssaLoopState struct {
 func newSSAFuncBuilder(fn *SSAFunction) (p *ssaFuncBuilder) {
 	return &ssaFuncBuilder{
 		fn:         fn,
-		vars:       map[types.Object]SSAValue{},
-		varScope:    map[types.Object]int32{},
+		vars:       ssaByObj{},
+		varScope:    intByObj{},
 	}
 }
 
@@ -2269,13 +2269,13 @@ func (fb *ssaFuncBuilder) exitScope(old int32) {
 // space. Names bound outside any function body - package scope, file imports,
 // predeclared - enclose every function.
 func (fb *ssaFuncBuilder) bindingShadows(obj types.Object) (ok bool) {
-	if _, mine := fb.vars[obj]; mine {
-		sc, hasScope := fb.varScope[obj]
+	if _, mine := fb.vars.get(obj); mine {
+		sc, hasScope := fb.varScope.get(obj)
 		return !hasScope || fb.scopeIsAncestor(sc, fb.scopeID)
 	}
 	for p := fb.parent; p != nil; p = p.parent {
-		if _, found := p.vars[obj]; found {
-			sc, hasScope := p.varScope[obj]
+		if _, found := p.vars.get(obj); found {
+			sc, hasScope := p.varScope.get(obj)
 			return !hasScope || p.scopeIsAncestor(sc, p.scopeID)
 		}
 	}
@@ -2364,10 +2364,10 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 					// lands in the caller and the len/cap written are the
 					// caller's. The value's identity lives in the header, not
 					// in the descriptor, so nothing needs copying.
-					fb.vars[recvObj.Object()] = ssaMake(unsafe.Pointer(p))
+					fb.vars.set(recvObj.Object(), ssaMake(unsafe.Pointer(p)))
 				} else {
 					alloc := fb.emitAlloc(recv.Typ, 0)
-					fb.vars[recvObj.Object()] = ssaMake(unsafe.Pointer(alloc))
+					fb.vars.set(recvObj.Object(), ssaMake(unsafe.Pointer(alloc)))
 					push(fb.paramAllocas, alloc)
 					if isValRecv {
 						// p is *T; load the value T from the pointer, then store.
@@ -2391,8 +2391,8 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 			if pvar.Name != "" && pvar.Name != "_" {
 				obj := types.NewTCVar(fb.fn.Pkg.Pkg, pvar.Name, pvar.Typ)
 				alloc := fb.emitAlloc(pvar.Typ, p.pos)
-				fb.vars[obj.Object()] = ssaMake(unsafe.Pointer(alloc))
-				fb.varScope[obj.Object()] = fb.scopeID
+				fb.vars.set(obj.Object(), ssaMake(unsafe.Pointer(alloc)))
+				fb.varScope.set(obj.Object(), fb.scopeID)
 				push(fb.paramAllocas, alloc)
 				fb.emitStore(ssaMake(unsafe.Pointer(alloc)), ssaMake(unsafe.Pointer(p)))
 			}
@@ -2406,8 +2406,8 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 				alloc := fb.emitAlloc(r.Typ, fb.fn.pos)
 				push(fb.namedResults, alloc)
 				push(fb.fn.Locals, alloc)
-				fb.vars[r.Object()] = ssaMake(unsafe.Pointer(alloc))
-				fb.varScope[r.Object()] = fb.scopeID
+				fb.vars.set(r.Object(), ssaMake(unsafe.Pointer(alloc)))
+				fb.varScope.set(r.Object(), fb.scopeID)
 			}
 		}
 	}
@@ -3797,7 +3797,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			retypeUntypedShift(ssaMake(unsafe.Pointer(bin)), types.ObjectType(obj))
 		}
 		fb.checkAssignable(val, types.ObjectType(obj), "assignment")
-		if alloc, ok2 := fb.vars[obj]; ok2 {
+		if alloc, ok2 := fb.vars.get(obj); ok2 {
 			val = fb.coerceToInterface(val, types.ObjectType(obj))
 			fb.emitStore(alloc, val)
 		} else if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
@@ -3879,7 +3879,7 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 		if n, ok := syntax.AsName(lv.X); ok {
 			obj := fb.lookupObject(n.Value)
 			if obj != nil {
-				if alloc, ok2 := fb.vars[obj]; ok2 {
+				if alloc, ok2 := fb.vars.get(obj); ok2 {
 					baseAddr = alloc
 				} else if g4 := (*SSAGlobal)(fb.fn.Pkg.Members.globalOf(n.Value)); g4 != nil {
 					baseAddr = ssaMake(unsafe.Pointer(g4))
@@ -3977,9 +3977,9 @@ func (fb *ssaFuncBuilder) shortVarStore(name *syntax.Name, val SSAValue, typ typ
 	// walk closures, so this is the closure's only check. Reporting outside a
 	// closure would duplicate that pass's diagnostic.
 	if ex := fb.lookupObject(name.Value); ex != nil {
-		if sc, ok := fb.varScope[ex]; ok {
+		if sc, ok := fb.varScope.get(ex); ok {
 			if sc == fb.scopeID {
-				if existing, ok2 := fb.vars[ex]; ok2 {
+				if existing, ok2 := fb.vars.get(ex); ok2 {
 					if !ssaIsNil(val) {
 						fb.emitStore(existing, val)
 					}
@@ -4003,8 +4003,8 @@ func (fb *ssaFuncBuilder) shortVarStore(name *syntax.Name, val SSAValue, typ typ
 	fb.removeVar(name.Value)
 	obj := fb.varObject(name, typ)
 	alloc := fb.emitAlloc(typ, 0)
-	fb.vars[obj] = ssaMake(unsafe.Pointer(alloc))
-	fb.varScope[obj] = fb.scopeID
+	fb.vars.set(obj, ssaMake(unsafe.Pointer(alloc)))
+	fb.varScope.set(obj, fb.scopeID)
 	if !ssaIsNil(val) {
 		fb.emitStore(ssaMake(unsafe.Pointer(alloc)), val)
 	}
@@ -4269,8 +4269,8 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				tv.Typ = typ
 			}
 			alloc := fb.emitAlloc(types.ObjectType(obj), 0)
-			fb.vars[obj] = ssaMake(unsafe.Pointer(alloc))
-			fb.varScope[obj] = fb.scopeID
+			fb.vars.set(obj, ssaMake(unsafe.Pointer(alloc)))
+			fb.varScope.set(obj, fb.scopeID)
 			push(fb.fn.Locals, alloc)
 			v := initVal
 			if multiVals != nil && ni < len(multiVals) {
@@ -4909,7 +4909,7 @@ func (fb *ssaFuncBuilder) buildRangeLoop(s *syntax.ForStmt, rc *syntax.RangeClau
 			obj := fb.varObject(name, zzq9.typ)
 			fb.removeVar(name.Value)
 			alloc := fb.emitAlloc(zzq9.typ, 0)
-			fb.vars[obj] = ssaMake(unsafe.Pointer(alloc))
+			fb.vars.set(obj, ssaMake(unsafe.Pointer(alloc)))
 			fb.emitStore(ssaMake(unsafe.Pointer(alloc)), ssaMake(unsafe.Pointer(zzq9)))
 		}
 		}
@@ -5188,7 +5188,7 @@ func (fb *ssaFuncBuilder) setGuard(obj types.Object, typ types.Type, val SSAValu
 		tv.Typ = typ
 	}
 	alloc := fb.emitAlloc(typ, 0)
-	fb.vars[obj] = ssaMake(unsafe.Pointer(alloc))
+	fb.vars.set(obj, ssaMake(unsafe.Pointer(alloc)))
 	fb.emitStore(ssaMake(unsafe.Pointer(alloc)), val)
 }
 
@@ -5213,7 +5213,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 		if guardObj == nil {
 			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil).Type()).Object()
 		}
-		savedAlloc, hadSaved = fb.vars[guardObj]
+		savedAlloc, hadSaved = fb.vars.get(guardObj)
 	}
 	{
 		var zzq16 []syntax.Expr
@@ -5357,9 +5357,9 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 	}
 	if tsg.Lhs != nil {
 		if hadSaved {
-			fb.vars[guardObj] = savedAlloc
+			fb.vars.set(guardObj, savedAlloc)
 		} else {
-			delete(fb.vars, guardObj)
+			fb.vars.del(guardObj)
 		}
 	}
 	if fb.currentBlock != nil {
@@ -5518,7 +5518,12 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 	// pointer-shaped variable is recorded as kind 9 so the compactor refuses
 	// this frame rather than moving something it cannot see.
 	var roots []*SSARoot
-	for obj, v := range fb.vars {
+	for sv1 := int32(0); sv1 < fb.vars.n; sv1++ {
+		if fb.vars.dead[sv1] != 0 {
+			continue
+		}
+		obj := fb.vars.objs[sv1]
+		v := fb.vars.vals[sv1]
 		if ssaIsNil(v) {
 			continue
 		}
@@ -5663,7 +5668,7 @@ func (fb *ssaFuncBuilder) buildSelect(s *syntax.SelectStmt) {
 						fb.removeVar(name.Value)
 						obj := types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, zzq25.typ)
 						alloc := fb.emitAlloc(zzq25.typ, 0)
-						fb.vars[obj.Object()] = ssaMake(unsafe.Pointer(alloc))
+						fb.vars.set(obj.Object(), ssaMake(unsafe.Pointer(alloc)))
 						fb.emitStore(ssaMake(unsafe.Pointer(alloc)), ssaMake(unsafe.Pointer(zzq25)))
 					} else {
 						fb.buildStore(exprName(name), ssaMake(unsafe.Pointer(zzq25)))
@@ -6252,7 +6257,11 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 	obj := fb.lookupObject(e.Value)
 	if obj == nil && fb.parent != nil {
 		for p := fb.parent; p != nil; p = p.parent {
-			for pobj := range p.vars {
+			for sv3 := int32(0); sv3 < p.vars.n; sv3++ {
+				if p.vars.dead[sv3] != 0 {
+					continue
+				}
+		pobj := p.vars.objs[sv3]
 				if types.ObjectName(pobj) == e.Value {
 					fv := fb.getOrCreateFreeVar(e.Value, types.ObjectType(pobj))
 					return fb.emitLoad(fv, types.ObjectType(pobj))
@@ -6286,7 +6295,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		return SSAValue{}
 	}
 	if ob := types.AsTCVar(obj); ob != nil {
-		if alloc, ok := fb.vars[ob.Object()]; ok {
+		if alloc, ok := fb.vars.get(ob.Object()); ok {
 			return fb.emitLoad(alloc, ob.Typ)
 		}
 		if fv := fb.freeVarPtrs.get(e.Value); fv != nil {
@@ -6294,11 +6303,15 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		}
 		for p := fb.parent; p != nil; p = p.parent {
 			found := false
-			if _, ok := p.vars[ob.Object()]; ok {
+			if _, ok := p.vars.get(ob.Object()); ok {
 				found = true
 			}
 			if !found {
-				for pobj := range p.vars {
+				for sv3 := int32(0); sv3 < p.vars.n; sv3++ {
+					if p.vars.dead[sv3] != 0 {
+						continue
+					}
+		pobj := p.vars.objs[sv3]
 					if types.ObjectName(pobj) == e.Value {
 						found = true
 						break
@@ -6417,7 +6430,7 @@ func (fb *ssaFuncBuilder) buildOperandAddr(e syntax.Expr) (s SSAValue) {
 		x, _ := syntax.AsName(e)
 		obj := fb.lookupObject(x.Value)
 		if obj != nil {
-			if addr, ok := fb.vars[obj]; ok {
+			if addr, ok := fb.vars.get(obj); ok {
 				if alloc := (*SSAAlloc)(asSSAAlloc(addr)); alloc != nil {
 					alloc.Heap = true
 				}
@@ -8183,7 +8196,7 @@ func (fb *ssaFuncBuilder) buildPushTargetAddr(e syntax.Expr) (a SSAValue) {
 		if obj == nil {
 			return SSAValue{}
 		}
-		if alloc, ok := fb.vars[obj]; ok {
+		if alloc, ok := fb.vars.get(obj); ok {
 			return alloc
 		}
 		if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
@@ -8771,7 +8784,7 @@ func (fb *ssaFuncBuilder) buildSelectorAddr(e *syntax.SelectorExpr) (s SSAValue)
 		if lookName != "" {
 			obj := fb.lookupObject(lookName)
 			if obj != nil {
-				if alloc, ok2 := fb.vars[obj]; ok2 {
+				if alloc, ok2 := fb.vars.get(obj); ok2 {
 					baseAddr = alloc
 				} else if g := (*SSAGlobal)(fb.fn.Pkg.Members.globalOf(lookName)); g != nil {
 					baseAddr = ssaMake(unsafe.Pointer(g))
@@ -9083,7 +9096,7 @@ func (fb *ssaFuncBuilder) buildArrayAddr(x syntax.Expr) (s SSAValue) {
 		if types.AsArray(types.SafeUnderlying(types.ObjectType(obj))) == nil {
 			return SSAValue{}
 		}
-		if alloc, ok := fb.vars[obj]; ok {
+		if alloc, ok := fb.vars.get(obj); ok {
 			return alloc
 		}
 		if fv := fb.freeVarPtrs.get(ex.Value); fv != nil {
@@ -9515,7 +9528,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 		if obj == nil {
 			return false
 		}
-		if alloc, ok2 := fb.vars[obj]; ok2 {
+		if alloc, ok2 := fb.vars.get(obj); ok2 {
 			dst = alloc
 		} else if fv := fb.freeVarPtrs.get(lv.Value); fv != nil {
 			dst = ssaMake(unsafe.Pointer(fv))
@@ -9945,7 +9958,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	for _, fv := range anon.FreeVars {
 		obj := fb.lookupObject(fv.name)
 		if obj != nil {
-			if addr, ok := fb.vars[obj]; ok {
+			if addr, ok := fb.vars.get(obj); ok {
 				if alloc := (*SSAAlloc)(asSSAAlloc(addr)); alloc != nil {
 					alloc.Heap = true
 				}
@@ -9976,18 +9989,28 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	return ssaMake(unsafe.Pointer(mc))
 }
 
-func (fb *ssaFuncBuilder) saveVars() (m map[types.Object]SSAValue) {
-	saved := map[types.Object]SSAValue{}
-	for k, v := range fb.vars {
-		saved[k] = v
+func (fb *ssaFuncBuilder) saveVars() (m ssaByObj) {
+	saved := ssaByObj{}
+	for sv1 := int32(0); sv1 < fb.vars.n; sv1++ {
+		if fb.vars.dead[sv1] != 0 {
+			continue
+		}
+		k := fb.vars.objs[sv1]
+		v := fb.vars.vals[sv1]
+		saved.set(k, v)
 	}
 	return saved
 }
 
-func (fb *ssaFuncBuilder) saveVarScopes() (m map[types.Object]int32) {
-	saved := map[types.Object]int32{}
-	for k, v := range fb.varScope {
-		saved[k] = v
+func (fb *ssaFuncBuilder) saveVarScopes() (m intByObj) {
+	saved := intByObj{}
+	for sv2 := int32(0); sv2 < fb.varScope.n; sv2++ {
+		if fb.varScope.dead[sv2] != 0 {
+			continue
+		}
+		k := fb.varScope.objs[sv2]
+		v := fb.varScope.vals[sv2]
+		saved.set(k, v)
 	}
 	return saved
 }
@@ -9995,8 +10018,8 @@ func (fb *ssaFuncBuilder) saveVarScopes() (m map[types.Object]int32) {
 // scopeVars is the binding snapshot taken when a block is entered.
 type scopeVars struct {
 	prev  int32
-	vars  map[types.Object]SSAValue
-	scope map[types.Object]int32
+	vars  ssaByObj
+	scope intByObj
 }
 
 // enterBlock enters a nested scope. exitBlock leaves it and drops the bindings
@@ -10022,13 +10045,17 @@ func (fb *ssaFuncBuilder) removeVar(name string) {
 	// if multiple Objects share the same name (scope shadowing), so collect
 	// matches first, then delete.
 	var matches []types.Object
-	for o := range fb.vars {
+	for sv3 := int32(0); sv3 < fb.vars.n; sv3++ {
+		if fb.vars.dead[sv3] != 0 {
+			continue
+		}
+		o := fb.vars.objs[sv3]
 		if types.ObjectName(o) == name {
 			push(matches, o)
 		}
 	}
 	for _, o := range matches {
-		delete(fb.vars, o)
+		fb.vars.del(o)
 	}
 }
 
@@ -10310,13 +10337,21 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 // Helpers.
 
 func (fb *ssaFuncBuilder) lookupObject(name string) (o types.Object) {
-	for obj := range fb.vars {
+	for sv3 := int32(0); sv3 < fb.vars.n; sv3++ {
+		if fb.vars.dead[sv3] != 0 {
+			continue
+		}
+		obj := fb.vars.objs[sv3]
 		if types.ObjectName(obj) == name {
 			return obj
 		}
 	}
 	if fb.parent != nil {
-		for obj := range fb.parent.vars {
+		for sv5 := int32(0); sv5 < fb.parent.vars.n; sv5++ {
+			if fb.parent.vars.dead[sv5] != 0 {
+				continue
+			}
+			obj := fb.parent.vars.objs[sv5]
 			if types.ObjectName(obj) == name {
 				return obj
 			}
@@ -10364,7 +10399,11 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 					return true
 				}
 			}
-			for pobj := range p.vars {
+			for sv3 := int32(0); sv3 < p.vars.n; sv3++ {
+				if p.vars.dead[sv3] != 0 {
+					continue
+				}
+		pobj := p.vars.objs[sv3]
 				if types.ObjectName(pobj) == n.Value {
 					return true
 				}
@@ -10414,7 +10453,11 @@ func (fb *ssaFuncBuilder) getOrCreateFreeVar(name string, typ types.Type) (s SSA
 			break
 		}
 		owns := false
-		for pobj := range p.vars {
+		for sv3 := int32(0); sv3 < p.vars.n; sv3++ {
+			if p.vars.dead[sv3] != 0 {
+				continue
+			}
+		pobj := p.vars.objs[sv3]
 			if types.ObjectName(pobj) == name {
 				owns = true
 				break
@@ -10773,7 +10816,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			if nameExpr, ok41 := syntax.AsName(sel.X); ok41 {
 				obj := fb.lookupObject(nameExpr.Value)
 				if obj != nil {
-					if addr, ok3 := fb.vars[obj]; ok3 {
+					if addr, ok3 := fb.vars.get(obj); ok3 {
 						if alloc := (*SSAAlloc)(asSSAAlloc(addr)); alloc != nil {
 							alloc.Heap = true
 						}
@@ -10819,7 +10862,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			if nameExpr, ok3 := syntax.AsName(sel.X); ok3 {
 				obj := fb.lookupObject(nameExpr.Value)
 				if obj != nil {
-					if addr, ok4 := fb.vars[obj]; ok4 {
+					if addr, ok4 := fb.vars.get(obj); ok4 {
 						if alloc := (*SSAAlloc)(asSSAAlloc(addr)); alloc != nil {
 							alloc.Heap = true
 						}
@@ -11898,7 +11941,10 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst typeByStr, pkgScope *type
 			}
 		}
 		if cctx.universe.Registry != nil {
-			for rsi := int32(0); rsi < cctx.universe.Registry.Len(); rsi++ {
+			for rsi := int32(0); rsi < cctx.universe.Registry.Rows(); rsi++ {
+		if cctx.universe.Registry.DeadAt(rsi) {
+			continue
+		}
 				pkg := cctx.universe.Registry.RowAt(rsi)
 				if pkg == nil || pkg.Scope == nil {
 					continue
