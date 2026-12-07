@@ -414,7 +414,7 @@ func (b *builder) builtin(fn *Function, obj *types.Builtin, args []ast.Expr, typ
 		fn.currentBlock = fn.newBasicBlock("unreachable")
 		return vTrue // any non-nil Value will do
 
-	case "push", "resize", "pop":
+	case "push", "put", "resize", "pop":
 		// Moxie slice builtins. push/resize return the modified slice
 		// (typed as the first argument); pop returns the element.
 		bi := &Builtin{name: obj.Name()}
@@ -798,7 +798,7 @@ func (b *builder) expr0(fn *Function, e ast.Expr, tv types.TypeAndValue) Value {
 				// push/pop/resize return the modified slice (or an element).
 				// go/types types them as void or any, so derive the result
 				// type from the first argument, matching the Moxie checker.
-				if (obj.Name() == "push" || obj.Name() == "resize") && len(v.Call.Args) > 0 {
+				if (obj.Name() == "push" || obj.Name() == "put" || obj.Name() == "resize") && len(v.Call.Args) > 0 {
 					v.setType(v.Call.Args[0].Type())
 				} else if obj.Name() == "pop" && len(v.Call.Args) > 0 {
 					if sl, ok := v.Call.Args[0].Type().Underlying().(*types.Slice); ok {
@@ -2835,7 +2835,7 @@ start:
 		// Evaluate the call, then store the modified slice back to
 		// the first argument's lvalue.
 		if call, ok := s.X.(*ast.CallExpr); ok {
-			if ident, ok2 := call.Fun.(*ast.Ident); ok2 && (ident.Name == "push" || ident.Name == "resize") && len(call.Args) > 0 {
+			if ident, ok2 := call.Fun.(*ast.Ident); ok2 && (ident.Name == "push" || ident.Name == "put" || ident.Name == "resize") && len(call.Args) > 0 {
 				result := b.expr(fn, s.X)
 				if result != nil {
 					addr := b.addr(fn, call.Args[0], false)
