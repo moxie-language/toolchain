@@ -2865,6 +2865,12 @@ handful of maps each.
   they died together. The test is to allocate the table in the package's own
   arena and create the package scope during the package's check rather than while
   the package list is assembled.
+- 2026-12-07, the rest of the inventory, measured today over the closure:
+  interfaces 0, fixed arrays 0, generic declarations 0, package-scope `var` 0,
+  `go` statements 0, bare `append`/`make`/`new` 0 (the `append` hits are methods
+  named append on the table types, and the `make`/`new` hits are diagnostics and
+  comments). `defer` has 53 uses and is a supported feature with a documented
+  caveat (deferred calls do not run on the way out of a panic), not a remnant.
 - 2026-12-07, the push item's criterion. `push` is the language's growth
   primitive (docs: "Slices grow; push is the growth"), so the count cannot reach
   zero without contradicting the design. What matters is WHERE the growth
