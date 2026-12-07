@@ -2871,6 +2871,17 @@ handful of maps each.
   named append on the table types, and the `make`/`new` hits are diagnostics and
   comments). `defer` has 53 uses and is a supported feature with a documented
   caveat (deferred calls do not run on the way out of a panic), not a remnant.
+- 2026-12-07, the push item is BLOCKED on a contradiction between two
+  documents, not on work. `CLAUDE.md`'s memory model: "Slices grow; `push` is the
+  growth. Never hand-write the capacity guard, and never call a growth helper
+  either." This plan's §3.5: "the per-type grow helper is §3.5's design; `resize`
+  already exists in nano." The first forbids the mechanism the second names, and
+  "eliminating push" requires one of them: a per-type growth helper (forbidden by
+  the memory model) or a declared capacity per table with a named panic (which
+  the tree does only for its sorted tables, and which needs a defensible bound per
+  table - `memberByStr` has none, `ssaByObj` has none). Everything else in the
+  inventory is done: maps 0, interfaces 0, fixed arrays 0, generics 0,
+  package-scope var 0, go 0, bare append/make/new 0.
 - 2026-12-07, the push item's criterion. `push` is the language's growth
   primitive (docs: "Slices grow; push is the growth"), so the count cannot reach
   zero without contradicting the design. What matters is WHERE the growth
