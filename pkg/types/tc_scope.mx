@@ -1,34 +1,192 @@
 package types
 
+import "runtime"
 
+// scopeKey is one binding's identity: which scope, and the name bound in it.
+type scopeKey struct {
+	id   int32
+	name string
+}
+
+// scopeTab is every scope's bindings in ONE table, keyed by (scope, name).
+//
+// A scope does not own a table. The type checker creates scopes by the thousand,
+// and a hash table per scope costs three arrays each - measured at 3.8 GB on the
+// compiler's own typecheck - while a per-scope slice of rows is a per-scope
+// allocation inside a self-mutating receiver, which measured 3.5 GB. A linear
+// scan per scope is correct but roughly 20x slower.
+//
+// THE TABLE HAS NO METHODS, DELIBERATELY. A named struct with a mutating method
+// is a self-mutating type: its allocations go to the receiver's SOVEREIGN arena,
+// keyed by the receiver's address, which breaks the moment the struct is
+// relocated. As free functions the allocations land in whatever arena is named.
+//
+// THE KEYS ARE COPIED INTO THE ROOT ARENA. The table's arrays outlive the
+// package arenas its names come from (the arrays are permanent, the names are
+// not), so a key stored by header alone becomes a dangling string the first time
+// a probe reads it - measured as a SIGSEGV inside the grow loop.
+type scopeTab struct {
+	keys  []scopeKey
+	vals  []Object
+	used  []uint8 // 0 empty, 1 used
+	mask  int32
+	count int32
+	next  int32
+}
+
+func newScopeTab() (t *scopeTab) {
+	t = &scopeTab{}
+	scopeTabGrow(t)
+	return t
+}
+
+// scopeHash mixes the scope id into the name hash so that two scopes binding the
+// same name land in different buckets.
+func scopeHash(id int32, name string) (h uint32) {
+	h = 2166136261
+	for i := int32(0); i < int32(len(name)); i++ {
+		h = h ^ uint32(name[i])
+		h = h * 16777619
+	}
+	h = h ^ (uint32(id) * 2654435761)
+	h = h ^ (h >> 13)
+	return h
+}
+
+func scopeTabGrow(t *scopeTab) {
+	runtime.ManualArenaEnter(runtime.RootArena())
+	if len(t.keys) == 0 {
+		t.keys = []scopeKey{:256}
+		t.vals = []Object{:256}
+		t.used = []uint8{:256}
+		// Arena memory is not zeroed and a frame arena is pooled, so a fresh
+		// array can hold the previous frame's bytes. used is the only field read
+		// before it is written, so zeroing it is what makes an empty slot empty.
+		for i := int32(0); i < int32(len(t.used)); i++ {
+			t.used[i] = 0
+		}
+		t.mask = 255
+		runtime.ManualArenaExit(runtime.RootArena())
+		return
+	}
+	oldKeys := t.keys
+	oldVals := t.vals
+	oldUsed := t.used
+	n := int32(len(oldKeys)) * 2
+	t.keys = []scopeKey{:n}
+	t.vals = []Object{:n}
+	t.used = []uint8{:n}
+	for i := int32(0); i < n; i++ {
+		t.used[i] = 0
+	}
+	t.mask = n - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] != 1 {
+			continue
+		}
+		k := oldKeys[i]
+		j := int32(scopeHash(k.id, k.name) & uint32(t.mask))
+		for t.used[j] != 0 {
+			j = (j + 1) & t.mask
+		}
+		t.keys[j] = k
+		t.vals[j] = oldVals[i]
+		t.used[j] = 1
+		t.count++
+	}
+	runtime.ManualArenaExit(runtime.RootArena())
+}
+
+func scopeTabSlotOf(t *scopeTab, id int32, name string) (i int32) {
+	if (t.count+1)*4 > int32(len(t.keys))*3 {
+		scopeTabGrow(t)
+	}
+	i = int32(scopeHash(id, name) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		if t.used[i] == 0 {
+			return i
+		}
+		if t.keys[i].id == id && t.keys[i].name == name {
+			return i
+		}
+		i = (i + 1) & t.mask
+	}
+	scopeTabGrow(t)
+	return scopeTabSlotOf(t, id, name)
+}
+
+func scopeTabGet(t *scopeTab, id int32, name string) (o Object) {
+	i := int32(scopeHash(id, name) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		if t.used[i] == 0 {
+			return nil
+		}
+		if t.keys[i].id == id && t.keys[i].name == name {
+			return t.vals[i]
+		}
+		i = (i + 1) & t.mask
+	}
+	return nil
+}
+
+func scopeTabSet(t *scopeTab, id int32, name string, o Object) {
+	i := scopeTabSlotOf(t, id, name)
+	if t.used[i] == 1 {
+		t.vals[i] = o
+		return
+	}
+	runtime.ManualArenaEnter(runtime.RootArena())
+	cp := []byte{:len(name)}
+	copy(cp, name)
+	key := string(cp)
+	runtime.ManualArenaExit(runtime.RootArena())
+	t.keys[i] = scopeKey{id: id, name: key}
+	t.vals[i] = o
+	t.used[i] = 1
+	t.count++
+}
 
 type Scope struct {
 	parent *Scope
-	elems  map[string]Object
+	tab    *scopeTab
+	id     int32
+	n      int32
 }
 
 func NewScope(parent *Scope) (s *Scope) {
-	return &Scope{parent: parent, elems: map[string]Object{}}
+	s = &Scope{parent: parent}
+	if parent != nil && parent.tab != nil {
+		s.tab = parent.tab
+	} else {
+		s.tab = newScopeTab()
+	}
+	s.id = s.tab.next
+	s.tab.next++
+	return s
 }
 
 func (s *Scope) Parent() (sv *Scope) { return s.parent }
-func (s *Scope) Len() (n int32) { return len(s.elems) }
+func (s *Scope) Len() (n int32) { return s.n }
 
 func (s *Scope) Release() {
-	s.elems = nil
+	s.id = -1
+	s.n = 0
 	s.parent = nil
 }
 
 func (s *Scope) Lookup(name string) (o Object) {
-	if s == nil { return nil }
-	return s.elems[name]
+	if s == nil || s.id < 0 {
+		return nil
+	}
+	return scopeTabGet(s.tab, s.id, name)
 }
 
 // LookupParent looks up name starting at s, walking the parent chain.
 // Returns the scope where it was found and the object, or nil, nil.
 func (s *Scope) LookupParent(name string) (found *Scope, obj Object) {
 	for sc := s; sc != nil; sc = sc.parent {
-		obj = sc.elems[name]
+		obj = sc.Lookup(name)
 		if obj != nil {
 			return sc, obj
 		}
@@ -39,22 +197,27 @@ func (s *Scope) LookupParent(name string) (found *Scope, obj Object) {
 // Insert inserts obj into s. Returns an existing object with the same name
 // if there is one (caller must report the error).
 func (s *Scope) Insert(obj Object) (o Object) {
-	if s == nil { return nil }
-	if s.elems == nil {
-		s.elems = map[string]Object{}
+	if s == nil || s.id < 0 {
+		return nil
 	}
 	name := ObjectName(obj)
-	if alt, ok := s.elems[name]; ok {
+	if alt := scopeTabGet(s.tab, s.id, name); alt != nil {
 		return alt
 	}
-	s.elems[name] = obj
+	scopeTabSet(s.tab, s.id, name, obj)
+	s.n++
 	return nil
 }
 
 func (s *Scope) Names() (ss []string) {
-	names := []string{:0:len(s.elems)}
-	for n := range s.elems {
-		push(names, n)
+	names := []string{:0:s.n}
+	if s == nil || s.id < 0 {
+		return names
+	}
+	for i := int32(0); i < int32(len(s.tab.keys)); i++ {
+		if s.tab.used[i] == 1 && s.tab.keys[i].id == s.id {
+			push(names, s.tab.keys[i].name)
+		}
 	}
 	SortStrings(names)
 	return names
