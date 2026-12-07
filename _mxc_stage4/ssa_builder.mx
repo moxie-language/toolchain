@@ -401,7 +401,7 @@ func chkLine(tag string) {
 }
 
 // CreatePackage builds the SSA Package from type-checked syntax files.
-func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File, info *types.Info) (s *SSAPackage) {
+func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File) (s *SSAPackage) {
 	p := &SSAPackage{
 		Prog:        prog,
 		Pkg:         pkg,
@@ -410,7 +410,7 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 	}
 	prog.imported.set(pkg.Path, p)
 
-	pb := &ssaPkgBuilder{pkg: p, info: info, prog: prog,
+	pb := &ssaPkgBuilder{pkg: p, prog: prog,
 		funcDecls: declByStr{}, hasBody: newStrSetGrow(runtime.CurrentArena())}
 	p.b = pb
 
@@ -532,7 +532,6 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 // ssaPkgBuilder builds one SSAPackage.
 type ssaPkgBuilder struct {
 	pkg           *SSAPackage
-	info          *types.Info
 	prog          *SSAProgram
 	varInits      []*syntax.VarDecl
 	// initFn is the package's single init() function, registered like any
@@ -1790,7 +1789,7 @@ func (pb *ssaPkgBuilder) buildVarInitBody() {
 	if fn == nil {
 		return
 	}
-	fb := newSSAFuncBuilder(fn, pb.info)
+	fb := newSSAFuncBuilder(fn)
 	fb.currentBlock = (*SSABasicBlock)(fb.newBlock("entry"))
 	pb.buildVarInitStores(fb)
 	fb.emit((&SSAReturn{}).toInstr())
@@ -1804,7 +1803,7 @@ func (pb *ssaPkgBuilder) buildSyntheticMain() {
 	if fn == nil {
 		return
 	}
-	fb := newSSAFuncBuilder(fn, pb.info)
+	fb := newSSAFuncBuilder(fn)
 	fb.currentBlock = (*SSABasicBlock)(fb.newBlock("entry"))
 	pb.buildVarInitStores(fb)
 	// Package-level variable initializers run first, then init(), as in Go.
@@ -1903,7 +1902,7 @@ func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 		mxutil.WriteStr(2, "WARN: buildFunc member not SSAFunction for " | name | "\n")
 		return
 	}
-	fb := newSSAFuncBuilder(fn, pb.info)
+	fb := newSSAFuncBuilder(fn)
 	fb.fileScope = pb.curFileScope
 	fb.buildBody(d)
 	// No compaction is attempted here. A SovCompactGroup call was placed at this
@@ -2168,7 +2167,6 @@ func (t *scpTab) set(id, parent int32) {
 
 type ssaFuncBuilder struct {
 	fn           *SSAFunction
-	info         *types.Info
 	parent       *ssaFuncBuilder
 	currentBlock *SSABasicBlock
 	vars         map[types.Object]SSAValue
@@ -2212,7 +2210,7 @@ type ssaLoopState struct {
 	done  *SSABasicBlock
 }
 
-func newSSAFuncBuilder(fn *SSAFunction, info *types.Info) (p *ssaFuncBuilder) {
+func newSSAFuncBuilder(fn *SSAFunction) (p *ssaFuncBuilder) {
 	return &ssaFuncBuilder{
 		fn:         fn,
 		info:       info,
@@ -3951,9 +3949,6 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 // took this ownership for a nil object type (`tv.Typ == nil`); this is the same
 // rule for every other binding.
 func (fb *ssaFuncBuilder) varObject(name *syntax.Name, typ types.Type) (obj types.Object) {
-	if fb.info != nil {
-		obj = fb.info.Defs[name]
-	}
 	if obj == nil {
 		return types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ).Object()
 	}
@@ -4203,11 +4198,6 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 	case syntax.DeclVar:
 		dd, _ := syntax.AsVarDecl(d)
 		var typ types.Type
-		if fb.info != nil && len(dd.NameList) > 0 {
-			if obj := fb.info.Defs[dd.NameList[0]]; obj != nil {
-				typ = types.ObjectType(obj)
-			}
-		}
 		if typ == nil && !dd.Type.IsNil() {
 			typ = fb.resolveType(dd.Type)
 		}
@@ -4267,9 +4257,6 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 			}
 			fb.removeVar(name.Value)
 			var obj types.Object
-			if fb.info != nil {
-				obj = fb.info.Defs[name]
-			}
 			if obj == nil {
 				obj = types.NewTCVar(fb.fn.Pkg.Pkg, name.Value, typ).Object()
 			}
@@ -5218,9 +5205,6 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 	var savedAlloc SSAValue
 	var hadSaved bool
 	if tsg.Lhs != nil {
-		if fb.info != nil {
-			guardObj = fb.info.Defs[tsg.Lhs]
-		}
 		if guardObj == nil {
 			guardObj = types.NewTCVar(fb.fn.Pkg.Pkg, tsg.Lhs.Value, types.NewTCInterface(nil, nil).Type()).Object()
 		}
@@ -6261,9 +6245,6 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 		}
 	}
 	obj := fb.lookupObject(e.Value)
-	if obj == nil && fb.info != nil {
-		obj = fb.info.Uses[e]
-	}
 	if obj == nil && fb.parent != nil {
 		for p := fb.parent; p != nil; p = p.parent {
 			for pobj := range p.vars {
@@ -7096,9 +7077,6 @@ func (fb *ssaFuncBuilder) buildCall(e *syntax.CallExpr) (s SSAValue) {
 	if sel, ok := syntax.AsSelectorExpr(e.Fun); ok {
 		if name, ok2 := syntax.AsName(sel.X); ok2 {
 			obj := fb.lookupObject(name.Value)
-			if obj == nil && fb.info != nil {
-				obj = fb.info.Uses[name]
-			}
 			if pn := types.AsPkgName(obj); pn != nil {
 				return fb.buildPkgCall(pn, sel.Sel.Value, e.ArgList, e.HasDots)
 			}
@@ -8007,22 +7985,8 @@ func (fb *ssaFuncBuilder) reportUndefinedField(sel *syntax.SelectorExpr, t types
 func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 	if name, ok := syntax.AsName(e.X); ok {
 		obj := fb.lookupObject(name.Value)
-		if obj == nil && fb.info != nil {
-			obj = fb.info.Uses[name]
-		}
 		if pn := types.AsPkgName(obj); pn != nil {
 			return fb.buildPkgMember(pn, e.Sel.Value)
-		}
-		// Fallback: resolve imported const directly from the type
-		// checker's selection info when PkgName lookup fails.
-		if obj == nil && fb.info != nil && fb.info.Selections != nil {
-			if sel, ok3 := fb.info.Selections[e]; ok3 {
-				if sel.Obj != nil {
-					if tc := types.AsTCConst(sel.Obj); tc != nil {
-						return ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: tc.Typ, val: localizeConstVal(tc.Val, tc.Typ)})))
-					}
-				}
-			}
 		}
 	}
 	// `(*T).M` is a method expression: a plain function value whose first
@@ -8485,7 +8449,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		cctx.genericMethodInsts.set(ownerPath | "|" | mangledName, sig.Recv.Typ)
 	}
 	durableEnd(saveDurable)
-	subFb := newSSAFuncBuilder(fn, fb.info)
+	subFb := newSSAFuncBuilder(fn)
 	subFb.typeSubst = typeSubst
 	subFb.srcScope = srcScope
 	subFb.srcPkgPath = pkgPath
@@ -9946,7 +9910,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	}
 	push(fb.fn.AnonFuncs, anon)
 
-	ab := newSSAFuncBuilder(anon, fb.info)
+	ab := newSSAFuncBuilder(anon)
 	ab.parent = fb
 	// Closures inside monomorphized bodies need the same generic context as
 	// their parent, or calls to source-package functions silently vanish.
@@ -10360,9 +10324,6 @@ func (fb *ssaFuncBuilder) lookupObject(name string) (o types.Object) {
 			return obj
 		}
 	}
-	if fb.info != nil {
-		return nil
-	}
 	return nil
 }
 
@@ -10382,11 +10343,6 @@ func (fb *ssaFuncBuilder) nameResolves(n *syntax.Name) (ok bool) {
 	}
 	if fb.lookupObject(n.Value) != nil {
 		return true
-	}
-	if fb.info != nil {
-		if fb.info.Uses[n] != nil {
-			return true
-		}
 	}
 	if fb.parent != nil {
 		for p := fb.parent; p != nil; p = p.parent {
@@ -12570,7 +12526,7 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	}
 	targetPkg.SetMember(mangledName, newMemberFunc(fn))
 	durableEnd(saveDurable)
-	subFb := newSSAFuncBuilder(fn, fb.info)
+	subFb := newSSAFuncBuilder(fn)
 	subFb.typeSubst = typeSubst
 	subFb.srcScope = srcScope
 	subFb.srcPkgPath = srcPkgPath
