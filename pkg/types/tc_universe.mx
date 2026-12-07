@@ -18,10 +18,73 @@ type UniverseState struct {
 	// and Uint64 elsewhere, so a value typed with it takes the target's word
 	// width in the backend. Compiler-folded sizes use it for that reason.
 	Uintptr       *TypeName
-	Registry      map[string]*TCPackage
+	Registry      *pkgTab
 	DirectImports mxutil.StrStrs
 	ByName        pkgByName // name -> package cache
 	byNameSeq     int32
+}
+
+// pkgTab is the package registry: the import path to its *TCPackage. A slot
+// table held by POINTER, so ImportRegistry can alias it exactly as the map
+// alias did - a struct copy would give the alias its own row count and the two
+// would disagree after the first insert.
+type pkgTab struct {
+	idx  mxutil.StrTab
+	vals []*TCPackage
+	n    int32
+}
+
+func newPkgTab() (t *pkgTab) {
+	return &pkgTab{}
+}
+
+func (t *pkgTab) SlotOf(k string) (i int32) {
+	if v, ok := t.idx.Get(k); ok {
+		return v
+	}
+	return -1
+}
+
+// get returns the package registered under k, or nil. The pointer comes back
+// as stored - the callers compare identities (`cur == p`), which is what the
+// map gave them.
+func (t *pkgTab) Get(k string) (v *TCPackage) {
+	if slot, ok := t.idx.Get(k); ok {
+		return t.vals[slot]
+	}
+	return nil
+}
+
+func (t *pkgTab) Set(k string, v *TCPackage) {
+	slot, isNew := t.idx.Get(k)
+	if !isNew {
+		slot = t.n
+		t.idx.Set(k, slot)
+		if t.n >= int32(len(t.vals)) {
+			t.vals = push(t.vals, v)
+		} else {
+			t.vals[t.n] = v
+		}
+		t.n++
+		return
+	}
+	t.vals[slot] = v
+}
+
+func (t *pkgTab) Len() (n int32) { return t.idx.Len() }
+
+// Slots, KeyAt and RowAt are the iteration surface for callers in package main,
+// which cannot reach the fields of an unexported type.
+func (t *pkgTab) Slots() (n int32) { return t.idx.Slots() }
+
+func (t *pkgTab) KeyAt(i int32) (k string, ok bool) { return t.idx.KeyAt(i) }
+
+func (t *pkgTab) RowAt(i int32) (v *TCPackage) { return t.vals[i] }
+
+func (t *pkgTab) Clear() {
+	t.idx.Clear()
+	t.vals = nil
+	t.n = 0
 }
 
 // pkgByName is the short-name to package cache. A slot table rather than a map,
@@ -61,7 +124,7 @@ func (t *pkgByName) len() (n int32) { return t.idx.Len() }
 
 // LookupByName returns the package with the given short name, or nil.
 func (u *UniverseState) LookupByName(name string) (pkg *TCPackage) {
-	if u.ByName.len() == 0 || u.byNameSeq != int32(len(u.Registry)) {
+	if u.ByName.len() == 0 || u.byNameSeq != u.Registry.Len() {
 		u.rebuildByName()
 	}
 	var p *TCPackage
@@ -80,7 +143,11 @@ func (u *UniverseState) LookupByName(name string) (pkg *TCPackage) {
 	// of the real package's declarations, for the rest of the build. Verify the
 	// cached entry is the object the Registry holds now, and rebuild once if it
 	// is not.
-	if cur, live := u.Registry[p.Path]; live && cur == p {
+	var reg *TCPackage
+	if si := u.Registry.SlotOf(p.Path); si >= 0 {
+		reg = u.Registry.RowAt(si)
+	}
+	if reg != nil && reg == p {
 		return p
 	}
 	u.rebuildByName()
@@ -109,7 +176,8 @@ func (u *UniverseState) rebuildByName() {
 	// self-mutating method lands in the sovereign arena on every iteration, which
 	// the compiler rejects by name.
 	var cur *TCPackage
-	for _, p := range u.Registry {
+	for rsi := int32(0); rsi < u.Registry.Len(); rsi++ {
+		p := u.Registry.RowAt(rsi)
 		if p == nil {
 			continue
 		}
@@ -121,7 +189,7 @@ func (u *UniverseState) rebuildByName() {
 			u.ByName.set(p.Name, p)
 		}
 	}
-	u.byNameSeq = int32(len(u.Registry))
+	u.byNameSeq = u.Registry.Len()
 	runtime.SetCurrentArena(saved)
 }
 
@@ -225,7 +293,7 @@ func initUniverseGlobals(u *UniverseState) {
 // All products returned by value.
 func buildUniverse() (u *UniverseState) {
 	u = &UniverseState{}
-	u.Registry = map[string]*TCPackage{}
+	u.Registry = newPkgTab()
 	u.DirectImports = mxutil.StrStrs{}
 	u.Scope = NewScope(nil)
 

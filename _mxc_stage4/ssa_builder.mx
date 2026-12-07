@@ -905,7 +905,10 @@ func (pb *ssaPkgBuilder) resolveImportTarget(path string) (t *types.TCPackage) {
 	if impPkg != nil && impPkg.Pkg != nil {
 		return impPkg.Pkg
 	}
-	return cctx.universe.Registry[path]
+	if si := cctx.universe.Registry.SlotOf(path); si >= 0 {
+		return cctx.universe.Registry.RowAt(si)
+	}
+	return nil
 }
 
 // declScope returns the import scope of the source file a decl came from.
@@ -10205,11 +10208,19 @@ func (fb *ssaFuncBuilder) buildPkgCall(pn *types.PkgName, funcName string, argLi
 				hasCur = "y"
 			}
 			regNames := int32(-1)
-			if rp := cctx.universe.Registry[imported.Path]; rp != nil && rp.Scope != nil {
+			var rp *types.TCPackage
+			if si := cctx.universe.Registry.SlotOf(imported.Path); si >= 0 {
+				rp = cctx.universe.Registry.RowAt(si)
+			}
+			if rp != nil && rp.Scope != nil {
 				regNames = int32(len(rp.Scope.Names()))
 			}
 			same := "n"
-			if rp := cctx.universe.Registry[imported.Path]; rp == imported {
+			var rp *types.TCPackage
+			if si := cctx.universe.Registry.SlotOf(imported.Path); si >= 0 {
+				rp = cctx.universe.Registry.RowAt(si)
+			}
+			if rp == imported {
 				same = "y"
 			}
 			mxutil.WriteStr(2, "  undefdbg pkg="|imported.Path|" want="|funcName|" names="|simpleItoa(int32(len(imported.Scope.Names())))|" regnames="|simpleItoa(regNames)|" same="|same|" shut="|hasShut|" root="|hasRoot|" cur="|hasCur|"\n")
@@ -10540,7 +10551,10 @@ func (fb *ssaFuncBuilder) resolveBuiltinMethod(t types.Type, typeName string, se
 		fn := &SSAFunction{kind: ValKindFunc, name: mangled, Signature: m.Signature(), Pkg: fb.fn.Pkg, Prog: fb.fn.Prog}
 		return fn, target, true
 	}
-	rtPkg := cctx.universe.Registry["runtime"]
+	var rtPkg *types.TCPackage
+	if si := cctx.universe.Registry.SlotOf("runtime"); si >= 0 {
+		rtPkg = cctx.universe.Registry.RowAt(si)
+	}
 	if rtPkg == nil {
 		// The runtime is BAKED for this target (sysroot/runtime_go_wasm.bc):
 		// its type graph is deliberately not in the registry, but the BAKE
@@ -10645,7 +10659,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		pkgPath := resolveNamed.Obj.Pkg.Path
 		nm := resolveNamed.Obj.Name
 		if cctx.universe.Registry != nil {
-			if pkg := cctx.universe.Registry[pkgPath]; pkg != nil && pkg.Scope != nil {
+			if pkg := cctx.universe.Registry.Get(pkgPath); pkg != nil && pkg.Scope != nil {
 				if obj := pkg.Scope.Lookup(nm); obj != nil {
 					if regType := types.ObjectType(obj); regType != nil {
 						if regNamed := types.AsNamed(regType); regNamed != nil {
@@ -10665,7 +10679,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 			pkgPath := resolveNamed.Obj.Pkg.Path
 			nm := resolveNamed.Obj.Name
 			if cctx.universe.Registry != nil {
-				if pkg := cctx.universe.Registry[pkgPath]; pkg != nil && pkg.Scope != nil {
+				if pkg := cctx.universe.Registry.Get(pkgPath); pkg != nil && pkg.Scope != nil {
 					if obj := pkg.Scope.Lookup(nm); obj != nil {
 						if regNamed := types.AsNamed(types.ObjectType(obj)); regNamed != nil && (regNamed.NumMethods() > 0) {
 							resolveNamed = regNamed
@@ -10730,7 +10744,7 @@ func (fb *ssaFuncBuilder) resolveMethodCallWithRecv(sel *syntax.SelectorExpr, re
 		}
 	}
 	if fn == nil && !samePackage && namedPkgPath != "" && resolveNamed.Obj != nil {
-		impPkg3 := cctx.universe.Registry[namedPkgPath]
+		impPkg3 := cctx.universe.Registry.Get(namedPkgPath)
 		if impPkg3 != nil && impPkg3.Scope != nil {
 			obj3 := impPkg3.Scope.Lookup(resolveNamed.Obj.Name)
 			if obj3 != nil {
@@ -11882,7 +11896,8 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst typeByStr, pkgScope *type
 			}
 		}
 		if cctx.universe.Registry != nil {
-			for _, pkg := range cctx.universe.Registry {
+			for rsi := int32(0); rsi < cctx.universe.Registry.Len(); rsi++ {
+				pkg := cctx.universe.Registry.RowAt(rsi)
 				if pkg == nil || pkg.Scope == nil {
 					continue
 				}
@@ -12552,12 +12567,12 @@ func (fb *ssaFuncBuilder) declPkgImports(srcPkgPath string) (out []*types.TCPack
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && fb.fn.Pkg.Pkg.Path == srcPkgPath {
 		return fb.fn.Pkg.Pkg.Imports
 	}
-	decl := cctx.universe.Registry[srcPkgPath]
+	decl := cctx.universe.Registry.Get(srcPkgPath)
 	if decl == nil {
 		return nil
 	}
 	for _, p := range cctx.universe.DirectImportPaths(decl) {
-		if ip := cctx.universe.Registry[p]; ip != nil {
+		if ip := cctx.universe.Registry.Get(p); ip != nil {
 			push(out, ip)
 		}
 	}

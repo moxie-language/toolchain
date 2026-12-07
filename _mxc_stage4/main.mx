@@ -4521,9 +4521,7 @@ func resolveAll(rootPkg string, root string) (ss []*pkgInfo) {
 }
 
 func registerBuiltins() {
-	for k := range cctx.universe.Registry {
-		delete(cctx.universe.Registry, k)
-	}
+	cctx.universe.Registry.Clear()
 
 	// unsafe - compiler builtin, no source
 	unsafePkg := types.NewTCPackage("unsafe", "unsafe")
@@ -4534,7 +4532,7 @@ func registerBuiltins() {
 	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "Slice", parseSignatureDesc("ptr,int32->[]uint8").Type()).Object())
 	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "SliceData", parseSignatureDesc("[]uint8->ptr").Type()).Object())
 	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "TypeOf", parseSignatureDesc("__any->ptr").Type()).Object())
-	cctx.universe.Registry["unsafe"] = unsafePkg
+	cctx.universe.Registry.Set("unsafe", unsafePkg)
 
 	// runtime - assembly + C, pre-compiled in runtime.bc
 	rtPkg := types.NewTCPackage("runtime", "runtime")
@@ -4548,7 +4546,7 @@ func registerBuiltins() {
 	rtPkg.Scope.Insert(types.NewTCVar(rtPkg, "GOOS", types.Typ[types.TCString].Type()).Object())
 	rtPkg.Scope.Insert(types.NewTCVar(rtPkg, "GOARCH", types.Typ[types.TCString].Type()).Object())
 	rtPkg.Synthetic = true
-	cctx.universe.Registry["runtime"] = rtPkg
+	cctx.universe.Registry.Set("runtime", rtPkg)
 
 	// os - builtinOnly: type info for globals/functions used from source
 	osPkg := types.NewTCPackage("os", "os")
@@ -4572,7 +4570,7 @@ func registerBuiltins() {
 	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stdout", parseSignatureDesc("->__any").Type()).Object())
 	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stderr", parseSignatureDesc("->__any").Type()).Object())
 	osPkg.Synthetic = true
-	cctx.universe.Registry["os"] = osPkg
+	cctx.universe.Registry.Set("os", osPkg)
 }
 
 
@@ -5474,7 +5472,7 @@ func ensurePkgLoaded(key string, byPath *pkgTab, cacheBase string) {
 	}
 	// Synthetic placeholders are not graphs: they must not stop the real export
 	// from being loaded. See the same test in loadMxhDataIn.
-	if existing := cctx.universe.Registry[key]; existing != nil && !existing.Synthetic {
+	if existing := cctx.universe.Registry.Get(key); existing != nil && !existing.Synthetic {
 		return
 	}
 	pi := byPath.find(key)
@@ -5544,7 +5542,7 @@ func regRestoreLive(name string, prev *types.TCPackage) {
 		save := runtime.CurrentArena()
 		runtime.SetCurrentArena(runtime.RootArena())
 		key := rootCopyStr(name)
-		cctx.universe.Registry[key] = prev
+		cctx.universe.Registry.Set(key, prev)
 		if cctx.mxhLoaded.used != nil {
 			cctx.mxhLoaded.add(key)
 		}
@@ -5568,7 +5566,7 @@ func regTrace(op, path string, p *types.TCPackage) {
 	}
 	cur := int64(0)
 	if cctx != nil && cctx.universe != nil {
-		if e := cctx.universe.Registry[path]; e != nil {
+		if e := cctx.universe.Registry.Get(path); e != nil {
 			cur = int64(uintptr(unsafe.Pointer(e)))
 		}
 	}
@@ -5658,7 +5656,7 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 	// "undefined: runtime.X", which is how `time` failed on CurrentArena while
 	// the dumped export plainly contained it. Replace a placeholder; never
 	// replace a graph.
-	if existing := cctx.universe.Registry[pkgPath]; existing != nil && !existing.Synthetic {
+	if existing := cctx.universe.Registry.Get(pkgPath); existing != nil && !existing.Synthetic {
 		return true
 	}
 	if cctx.mxhLoaded.used == nil {
@@ -5986,7 +5984,7 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 	saveArena2 := runtime.CurrentArena()
 	runtime.SetCurrentArena(runtime.RootArena())
 	rootKey2 := rootCopyStr(pkgPath)
-	cctx.universe.Registry[rootKey2] = pkg
+	cctx.universe.Registry.Set(rootKey2, pkg)
 	regTrace("new-load", pkgPath, pkg)
 	runtime.SetCurrentArena(saveArena2)
 	saveArena4 := runtime.CurrentArena()
@@ -6340,7 +6338,7 @@ func cmdHeader(pkgName, outdir string) {
 		compilePath = pkg.name
 	}
 	TypeCheckOnly(src, compilePath, "", pkg.dir)
-	tpkg := cctx.universe.Registry[compilePath]
+	tpkg := cctx.universe.Registry.Get(compilePath)
 	if tpkg == nil || tpkg.Scope == nil {
 		fatal("header: typecheck failed for " | pkgName)
 	}
@@ -6590,7 +6588,12 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 		}
 	}
 	regMethods := map[string]map[string]bool{}
-	for path, tpkg := range cctx.universe.Registry {
+	for rsi := int32(0); rsi < cctx.universe.Registry.Slots(); rsi++ {
+		path, okP := cctx.universe.Registry.KeyAt(rsi)
+		if !okP {
+			continue
+		}
+		tpkg := cctx.universe.Registry.Get(path)
 		if !closure.has(path) || tpkg == nil || tpkg.Scope == nil {
 			continue
 		}
@@ -9362,7 +9365,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		if getenv("MOXIE_GRAPH_LOG") != "" {
 			miss := ""
 			for _, nk := range needs {
-				if cctx.universe.Registry[nk] == nil {
+				if cctx.universe.Registry.Get(nk) == nil {
 					miss = miss | " " | nk
 				}
 			}
@@ -9379,7 +9382,7 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 					continue
 				}
 				ik := dispPkgKey(ip)
-				if cctx.dispTier2Arena.get(ik) != nil || cctx.universe.Registry[ik] != nil {
+				if cctx.dispTier2Arena.get(ik) != nil || cctx.universe.Registry.Get(ik) != nil {
 					continue
 				}
 				if tier1(ik, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg) {
@@ -10120,7 +10123,7 @@ func workerLoadDeps(pkg *pkgInfo, meta *workerMeta, idxByPath *pathIdx) (errMsg 
 		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(compilePath, "../") {
 			compilePath = dep.name
 		}
-		if existing := cctx.universe.Registry[compilePath]; existing != nil && !existing.Synthetic {
+		if existing := cctx.universe.Registry.Get(compilePath); existing != nil && !existing.Synthetic {
 			continue
 		}
 		// Recursively load this dep's deps first
@@ -10152,7 +10155,7 @@ func workerLoadLinkSet(meta *workerMeta) (errMsg string) {
 		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(compilePath, "../") {
 			compilePath = dep.name
 		}
-		if existing := cctx.universe.Registry[compilePath]; existing != nil && !existing.Synthetic {
+		if existing := cctx.universe.Registry.Get(compilePath); existing != nil && !existing.Synthetic {
 			continue
 		}
 		cachedMxh := cachedMxhPath(meta.cacheBase, dep)
