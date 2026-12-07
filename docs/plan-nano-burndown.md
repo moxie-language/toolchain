@@ -2865,6 +2865,20 @@ handful of maps each.
   they died together. The test is to allocate the table in the package's own
   arena and create the package scope during the package's check rather than while
   the package list is assembled.
+- 2026-12-07, the push item's criterion. `push` is the language's growth
+  primitive (docs: "Slices grow; push is the growth"), so the count cannot reach
+  zero without contradicting the design. What matters is WHERE the growth
+  happens: inside a free function its frame dies at return and the abandoned
+  backings go with it; inside a method of a per-object table the receiver is
+  bounded; inside a mutating method of a long-lived builder the abandoned
+  backings land in that receiver's sovereign arena and stay until compaction.
+  `scripts/nano_audit.sh --push-classes` prints the split. Measured today, 291
+  sites: free 125, method 161 - `ssaFuncBuilder` 46, `irEmitter` 39, `Parser` 13,
+  `ssaPkgBuilder` 5, `allocSiteTable` 4, the table types 1-3 each, the rest 1-2.
+  The builder and emitter counts are accumulation of the thing being built, not
+  scratch, so they are the documented cost rather than a defect. The item is
+  closed when the split is stable and every method site is either a bounded
+  table or an accumulator whose receiver dies with the package.
 - 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
   `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
   `UniverseState.ByName`/`Registry` (the last has ~15 sites across
