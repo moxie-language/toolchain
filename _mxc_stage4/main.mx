@@ -52,20 +52,6 @@ func rootArenaMap(out *arenaByStr) {
 	out.reserve(1024)
 }
 
-// rootNestedFlagMap roots a map whose values are maps. The outer map must be
-// created in the root arena for the same reason the inner ones are: the first
-// package whose mxh is loaded creates it, and that package's graph arena is
-// RELEASED when its last reader is done - so the map header and its buckets then
-// belong to a freed mapping and the next `len()` faults. Measured: the self-build
-// reached the bitcode stage and then crashed in runtime.hashmapLen, called from
-// memLine's `len(cctx.mxhGenerics)`.
-func rootNestedFlagMap(out *map[string]map[string]bool) {
-	prev := runtime.CurrentArena()
-	runtime.SovereignSetArena(runtime.RootArena())
-	*out = map[string]map[string]bool{}
-	runtime.SovereignRestoreArena(prev)
-}
-
 // pathIdx maps an import path to its index in the package list. It is the
 // second instance of §3.0's map template: a sorted slice of pairs at a declared
 // capacity, rows allocated at the OWNER's site (never in a method, whose frame
@@ -5673,14 +5659,14 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 	// Record generic declarations. An entry exists for every package whose
 	// mxh is loaded (possibly empty), so ScanGenericDecls can skip parsing
 	// packages the mxh says have no generics.
-	if cctx.mxhGenerics == nil {
-		rootNestedFlagMap(&cctx.mxhGenerics)
+	if cctx.mxhGenerics.a == nil {
+		cctx.mxhGenerics = newSetByStr(runtime.RootArena())
 	}
-	if cctx.mxhGenerics[pkgPath] == nil {
+	if !cctx.mxhGenerics.hasRow(pkgPath) {
 		saveArena3 := runtime.CurrentArena()
 	runtime.SetCurrentArena(runtime.RootArena())
 	rootKey3 := rootCopyStr(pkgPath)
-	cctx.mxhGenerics[rootKey3] = map[string]bool{}
+	cctx.mxhGenerics.reset(rootKey3)
 	runtime.SetCurrentArena(saveArena3)
 	}
 	{
@@ -5689,7 +5675,7 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 			gls, gle, gnext := mxhNextLine(d, gpos)
 			gpos = gnext
 			if mxhHasPrefix(d, gls, gle, "gfunc ") {
-				cctx.mxhGenerics[pkgPath][string(d[gls+6:gle])] = true
+				cctx.mxhGenerics.add(pkgPath, string(d[gls+6:gle]))
 			}
 		}
 	}
@@ -6546,20 +6532,22 @@ type dispProvider struct {
 // graph is loaded into a transient arena, those keys would dangle for the read
 // at ir_typecheck.mx:662 that decides whether to scan a package's generics.
 func copyGenericsToRoot(pkgPath string) {
-	gens := cctx.mxhGenerics[pkgPath]
+	gens := cctx.mxhGenerics.setAt(pkgPath)
 	if gens == nil {
 		return
 	}
 	save := runtime.CurrentArena()
 	runtime.SetCurrentArena(runtime.RootArena())
-	fresh := map[string]bool{}
-	for name := range gens {
-		c := []byte{:len(name)}
-		copy(c, name)
-		fresh[string(c)] = true
+	cctx.mxhGenerics.reset(pkgPath)
+	for gi := int32(0); gi < gens.slots(); gi++ {
+		if !gens.liveAt(gi) {
+			continue
+		}
+		c := []byte{:len(gens.keyAt(gi))}
+		copy(c, gens.keyAt(gi))
+		cctx.mxhGenerics.add(pkgPath, string(c))
 	}
 	runtime.SetCurrentArena(save)
-	cctx.mxhGenerics[pkgPath] = fresh
 }
 
 // dispIndexCheck loads the link set's mxh - the very cost the index exists to
@@ -6587,7 +6575,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 			}
 		}
 	}
-	regMethods := map[string]map[string]bool{}
+	regMethods := newSetByStr(runtime.CurrentArena())
 	for rsi := int32(0); rsi < cctx.universe.Registry.Slots(); rsi++ {
 		path, okP := cctx.universe.Registry.KeyAt(rsi)
 		if !okP {
@@ -6609,12 +6597,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 			}
 			for mi := int32(0); mi < named.NumMethods(); mi++ {
 				mn := named.Method(mi).Name
-				m := regMethods[mn]
-				if m == nil {
-					m = map[string]bool{}
-					regMethods[mn] = m
-				}
-				m[path] = true
+				regMethods.add(mn, path)
 			}
 		}
 	}
@@ -6636,12 +6619,18 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 				idx.add(path)
 			}
 		}
-		reg := regMethods[name]
+		reg := regMethods.setAt(name)
 		missing := int32(0)
 		extra := int32(0)
-		for path := range reg {
-			if !idx.has(path) {
-				missing++
+		if reg != nil {
+			for ri := int32(0); ri < reg.slots(); ri++ {
+				if !reg.liveAt(ri) {
+					continue
+				}
+				path := reg.keyAt(ri)
+				if !idx.has(path) {
+					missing++
+				}
 			}
 		}
 		for si2 := int32(0); si2 < int32(len(idx.keys)); si2++ {
@@ -6649,7 +6638,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 				continue
 			}
 			path := idx.keys[si2]
-			if !reg[path] {
+			if reg == nil || !reg.has(path) {
 				extra++
 			}
 		}
@@ -6658,7 +6647,11 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 		} else {
 			badCount++
 			if badCount <= 6 {
-				mxutil.WriteStr(1, "  mismatch " | name | ": reg=" | simpleItoa(len(reg)) |
+				regN := int32(0)
+				if reg != nil {
+					regN = reg.len()
+				}
+				mxutil.WriteStr(1, "  mismatch " | name | ": reg=" | simpleItoa(regN) |
 					" idx=" | simpleItoa(idx.len()) | " missing=" | simpleItoa(missing) |
 					" extra=" | simpleItoa(extra) | "\n")
 				shown := int32(0)
@@ -6667,7 +6660,7 @@ func dispIndexCheck(pkgs []*pkgInfo, cacheBase string, ifaceMethods *mxutil.StrT
 						continue
 					}
 					path := idx.keys[si3]
-					if !reg[path] && shown < 2 {
+					if (reg == nil || !reg.has(path)) && shown < 2 {
 						mxutil.WriteStr(1, "    index-only: " | path | "\n")
 						shown++
 					}
@@ -7859,8 +7852,8 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 	if cctx.mxhLoaded.used == nil {
 		cctx.mxhLoaded = newStrSetGrow(runtime.CurrentArena())
 	}
-	if cctx.mxhGenerics == nil {
-		rootNestedFlagMap(&cctx.mxhGenerics)
+	if cctx.mxhGenerics.a == nil {
+		cctx.mxhGenerics = newSetByStr(runtime.RootArena())
 	}
 	graphNeedsInit(pkgs)
 	for pi, pkg := range pkgs {
@@ -9231,7 +9224,7 @@ func memLine(tag string) {
 				byname = cctx.universe.ByName.Len()
 			}
 		}
-		mxhg = int32(len(cctx.mxhGenerics))
+		mxhg = cctx.mxhGenerics.len()
 		scang = cctx.scannedGeneric.Len()
 		genS = cctx.genericPkgScopes.len()
 		genF = cctx.genericFuncDecls.len()

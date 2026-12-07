@@ -210,6 +210,12 @@ func (s *strSetGrow) add(k string) {
 	}
 }
 
+func (s *strSetGrow) slots() (n int32) { return int32(len(s.keys)) }
+
+func (s *strSetGrow) liveAt(i int32) (ok bool) { return s.used[i] != 0 }
+
+func (s *strSetGrow) keyAt(i int32) (k string) { return s.keys[i] }
+
 func (s *strSetGrow) has(k string) (ok bool) {
 	if s.used == nil {
 		return false
@@ -449,6 +455,66 @@ func (s *strSet) len() (n int32) {
 	}
 	return s.n
 }
+
+// setByStr is a map[string]map[string]bool: one row per outer key and a
+// growable set per row. The rows are indexed by the StrTab slot, so the sets
+// slice never moves under a caller holding a row index; a caller that takes a
+// pointer from setAt must use it before the next row().
+type setByStr struct {
+	idx  mxutil.StrTab
+	sets []strSetGrow
+	a    *runtime.Arena
+}
+
+func newSetByStr(a *runtime.Arena) (t setByStr) {
+	t.a = a
+	return t
+}
+
+// row returns the row for k, creating an empty set for it.
+func (t *setByStr) row(k string) (si int32) {
+	if slot, ok := t.idx.Get(k); ok {
+		return slot
+	}
+	si = int32(len(t.sets))
+	t.idx.Set(k, si)
+	t.sets = push(t.sets, newStrSetGrow(t.a))
+	return si
+}
+
+func (t *setByStr) hasRow(k string) (ok bool) {
+	_, ok = t.idx.Get(k)
+	return ok
+}
+
+func (t *setByStr) add(k, v string) {
+	si := t.row(k)
+	t.sets[si].add(v)
+}
+
+func (t *setByStr) has(k, v string) (ok bool) {
+	si, found := t.idx.Get(k)
+	if !found {
+		return false
+	}
+	return t.sets[si].has(v)
+}
+
+// reset replaces the set for k with an empty one.
+func (t *setByStr) reset(k string) {
+	si := t.row(k)
+	t.sets[si] = newStrSetGrow(t.a)
+}
+
+func (t *setByStr) setAt(k string) (s *strSetGrow) {
+	si, found := t.idx.Get(k)
+	if !found {
+		return nil
+	}
+	return &t.sets[si]
+}
+
+func (t *setByStr) len() (n int32) { return t.idx.Len() }
 
 type typeStrTab struct {
 	keys []string
