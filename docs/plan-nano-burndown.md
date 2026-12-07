@@ -2828,6 +2828,24 @@ handful of maps each.
   *runtime.Arena` field set by NewScope, entered around the growth), not in the
   receiver's sovereign arena - the same fix `typeByStr.reserve` applies to the
   tables that outlive their frame.
+  ALL FOUR SHAPES ARE NOW MEASURED and none of them lands:
+  (1) hash table per scope, growth in the sovereign arena - 3.8 GB, and the
+  arena field that was meant to redirect the growth crashed (the captured
+  current arena is the frame arena of whoever called NewScope, which is released
+  before the scope is finished with);
+  (2) inline rows grown through a free function - 5.3 GB, because a returned
+  slice of pointer-bearing elements (scopeEnt holds a string and an Object) is
+  deep-copied by the return protocol on every insert;
+  (3) inline rows preallocated by NewScope - 3.5 GB and a twenty-minute crawl on
+  the fixpoint build, so the cost is the per-scope allocation itself at the
+  type checker's scope count;
+  (4) linear scan with no per-scope hash at all - correct but roughly 20x slower,
+  because every identifier resolution becomes up to eight string compares.
+  The shape that can work is ONE table per package keyed by (scope id, name),
+  sharing a single slot table across all of a package's scopes, so neither the
+  per-scope allocation nor the linear scan is needed. That is a scope
+  representation change, not a table conversion, and it is the next step for
+  this map.
 - 2026-12-06, still maps: `SSAPackage.Members` (39 read sites), `fb.vars` and
   `fb.varScope` (33), the nested string sets in `main.mx`, `Scope.elems`,
   `UniverseState.ByName`/`Registry` (the last has ~15 sites across
