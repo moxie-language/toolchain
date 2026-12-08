@@ -2795,30 +2795,25 @@ handful of maps each.
   203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
   fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
   stale.
-- 2026-12-08, **the legacy bootstrap needs `-no-sov`, and generation 1
-  miscompiles `defer`.** The earlier conclusion in this log ("the legacy
-  bootstrap is broken") was WRONG and is corrected here: it came from tests
-  that omitted `-no-sov`, which `legacy/moxie build -h` documents as
-  "package main gets no sovereign arena but keeps its function arena (bootstrap
-  only)". Without it, the compiler's own package main carries a sovereign
-  arena, and every return that touches it makes the codec walk the arena graph
-  (the 400-frame `codecEncodeValue` descent through sovGroup/Arena/sovRecord,
-  `buildPkgsParallel` waiting, RSS climbing) - which is what looked like a hang.
-  With `-no-sov` the legacy-built compiler works: it compiles the 24-file
-  fixture and runs.
-  What IS still broken is generation 2. `legacy/moxie build -no-sov -o ns
-  ./_mxc_stage4` gives a working compiler; `ns build -a -no-sov -o ns2` gives a
-  binary that panics at startup, `sovereign: nil receiver` in
-  `os.(*File).Close` via `os.ReadFile` from `inMemoryBox`. The cause is a DEFER
-  MISCOMPILE in ns, reproduced in 30 lines
-  (`/home/mleku/ngwork/tmp/dfr/main.mx`): a function that opens a handle,
-  returns early on error, and `defer h.Close()` after the check. Built by
-  legacy, by the stage4 chain (`mxc-af2`) and by ns, the outputs are:
-  legacy and af2 print nothing on the error path and `closed 3` on the success
-  path (correct); ns prints `CLOSE ON NIL` on the ERROR path and nothing on the
-  success path - the defer is attached to the wrong return. So ns, which legacy
-  produced, miscompiles defer, and `os.ReadFile`'s early return is the first
-  place it shows.
+- 2026-12-08, **the legacy bootstrap is healthy; two rounds of "it is
+  broken" were a STALE LEGACY BINARY.** With the legacy compiler rebuilt from
+  the current tree, the full chain works:
+  `legacy/moxie build -no-sov -o f1 ./_mxc_stage4` (works),
+  `f1 build -a -no-sov -o f2 ./_mxc_stage4` (works, compiles fixtures), and
+  `f2 == f3 == ae209cbe` as the two-generation fixpoint. `-no-sov` IS required
+  (the flag list says "bootstrap only"): without it the compiler's own package
+  main carries a sovereign arena and the codec walks the arena graph on every
+  return, which is the 400-frame `codecEncodeValue` descent through
+  sovGroup/Arena/sovRecord that looked like a hang.
+  The wrong conclusions came from a legacy binary that had been rebuilt from
+  older commits during a bisect and never rebuilt after the tree was restored.
+  That binary predated `75fcb812` (the `put` fix), so its `put` silently did
+  nothing: the compiler it produced lost every list `prependValue` built, which
+  showed up as a deferred method call running with a nil receiver and as
+  `os.ReadFile`'s deferred Close panicking. Nothing in the tree was wrong. The
+  lesson for the next session is mechanical: `cd legacy && ../scripts/moxbox.sh
+  ./build.sh` after any tree restore, before trusting a bootstrap result - the
+  `.bc` cache is content-addressed but the legacy binary is not.
 - 2026-12-08, measured row: `_mxc_stage4` 0 maps / 20 push, `pkg/types` 0/5,
   `pkg/mxcover` 0/2, TOTAL **0 maps / 20 push**, interfaces 0, fixed arrays 0,
   generics 0, package-scope `var` 0, `go` 0, bare `append`/`make`/`new` 0. Every
