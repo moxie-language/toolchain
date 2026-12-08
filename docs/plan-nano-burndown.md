@@ -2820,6 +2820,21 @@ handful of maps each.
   hiding it. The stage4 fixpoint has been the only gate since the map work
   began; wood law was violated silently because a stage4-only fixpoint cannot
   see a legacy miscompile.
+- 2026-12-08, gdb measurements on the encode (and one trap to avoid): breaking
+  on `runtime.codecEncodeValue if typ == 0x21d338` (the `*runtime[Arena]`
+  descriptor) and calling `'runtime.codecIsStableAddr'(...)` on the value works,
+  and it answers 1 for the arena the struct holds. Note the frame semantics
+  before trusting a number: at a frame whose typ is a POINTER, `ptr` is the
+  address of the field slot and `*(void**)ptr` is the pointee; at a frame whose
+  typ is the STRUCT, `ptr` is the pointee's own address. The recursion that runs
+  away alternates `codecEncodeValue(...*sovGroup...)` at codec.mx:1337 (the
+  `codecTagPtr` descent) with `codecEncodeValue(...struct...)` at 1451 (the
+  struct field walk), so the pointers being descended into are the ones whose
+  stability check fails, and the ones sampled so far are the sovGroup/Arena
+  objects at 0x7ffff1a... rather than the root arena at 0x7ffff7d... The next
+  measurement is `codecIsStableAddr`/`codecSovDataAlias` on THOSE, and
+  `codecArenaContainsAddr(rootArenaAddr(), p)` for each, at the frame where the
+  descent is taken (breakpoint on the STRUCT descriptor, not the pointer one).
 - 2026-12-08, the encode's origin (gdb, breakpoint on the Arena descriptor):
   `newStrStrGrow` (ir_util.mx:252) returns a `strStrGrow` struct whose first
   field is `a *runtime.Arena`; `codecRetStable` (the return fast path the
