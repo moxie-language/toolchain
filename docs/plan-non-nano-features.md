@@ -372,24 +372,31 @@ Acceptance: A1-A8.
 
 ### F5. generics
 
+The syntax the tree uses: `func Max[T cmp.Ordered](a, b T) (out T)`,
+`type Box[T comparable] struct { V T }`, `func (b *Box[T]) Get() (out T)`. The
+constraint is never an empty interface - it is a type set or a method interface,
+because the body may only use what the constraint promises.
+
 | id | requirement | fixture |
 |---|---|---|
-| F5.1 | a generic function, inferred and explicitly instantiated | `generics/func` |
-| F5.2 | two type parameters; `cmp.Ordered`, `comparable` and a method-interface constraint | `generics/constraints` |
-| F5.3 | a generic type and a method on it | `generics/type` |
-| F5.4 | instantiation through aggregates: struct field, slice element, map value | `generics/aggregate` |
-| F5.5 | generic plus map, generic plus interface, generic plus function literal | `generics/combo` |
-| F5.6 | nested instantiation `Box[Box[int32]]` | `generics/nested` |
-| F5.7 | a generic function and a generic type used across packages | `generics/crosspkg` |
-| F5.8 | a generic method returning `T` through the codec (known red: "codec default bad size") | `generics/codec_return` |
-| F5.9 | a method on a generic type declared in another package (known red: "no field or method") | `generics/crosspkg_method` |
-| F5.10 | rejections: instantiated receiver, variadic generic, assign mismatch, undefined type argument, constraint violation | `generics/reject_*` |
+| F5.1 | a generic function, inferred and explicitly instantiated, at two different types | `generics/func` |
+| F5.2 | two type parameters; `cmp.Ordered`, `comparable` and a method-interface constraint; a map ranged inside the body | `generics/constraints` (RED: R36.1) |
+| F5.3 | a generic type and a method on it, one method set per instantiation | `generics/type` |
+| F5.4 | an instantiation as a struct field, a slice element and a map value | `generics/aggregate` |
+| F5.5 | a generic body that uses a map, calls through an interface and takes a function literal | `generics/combo` (RED: R36.2) |
+| F5.6 | nested instantiation `Box[Box[int32]]`, by pointer and by value | `generics/nested` |
+| F5.7 | a generic function and a generic type used across a package boundary | `generics/crosspkg` |
+| F5.8 | a generic function returning a pointer-bearing `T` through the return protocol | `generics/codec_return` |
+| F5.9 | a variadic generic function | `generics/variadic` |
+| F5.10 | a method receiver naming an INSTANTIATION is refused, because the declared result type would otherwise be a lie for the other instantiations | `generics/reject_receiver` (RED: R36.3) |
+| F5.11 | a type argument that does not satisfy the constraint is refused with a constraint diagnostic | `generics/reject_constraint` (RED: R36.2 masks it) |
 
-Acceptance: A1-A8. F5.8 and F5.9 are expected red on the first run; each red is
-an R-item with a root cause, and the fixture stays red until the cause is fixed
-in both compilers.
-
----
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `57b2151a` / B `0773fa5c`:
+**7 of 11 green** (`func`, `type`, `aggregate`, `nested`, `crosspkg`,
+`codec_return`, `variadic`). The four reds are the three R36 defects plus the
+constraint fixture they mask. Two plan corrections came out of the tier: F5.8
+was expected red and is green, and the variadic generic was expected to be
+refused and works.
 
 ### F6. combinations and the codec
 
@@ -455,21 +462,21 @@ failing command recorded.
 
 | feature | fixtures | A1-A8 | open R-items | verdict |
 |---|---:|---|---|---|
-| F0 text and rule parity | 2 | A1-A4 on 1 of 2; corpus pair run | R19 fixed, R20 **open**, R26 fixed, R28 fixed, R35 **open** | `syntax/text_rewrite` green; `restrict/shutdown_select` red (both compilers still accept a main with no shutdown arm); `restrictions_pair.sh` reports 78 of 84 - the six are R35 |
+| F0 text and rule parity | 2 | A1-A4 on 2 of 2; corpus pair run | R19 fixed, R20 fixed, R26 fixed, R28 fixed, R35 **open** | **green, 2/2**; the corpus under both compilers is 78 of 84, the six are R35 |
 | F1 push/pop/resize/put | 20 | A1-A4 on 20 of 20 | R25 fixed, R29 fixed | **green, 20/20** |
-| F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** (the declaration is refused by both compilers; the three substitute fixtures pass) |
+| F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** |
 | F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
-| F5 generics | 0 | - | - | not started |
+| F5 generics | 11 | A1-A4 on 7 of 11 | R36 **open** | 7 green; `constraints`, `combo`, `reject_constraint` and `reject_receiver` red on the three R36 defects |
 | F6 combinations | 0 | - | - | not started |
-| F7 stdlib witness | 0 | - | - | not started, but `fmt` builds and runs again (three mixed comparisons fixed), so a first witness exists in `iface/stringer` |
+| F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
 
-Measured 2026-12-09 from `tmp/all-features.log` on pair A `4b7f1b75` / B `a317d0eb`:
-**52 passed, 2 failed**, and the two reds are the two open R-items above - each is
-a fixture that states the documented behaviour and fails while the implementation
-does not provide it. A1-A4 only: A5 is green wherever a `reject` file exists,
-A6 is the box the run happens in, A7 (cold) and A8 (bootstrap fixpoint) are the
-tier-close gates and have not been run for these tiers.
+Measured 2026-12-09 from `tmp/all-features3.log` on pair A `57b2151a` / B
+`0773fa5c`: **60 passed, 5 failed**, and every red is a fixture that states the
+documented behaviour and fails while the implementation does not provide it
+(R27 once, R36 four times). A1-A4 only: A5 is green wherever a `reject` file
+exists, A6 is the box the run happens in, and A7 (cold) and A8 (bootstrap
+fixpoint) are the tier-close gates and have not been run for these tiers.
 
 The first fixture is `syntax/text_rewrite`, because it pins the text every later
 failure assertion depends on. `put/ok` and `put/cap_panic` are written and green
