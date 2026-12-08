@@ -2828,16 +2828,29 @@ handful of maps each.
   predeclared object carries that id, so the call fell through), and legacy's
   vendored go/ssa builder listed `push`/`resize`/`pop` but not `put`. R15 in
   docs/decisions.md. It is used in the compiler's own code now (`d0f526bf`).
-- 2026-12-08, self-tail calls: implemented in legacy (the WIP plus three hooks),
-  builds stage4, and is correct on every constructible fixture - scalars, swapped
-  arguments, methods, named pointer results with four early returns, struct
-  results with a codec, a million allocating iterations, cross-package named
-  pointer results. It fails on exactly one function, `main.ssaSliceOf`, and the
-  crash there is always an interface's `AllMethods` holding a type descriptor
-  instead of an `*IfaceMethod`, i.e. an interface built wrong upstream rather
-  than a bad loop. NOT in the tree. Diagnostics that produced the bisection:
-  `MOXIE_TAIL_DIAG`, `MOXIE_TAIL_SKIP`, `MOXIE_TAIL_DUMP`; the full state is
-  `/home/mleku/ngwork/tmp/tailcall-state.md`.
+- 2026-12-08, **self-tail calls are LANDED in legacy (`31231512`) and
+  validated; the stage4 mirror is the remaining half.** `return f(args)` where f
+  is the enclosing function becomes a back edge to a block holding one PHI per
+  parameter: the prologue runs once in the entry block, which branches to it;
+  each tail site binds its arguments and branches; the return after the tail
+  call emits nothing, because the loop's terminating return produces the
+  results. Nothing is stored, so `return f(b, a)` needs no temporaries, and the
+  frame is not released at the jump - one frame for the whole chain.
+  Validation on this tree: legacy+transform builds stage4 (`t1 = 57c300b8`); t1
+  compiles the empty program, the defer fixture (the deferred Close runs on the
+  right return) and the 24-file fixture; t1 builds stage4 as `t2 = ae209cbe`,
+  BYTE-IDENTICAL to `f2`, the same generation built without the transform; and
+  `t2 == t3 == ae209cbe`. So the transform changes the compiler's own code
+  layout and nothing about what it emits. The earlier claim that it miscompiled
+  `ssaSliceOf` was the stale-legacy-binary artifact described above.
+  The stage4 half is NOT in the tree. The pieces stage4 already has:
+  `instrPhi` with `SSAPhi.toInstr()` (ssa_types.mx), `newBlock`, and the
+  per-block emitter (ir_emit.mx). The shape to mirror is legacy's: a detection
+  pass (which calls are the whole operand of a return, through stores of the
+  call's own value), a synthetic tail block whose phis are emitted after all
+  blocks are known because LLVM wants the incoming edges, an entry-block branch
+  to it, and a register substitution so the parameter's name resolves to the
+  phi.
 - 2026-12-06, later the same day, measured row: `_mxc_stage4` 30 maps / 218 push,
   `pkg/types` 12/27, `pkg/mxcover` 0/2, TOTAL **42 maps / 279 push**. The push
   count rose because each new table grows its value slice with `push`; that is
