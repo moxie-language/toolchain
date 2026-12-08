@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"runtime"
+	"unsafe"
 	"moxielang.dev/pkg/mxsrc"
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/mxutil"
@@ -275,6 +276,10 @@ type compileCtx struct {
 	universe             *types.UniverseState
 	irOutputFile         string
 	curPkgPath           string
+	// synthFuncs marks the declarations injectBuiltinString generated: they were
+	// parsed from their own source with their own imports and then merged into
+	// the user's file, so their positions cannot identify them (R36.2).
+	synthFuncs           ptrTab
 	lastMxhData          string
 	// shadowing attribution (diagnostic; removed before merge)
 	shArenaRef  *runtime.Arena
@@ -926,7 +931,17 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	// ordinary source, parsed here and merged into the file, so the type
 	// checker, the SSA builder and the interface dispatch all see a normal
 	// method. The same injection runs in legacy (wood law).
-	file = injectBuiltinString(file, pkg.Name, name, arena, pkgDir)
+	file, nsynth := injectBuiltinString(file, pkg.Name, name, arena, pkgDir)
+	if nsynth > 0 {
+		// Remember which declarations are the generated ones, so a body's scope
+		// can be the injected file's (runtime and unsafe) rather than the user
+		// file's, which has neither (R36.2).
+		for si := int32(0); si < nsynth && si < int32(len(file.DeclList)); si++ {
+			if fd, isFn := syntax.AsFuncDecl(file.DeclList[si]); isFn && fd != nil {
+				cctx.synthFuncs.Set(unsafe.Pointer(fd), 1)
+			}
+		}
+	}
 	// One import scope per source file, so a package name resolves only in the
 	// file that imported it. The concatenated source carries a hoisted union
 	// import block, which is NOT where the bindings come from: the driver's
@@ -3729,10 +3744,10 @@ func injectEsc(s string) (out string) {
 // func type in the package that does not declare one, and returns the file
 // with the synthetic declarations merged in. A declared String() always wins:
 // the type is then left alone.
-func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runtime.Arena, pkgDir string) (out *syntax.File) {
+func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runtime.Arena, pkgDir string) (out *syntax.File, nsynth int32) {
 	out = file
 	if file == nil || pkgName == "" || !renderUserPkg(pkgDir) || renderSkipPkg(pkgPath) {
-		return file
+		return file, 0
 	}
 	declared := newStrSet(runtime.CurrentArena(), 64)
 	for _, d := range file.DeclList {
@@ -3790,7 +3805,7 @@ func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runt
 		}
 	}
 	if methods == "" {
-		return file
+		return file, 0
 	}
 	src := "package " | pkgName | "\n"
 	if needRuntime || needUnsafe {
@@ -3807,7 +3822,7 @@ func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runt
 	synth, _ := syntax.ParseBytesArena(token.NewFileBase(pkgPath | ".string.mx"),
 		[]byte(src), collectParseError, nil, 0, arena)
 	if synth == nil || len(synth.DeclList) == 0 {
-		return file
+		return file, 0
 	}
 	decls := []syntax.Decl{:len(synth.DeclList) + len(file.DeclList)}
 	for i, d := range synth.DeclList {
@@ -3818,7 +3833,8 @@ func injectBuiltinString(file *syntax.File, pkgName, pkgPath string, arena *runt
 		decls[base+i] = d
 	}
 	file.DeclList = decls
-	return file
+	// The synthetic decls are the first ones: they were laid out first.
+	return file, int32(len(synth.DeclList))
 }
 
 // renderUserPkg reports whether pkgPath belongs to the program being built

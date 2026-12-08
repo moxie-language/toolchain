@@ -923,6 +923,18 @@ func (pb *ssaPkgBuilder) resolveImportTarget(path string) (t *types.TCPackage) {
 // declScope returns the import scope of the source file a decl came from.
 // Decls before the first segment (the hoisted import block) get nil.
 func (pb *ssaPkgBuilder) declScope(d syntax.Decl) (sc *types.Scope) {
+	// A SYNTHETIC declaration (the generated String() methods) was parsed from
+	// its own source with its own imports and then merged into the user's file.
+	// Its position carries the synthetic file's line numbers, which map to the
+	// wrong segment, so the marker decides: the injected file's scope is the one
+	// that has the runtime and unsafe imports the generated body needs (R36.2).
+	if cctx != nil && d.KindOf() == syntax.DeclFunc {
+		if fd, isFn := syntax.AsFuncDecl(d); isFn && fd != nil {
+			if cctx.synthFuncs.Has(unsafe.Pointer(fd)) {
+				return pb.injScope
+			}
+		}
+	}
 	if len(pb.segScopes) == 0 {
 		return pb.curFileScope
 	}

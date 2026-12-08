@@ -388,13 +388,14 @@ because the body may only use what the constraint promises.
 | F5.7 | a generic function and a generic type used across a package boundary | `generics/crosspkg` |
 | F5.8 | a generic function returning a pointer-bearing `T` through the return protocol | `generics/codec_return` |
 | F5.9 | a variadic generic function | `generics/variadic` |
-| F5.10 | a method receiver naming an INSTANTIATION is refused, because the declared result type would otherwise be a lie for the other instantiations | `generics/reject_receiver` (RED: R36.3) |
-| F5.11 | a type argument that does not satisfy the constraint is refused with a constraint diagnostic | `generics/reject_constraint` (RED: R36.2 masks it) |
+| F5.10 | a method receiver naming an INSTANTIATION is refused, because the declared result type would otherwise be a lie for the other instantiations | `generics/reject_receiver` |
+| F5.11 | a type argument that does not satisfy the constraint is refused with a constraint diagnostic | `generics/reject_constraint` (RED: R38) |
 
-Acceptance: A1-A8. Measured 2026-12-09 on pair A `b9d9ecc0` / B `76e71fc1`:
-**8 of 11 green** (`func`, `type`, `aggregate`, `nested`, `crosspkg`,
-`codec_return`, `variadic`, `reject_receiver`). The three reds are R36.1 and
-R36.2, the second of which also masks the constraint diagnostic. Two plan
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `6c9e5c37` / B `b613a3b4`:
+**9 of 11 green** (`func`, `type`, `aggregate`, `nested`, `crosspkg`,
+`codec_return`, `variadic`, `reject_receiver`, `combo`). The two reds are R36.1
+(a map range whose key and value are type parameters) and R38 (a constraint
+violation is not refused, so the instantiated body emits invalid IR). Two plan
 corrections came out of the tier: F5.8 was expected red and is green, and the
 variadic generic was expected to be refused and works.
 
@@ -468,14 +469,14 @@ failing command recorded.
 | F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** |
 | F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
-| F5 generics | 11 | A1-A4 on 8 of 11 | R36 open (36.3 fixed) | 8 green; `constraints`, `combo` and `reject_constraint` red on R36.1 and R36.2 |
+| F5 generics | 11 | A1-A4 on 9 of 11 | R36.1 open, R38 open | 9 green; `constraints` red on R36.1, `reject_constraint` red on R38 |
 | F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
 | F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
 
-Measured 2026-12-09 from `tmp/all-features4.log` on pair A `b9d9ecc0` / B
-`76e71fc1`: **67 passed, 4 failed**, and every red is a fixture that states the
+Measured 2026-12-09 from `tmp/all-features5.log` on pair A `6c9e5c37` / B
+`b613a3b4`: **68 passed, 3 failed**, and every red is a fixture that states the
 documented behaviour and fails while the implementation does not provide it
-(R27 once, R36 three times). A1-A4 only: A5 is green wherever a `reject` file
+(R27 once, R36.1 once, R38 once). A1-A4 only: A5 is green wherever a `reject` file
 exists, A6 is the box the run happens in, and A7 (cold) and A8 (bootstrap
 fixpoint) are the tier-close gates and have not been run for these tiers.
 
