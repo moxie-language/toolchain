@@ -408,14 +408,30 @@ func greet(name string) (msg string) {
 `range` over a string yields individual bytes, not runes. To iterate over
 UTF-8 code points, use `unicode/utf8.DecodeRune` or a rune iterator.
 
-### Array Types
+### Array Types: there are none
 
-Fixed-size, value-type semantics.
+`[N]T` is not a type in Moxie. A slice covers every use an array has - it indexes
+the same way, it compares with `==` element by element, and it grows when the
+extent was wrong - so a fixed extent is a second type with a second set of
+layout, copy and comparison rules for no gain.
+
+The substitution is mechanical:
 
 ```moxie
-var a [4]int32
-b := [3]string{"x", "y", "z"}
+// was: var a [4]int32
+var a []int32 = []int32{:4:4}
+
+// was: var b [3]string = [3]string{"x", "y", "z"}
+b := []string{"x", "y", "z"}
 ```
+
+`[]T{:len:cap}` allocates the extent and sets the length, so the result behaves
+as the array did: `len(a)` is 4, indexing and writing work, and `a == c` compares
+the elements. The difference is that `push` can extend it.
+
+The stdlib still contains array types. Those packages are exempt from the
+language's type rules and the conversion is a separate sweep; user code gets
+`fixed-size arrays are not a type` with the substitute in the message.
 
 ### Slice Types
 
@@ -430,190 +446,35 @@ items := []string{"a", "b"}   // composite literal
 
 #### Slice Equality
 
-Any slice with a comparable element type supports `==` and `!=`. Two slices
-are equal if they have the same length and identical elements:
+Any slice with a comparable element type supports `==` and `!=`. The comparison
+asks one question - are these two buffers equal - and the buffers are the
+segments the lengths mark: the lengths are compared first, so a length
+difference is already an answer, and then the bytes of the segment are compared
+element for element. Capacity is not part of the question, and neither is
+anything stored past the length, so two slices of the same length and the same
+live bytes are equal however much room is left behind them.
 
 ```moxie
 a := []int32{1, 2, 3}
 b := []int32{1, 2, 3}
 println(a == b)               // true
+println([]int32{1, 2} == []int32{1, 2, 0})   // false: lengths differ
 ```
 
-Slices of comparable types can be used as map keys:
+An element that is itself a header is compared as a header. A string element is
+a `{ptr, len, cap}` header, and a string constant is one object per occurrence,
+so two separately built `[]string` values holding the same text are NOT equal:
 
 ```moxie
-m := map[string]int32{}
-m["key"] = 42
+x := []string{"a"}
+y := []string{"a"}
+println(x == y)               // false: the element headers differ
+println(x[0] == y[0])         // true: string equality is by content
 ```
 
-#### Slice Concatenation
-
-The `|` operator concatenates two slices of the same type:
-
-```moxie
-a := []int32{1, 2, 3}
-b := []int32{4, 5}
-c := a | b                    // []int32{1, 2, 3, 4, 5}
-s := "hello" | " world"
-s |= "!"
-```
-
-If the left operand has sufficient capacity, `|` copies the right operand into
-the existing backing array. Otherwise it allocates a new backing array. The
-right operand is never modified.
-
-### Struct Types
-
-```moxie
-type Point struct {
-    X, Y int32
-}
-```
-
-Multiple fields of the same type can share a declaration line with
-comma-separated names:
-
-```moxie
-type Rect struct {
-    X, Y, W, H float64
-    Label       string
-}
-```
-
-Embedding, tags, and anonymous fields are supported:
-
-```moxie
-type Named struct {
-    Point              // embedded
-    Label string `json:"label"`
-}
-```
-
-### Pointer Types
-
-```moxie
-p := &Point{X: 1, Y: 2}     // *Point
-var q *int32
-```
-
-The `&` operator takes the address of any addressable value. Use `&T{}` or
-declare a variable and take its address:
-
-```moxie
-p := &MyStruct{Field: value}
-```
-
-### `unsafe`: the Layout and Addressing Interface
-
-`unsafe` is a **builtin package, not a library**. It carries declarations only;
-the compiler supplies the semantics, exactly as it does for `unsafe` in Go.
-There is no implementation of it in Moxie to read or to rewrite.
-
-```moxie
-import "unsafe"
-
-n := unsafe.Sizeof(Point{})        // 8
-p := unsafe.Pointer(&value)        // a raw address
-q := (*Header)(p)                  // a cast the compiler does not check
-s := unsafe.Slice((*byte)(p), n)   // a slice over raw memory
-```
-
-It is the **static layout machine**: size, alignment, offset, address
-arithmetic, and cast. `runtime` is the dynamic one: arenas, scheduler,
-channels, codec. Those are the two layers below the language, and
-[trusted-base.md](trusted-base.md) is the page that states what they are, what
-sits on them, and how their use is audited.
-
-Two facts about it are worth knowing before reaching for it:
-
-- **`unsafe.Pointer` is a BASIC type to the codec.** The return protocol writes
-  its eight bytes raw and never follows it (`codecEncodeValue`'s
-  `isBasicKind`), while a `*T` is pointer-bearing and is re-encoded - walked,
-  and on a sovereign-arena pointee deep-copied. That is often the difference
-  between a return that costs one word and one that copies a graph.
-- **It is not forbidden.** Not in the stdlib, not in user code. What is refused
-  is a use that circumvents isolation, declaration or closure - and that is
-  decided by the tag, the arena and the boundary, never by where the call is
-  (see [trusted-base.md](trusted-base.md)). The census counts its sites as a
-  metric: flat or falling is healthy, a jump is worth reading.
-
-### Function Types
-
-First-class values. Closures, variadic parameters, and multiple return values
-are supported.
-
-```moxie
-type Handler func(req Request) Response
-
-fn := func(x, y int32) (sum int32) { return x + y }
-```
-
-### Interface Types
-
-Interfaces define method sets. Type assertions, type switches, and dynamic
-dispatch work as expected.
-
-```moxie
-type Reader interface {
-    Read(p []byte) (n int, err error)
-}
-```
-
-The `error` interface is predeclared:
-
-```moxie
-type error interface {
-    Error() (msg string)
-}
-```
-
-`comparable` is a predeclared interface constraint satisfied by all comparable
-types.
-
-#### Empty Interfaces Are Banned
-
-`interface{}` and `any` are compile errors. Every interface must declare at
-least one method:
-
-```moxie
-var x any              // compile error
-var y interface{}      // compile error
-
-type Box struct {
-    Value interface{}  // compile error
-}
-```
-
-If a function needs to accept multiple concrete types, use a named interface
-with a method, or use a type switch over the known set of types with a
-populated interface:
-
-```moxie
-type Stringer interface {
-    String() (s string)
-}
-
-func display(v Stringer) {
-    println(v.String())
-}
-```
-
-Empty interfaces erase type information. Moxie requires that the type is
-always known - either statically at the call site or via an interface that
-constrains the value to types with specific behavior. "Accepts anything" is
-not a type contract.
-
-Interface satisfaction is structural - a type satisfies an interface if it has
-all the required methods. There is no explicit `implements` declaration. To
-verify at compile time that a type satisfies an interface, use a typed nil
-assertion at package scope:
-
-```moxie
-var _ Reader = (*MyReader)(nil)
-```
-
-This is zero-cost (optimized away) and fails at compile time if `*MyReader`
-does not implement `Reader`.
+Compare the elements, not the slice, when the elements are strings or pointers.
+`bytes.Equal` is the strict byte comparison and is the right tool for digests,
+MACs and wire fields.
 
 ### Map Types
 
@@ -626,9 +487,29 @@ v, ok := m["key"]
 delete(m, "key")
 ```
 
+A map has no size declaration: there is no `map[K]V{:n}`, so a map cannot be
+presized the way a slice can with `[]T{:n}`. Unbounded growth is therefore a
+property of the type rather than a policy - the map grows when its load factor
+demands it, and no write is refused for want of capacity. A slice that must not
+grow is presized and written with `put`; a map has no equivalent and needs none.
+
 Map iteration is deterministic. `range` over a map visits keys in ascending
 lexicographic order of their encoded representation. This means identical maps
 produce identical iteration sequences across runs and across machines.
+
+#### Map key types
+
+A key must be a type the map can store and compare on its own: a scalar, a
+string, an array, a struct of those, a pointer or a channel. `func` and `map`
+keys are refused (`invalid map key type func()`), because neither has `==`.
+
+A **slice is refused as a key** even though `==` on two slices compares their
+elements. The map stores the key's header, so a second slice with the same
+elements would be a different key: `m[k2]` would be the zero value while
+`k == k2` was true. One question with two answers is the defect, and the map
+cannot fix it by copying the key, because the elements are the caller's storage.
+Copy the key to a string (`string(k)`) or to a comparable value when a keyed
+lookup is what is wanted.
 
 ### Channel Types
 
@@ -1378,7 +1259,8 @@ cleanup:
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `push` | `push(s []T, elems ...T)` | Appends elements; grows when capacity is short (lazy-init floor 4, then doubling). The abandoned backing stays in the arena that allocated it. Store-back is implicit. |
-| `pop` | `pop(s []T) T` | Removes and returns the last element. Panics if len == 0. Store-back is implicit. |
+| `put` | `put(s []T, elems ...T)` | Stores at `len(s)` and advances the length. Never allocates: panics when the capacity cannot hold the elements. Statement, like `push`. |
+| `pop` | `pop(s []T) T`, `pop(s []T, elems ...T)` | **Function**: returns the element it removes and shortens the slice by one (`v := pop(s)`). The statement form discards the value. `pop(s, elems...)` removes `len(elems)` elements and returns nothing. Panics on an empty slice. Store-back is implicit. |
 | `resize` | `resize(s []T, n int32)` | Sets the slice length to n. Panics if n > cap or n < 0. Store-back is implicit. |
 | `cap` | `cap(v) int32` | Capacity of a slice, channel, or array |
 | `clear` | `clear(m)` | Clears a map, or zeroes a slice's elements in place (length unchanged) |
@@ -1433,15 +1315,57 @@ element insertion - into one call with unpredictable behavior:
   function whose garbage dies early.
 
 `pop` and `resize` complete the set: `pop` is the inverse of a single-element
-push, and `resize` gives direct control over length without touching capacity.
+push and returns what it removed, and `resize` gives direct control over length
+without touching capacity.
 
 ```moxie
 items := []int32{:0:100}      // explicit capacity
 push(items, 1, 2, 3)         // items is now [1, 2, 3], len=3, cap=100
-last := items[len(items)-1]   // read before the pop: pop has no value form
-pop(items)                    // items is now [1, 2], len=2
-resize(items, 0)              // items is now [], len=0, cap still 100
+last := pop(items)           // last is 3, items is now [1, 2], len=2
+pop(items)                   // value discarded, items is [1], len=1
+resize(items, 0)             // items is now [], len=0, cap still 100
 ```
+
+`pop(s, elems...)` is the bulk form and returns nothing, because there is no
+single value to return: it removes as many elements as `elems` holds, which is
+the mirror of `push(s, elems...)`.
+
+#### `put`: insertion without allocation
+
+`push` does two things: it allocates when the capacity is short, and it stores
+the elements. `put` is the second half on its own. It stores at `len(s)`,
+advances the length by the number of elements, and never allocates.
+
+The grow is the expensive half, and it is worth naming what it costs: a new
+buffer is allocated (through the arena, so it is not free), the live elements
+are copied into it, the slice's buffer pointer is replaced, and the old buffer
+is marked unused so the reaper can reclaim it. That is sound only where the
+caller has said the slice may grow. `put` is for the case where the caller
+already did that work by declaring the capacity:
+
+```moxie
+buf := []int32{:64}          // length 64, capacity 64
+resize(buf, 0)               // length 0, capacity still 64
+put(buf, 10, 20)             // length 2; buf[0] is 10, buf[1] is 20
+```
+
+The shape it is for is a presized buffer written through a cursor, where a
+growth step would be a bug rather than a slow path: a scratch buffer owned by a
+long-lived arena, an emitter's operand list, a wire encoder. `put` makes that
+discipline checkable. It refuses, with a panic, when the capacity cannot hold
+the elements:
+
+- `cap(s) == 0`: there is nothing to write into, so the caller never presized.
+- `len(s) + n > cap(s)`: the presize was wrong, or the count grew past it.
+- the slice is a `//:linkdata` binding: its capacity is foreign and its length
+  is fixed at build time, so there is no capacity to write into.
+
+```
+put: capacity exceeded; presize with []T{:n} - put does not grow
+```
+
+`put` takes one element, several, or a spread, exactly like `push`, and like
+`push` it is a statement: the store-back to `s` is implicit.
 
 ---
 
@@ -1580,11 +1504,20 @@ Three boundaries exist where memory changes hands:
 
 ### Parameters
 
-Function parameters point into the caller's arena and are **mutable**: a callee
-may write through a parameter pointer and may assign to a parameter. There is
-one thread of execution per domain, so there is no concurrent mutation for
-immutability to prevent, and a write through a parameter is visible to the
-caller after the call.
+A parameter is a **value copy** of the argument, made in the caller's arena and
+mutable inside the callee: `n = 5` on an `int32` parameter and `push(s, v)` on a
+slice parameter are legal, and they change the callee's copy only. The caller
+does not see them.
+
+Measured on both compilers (`tests/features/push/storeback`): a function that
+pushes onto a slice parameter leaves the caller's length and capacity unchanged,
+and the same function taking `*[]T` and pushing `*p` does change them. A scalar
+parameter assigned in the callee is unchanged in the caller.
+
+A callee that must change a caller's variable takes a pointer and writes through
+it. A method that must change its receiver relies on the receiver store-back,
+which is the one place the return protocol carries a callee's writes back to the
+caller.
 
 The limit is lifetime, not permission: a callee that stores a pointer to its own
 frame through a parameter hands the caller a dangling pointer, because the

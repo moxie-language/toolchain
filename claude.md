@@ -281,17 +281,19 @@ transform whose output size is a function of its input needs no growth at all.
 
 ## Parameter and Receiver Rules
 
-Function parameters are MUTABLE. A callee may write through a parameter pointer
-and may assign to a parameter: there is ONE thread per domain and no concurrent
-mutation to guard against, so immutability bought nothing. Both compilers accept
-it (`p.x = 7` through a `*T`, and `n = 5` on an `int64` parameter), and the
-tree already relies on it in 570 places.
+Function parameters are MUTABLE, and they are VALUE COPIES. A callee may write
+through a parameter pointer and may assign to a parameter (`p.x = 7` through a
+`*T`, `n = 5` on an `int64`, `push(s, v)` on a slice); the write changes the
+callee's copy and the caller does not see it. Measured on both compilers
+(`tests/features/push/storeback`): `func f(s []int32) { push(s, 9) }` leaves the
+caller's length and capacity unchanged, and `func f(p *[]int32) { push(*p, 9) }`
+changes them. A callee that must change a caller's variable takes a pointer.
 
-What mutability does NOT change is LIFETIME. A parameter points into the
+What the copy does NOT change is LIFETIME. A parameter points into the
 caller's arena, so:
 
-- a write through a parameter is visible to the caller after the call, which is
-  the point of allowing it;
+- a write through a pointer parameter is visible to the caller after the call,
+  which is the point of taking the pointer;
 - a callee that stores a pointer to its OWN frame through a parameter hands the
   caller a dangling pointer the moment it returns - the return protocol
   relocates return values and receiver store-backs, and it does not know about a

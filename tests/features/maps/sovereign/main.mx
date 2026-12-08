@@ -1,0 +1,47 @@
+// A map held in a self-mutating receiver lives in the receiver's sovereign
+// arena, so it survives across calls and is not reclaimed when the method
+// frame returns. A map that leaked into the method's own frame arena would be
+// gone on the next call, and this fixture is the only place that shows it.
+//:feature maps
+package main
+
+type Store struct {
+	M map[string]int32
+}
+
+func (s *Store) Put(k string, v int32) {
+	if s.M == nil {
+		s.M = map[string]int32{}
+	}
+	s.M[k] = v
+}
+
+func (s *Store) Get(k string) (v int32) {
+	return s.M[k]
+}
+
+func (s *Store) Len() (n int32) {
+	return len(s.M)
+}
+
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+
+	s := &Store{}
+	s.Put("a", 1)
+	println("one", s.Len(), s.Get("a"))
+
+	// A second call must still see the first entry.
+	s.Put("b", 2)
+	println("two", s.Len(), s.Get("a"), s.Get("b"))
+
+	// Enough entries to grow the map across calls.
+	for i := int32(0); i < 40; i++ {
+		s.Put("k" | i.String(), i)
+	}
+	println("grown", s.Len(), s.Get("k0"), s.Get("k39"), s.Get("a"))
+}

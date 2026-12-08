@@ -35,6 +35,7 @@ a rule.
 | 21 | [plan-stage-two-pipeline.md](plan-stage-two-pipeline.md) | the stage-two pipeline burn-down: the line, the feature fixture stack, the gates |
 | 22 | [plan-nano-burndown.md](plan-nano-burndown.md) | the current plan: state, markers, the next command, and the orde
 | 23 | [optimization_target.md](optimization_target.md) | where the compiler's own build spends its compile arena: the `nf=1` trap in PH4, the per-package `ci-ssa`/`EAF0` breakdown, and descriptor collection taken from 278 MB to 5 MB (508 MB -> 228 MB of build arena) |
+| 24 | [plan-non-nano-features.md](plan-non-nano-features.md) | the test plan for the features the bootstrap no longer runs: census, the eight acceptance criteria, the compiler pair, and F1-F7 in simplest-first order |
 
 `claude.md` at the repository root is the same normative content as 1-6 in rule
 form, for an agent that must act without reading the set. Where it disagrees

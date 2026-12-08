@@ -26,7 +26,7 @@ warning, it is a name that resolves to nothing, so a program may declare its own
 | `uint` | `uint32` | |
 | `complex64`, `complex128` | removed | |
 | `any`, `interface{}` | removed | an interface must name at least one method |
-| arrays `[N]T` | removed | use a slice; an array type is leftover Go slice-bypass |
+| arrays `[N]T` | removed | not a type: write `name []T = []T{:len:cap}` - see language.md §Array Types |
 | `uintptr` | kept | the pointer-sized integer for `unsafe.Pointer` arithmetic |
 
 ## 2. Removed builtins and statements
@@ -45,8 +45,9 @@ warning, it is a name that resolves to nothing, so a program may declare its own
 | `import "reflect"` | removed with the empty interface |
 | `import "sync"` | removed; a domain is one thread |
 
-`push`, `pop` and `resize` are **statements**, not expressions. The read form is
-`s[len(s)-1]`; `x := pop(s)` does not parse.
+`push` and `resize` are **statements**; `pop` is a **function** that returns the
+element it removes and shortens the slice by one. `pop(s, elems...)` removes
+`len(elems)` elements and returns nothing.
 
 ## 3. Slices
 
@@ -58,6 +59,10 @@ warning, it is a name that resolves to nothing, so a program may declare its own
 - `s[a:b]` **copies**. There is no aliasing, so `copy(x[a:b], y)` and
   `x[a:b][i] = v` are compile errors, and a callee that writes through a
   subslice argument writes to a copy.
+- A **slice cannot be a map key**: the map would store the header while `==`
+  compares content, so `m[k2]` and `k == k2` would disagree. `func` and `map`
+  keys are refused for the same reason go/types refuses them (no `==` at all).
+  All three report `invalid map key type <T>`.
 - Slices with comparable elements compare with `==`/`!=`.
 - A `//:linkdata` slice has foreign capacity: push/pop/resize panic rather than
   write past the external symbol.

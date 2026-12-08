@@ -1,0 +1,41 @@
+// A value receiver on a named slice is a reference receiver: the header is
+// storage the caller owns, so a push inside the method writes the caller's
+// len and cap. A struct value receiver is a copy and stays a compile error;
+// the slice is the exception because there is one thread and no shared
+// mutable state to guard against.
+//:feature push
+package main
+
+type Names []string
+
+func (n Names) Add(s string) {
+	push(n, s)
+}
+
+func (n Names) Len() (out int32) {
+	return len(n)
+}
+
+func (n Names) Last() (out string) {
+	return n[len(n)-1]
+}
+
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+
+	var ns Names
+	ns.Add("a")
+	ns.Add("b")
+	println("two", ns.Len(), ns[0], ns[1])
+
+	// Enough adds to grow, so the receiver write-back is exercised across a
+	// reallocation and not just on the lazy-init path.
+	for i := int32(0); i < 8; i++ {
+		ns.Add("c" | i.String())
+	}
+	println("grown", ns.Len(), ns.Last())
+}
