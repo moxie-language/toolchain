@@ -391,12 +391,12 @@ because the body may only use what the constraint promises.
 | F5.10 | a method receiver naming an INSTANTIATION is refused, because the declared result type would otherwise be a lie for the other instantiations | `generics/reject_receiver` (RED: R36.3) |
 | F5.11 | a type argument that does not satisfy the constraint is refused with a constraint diagnostic | `generics/reject_constraint` (RED: R36.2 masks it) |
 
-Acceptance: A1-A8. Measured 2026-12-09 on pair A `57b2151a` / B `0773fa5c`:
-**7 of 11 green** (`func`, `type`, `aggregate`, `nested`, `crosspkg`,
-`codec_return`, `variadic`). The four reds are the three R36 defects plus the
-constraint fixture they mask. Two plan corrections came out of the tier: F5.8
-was expected red and is green, and the variadic generic was expected to be
-refused and works.
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `b9d9ecc0` / B `76e71fc1`:
+**8 of 11 green** (`func`, `type`, `aggregate`, `nested`, `crosspkg`,
+`codec_return`, `variadic`, `reject_receiver`). The three reds are R36.1 and
+R36.2, the second of which also masks the constraint diagnostic. Two plan
+corrections came out of the tier: F5.8 was expected red and is green, and the
+variadic generic was expected to be refused and works.
 
 ### F6. combinations and the codec
 
@@ -468,7 +468,7 @@ failing command recorded.
 | F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** |
 | F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
-| F5 generics | 11 | A1-A4 on 7 of 11 | R36 **open** | 7 green; `constraints`, `combo`, `reject_constraint` and `reject_receiver` red on the three R36 defects |
+| F5 generics | 11 | A1-A4 on 8 of 11 | R36 open (36.3 fixed) | 8 green; `constraints`, `combo` and `reject_constraint` red on R36.1 and R36.2 |
 | F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
 | F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
 
