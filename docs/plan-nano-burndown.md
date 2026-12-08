@@ -2820,6 +2820,22 @@ handful of maps each.
   hiding it. The stage4 fixpoint has been the only gate since the map work
   began; wood law was violated silently because a stage4-only fixpoint cannot
   see a legacy miscompile.
+- 2026-12-08, the hang's exact shape (gdb, `timeout -s INT` to interrupt a
+  running child): the main thread sits in `buildPkgsParallel`'s `usleep`
+  (main.mx:10461) waiting for a worker, and the WORKER's stack is an unbounded
+  recursion in `runtime.codecEncodeValue`:
+  `codecSeenLookup` <- `codecEncodeValue` (pointer:runtime[sovRecord]) <-
+  (pointer:runtime[sovGroup]) <- (pointer:runtime[Arena]) <- ... - the codec is
+  walking the runtime's own arena/sovereign structures and never hits a
+  back-reference, so the return protocol recurses until the stack dies. It
+  reproduces with `-j 1`, so it is the codec, not the worker pool. The stage4-built
+  compiler does not do this, so the two compilers disagree about whether those
+  pointers are stable (the fast path `codecRetStable` returning true) or must be
+  encoded. Fixtures that test the pieces in isolation agree between the two
+  compilers: a self-cyclic struct returned from a function (back-reference
+  works), a root-arena pointer returned raw (`same=true`), `push(s, a, b)` pairs,
+  and a self-tail-call chain that grows past one 64KB frame. So the divergence is
+  in a construct the compiler's own source uses and the fixtures do not.
 - 2026-12-08, **consequence for the goal**: the self-tail-call rewrite is not
   blocked by its own correctness (it is correct on every fixture: scalars,
   swapped arguments, methods, named pointer results with four returns,
