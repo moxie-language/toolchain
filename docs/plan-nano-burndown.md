@@ -2795,86 +2795,30 @@ handful of maps each.
   203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
   fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
   stale.
-- 2026-12-08, **the legacy bootstrap is broken, and has been for the whole
-  nano-ization stretch.** A clean legacy build (no tail-call code in
-  `legacy/compiler` at all) compiles `_mxc_stage4` successfully, and the binary
-  it produces cannot compile an empty program:
-  `MOXIEROOT=$PWD scripts/moxbox.sh ./legacy/moxie build -o /tmp/mxc ./_mxc_stage4`
-  then `scripts/moxbox.sh /tmp/mxc build -o /tmp/e fixture` hangs (>120s on
-  `func main() { println("hi") }`), with RSS at 341MB and the SSA trace showing
-  `at#44580 k=0 old=428MB new=-35MB` / `at#44579 old=-35MB new=428MB` (arena
-  sizes going negative) before it stalls after `SSA mem fn=parseRepeat`. The
-  same fixture built by a stage4-built compiler takes seconds and runs.
-  Evidence that the tail-call rewrite is NOT the cause: with
-  `MOXIE_TAIL_SKIP` set to every transformed function (a no-op transform), the
-  legacy-built compiler crashes at the same address; and the clean legacy with
-  no `tailcall.go` at all fails identically. The crashes seen in rounds 21-34
-  (`TCInterface.Method` returning a type descriptor, `collectIfaceMethodInfo`
-  handed a struct whose `XMethods.len` is 1.4e14) are symptoms of this, not of
-  the rewrite.
-  Bisect so far, each with the four fixes from `8d56f66f` applied where needed:
-  `8d56f66f` broken; `4a258df1` (before the push helpers) broken; `30ddf19b`
-  (before the scope table) does not compile with legacy at all (`ir_rewrite.mx`
-  uses `runtime` without importing it, `ssa_builder.mx` declares `rp` twice),
-  so the culprit is at or before `4a258df1` and the four defects have been
-  hiding it. The stage4 fixpoint has been the only gate since the map work
-  began; wood law was violated silently because a stage4-only fixpoint cannot
-  see a legacy miscompile.
-- 2026-12-08, gdb measurements on the encode (and one trap to avoid): breaking
-  on `runtime.codecEncodeValue if typ == 0x21d338` (the `*runtime[Arena]`
-  descriptor) and calling `'runtime.codecIsStableAddr'(...)` on the value works,
-  and it answers 1 for the arena the struct holds. Note the frame semantics
-  before trusting a number: at a frame whose typ is a POINTER, `ptr` is the
-  address of the field slot and `*(void**)ptr` is the pointee; at a frame whose
-  typ is the STRUCT, `ptr` is the pointee's own address. The recursion that runs
-  away alternates `codecEncodeValue(...*sovGroup...)` at codec.mx:1337 (the
-  `codecTagPtr` descent) with `codecEncodeValue(...struct...)` at 1451 (the
-  struct field walk), so the pointers being descended into are the ones whose
-  stability check fails, and the ones sampled so far are the sovGroup/Arena
-  objects at 0x7ffff1a... rather than the root arena at 0x7ffff7d... The next
-  measurement is `codecIsStableAddr`/`codecSovDataAlias` on THOSE, and
-  `codecArenaContainsAddr(rootArenaAddr(), p)` for each, at the frame where the
-  descent is taken (breakpoint on the STRUCT descriptor, not the pointer one).
-- 2026-12-08, the encode's origin (gdb, breakpoint on the Arena descriptor):
-  `newStrStrGrow` (ir_util.mx:252) returns a `strStrGrow` struct whose first
-  field is `a *runtime.Arena`; `codecRetStable` (the return fast path the
-  compiler emits at ir_deepcopy.mx:1099) returned FALSE for it, so the slow
-  branch ran `codecEncodeValue` over the struct, followed `a` into the arena, and
-  walked the arena/sovGroup/sovRecord chain - a graph of thousands of regions,
-  which is why it takes minutes rather than hanging in a spin. The question for
-  the next session is therefore narrow: why does `codecRetStableInner` return
-  false for that struct in the legacy-built binary and true in the stage4-built
-  one? The struct's fields are `a *Arena`, two `[]string`, one `[]uint8`, two
-  int32 and a bool; every pointer in it comes from `runtime.ArenaAlloc(a, ...)`
-  on the ROOT arena, so `codecIsStableArenaAddr` -> `codecArenaContainsAddr`
-  should accept them. Instrument `codecRetStableInner`'s false returns (a global
-  "which check failed" word read under gdb is cheaper than printing) and run the
-  empty fixture, which reproduces in seconds.
-- 2026-12-08, the hang's exact shape (gdb, `timeout -s INT` to interrupt a
-  running child): the main thread sits in `buildPkgsParallel`'s `usleep`
-  (main.mx:10461) waiting for a worker, and the WORKER's stack is an unbounded
-  recursion in `runtime.codecEncodeValue`:
-  `codecSeenLookup` <- `codecEncodeValue` (pointer:runtime[sovRecord]) <-
-  (pointer:runtime[sovGroup]) <- (pointer:runtime[Arena]) <- ... - the codec is
-  walking the runtime's own arena/sovereign structures and never hits a
-  back-reference, so the return protocol recurses until the stack dies. It
-  reproduces with `-j 1`, so it is the codec, not the worker pool. The stage4-built
-  compiler does not do this, so the two compilers disagree about whether those
-  pointers are stable (the fast path `codecRetStable` returning true) or must be
-  encoded. Fixtures that test the pieces in isolation agree between the two
-  compilers: a self-cyclic struct returned from a function (back-reference
-  works), a root-arena pointer returned raw (`same=true`), `push(s, a, b)` pairs,
-  and a self-tail-call chain that grows past one 64KB frame. So the divergence is
-  in a construct the compiler's own source uses and the fixtures do not.
-- 2026-12-08, **consequence for the goal**: the self-tail-call rewrite is not
-  blocked by its own correctness (it is correct on every fixture: scalars,
-  swapped arguments, methods, named pointer results with four returns,
-  struct-with-codec results, a million allocating iterations, cross-package
-  named pointer results, and a loop that grows past one 64KB frame). It is
-  blocked by the broken bootstrap: the rewrite lives in legacy, and legacy
-  cannot currently produce a working compiler from this tree. Fix the bootstrap
-  first; the rewrite is ready to re-apply (the hooks and the skip/dump
-  diagnostics are described in `/home/mleku/ngwork/tmp/tailcall-state.md`).
+- 2026-12-08, **the legacy bootstrap needs `-no-sov`, and generation 1
+  miscompiles `defer`.** The earlier conclusion in this log ("the legacy
+  bootstrap is broken") was WRONG and is corrected here: it came from tests
+  that omitted `-no-sov`, which `legacy/moxie build -h` documents as
+  "package main gets no sovereign arena but keeps its function arena (bootstrap
+  only)". Without it, the compiler's own package main carries a sovereign
+  arena, and every return that touches it makes the codec walk the arena graph
+  (the 400-frame `codecEncodeValue` descent through sovGroup/Arena/sovRecord,
+  `buildPkgsParallel` waiting, RSS climbing) - which is what looked like a hang.
+  With `-no-sov` the legacy-built compiler works: it compiles the 24-file
+  fixture and runs.
+  What IS still broken is generation 2. `legacy/moxie build -no-sov -o ns
+  ./_mxc_stage4` gives a working compiler; `ns build -a -no-sov -o ns2` gives a
+  binary that panics at startup, `sovereign: nil receiver` in
+  `os.(*File).Close` via `os.ReadFile` from `inMemoryBox`. The cause is a DEFER
+  MISCOMPILE in ns, reproduced in 30 lines
+  (`/home/mleku/ngwork/tmp/dfr/main.mx`): a function that opens a handle,
+  returns early on error, and `defer h.Close()` after the check. Built by
+  legacy, by the stage4 chain (`mxc-af2`) and by ns, the outputs are:
+  legacy and af2 print nothing on the error path and `closed 3` on the success
+  path (correct); ns prints `CLOSE ON NIL` on the ERROR path and nothing on the
+  success path - the defer is attached to the wrong return. So ns, which legacy
+  produced, miscompiles defer, and `os.ReadFile`'s early return is the first
+  place it shows.
 - 2026-12-08, measured row: `_mxc_stage4` 0 maps / 20 push, `pkg/types` 0/5,
   `pkg/mxcover` 0/2, TOTAL **0 maps / 20 push**, interfaces 0, fixed arrays 0,
   generics 0, package-scope `var` 0, `go` 0, bare `append`/`make`/`new` 0. Every
