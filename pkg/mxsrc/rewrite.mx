@@ -75,6 +75,106 @@ func LIndexFrom(s []byte, from int32, sep []byte) (n int32) {
 	return -1
 }
 
+// hasPrefixAt reports whether sep occupies src[at:at+len(sep)].
+func hasPrefixAt(src []byte, at int32, sep []byte) (r bool) {
+	n := int32(len(sep))
+	if at < 0 || at+n > int32(len(src)) {
+		return false
+	}
+	for k := int32(0); k < n; k++ {
+		if src[at+k] != sep[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// skipQuoted returns the index just past the quoted literal starting at i. A
+// backquoted literal is raw, so a backslash is data; "..." and '...' honour a
+// backslash escape, so an escaped quote does not end the literal.
+func skipQuoted(src []byte, i int32) (j int32) {
+	q := src[i]
+	j = i + 1
+	n := int32(len(src))
+	raw := q == '`'
+	for j < n {
+		if !raw && src[j] == '\\' {
+			j = j + 2
+			continue
+		}
+		if src[j] == q {
+			return j + 1
+		}
+		j++
+	}
+	return n
+}
+
+// skipComment returns the index just past a comment starting at i, or i when
+// no comment starts there.
+func skipComment(src []byte, i int32) (j int32) {
+	n := int32(len(src))
+	if i+1 >= n || src[i] != '/' {
+		return i
+	}
+	if src[i+1] == '/' {
+		j = i + 2
+		for j < n && src[j] != '\n' {
+			j++
+		}
+		return j
+	}
+	if src[i+1] == '*' {
+		j = i + 2
+		for j+1 < n {
+			if src[j] == '*' && src[j+1] == '/' {
+				return j + 2
+			}
+			j++
+		}
+		return n
+	}
+	return i
+}
+
+// findCodeMarker returns the first index at or after from where sep occurs
+// outside a comment or a quoted literal, or -1.
+//
+// The make-literal rewrites run on raw source bytes before the parser sees
+// them, so nothing else in the pipeline knows where a string starts. Without
+// this walk a documented form inside a string was rewritten in the compiled
+// binary - the put panic message's slice-size example came out as
+// __slicealloc(...) - while the legacy compiler, whose rewrites run over
+// go/scanner token positions, left it alone. That divergence is the whole
+// reason this scan exists: both compilers must see the same text.
+//
+// Until a compiler carrying this fix exists, no source in the tree may hold a
+// slice-size or channel literal inside a string or a comment: the compiler
+// that builds it still rewrites those, and a form with no closing brace on its
+// line swallows the code that follows. That is how the first draft of this
+// very comment broke the build.
+func findCodeMarker(src []byte, from int32, sep []byte) (n int32) {
+	n = int32(len(src))
+	i := from
+	for i < n {
+		j := skipComment(src, i)
+		if j != i {
+			i = j
+			continue
+		}
+		c := src[i]
+		if c == '"' || c == '\'' || c == '`' {
+			i = skipQuoted(src, i)
+			continue
+		}
+		if hasPrefixAt(src, i, sep) {
+			return i
+		}
+		i++
+	}
+	return -1
+}
+
 // LIndex returns the first index of sep in s, or -1.
 func LIndex(s, sep []byte) (n int32) {
 	n = len(sep)
@@ -143,7 +243,7 @@ func trimRange(src []byte, from, to int32) (a, b int32) {
 	return a, b
 }
 
-// sliceLiteralScan resolves the `{:` at `start` to its match. ok is false when
+// sliceLiteralScan resolves the make marker at `start` to its match. ok is false when
 // the construct is not a slice literal, in which case the caller emits the two
 // bytes and continues.
 func sliceLiteralScan(src []byte, start int32) (lbrack, closeIdx, colonIdx int32, ok bool) {
@@ -235,7 +335,7 @@ func RewriteSliceMakeLiterals(src []byte) (buf []byte) {
 	matches := int32(0)
 	i := int32(0)
 	for i < n {
-		start := LIndexFrom(src, i, bc)
+		start := findCodeMarker(src, i, bc)
 		if start < 0 {
 			break
 		}
@@ -255,7 +355,7 @@ func RewriteSliceMakeLiterals(src []byte) (buf []byte) {
 	o := int32(0)
 	i = 0
 	for i < n {
-		start := LIndexFrom(src, i, bc)
+		start := findCodeMarker(src, i, bc)
 		if start < 0 {
 			o = putRange(out, o, src, i, n)
 			break
@@ -442,9 +542,21 @@ func findSliceTypeStart(src []byte, braceIdx int32) (n int32) {
 func findMatchingBrace(src []byte, openIdx int32) (n int32) {
 	depth := 1
 	for i := openIdx + 1; i < len(src); i++ {
-		if src[i] == '{' {
+		j := skipComment(src, i)
+		if j != i {
+			i = j - 1
+			continue
+		}
+		c := src[i]
+		if c == '"' || c == '\'' || c == '`' {
+			// A brace inside a string is data: `[]string{"a}b"}{:1}` must not
+			// close the literal at the brace in the element.
+			i = skipQuoted(src, i) - 1
+			continue
+		}
+		if c == '{' {
 			depth++
-		} else if src[i] == '}' {
+		} else if c == '}' {
 			depth--
 			if depth == 0 {
 				return i
@@ -461,7 +573,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 	started := false
 	i := 0
 	for i < len(src) {
-		idx := LIndexFrom(src, i, chanKw)
+		idx := findCodeMarker(src, i, chanKw)
 		if idx < 0 {
 			if started {
 				chunks.add(src[i:])
@@ -627,7 +739,7 @@ func RewriteEdgeDecls(src []byte) (buf []byte) {
 	i := int32(0)
 	last := int32(0)
 	for i < len(src) {
-		k := LIndexFrom(src, i, []byte("edge["))
+		k := findCodeMarker(src, i, []byte("edge["))
 		if k < 0 {
 			break
 		}
