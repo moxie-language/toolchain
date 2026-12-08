@@ -421,6 +421,7 @@ func (prog *SSAProgram) CreatePackage(pkg *types.TCPackage, files []*syntax.File
 	// per-file association comes from mxutil.ConcatImportSegs (per-file import
 	// specs + concat start line), and decls map to their file's scope by
 	// position.
+	pb.injScope = injectedImportScope(pkg.Scope)
 	pb.fileScopes.clear()
 	pb.varInitScopes.clear()
 	for _, f := range files {
@@ -552,6 +553,7 @@ type ssaPkgBuilder struct {
 	declared      strSetGrow
 	fileScopes    scopeByPtr
 	curFileScope  *types.Scope
+	injScope      *types.Scope
 	varInitScopes scopeByPtr
 	// funcDecls maps a member name to the declaration whose body builds it.
 	// A name in neither this map nor hasBody has no body to build: an extern,
@@ -600,14 +602,13 @@ type segImport struct {
 // buildImportSegScopes).
 //
 // The test is textual - does the local name appear as a whole identifier in
-// the file's source range - rather than a record of resolved uses. Resolution
-// cannot answer this per file: an import name is bound in the file's scope and
-// in the package scope, So a lookup may reach either object, and the package
-// scope holds one shared binding for every file that imports the name. Scanning
-// the text errs only towards missing a report (a name mentioned in a comment or
-// string counts as used), which is the safe direction for a rule whose
-// false positives would refuse valid code; it never reports an import that the
-// file really uses.
+// the file's source range - rather than a record of resolved uses. A record
+// would have to be kept per file anyway: an import binds in its file's scope,
+// so the same name may mean two different packages in two files of one package.
+// Scanning the text errs only towards missing a report (a name mentioned in a
+// comment or string counts as used), which is the safe direction for a rule
+// whose false positives would refuse valid code; it never reports an import
+// that the file really uses.
 func (pb *ssaPkgBuilder) checkUnusedImports() {
 	if len(pb.segImports) == 0 {
 		return
@@ -857,7 +858,15 @@ func (pb *ssaPkgBuilder) buildImportSegScopes() {
 				// rather than a name, so the check looks for the members. The
 				// target is still resolved, so an unresolved one is treated as
 				// used below rather than reported.
-				growSegImports(&pb.segImports, segImport{seg: si, path: path, local: ".", dot: true, target: pb.resolveImportTarget(path)})
+				dtarget := pb.resolveImportTarget(path)
+				growSegImports(&pb.segImports, segImport{seg: si, path: path, local: ".", dot: true, target: dtarget})
+				if dtarget != nil && dtarget.Scope != nil {
+					for _, n := range dtarget.Scope.Names() {
+						if obj := dtarget.Scope.Lookup(n); obj != nil && sc.Lookup(n) == nil {
+							sc.Insert(obj)
+						}
+					}
+				}
 				continue
 			}
 			if alias == "_" {
@@ -1042,15 +1051,13 @@ func (pb *ssaPkgBuilder) registerImport(d *syntax.ImportDecl) {
 		growTCPackages(&tcp.Imports, target)
 	}
 	pn := types.NewPkgName(nil, localName, target)
-	// File scope binding wins over a same-named import in another file.
+	// File scope only. An import binds in the file that declares it, which is
+	// go/types' rule and therefore legacy's rule; binding it in the package
+	// scope as well made every file of the package able to name it, and that
+	// divergence only surfaced at the first legacy bootstrap (R16).
 	if pb.curFileScope != nil {
 		pb.curFileScope.Insert(pn.Object())
 	}
-	// Legacy fallback for lookup paths without file context: first-wins.
-	if existing := pb.pkg.Pkg.Scope.Lookup(localName); existing != nil {
-		return
-	}
-	pb.pkg.Pkg.Scope.Insert(pn.Object())
 }
 
 func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
@@ -1910,6 +1917,12 @@ func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 	}
 	fb := newSSAFuncBuilder(fn)
 	fb.fileScope = pb.curFileScope
+	if fb.fileScope == nil {
+		// A declaration before the first segment is compiler-injected (the
+		// builtin String methods), and it resolves in the scope its generator
+		// wrote its imports for.
+		fb.fileScope = pb.injScope
+	}
 	fb.buildBody(d)
 	// No compaction is attempted here. A SovCompactGroup call was placed at this
 	// point and MEASURED as a no-op: 297 attempts, 297 refused, every one by
@@ -4358,7 +4371,7 @@ func (fb *ssaFuncBuilder) buildLocalDecl(d syntax.Decl) {
 				// own name, so an earlier local type and a recursive field are
 				// not called undefined. A generic body is excluded: its type
 				// parameters are not names in any scope here.
-				ls := types.NewScope(fb.fn.Pkg.Pkg.Scope)
+				ls := types.NewScope(fb.resScope())
 				for lti := int32(0); lti < fb.localTypes.len(); lti++ {
 					ln, lt := fb.localTypes.at(lti)
 					ls.Insert(types.NewTypeName(fb.fn.Pkg.Pkg, ln, lt).Object())
@@ -4422,7 +4435,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		if lc := fb.localConsts.get(ev.Value); lc != nil && lc.val != nil {
 			return lc.val
 		}
-		return tcEvalConstExpr(e, fb.fn.Pkg.Pkg.Scope, iotaVal)
+		return tcEvalConstExpr(e, fb.resScope(), iotaVal)
 	case syntax.ExprOperation:
 		ev, _ := syntax.AsOperation(e)
 		if ev.Y.IsNil() {
@@ -4468,7 +4481,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 				}
 			}
 		}
-		return tcEvalConstExpr(e, fb.fn.Pkg.Pkg.Scope, iotaVal)
+		return tcEvalConstExpr(e, fb.resScope(), iotaVal)
 	case syntax.ExprCall:
 		ev, _ := syntax.AsCallExpr(e)
 		if name, ok := syntax.AsName(ev.Fun); ok && name.Value == "len" && len(ev.ArgList) == 1 {
@@ -4509,7 +4522,7 @@ func (fb *ssaFuncBuilder) evalLocalConstExpr(e syntax.Expr, iotaVal int64) (c ty
 		if inner == nil {
 			return nil
 		}
-		targetType := tcResolveNameInline(ev.Fun, fb.fn.Pkg.Pkg.Scope)
+		targetType := tcResolveNameInline(ev.Fun, fb.resScope())
 		if targetType == nil {
 			return inner
 		}
@@ -9872,7 +9885,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	// Build the same view the enclosing body has: the package scope with the
 	// local type names in a child scope. Scoping is Go's, so fb.localTypes is
 	// exactly what is visible at this point in the body.
-	litScope := fb.fn.Pkg.Pkg.Scope
+	litScope := fb.resScope()
 	if fb.localTypes.len() > 0 || fb.typeSubst.len() > 0 {
 		ls := types.NewScope(litScope)
 		for lti := int32(0); lti < fb.localTypes.len(); lti++ {
@@ -10334,6 +10347,25 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 	ms.name = fb.nextName()
 	fb.emit(ms.toInstr())
 	return ssaMake(unsafe.Pointer(ms))
+}
+
+// resScope is the scope a source expression in this body resolves through: the
+// declaring file's import scope when the body came from a file of this package,
+// the declaring package's scan scope for a monomorphized clone, and the package
+// scope for a body the compiler injected (which belongs to no file). Imports
+// live only in file scopes, so the package scope answers for package-level
+// names and nothing else.
+func (fb *ssaFuncBuilder) resScope() (sc *types.Scope) {
+	if fb.fileScope != nil {
+		return fb.fileScope
+	}
+	if fb.srcScope != nil {
+		return fb.srcScope
+	}
+	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil {
+		return fb.fn.Pkg.Pkg.Scope
+	}
+	return nil
 }
 
 // Helpers.
@@ -11320,7 +11352,7 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 			if lit, ok := syntax.AsBasicLit(ev.Len); ok {
 				n = ssaParseInt64(lit.Value)
 			} else if !ev.Len.IsNil() {
-				cv := tcEvalConstExpr(ev.Len, fb.fn.Pkg.Pkg.Scope, -1)
+				cv := tcEvalConstExpr(ev.Len, fb.resScope(), -1)
 				if cv == nil && len(fb.localConsts.ents) > 0 {
 					cv = fb.evalLocalConstExpr(ev.Len, -1)
 				}
@@ -12595,6 +12627,13 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	subFb.typeSubst = typeSubst
 	subFb.srcScope = srcScope
 	subFb.srcPkgPath = srcPkgPath
+	// A clone of a declaration in the package being compiled came from one of
+	// its files, and that file's import scope is on hand: give the clone the
+	// same one a normal body of that file gets. Without it the clone resolved
+	// its package names against the package scope, which holds no imports.
+	if fd != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && srcPkgPath == fb.fn.Pkg.Pkg.Path && fb.fn.Pkg.b != nil {
+		subFb.fileScope = fb.fn.Pkg.b.declScope(syntax.NewDecl(unsafe.Pointer(fd), syntax.DeclFunc))
+	}
 	// The BODY is source from the declaring package too, so its qualified
 	// types and methods resolve through the declaring package's imports for
 	// exactly the same reason the signature does. Restoring the context before

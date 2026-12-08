@@ -729,6 +729,128 @@ func isIdentCont(c byte) (ok bool) {
 	return isIdentStart(c) || (c >= '0' && c <= '9')
 }
 
+// fileImportScope is one source file's import scope: a child of the package
+// scope holding that file's PkgName bindings and any dot import's members, so an
+// import name resolves only in the file that declares it. outStart is the
+// 1-based line the file's body starts at in the concatenated source, which is
+// how a declaration is paired with its file.
+type fileImportScope struct {
+	outStart int32
+	scope    *types.Scope
+}
+
+// declLine returns the 1-based concatenated-source line a declaration starts at.
+func declLine(d syntax.Decl) (line int32) {
+	switch d.KindOf() {
+	case syntax.DeclImport:
+		dd, _ := syntax.AsImportDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclConst:
+		dd, _ := syntax.AsConstDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclType:
+		dd, _ := syntax.AsTypeDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclVar:
+		dd, _ := syntax.AsVarDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclFunc:
+		dd, _ := syntax.AsFuncDecl(d)
+		return int32(dd.Pos().Line())
+	}
+	return 0
+}
+
+// pkgFileImportScopes builds one import scope per source file of the package
+// whose concatenated source is being checked, from the driver's per-file import
+// segments. An import binds in the file that declares it: legacy resolves names
+// through go/types' file scope, and stage4 resolved them in the package scope,
+// so `syntax.Name` in a file that never imported syntax compiled here and was
+// rejected at the first legacy bootstrap (R16).
+func pkgFileImportScopes(out *[]fileImportScope, pkgScope *types.Scope) {
+	segs := mxutil.ConcatImportSegs()
+	for si := 0; si < len(segs); si++ {
+		seg := segs[si]
+		sc := types.NewScope(pkgScope)
+		for _, spec := range seg.Specs {
+			path := mxutil.ExtractQuoted(spec)
+			if path == "" {
+				continue
+			}
+			alias := importSpecAlias(spec)
+			if alias == "_" {
+				continue
+			}
+			imported := cctx.universe.Registry.Get(path)
+			if imported == nil {
+				continue
+			}
+			if alias == "." {
+				// A dot import binds the package's members in the file rather
+				// than a name. User dot imports are refused above; the toolchain
+				// uses them.
+				if imported.Scope != nil {
+					for _, n := range imported.Scope.Names() {
+						obj := imported.Scope.Lookup(n)
+						if obj != nil && sc.Lookup(n) == nil {
+							sc.Insert(obj)
+						}
+					}
+				}
+				continue
+			}
+			localName := alias
+			if localName == "" {
+				localName = imported.Name
+			}
+			if localName == "" {
+				for i := len(path) - 1; i >= 0; i-- {
+					if path[i] == '/' {
+						localName = path[i+1:]
+						break
+					}
+				}
+				if localName == "" {
+					localName = path
+				}
+			}
+			sc.Insert(types.NewPkgName(nil, localName, imported).Object())
+		}
+		growFileImportScopes(out, fileImportScope{outStart: seg.OutStart, scope: sc})
+	}
+}
+
+// fileScopeAt returns the import scope of the source file whose body contains
+// line. A declaration outside every segment is one the compiler injected, which
+// belongs to no file, so the package scope is its scope.
+func fileScopeAt(scopes []fileImportScope, pkgScope *types.Scope, line int32) (sc *types.Scope) {
+	sc = pkgScope
+	for i := 0; i < len(scopes); i++ {
+		if scopes[i].outStart <= line {
+			sc = scopes[i].scope
+		}
+	}
+	return sc
+}
+
+// injectedImportScope is the import scope of the methods the compiler injects:
+// the builtin String() methods, which are parsed as their own file with their
+// own imports (runtime and unsafe) and merged into the package. Their
+// declarations sit before every source segment, so they belong to no source
+// file, and this scope is what the fallback resolves them in. Binding exactly
+// those two names is what lets per-file import scoping apply to real files
+// without breaking generated ones.
+func injectedImportScope(pkgScope *types.Scope) (sc *types.Scope) {
+	sc = types.NewScope(pkgScope)
+	if imp := cctx.universe.Registry.Get("runtime"); imp != nil && imp.Scope != nil {
+		sc.Insert(types.NewPkgName(nil, "runtime", imp).Object())
+	}
+	if imp := cctx.universe.Registry.Get("unsafe"); imp != nil && imp.Scope != nil {
+		sc.Insert(types.NewPkgName(nil, "unsafe", imp).Object())
+	}
+	return sc
+}
+
 func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) (tcOK bool) {
 
 	shortName := name
@@ -805,10 +927,20 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	// checker, the SSA builder and the interface dispatch all see a normal
 	// method. The same injection runs in legacy (wood law).
 	file = injectBuiltinString(file, pkg.Name, name, arena, pkgDir)
+	// One import scope per source file, so a package name resolves only in the
+	// file that imported it. The concatenated source carries a hoisted union
+	// import block, which is NOT where the bindings come from: the driver's
+	// per-file segments are, because they are the only record of which file
+	// declared which import.
+	var fileScopes []fileImportScope
+	pkgFileImportScopes(&fileScopes, scope)
+	injScope := injectedImportScope(scope)
 	memLine("     tyP1")
 	for _, d := range file.DeclList {
 		switch d.KindOf() {
 		case syntax.DeclImport:
+			// The bindings are per file (above). What is left here is the two
+			// forms the language refuses, reported once per import.
 			dd, _ := syntax.AsImportDecl(d)
 			if dd.Path == nil {
 				continue
@@ -817,14 +949,10 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if len(path) >= 2 && path[0] == '"' {
 				path = path[1 : len(path)-1]
 			}
-			imported := cctx.universe.Registry.Get(path)
-			if imported == nil {
+			if dd.LocalPkgName == nil {
 				continue
 			}
-			localName := imported.Name
-			if dd.LocalPkgName != nil {
-				localName = dd.LocalPkgName.Value
-			}
+			localName := dd.LocalPkgName.Value
 			if localName == "_" {
 				addCompileError("blank imports are not supported: import " | path)
 				continue
@@ -837,19 +965,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				// name its imports.
 				if !toolchainPackage(name) {
 					addCompileError("dot imports are not supported in user code: import " | path)
-					continue
-				}
-				if imported.Scope != nil {
-					for _, n := range imported.Scope.Names() {
-						obj := imported.Scope.Lookup(n)
-						if obj != nil {
-							scope.Insert(obj)
-						}
-					}
 				}
 				continue
 			}
-			scope.Insert(types.NewPkgName(pkg, localName, imported).Object())
 		case syntax.DeclVar:
 			dd, _ := syntax.AsVarDecl(d)
 			for _, n := range dd.NameList {
@@ -924,12 +1042,13 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if !ok || td.Name == nil || !td.Alias || td.Type.IsNil() || boundAlias.Has(td.Name.Value) {
 				continue
 			}
+			fs := fileScopeAt(fileScopes, injScope, declLine(d))
 			obj := scope.Lookup(td.Name.Value)
 			tn := types.AsTypeName(obj); ok2 := tn != nil
 			if !ok2 || tn == nil {
 				continue
 			}
-			target := resolveTypeExprWithSubst(td.Type, typeByStr{}, scope)
+			target := resolveTypeExprWithSubst(td.Type, typeByStr{}, fs)
 			if target == nil {
 				continue
 			}
@@ -954,7 +1073,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn != nil) {
 				if n := types.AsNamed(tn.Typ); n != nil && (n != nil && n.Under == nil) {
 					if !td.Type.IsNil() {
-						under := resolveTypeExprWithSubst(td.Type, typeByStr{}, scope)
+						under := resolveTypeExprWithSubst(td.Type, typeByStr{}, fileScopeAt(fileScopes, injScope, declLine(d)))
 						if under != nil {
 							n.Under = under
 						}
@@ -998,22 +1117,23 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if !cd.Type.IsNil() {
 					prevConstType = cd.Type
 				}
-				typ := tcResolveNameInline(typeExpr, scope)
+				fs := fileScopeAt(fileScopes, injScope, declLine(d))
+				typ := tcResolveNameInline(typeExpr, fs)
 				if typ == nil && !valExpr.IsNil() {
 					// A re-exported constant (`ErrNotExist =
 					// oserror.ErrNotExist`) takes the imported constant's own
 					// type; inferring it from the value alone records the
 					// untyped default and the sentinel stops comparing equal.
-					if c := tcSelectorConst(valExpr, scope); c != nil && c.Typ != nil {
+					if c := tcSelectorConst(valExpr, fs); c != nil && c.Typ != nil {
 						typ = c.Typ
 					}
 				}
 				if typ == nil && !valExpr.IsNil() {
-					typ = tcInferConstTypeFromExpr(valExpr, scope)
+					typ = tcInferConstTypeFromExpr(valExpr, fs)
 				}
 				var val types.ConstVal
 				if !valExpr.IsNil() {
-					val = tcEvalConstExpr(valExpr, scope, iotaVal)
+					val = tcEvalConstExpr(valExpr, fs, iotaVal)
 				}
 				if typ == nil && val != nil {
 					typ = types.UntypedTypeOfCV(val)
@@ -1066,14 +1186,18 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			// Generic type decls resolve in a child scope holding their type
 			// params, so fields like newPoint func() P keep a TypeParam that
 			// monomorphized bodies substitute via fb.typeSubst.
-			tScope := scope
+			tScope := fileScopeAt(fileScopes, injScope, declLine(d))
 			obj := scope.Lookup(td.Name.Value)
 			if obj != nil {
 				if tn := types.AsTypeName(obj); tn != nil {
 					named := types.AsNamed(tn.Typ); ok3 := named != nil
 					if ok3 {
 						if len(td.TParamList) > 0 {
-							tScope = types.NewScope(scope)
+							// Parent is the FILE scope, not the package scope:
+							// the type parameters hang off the file's imports,
+							// and chaining past them would resolve a package
+							// name the file never imported.
+							tScope = types.NewScope(tScope)
 							for _, tp := range td.TParamList {
 								if tp.Name != nil && tp.Name.Value != "" {
 									tpv := namedTParam(named, tp.Name.Value)
@@ -1129,7 +1253,8 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		switch d.KindOf() {
 		case syntax.DeclVar:
 			dd, _ := syntax.AsVarDecl(d)
-			declared := tcResolveNameInline(dd.Type, scope)
+			vfs := fileScopeAt(fileScopes, injScope, declLine(d))
+			declared := tcResolveNameInline(dd.Type, vfs)
 			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && !dd.Values.IsNil()) {
 				if cl, ok2 := syntax.AsCompositeLit(dd.Values); ok2 {
 					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList))).Type()
@@ -1148,7 +1273,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					// `maxCap := segFnChainMax` resolved that name to a
 					// value with no type and every later comparison mixed
 					// int32 with uintptr.
-					typ = varInitType(dd, int32(i), scope)
+					typ = varInitType(dd, int32(i), vfs)
 				}
 				if typ == nil {
 					continue
@@ -1175,8 +1300,9 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					growStrings(&cctx.pkgGenerics, dd.Name.Value)
 					continue
 				}
-				sig := tcResolveFuncInline(dd.Type, scope)
-				reportUndefinedSignatureTypes(dd.Type, scope)
+				ffs := fileScopeAt(fileScopes, injScope, declLine(d))
+				sig := tcResolveFuncInline(dd.Type, ffs)
+				reportUndefinedSignatureTypes(dd.Type, ffs)
 				obj := scope.Lookup(dd.Name.Value)
 				if obj != nil {
 					if fn := types.AsTCFunc(obj); fn != nil && (fn != nil && sig != nil) {
@@ -1198,11 +1324,12 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					growStrings(&cctx.pkgGenerics, rn | "." | fd.Name.Value)
 				}
 			}
-			recvType := tcResolveRecvType(fd.Recv, scope)
+			fs := fileScopeAt(fileScopes, injScope, declLine(d))
+			recvType := tcResolveRecvType(fd.Recv, fs)
 			if recvType == nil {
 				continue
 			}
-			sig := tcResolveFuncInlineWithRecv(fd.Type, fd.Recv, scope)
+			sig := tcResolveFuncInlineWithRecv(fd.Type, fd.Recv, fs)
 			if !recvTypeHasIndex(fd.Recv.Type) {
 				// A method on a NON-generic receiver cannot name a type
 				// parameter of its own - Go and Moxie both refuse method-level
@@ -1211,7 +1338,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				// m(x Undefined)` built with rc=0 and then crashed at run time.
 				// A generic receiver is excluded because its type params are not
 				// in this scope, where they are indistinguishable from a typo.
-				reportUndefinedSignatureTypes(fd.Type, scope)
+				reportUndefinedSignatureTypes(fd.Type, fs)
 			}
 			fn := types.NewTCFunc(pkg, fd.Name.Value, sig.Type())
 			isPtr := false
@@ -1256,7 +1383,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 					// pass could not resolve because something it references
 					// was still a nil placeholder (a binding-to-binding
 					// initializer, or a declaration earlier in another file).
-					v.Typ = varInitType(vd, int32(i), scope)
+					v.Typ = varInitType(vd, int32(i), fileScopeAt(fileScopes, injScope, declLine(d)))
 				}
 			}
 		}

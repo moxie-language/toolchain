@@ -1040,6 +1040,14 @@ import alias "some/package"
 and `[]byte` are the same type, the `bytes` package handles all text
 operations.
 
+**An import binds in the file that declares it.** A package may be imported by
+one file and not by another, and a name used in a file must be imported in that
+file. Two files of one package may bind the same local name to different
+packages; each resolves to its own. This is go/types' file scope, so the legacy
+compiler and stage4 agree on it, and it is the rule the `undefined: <pkg>`
+diagnostic enforces - a name that only another file imported is undefined here,
+not a package-scope binding.
+
 ### The `moxie` Package
 
 The `moxie` package is force-imported by the compiler (like `runtime`). It
