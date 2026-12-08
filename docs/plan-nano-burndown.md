@@ -2828,29 +2828,23 @@ handful of maps each.
   predeclared object carries that id, so the call fell through), and legacy's
   vendored go/ssa builder listed `push`/`resize`/`pop` but not `put`. R15 in
   docs/decisions.md. It is used in the compiler's own code now (`d0f526bf`).
-- 2026-12-08, **self-tail calls are LANDED in legacy (`31231512`) and
-  validated; the stage4 mirror is the remaining half.** `return f(args)` where f
-  is the enclosing function becomes a back edge to a block holding one PHI per
-  parameter: the prologue runs once in the entry block, which branches to it;
-  each tail site binds its arguments and branches; the return after the tail
-  call emits nothing, because the loop's terminating return produces the
-  results. Nothing is stored, so `return f(b, a)` needs no temporaries, and the
-  frame is not released at the jump - one frame for the whole chain.
-  Validation on this tree: legacy+transform builds stage4 (`t1 = 57c300b8`); t1
-  compiles the empty program, the defer fixture (the deferred Close runs on the
-  right return) and the 24-file fixture; t1 builds stage4 as `t2 = ae209cbe`,
-  BYTE-IDENTICAL to `f2`, the same generation built without the transform; and
-  `t2 == t3 == ae209cbe`. So the transform changes the compiler's own code
-  layout and nothing about what it emits. The earlier claim that it miscompiled
-  `ssaSliceOf` was the stale-legacy-binary artifact described above.
-  The stage4 half is NOT in the tree. The pieces stage4 already has:
-  `instrPhi` with `SSAPhi.toInstr()` (ssa_types.mx), `newBlock`, and the
-  per-block emitter (ir_emit.mx). The shape to mirror is legacy's: a detection
-  pass (which calls are the whole operand of a return, through stores of the
-  call's own value), a synthetic tail block whose phis are emitted after all
-  blocks are known because LLVM wants the incoming edges, an entry-block branch
-  to it, and a register substitution so the parameter's name resolves to the
-  phi.
+- 2026-12-08, **self-tail calls are LANDED IN BOTH COMPILERS and validated
+  end to end.** legacy `31231512` (`legacy/compiler/tailcall.go` plus three
+  hooks), stage4 `1ad73a08` (the emitter mirror: one loop block with a PHI per
+  parameter, the parameter's LLVM argument renamed `<name>.arg` so every body
+  use resolves to the PHI, tail sites branch there, the return after the tail
+  call never emitted). The matcher in both is the same: the call must be the
+  whole operand of the return, through stores of the call's own value, with the
+  argument count equal to the parameter count at every site.
+  Validation chain, all on this tree: `legacy -no-sov -> m1` (13dcf9cf) works on
+  the empty program, the defer fixture and the 24-file fixture; `m1 -> m2`
+  (1fe9220b); `m2 == m3 == 1fe9220b`; and `m2` is also `h2 == h3`, the fixpoint
+  of the stage4-only chain, so the two sides converge. `tc`'s
+  1,000,000-deep self-tail-call runs without a stack overflow (`walk=1000001`)
+  under a compiler with the stage4 transform. `docs/language.md` carries the
+  authoring rule (`ae1d60c8`): constant stack per self-recursive function, one
+  frame for the whole chain, so per-iteration allocation accumulates and the
+  concatenation section's rule applies.
 - 2026-12-06, later the same day, measured row: `_mxc_stage4` 30 maps / 218 push,
   `pkg/types` 12/27, `pkg/mxcover` 0/2, TOTAL **42 maps / 279 push**. The push
   count rose because each new table grows its value slice with `push`; that is
