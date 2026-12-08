@@ -2820,6 +2820,21 @@ handful of maps each.
   hiding it. The stage4 fixpoint has been the only gate since the map work
   began; wood law was violated silently because a stage4-only fixpoint cannot
   see a legacy miscompile.
+- 2026-12-08, the encode's origin (gdb, breakpoint on the Arena descriptor):
+  `newStrStrGrow` (ir_util.mx:252) returns a `strStrGrow` struct whose first
+  field is `a *runtime.Arena`; `codecRetStable` (the return fast path the
+  compiler emits at ir_deepcopy.mx:1099) returned FALSE for it, so the slow
+  branch ran `codecEncodeValue` over the struct, followed `a` into the arena, and
+  walked the arena/sovGroup/sovRecord chain - a graph of thousands of regions,
+  which is why it takes minutes rather than hanging in a spin. The question for
+  the next session is therefore narrow: why does `codecRetStableInner` return
+  false for that struct in the legacy-built binary and true in the stage4-built
+  one? The struct's fields are `a *Arena`, two `[]string`, one `[]uint8`, two
+  int32 and a bool; every pointer in it comes from `runtime.ArenaAlloc(a, ...)`
+  on the ROOT arena, so `codecIsStableArenaAddr` -> `codecArenaContainsAddr`
+  should accept them. Instrument `codecRetStableInner`'s false returns (a global
+  "which check failed" word read under gdb is cheaper than printing) and run the
+  empty fixture, which reproduces in seconds.
 - 2026-12-08, the hang's exact shape (gdb, `timeout -s INT` to interrupt a
   running child): the main thread sits in `buildPkgsParallel`'s `usleep`
   (main.mx:10461) waiting for a worker, and the WORKER's stack is an unbounded
