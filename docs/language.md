@@ -1437,6 +1437,42 @@ resize(items, 0)              // items is now [], len=0, cap still 100
 
 ---
 
+## Self-Tail Calls
+
+A function whose return is a call to itself is rewritten as a loop, by both
+compilers. The shape is exact: the call must be the WHOLE operand of the
+return, with nothing between them but stores of the call's own value.
+
+```moxie
+func count(n int32) (r int32) {
+    if n <= 0 {
+        return 0
+    }
+    return count(n - 1)   // a jump to the top, not a call
+}
+```
+
+The prologue runs once, a block holding one PHI per parameter is the jump
+target, and each tail site binds its arguments and jumps there. Nothing is
+stored, so the argument-swap case (`return f(b, a)`) needs no temporaries.
+
+What this buys and what it costs:
+
+- **No frame per iteration.** The frame is pushed once and released at the
+  terminating return, so a self-recursive function runs in constant stack
+  regardless of depth. A million iterations is a million jumps.
+- **Everything one iteration allocates stays until the function returns.**
+  That is the same rule as everywhere else - the frame is the unit of
+  reclamation - but a loop makes it easy to forget: `s = s | part` or a fresh
+  `[]T` per iteration accumulates in the one frame instead of dying at each
+  return. The authoring rule is the one from the concatenation section: build
+  the result in a fresh slice with a known size, or do the per-iteration work
+  in a free function so its garbage dies at its own return.
+- **Only a self-call, and only in return position.** `return g(f(x))` is two
+  calls; `return other(x)` from `f` is a plain call; a call whose result is
+  used (added to, stored, compared) is a plain call. The rewrite never changes
+  the meaning of a program that does not have the shape.
+
 ## Memory Management
 
 Moxie has no garbage collector. Memory management is deterministic and
