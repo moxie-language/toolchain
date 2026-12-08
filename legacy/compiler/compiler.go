@@ -181,6 +181,9 @@ type builder struct {
 	info              functionInfo
 	coverThisFunc     bool                     // -cover and this function's package is user code
 	locals            map[ssa.Value]llvm.Value // local variables
+	tailBody          llvm.BasicBlock
+	tailPhis          []llvm.Value
+	tailCalls         map[*ssa.Call]bool
 	blockInfo         []blockInfo
 	currentBlock      *ssa.BasicBlock
 	currentBlockInfo  *blockInfo
@@ -1615,6 +1618,10 @@ func (b *builder) createFunctionStart(intrinsic bool) {
 		}
 	}
 
+	if b.tailCalls = selfTailCalls(b.fn); len(b.tailCalls) > 0 {
+		b.tailBlock()
+	}
+
 	// For native spawn targets, mark channel params as pipe-bound to ChildPipeFd.
 	b.setupNativeSpawnTargetChannels()
 
@@ -1829,6 +1836,9 @@ func (b *builder) createFunction() {
 		b.currentBlock = block
 		b.currentBlockInfo = &b.blockInfo[block.Index]
 		b.SetInsertPointAtEnd(b.currentBlockInfo.entry)
+		if block.Index == 0 && !b.tailBody.IsNil() {
+			b.tailEnter(b.currentBlockInfo.entry)
+		}
 		coverHitEmitted := false
 		for _, instr := range block.Instrs {
 			// The coverage hit goes after the block's PHI nodes and debug
@@ -1896,6 +1906,11 @@ func (b *builder) createFunction() {
 				} else {
 					fmt.Printf("\t%s\n", instr.String())
 				}
+			}
+			if call, isCall := instr.(*ssa.Call); isCall && b.tailCalls[call] {
+				b.tailJump(call)
+				b.currentBlockInfo.exit = b.GetInsertBlock()
+				break
 			}
 			b.createInstruction(instr)
 			if alloc, isAlloc := instr.(*ssa.Alloc); isAlloc && alloc.Comment == "closed" && isSpawnTargetSig(b.fn.Signature) {
