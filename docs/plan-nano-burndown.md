@@ -2795,6 +2795,40 @@ handful of maps each.
   203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
   fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
   stale.
+- 2026-12-08, **the legacy bootstrap is broken, and has been for the whole
+  nano-ization stretch.** A clean legacy build (no tail-call code in
+  `legacy/compiler` at all) compiles `_mxc_stage4` successfully, and the binary
+  it produces cannot compile an empty program:
+  `MOXIEROOT=$PWD scripts/moxbox.sh ./legacy/moxie build -o /tmp/mxc ./_mxc_stage4`
+  then `scripts/moxbox.sh /tmp/mxc build -o /tmp/e fixture` hangs (>120s on
+  `func main() { println("hi") }`), with RSS at 341MB and the SSA trace showing
+  `at#44580 k=0 old=428MB new=-35MB` / `at#44579 old=-35MB new=428MB` (arena
+  sizes going negative) before it stalls after `SSA mem fn=parseRepeat`. The
+  same fixture built by a stage4-built compiler takes seconds and runs.
+  Evidence that the tail-call rewrite is NOT the cause: with
+  `MOXIE_TAIL_SKIP` set to every transformed function (a no-op transform), the
+  legacy-built compiler crashes at the same address; and the clean legacy with
+  no `tailcall.go` at all fails identically. The crashes seen in rounds 21-34
+  (`TCInterface.Method` returning a type descriptor, `collectIfaceMethodInfo`
+  handed a struct whose `XMethods.len` is 1.4e14) are symptoms of this, not of
+  the rewrite.
+  Bisect so far, each with the four fixes from `8d56f66f` applied where needed:
+  `8d56f66f` broken; `4a258df1` (before the push helpers) broken; `30ddf19b`
+  (before the scope table) does not compile with legacy at all (`ir_rewrite.mx`
+  uses `runtime` without importing it, `ssa_builder.mx` declares `rp` twice),
+  so the culprit is at or before `4a258df1` and the four defects have been
+  hiding it. The stage4 fixpoint has been the only gate since the map work
+  began; wood law was violated silently because a stage4-only fixpoint cannot
+  see a legacy miscompile.
+- 2026-12-08, **consequence for the goal**: the self-tail-call rewrite is not
+  blocked by its own correctness (it is correct on every fixture: scalars,
+  swapped arguments, methods, named pointer results with four returns,
+  struct-with-codec results, a million allocating iterations, cross-package
+  named pointer results, and a loop that grows past one 64KB frame). It is
+  blocked by the broken bootstrap: the rewrite lives in legacy, and legacy
+  cannot currently produce a working compiler from this tree. Fix the bootstrap
+  first; the rewrite is ready to re-apply (the hooks and the skip/dump
+  diagnostics are described in `/home/mleku/ngwork/tmp/tailcall-state.md`).
 - 2026-12-08, measured row: `_mxc_stage4` 0 maps / 20 push, `pkg/types` 0/5,
   `pkg/mxcover` 0/2, TOTAL **0 maps / 20 push**, interfaces 0, fixed arrays 0,
   generics 0, package-scope `var` 0, `go` 0, bare `append`/`make`/`new` 0. Every
