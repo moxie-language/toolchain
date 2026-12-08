@@ -5078,3 +5078,42 @@ handful of maps each.
   instability (§2.2 item 4), the generic type-identity defect (item 5), the
   sovereign-orphan diagnostic (item 6). Stopped before §3.2: the arena
   threading is ~280 call sites and is the gate for every remaining number.
+
+- 2026-12-08, verification pass after the import fix. `scripts/nano_audit.sh`
+  over the closure is still **0 maps, 0 push, 0 interfaces, 0 fixed arrays,
+  0 generics** (`_mxc_stage4` plus the nine `pkg/*`). R16 is fixed (`ecfdae14`):
+  stage4 now binds imports per file, so it rejects what legacy rejects. Chain
+  from the final source: `legacy -no-sov -> v1a` (26f84484), `v1a -> v2`
+  (ca8949a5), `v2 -> v3` (ca8949a5, byte-identical). Under v3 the two new
+  restriction fixtures are rejected with `undefined: mxutil` (legacy gives
+  `main.mx:17:2: undefined: mxutil`), the five existing import restrictions
+  still reject with their expected messages, and `per_file_imports` builds and
+  runs identically under both compilers (`main` on stdout, `other` on stderr).
+  TCO re-verified as a matrix, every fixture under BOTH the legacy-built and the
+  stage4-built binary, identical output on all seven: `tc` walk=1000001 gcd=21,
+  `tc3` find=0 repeat=xxxxx, `tc4` alloc=0, `tc5` resolved=stop, `tc6`
+  name=done n=7, `tc7` r=found (cross-package named pointer result at 100000
+  deep; it needed MOXIEPATH and exported fields to run at all), `tc8`
+  total=84000.
+- 2026-12-08, **R17 is a MISCOMPILE, not leniency.** `func f(a uint16, b int32)
+  (ok bool) { return a <= b }` compiles under stage4 and `f(65535, -1)` returns
+  **true**: the operands are compared as unsigned 32-bit, so a negative right
+  operand becomes a large positive one. legacy rejects the same source
+  (`invalid operation: a <= b (mismatched types uint16 and int32)`). Blast
+  radius, measured with a throwaway diagnostic in the comparison case of
+  `buildOperation` (reverted, not committed) over the closure of {bytes,
+  encoding/hex, errors, io, os, strconv, time, unicode, runtime/interrupt,
+  internal/task, internal/byteorder, array}: 137 mismatched comparisons, of
+  which 87 are `byte`/`uint8` and 26 are `rune`/`int32` - named type against its
+  own underlying, which the language evidently allows because the whole stdlib
+  is written that way - and ~30 compare operands whose UNDERLYING KINDS differ:
+  `unicode.(*Tables).IsControl` uint32/int32 x10, `os.(*fmt).clearflags`
+  uint64/rune, `os.(*pp).Flag` rune/uint8, `io.is16` uint16/int32,
+  `bytes.(*Buffer).Available` uint32/uint8, `runtime/interrupt`
+  IndexAny/LastIndexAny x6 and IndexRune/IndexRuneFrom x2 rune/uint8,
+  `internal/task.EqualFold` rune/uint8, `internal/byteorder` x9 rune/uint8,
+  `array.Title`/`array.Map` rune/uint8. So the rule to implement is narrower
+  than go/types': keep named-vs-underlying comparable (the stdlib depends on
+  it), and reject only operands whose underlying basic kinds differ. Until that
+  lands, stage4 can silently answer a comparison wrong, and legacy cannot
+  cold-build any package that imports `unicode` (so not `bytes` either).
