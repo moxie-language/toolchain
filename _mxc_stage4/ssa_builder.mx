@@ -1088,6 +1088,9 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 		}
 	case syntax.ExprArrayType:
 		ev, _ := syntax.AsArrayType(e)
+		if arrayTypeRemoved(pkg.Pkg.Path, ev.Pos()) {
+			return nil
+		}
 		elem := pkgResolveTypeAST(pkg, ev.Elem)
 		if elem != nil {
 			n := int64(-1)
@@ -1110,6 +1113,10 @@ func pkgResolveTypeAST(pkg *SSAPackage, e syntax.Expr) (t types.Type) {
 		key := pkgResolveTypeAST(pkg, ev.Key)
 		val := pkgResolveTypeAST(pkg, ev.Value)
 		if key != nil && val != nil {
+			bad, name := mapKeyInvalid(key)
+			if bad {
+				addCompileError("invalid map key type " | name | ": " | genSiteString(ev.Key.Pos()))
+			}
 			return types.NewTCMap(key, val).Type()
 		}
 	case syntax.ExprFuncType:
@@ -6788,6 +6795,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	switch op {
 	case OpEql, OpNeq, OpLss, OpLeq, OpGtr, OpGeq:
 		b.typ = types.Typ[types.Bool].Type()
+		fb.checkCompareTypes(x, y)
 	default:
 		xT := (x).SSAType()
 		yT := (y).SSAType()
@@ -7719,14 +7727,9 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 			}
 			return fb.emitPopShrink(e.ArgList[0], args[0], args[1])
 		}
-		// pop is a STATEMENT: it removes the last element. There is no read
-		// form - s[len(s)-1] is the read and s[len(s)-1:] the copy - because
-		// "returns the value but does not shrink" was a footgun that meant two
-		// different things depending on whether the value was used.
-		if len(args) == 1 && !fb.pushStmt {
-			addCompileError(fb.errPos() | "pop is a statement: it removes the last element; read it with s[len(s)-1]")
-			return SSAValue{}
-		}
+		// pop is a FUNCTION: it returns the element it removes and shortens the
+		// slice by one, in either position. The load is emitted before the
+		// shrink so the two cannot be confused.
 		callPop := &SSACall{Call: SSACallCommon{Value: ssaMake(unsafe.Pointer(b)), Args: args}}
 		ssaTag(unsafe.Pointer(callPop), instrCall)
 		if len(args) == 1 {
@@ -10349,6 +10352,33 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 	return ssaMake(unsafe.Pointer(ms))
 }
 
+// checkCompareTypes rejects a comparison whose operands have different
+// UNDERLYING basic kinds. A named type compares against its own underlying type
+// - the stdlib writes `byte` against `uint8` and `rune` against `int32`
+// throughout, and legacy's universe makes those aliases - but a signed value
+// against an unsigned one, or two widths, has no single correct answer, and the
+// emitter compares both as unsigned at the wider width: `uint16(65535) <=
+// int32(-1)` answered true. legacy (go/types) rejects the same source, so this
+// is stage4 catching up, not a new rule.
+func (fb *ssaFuncBuilder) checkCompareTypes(x, y SSAValue) {
+	xt, yt := (x).SSAType(), (y).SSAType()
+	if xt == nil || yt == nil {
+		return
+	}
+	xb := types.AsBasic(types.SafeUnderlying(xt))
+	yb := types.AsBasic(types.SafeUnderlying(yt))
+	if xb == nil || yb == nil {
+		return
+	}
+	if xb.Info&types.IsUntyped != 0 || yb.Info&types.IsUntyped != 0 {
+		return
+	}
+	if xb.Kind == yb.Kind {
+		return
+	}
+	reportCompileError(fb.errPos() | "invalid operation: mismatched types " | types.TypeString(xt) | " and " | types.TypeString(yt))
+}
+
 // resScope is the scope a source expression in this body resolves through: the
 // declaring file's import scope when the body came from a file of this package,
 // the declaring package's scan scope for a monomorphized clone, and the package
@@ -11346,6 +11376,9 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 		}
 	case syntax.ExprArrayType:
 		ev, _ := syntax.AsArrayType(e)
+		if arrayTypeRemoved(fb.fn.Pkg.Pkg.Path, ev.Pos()) {
+			return nil
+		}
 		elem := fb.resolveTypeAST(ev.Elem)
 		if elem != nil {
 			n := int64(-1)
@@ -11367,6 +11400,10 @@ func (fb *ssaFuncBuilder) resolveTypeAST(e syntax.Expr) (t types.Type) {
 		key := fb.resolveTypeAST(ev.Key)
 		val := fb.resolveTypeAST(ev.Value)
 		if key != nil && val != nil {
+			bad, name := mapKeyInvalid(key)
+			if bad {
+				addCompileError("invalid map key type " | name | ": " | genSiteString(ev.Key.Pos()))
+			}
 			return types.NewTCMap(key, val).Type()
 		}
 	case syntax.ExprStructType:
@@ -12016,6 +12053,9 @@ func resolveTypeExprWithSubst(e syntax.Expr, typeSubst typeByStr, pkgScope *type
 		}
 	case syntax.ExprArrayType:
 		ev, _ := syntax.AsArrayType(e)
+		if arrayTypeRemoved(cctx.curPkgPath, ev.Pos()) {
+			return nil
+		}
 		elem := resolveTypeExprWithSubst(ev.Elem, typeSubst, pkgScope)
 		if elem != nil {
 			n := int64(-1)

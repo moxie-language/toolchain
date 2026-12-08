@@ -447,9 +447,12 @@ func (p *Package) Check() error {
 	// s = resize(s, len(s)-len(xs))). Stage4's front end shrinks in place; this
 	// keeps the legacy pipeline on the same semantics with no builtin special
 	// case in the checker or the SSA builder.
-	_, expressionPops := rewritePopStatements(p.Files)
-	if len(expressionPops) > 0 {
-		return fmt.Errorf("%s: pop is a statement: it removes the last element; read it with s[len(s)-1]", p.program.fset.Position(expressionPops[0]))
+	// pop is a function: the statement form becomes an explicit resize, and the
+	// value form is hoisted into a read followed by that same resize.
+	rewritePopStatements(p.Files)
+	_, badPops := rewritePopExpressions(p.Files)
+	if len(badPops) > 0 {
+		return fmt.Errorf("%s: pop takes one element and a slice it can shorten; pop(s, xs...) is a statement", p.program.fset.Position(badPops[0]))
 	}
 	typesPkg, err := checker.Check(packageName, p.program.fset, p.Files, &p.info)
 
@@ -461,6 +464,23 @@ func (p *Package) Check() error {
 	typeErrors = filterUndefinedSliceAlloc(typeErrors)
 	if err != nil && len(typeErrors) == 0 {
 		err = nil
+	}
+
+	// A slice cannot be a map key. go/types accepts one because Moxie makes
+	// slices comparable by content; the map stores the header, so m[k2] and
+	// k == k2 would disagree. See firstSliceMapKey.
+	if err == nil {
+		if kpos, ktext := firstSliceMapKey(p.Files, &p.info); ktext != "" {
+			return fmt.Errorf("%s: invalid map key type %s", p.program.fset.Position(kpos), ktext)
+		}
+	}
+
+	// A fixed-extent array is not a type. Stdlib packages are exempt and still
+	// hold arrays; user code gets the substitute in the message.
+	if err == nil && (p == p.program.MainPkg() || userImportPath(p.ImportPath)) {
+		if apos, isArray := firstArrayType(p.Files); isArray {
+			return fmt.Errorf("%s: fixed-size arrays are not a type: write a slice with its length and capacity", p.program.fset.Position(apos))
+		}
 	}
 
 	// A value receiver over a named slice/map is a reference receiver: rewrite

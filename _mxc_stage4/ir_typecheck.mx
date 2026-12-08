@@ -3102,6 +3102,39 @@ func typeExprName(e syntax.Expr) (s string) {
 	return ""
 }
 
+// arrayTypeRemoved reports a fixed-extent array in user code. `[N]T` is not a
+// type: a slice indexes the same way, compares with == and grows, so the extent
+// buys nothing and costs a second set of layout and copy rules. Stdlib packages
+// are exempt and still hold array types (the substitution there is its own
+// sweep), so the check is scoped exactly like the other language rules.
+func arrayTypeRemoved(pkgPath string, pos token.Pos) (removed bool) {
+	if !isUserPackagePath(restrictPath(pkgPath)) {
+		return false
+	}
+	addCompileError("fixed-size arrays are not a type: write a slice with its length and capacity: " | genSiteString(pos))
+	return true
+}
+
+// mapKeyInvalid reports the key type's text when it cannot be a map key. The
+// map stores the key and compares it, so the key's equality has to be the
+// equality `==` gives the same type, and the key has to be self-contained.
+// A function or a map has no `==` at all. A slice does, by content, but the map
+// stores the HEADER, so m[k2] would miss where k == k2 is true - which is why
+// legacy refuses a slice key and stage4 has to refuse it with the same words.
+func mapKeyInvalid(key types.Type) (bad bool, name string) {
+	if key == nil {
+		return false, ""
+	}
+	u := types.SafeUnderlying(key)
+	if u == nil {
+		return false, ""
+	}
+	if types.AsSlice(u) != nil || types.AsTCMap(u) != nil || types.AsSignature(u) != nil {
+		return true, types.TypeString(key)
+	}
+	return false, ""
+}
+
 func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	if e.IsNil() {
 		return nil
@@ -3204,6 +3237,9 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		}
 	case syntax.ExprArrayType:
 		ex, _ := syntax.AsArrayType(e)
+		if arrayTypeRemoved(cctx.curPkgPath, ex.Pos()) {
+			return nil
+		}
 		elem := tcResolveNameInline(ex.Elem, scope)
 		if elem != nil {
 			n := int64(-1)
@@ -3239,6 +3275,10 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 		key := tcResolveNameInline(ex.Key, scope)
 		val := tcResolveNameInline(ex.Value, scope)
 		if key != nil && val != nil {
+			bad, name := mapKeyInvalid(key)
+			if bad {
+				addCompileError("invalid map key type " | name | ": " | genSiteString(ex.Key.Pos()))
+			}
 			return types.NewTCMap(key, val).Type()
 		}
 	case syntax.ExprStructType:
