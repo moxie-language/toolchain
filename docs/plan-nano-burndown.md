@@ -2795,6 +2795,30 @@ handful of maps each.
   203 push, `pkg/types` 18/26, TOTAL **157 maps / 262 push**, interfaces 0,
   fixed arrays 0, generics 0. The 213/280 row was measured 2026-11-26 and is
   stale.
+- 2026-12-08, measured row: `_mxc_stage4` 0 maps / 20 push, `pkg/types` 0/5,
+  `pkg/mxcover` 0/2, TOTAL **0 maps / 20 push**, interfaces 0, fixed arrays 0,
+  generics 0, package-scope `var` 0, `go` 0, bare `append`/`make`/`new` 0. Every
+  map in the closure is gone. The remaining 20 push sites are the four classes
+  that need a language decision rather than a call-site rewrite: named-slice-type
+  methods (`invokeArgList.add`, `implList.add`, `nameList.add`, `chunkList.add` -
+  a `*[]T` helper does not accept a named slice without a cast), spread pushes
+  (`push(out, line...)`), indexed or dereferenced targets
+  (`fb.fn.Blocks[0].Instrs`), and two multi-line call sites.
+- 2026-12-08, `put` was broken in both compilers and is fixed (`75fcb812`):
+  stage4's builder switched on the builtin ID and had no `case BuiltinPut` (the
+  predeclared object carries that id, so the call fell through), and legacy's
+  vendored go/ssa builder listed `push`/`resize`/`pop` but not `put`. R15 in
+  docs/decisions.md. It is used in the compiler's own code now (`d0f526bf`).
+- 2026-12-08, self-tail calls: implemented in legacy (the WIP plus three hooks),
+  builds stage4, and is correct on every constructible fixture - scalars, swapped
+  arguments, methods, named pointer results with four early returns, struct
+  results with a codec, a million allocating iterations, cross-package named
+  pointer results. It fails on exactly one function, `main.ssaSliceOf`, and the
+  crash there is always an interface's `AllMethods` holding a type descriptor
+  instead of an `*IfaceMethod`, i.e. an interface built wrong upstream rather
+  than a bad loop. NOT in the tree. Diagnostics that produced the bisection:
+  `MOXIE_TAIL_DIAG`, `MOXIE_TAIL_SKIP`, `MOXIE_TAIL_DUMP`; the full state is
+  `/home/mleku/ngwork/tmp/tailcall-state.md`.
 - 2026-12-06, later the same day, measured row: `_mxc_stage4` 30 maps / 218 push,
   `pkg/types` 12/27, `pkg/mxcover` 0/2, TOTAL **42 maps / 279 push**. The push
   count rose because each new table grows its value slice with `push`; that is
