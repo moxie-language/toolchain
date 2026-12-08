@@ -2112,6 +2112,17 @@ func CompileToIR(src []byte, name string, triple string, pkgDir string) (s strin
 	memLine("   ci-ssa "|name|" members="|simpleItoa(ssaPkg.Members.len())|" fn="|simpleItoa(nfn)|" bodies="|simpleItoa(nbody))
 	// The entry-point rules are checked on the built package, before the gate
 	// below: an error recorded after this point is never read.
+	//
+	// Bodies are built LAZILY now (one at a time in the emit loop), so at this
+	// point the entry function has no blocks - and terminationConsumed answers
+	// "true" for a function with no blocks, which made the shutdown rule a
+	// no-op that accepted every program (R20). Build the entry's body first:
+	// the check is about what main does, so main's instructions have to exist.
+	if ssaPkg.Pkg != nil && ssaPkg.Pkg.Name == "main" && ssaPkg.HasBody("main") {
+		if mf := (*SSAFunction)(ssaPkg.Func("main")); mf != nil && mf.Blocks == nil {
+			ssaPkg.BuildBody("main")
+		}
+	}
 	checkTerminationSelects(ssaPkg)
 	if len(cctx.compileErrors) > 0 {
 		// Restriction violations recorded during SSA build fail the package.
