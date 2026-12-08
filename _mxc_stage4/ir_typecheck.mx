@@ -1287,8 +1287,15 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			}
 		case syntax.DeclFunc:
 			dd, _ := syntax.AsFuncDecl(d)
-			if dd.Recv != nil && !recvIndexArgsAreTypeParams(dd.Recv.Type) {
-				reportCompileError("method receiver must name the type's type parameters: write *table[K, V], not an instantiation (*table[string, *node]); a generic type's field offsets are only known per instantiation")
+			if dd.Recv != nil {
+				argNames, allNames := recvIndexArgNames(dd.Recv.Type)
+				bad := !allNames
+				if !bad && len(argNames) > 0 {
+					bad = !recvArgsAreTypeParams(argNames, scope)
+				}
+				if bad {
+					reportCompileError("method receiver must name the type's type parameters: write *table[K, V], not an instantiation (*table[string, *node]); a generic type's field offsets are only known per instantiation")
+				}
 			}
 			if dd.Recv == nil && dd.Name.Value != "init" {
 				if len(dd.TParamList) > 0 {
@@ -1799,6 +1806,73 @@ func recvTypeHasIndex(t syntax.Expr) (ok bool) {
 // the latter has no field offsets the compiler could emit without knowing the
 // instantiation. go/types words it as "receiver type parameter *node must be an
 // identifier".
+// recvIndexArgNames returns the identifier names in a receiver's
+// instantiation list, and whether every argument IS an identifier.
+func recvIndexArgNames(t syntax.Expr) (names strlist, ok bool) {
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
+		if tt.Y.IsNil() {
+			return recvIndexArgNames(tt.X)
+		}
+	case syntax.ExprIndex:
+		tt, _ := syntax.AsIndexExpr(t)
+		switch tt.Index.KindOf() {
+		case syntax.ExprList:
+			in, _ := syntax.AsListExpr(tt.Index)
+			for _, a := range in.ElemList {
+				n, isName := syntax.AsName(a)
+				if !isName {
+					return names, false
+				}
+				names.add(n.Value)
+			}
+			return names, true
+		default:
+			n, isName := syntax.AsName(tt.Index)
+			if !isName {
+				return names, false
+			}
+			names.add(n.Value)
+			return names, true
+		}
+	}
+	return names, true
+}
+
+// recvArgsAreTypeParams reports whether every name in the receiver's
+// instantiation list resolves to a TYPE PARAMETER. The older check asked only
+// whether each argument was an identifier, so `*Box[int32]` passed - and the
+// method then applied to every instantiation while its declared result type
+// stayed `int32`, which is type unsoundness: `Get() int32` on a `Box[string]`
+// returned the string (R36.3).
+func recvArgsAreTypeParams(names strlist, scope *types.Scope) (ok bool) {
+	for i := 0; i < len(names); i++ {
+		if scope == nil {
+			// No scope to ask: leave it to the receiver's own parameters.
+			return true
+		}
+		tn := types.AsTypeName(scope.Lookup(names[i]))
+		if tn == nil {
+			// A PREDECLARED type (`int32`, `string`) is not in the package
+			// scope, so ask the universe before concluding anything.
+			if cctx.universe != nil && cctx.universe.Scope != nil {
+				tn = types.AsTypeName(cctx.universe.Scope.Lookup(names[i]))
+			}
+		}
+		if tn == nil {
+			// Nowhere to be found: it is the receiver's own type parameter
+			// (`func (b *Box[T]) ...`), which is the legal spelling.
+			continue
+		}
+		if types.AsTypeParam(tn.Typ) == nil {
+			// It names a CONCRETE type, so the receiver is an instantiation.
+			return false
+		}
+	}
+	return true
+}
+
 func recvIndexArgsAreTypeParams(t syntax.Expr) (ok bool) {
 	switch t.KindOf() {
 	case syntax.ExprOperation:

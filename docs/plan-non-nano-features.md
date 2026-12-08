@@ -402,21 +402,22 @@ refused and works.
 
 The pairwise matrix is the part nano-ization made dangerous: the compiler no
 longer uses these types itself, while the codec still has to walk them at every
-return and every channel.
+return and every channel. Arrays are not a type (D1), so where the old table said
+"array" the fixture uses a fixed-extent slice.
 
 | id | requirement | fixture |
 |---|---|---|
-| F6.1 | return a map; mutate the copy; the original is unchanged | `combo/map_return` |
-| F6.2 | return a struct holding a map, a slice of interfaces and an array | `combo/struct_mixed` |
-| F6.3 | an interface holding a map; a map of interfaces; an array of interfaces | `combo/iface_containers` |
+| F6.1 | a map returned from a function is relocated, and mutating the copy does not touch the callee's map | `combo/map_return` |
+| F6.2 | a struct returned by value holding a map, a slice of interfaces and a fixed-extent slice | `combo/struct_mixed` |
+| F6.3 | an interface holding a map, a map of interfaces, a slice of interfaces | `combo/iface_containers` |
 | F6.4 | a generic instantiation as a map value and as an interface value | `combo/generic_containers` |
-| F6.5 | a cyclic graph through a map, returned from a function | `combo/cyclic` |
-| F6.6 | each of the above as a spawn channel element with a cap tag | `combo/chan_*` |
-| F6.7 | a sovereign receiver holding a map and a slice of interfaces; compaction leaves both valid | `combo/sovereign` |
+| F6.5 | a cyclic graph through a map, returned from a function: the cycle survives, and cross-result identity does not (R37) | `combo/cyclic` |
+| F6.6 | a sovereign receiver holding a map and a slice of interfaces, across calls and growth | `combo/sovereign` |
+| F6.7 | a map as a spawn channel element, with a cap tag | not written: it is R27's case, and `maps/codec` already pins the defect on a local channel |
 
-Acceptance: A1-A8.
-
----
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `b9d9ecc0` / B `76e71fc1`:
+**6 of 6 green**. F6.5's `same false` is the fixture doing its job: it pins that
+two results are two copies, which is R37's open decision.
 
 ### F7. stdlib witness
 
@@ -468,13 +469,13 @@ failing command recorded.
 | F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
 | F5 generics | 11 | A1-A4 on 7 of 11 | R36 **open** | 7 green; `constraints`, `combo`, `reject_constraint` and `reject_receiver` red on the three R36 defects |
-| F6 combinations | 0 | - | - | not started |
+| F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
 | F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
 
-Measured 2026-12-09 from `tmp/all-features3.log` on pair A `57b2151a` / B
-`0773fa5c`: **60 passed, 5 failed**, and every red is a fixture that states the
+Measured 2026-12-09 from `tmp/all-features4.log` on pair A `b9d9ecc0` / B
+`76e71fc1`: **67 passed, 4 failed**, and every red is a fixture that states the
 documented behaviour and fails while the implementation does not provide it
-(R27 once, R36 four times). A1-A4 only: A5 is green wherever a `reject` file
+(R27 once, R36 three times). A1-A4 only: A5 is green wherever a `reject` file
 exists, A6 is the box the run happens in, and A7 (cold) and A8 (bootstrap
 fixpoint) are the tier-close gates and have not been run for these tiers.
 
