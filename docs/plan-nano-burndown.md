@@ -2814,15 +2814,22 @@ handful of maps each.
   lesson for the next session is mechanical: `cd legacy && ../scripts/moxbox.sh
   ./build.sh` after any tree restore, before trusting a bootstrap result - the
   `.bc` cache is content-addressed but the legacy binary is not.
-- 2026-12-08, measured row: `_mxc_stage4` 0 maps / 20 push, `pkg/types` 0/5,
-  `pkg/mxcover` 0/2, TOTAL **0 maps / 20 push**, interfaces 0, fixed arrays 0,
-  generics 0, package-scope `var` 0, `go` 0, bare `append`/`make`/`new` 0. Every
-  map in the closure is gone. The remaining 20 push sites are the four classes
-  that need a language decision rather than a call-site rewrite: named-slice-type
-  methods (`invokeArgList.add`, `implList.add`, `nameList.add`, `chunkList.add` -
-  a `*[]T` helper does not accept a named slice without a cast), spread pushes
-  (`push(out, line...)`), indexed or dereferenced targets
-  (`fb.fn.Blocks[0].Instrs`), and two multi-line call sites.
+- 2026-12-08, **measured row: ZERO. The inventory is empty.** `nano_audit.sh`
+  over `_mxc_stage4` and the whole `pkg/` closure: **0 maps, 0 push, 0
+  interfaces, 0 fixed arrays, 0 generic parameter lists, 0 package-scope `var`,
+  0 `go` statements, 0 bare `append`/`make`/`new`**. The last twelve push sites
+  were the five named-slice-type `add` methods (helpers taking a pointer to the
+  NAMED type - `invokeArgList`, `implList`, `nameList`, `chunkList`, `bufList`),
+  the spread pushes (bulk helpers appending element by element, because a
+  subslice is a copy), `main`'s `fileSpan` hoisted to package scope so a helper
+  can name it, and two sites that took the existing helpers.
+  Validation on the final sources: `legacy -no-sov -> l1` (c3223ed4) compiles
+  and runs the empty program, the defer fixture and the 1,000,000-deep
+  self-tail-call fixture; `l1 -> l2 == l3 == 47ff1c51` is the fixpoint. The
+  stage4-only chain reached `p1 == p2 == fccde497` on the same tree. Both
+  compilers carry the self-tail-call rewrite (`31231512`, `1ad73a08`), so wood
+  law holds: the bootstrap from legacy preserves it.
+
 - 2026-12-08, `put` was broken in both compilers and is fixed (`75fcb812`):
   stage4's builder switched on the builtin ID and had no `case BuiltinPut` (the
   predeclared object carries that id, so the call fell through), and legacy's
