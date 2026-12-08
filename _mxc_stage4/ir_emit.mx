@@ -123,6 +123,9 @@ type irEmitter struct {
 	arrConsts    []string // constant array global bodies (compile arena)
 	pendArrConsts []string // fn-arena pending, merged by mergeAccumulators
 	curFunc    *SSAFunction
+	tailOn     bool     // this function has self-tail calls
+	tailLabel  string   // the loop block the tail calls jump to
+	tailArgNames []string // the LLVM argument name of each parameter (%name.arg)
 	typeIDs      mxutil.StrTab
 	typeIDNext   int32
 	allocTypes  strBySSA
@@ -2359,6 +2362,72 @@ func fnCarriesBigAggregate(f *SSAFunction) (ok bool) {
 // (`(x).SSAName()` on any SSAValue) - could be compacted until the function
 // ended. Measured on `strconv`: 4.5M sovAddRec records and a 219 MB record
 // table inside one function's emit, 1.2 GB -> 3.3 GB.
+// tailCallSite reports whether the block ends in `return f(args)` where f is
+// the enclosing function, with every instruction between the call and the
+// return storing the call's own value. It mirrors legacy's selfTailCalls: the
+// rewrite is only sound when the call IS the returned value, because the
+// terminating return of the loop is what produces the results.
+func tailCallSite(f *SSAFunction, b *SSABasicBlock) (c *SSACall, ok bool) {
+	n := int32(len(b.Instrs))
+	if n < 2 {
+		return nil, false
+	}
+	ret := (*SSAReturn)(asReturn(b.Instrs[n-1]))
+	if ret == nil || len(ret.Results) == 0 {
+		return nil, false
+	}
+	j := n - 2
+	for j >= 0 && (*SSAStore)(asStore(b.Instrs[j])) != nil {
+		j--
+	}
+	if j < 0 {
+		return nil, false
+	}
+	call := (*SSACall)(asCall(b.Instrs[j]))
+	if call == nil || asSSAFunction(call.Call.Value) != unsafe.Pointer(f) {
+		return nil, false
+	}
+	callV := ssaMake(unsafe.Pointer(call))
+	for k := j + 1; k < n-1; k++ {
+		st := (*SSAStore)(asStore(b.Instrs[k]))
+		if st == nil || st.Val.p != callV.p {
+			return nil, false
+		}
+	}
+	// The return must yield the call itself or a slot the call was stored to.
+	for _, r := range ret.Results {
+		if r.p == callV.p {
+			return call, true
+		}
+		for k := j + 1; k < n-1; k++ {
+			st := (*SSAStore)(asStore(b.Instrs[k]))
+			if st != nil && st.Addr.p == r.p {
+				return call, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// selfTailCalls reports whether every block that ends in a return of a call to
+// f is such a tail site, and whether the argument count matches the parameter
+// count at every site (a variadic or closure call is left alone).
+func selfTailCalls(f *SSAFunction) (ok bool) {
+	n := int32(len(f.Params))
+	found := false
+	for _, b := range f.Blocks {
+		c, isSite := tailCallSite(f, b)
+		if !isSite {
+			continue
+		}
+		if int32(len(c.Call.Args)) != n {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.w("; [emit] " | f.name | "\n")
 	sym := e.funcSymbol(f)
@@ -2430,6 +2499,13 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 	e.regTypes = newStrStrGrow(runtime.RootArena())
 	e.blockExitLabel.clear()
 	e.typeCache.clear()
+	e.tailOn = false
+	np := int32(len(f.Params))
+	e.tailArgNames = resize([]string{:np}, np)
+	e.tailLabel = "bb.loop"
+	if selfTailCalls(f) {
+		e.tailOn = true
+	}
 	usedNames := mxutil.StrTab{}
 	for i, p := range f.Params {
 		pname := (ssaMake(unsafe.Pointer(p))).SSAName()
@@ -2442,8 +2518,16 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		nk := (ssaMake(unsafe.Pointer(p))).SSAName()
 		nc, _ := usedNames.Get(nk)
 		usedNames.Set(nk, nc+1)
-		e.valName.set(ssaMake(unsafe.Pointer(p)), "%" | pname)
-		e.nameUsed.Set("%" | pname, 1)
+		if e.tailOn {
+			// The parameter becomes an argument the loop block's PHI reads
+			// once; every use in the body resolves to the PHI.
+			e.tailArgNames[i] = "%" | pname | ".arg"
+			e.valName.set(ssaMake(unsafe.Pointer(p)), "%" | pname)
+			e.nameUsed.Set("%" | pname, 1)
+		} else {
+			e.valName.set(ssaMake(unsafe.Pointer(p)), "%" | pname)
+			e.nameUsed.Set("%" | pname, 1)
+		}
 	}
 
 	e.w("\ndefine ")
@@ -2473,7 +2557,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		nParam++
 	}
 	isExport := f.externalSymbol != ""
-	for _, p := range f.Params {
+	for i, p := range f.Params {
 		if nParam > 0 { e.w(", ") }
 		pt := e.llvmType((ssaMake(unsafe.Pointer(p))).SSAType())
 		if pt == "void" {
@@ -2481,7 +2565,11 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		}
 		e.w(pt)
 		e.w(" ")
-		e.w(e.regName(ssaMake(unsafe.Pointer(p))))
+		if e.tailOn {
+			e.w(e.tailArgNames[i])
+		} else {
+			e.w(e.regName(ssaMake(unsafe.Pointer(p))))
+		}
 		nParam++
 	}
 	if !isExport {
@@ -2754,6 +2842,30 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			}
 			e.emitArenaPrologue()
 			e.deferCheckpointOn = e.deferFrame != ""
+			if e.tailOn {
+				// The prologue runs once; the body becomes the loop block, so
+				// every use of a parameter reads that block's PHI.
+				e.w("  br label %") ; e.w(e.tailLabel) ; e.w("\n")
+				e.w(e.tailLabel) ; e.w(":\n")
+				e.blockExitLabel.set(0, "%" | e.tailLabel)
+				for i, p := range f.Params {
+					pv := ssaMake(unsafe.Pointer(p))
+					e.w("  ") ; e.w(e.regName(pv)) ; e.w(" = phi ") ; e.w(e.llvmType(pv.SSAType()))
+					e.w(" [ ") ; e.w(e.tailArgNames[i]) ; e.w(", %bb.entry ]")
+					for _, sb := range f.Blocks {
+						c, isSite := tailCallSite(f, sb)
+						if !isSite {
+							continue
+						}
+						from := "bb." | irItoa(sb.Index)
+						if sb.Index == 0 {
+							from = e.tailLabel
+						}
+						e.w(", [ ") ; e.w(e.regName(c.Call.Args[i])) ; e.w(", %") ; e.w(from) ; e.w(" ]")
+					}
+					e.w("\n")
+				}
+			}
 			for _, instr := range b.Instrs {
 				e.emitInstr(instr)
 			}
@@ -3124,6 +3236,13 @@ func (e *irEmitter) emitInstrBody(instr SSAInstruction) {
 		e.emitUnOp(i)
 	case instrCall:
 		i := (*SSACall)(asCall(instr))
+		if e.tailOn && e.currentEmitBlock != nil {
+			if c, isSite := tailCallSite(e.curFunc, e.currentEmitBlock); isSite && c == i {
+				e.w("  br label %") ; e.w(e.tailLabel) ; e.w("\n")
+				e.blockDead = true
+				return
+			}
+		}
 		e.emitCall(i)
 	case instrPhi:
 		i := (*SSAPhi)(asPhi(instr))
