@@ -706,6 +706,20 @@ func (e *irEmitter) noteSovereignMutating(named *types.Named) {
 	mxutil.WriteStr(2, msg)
 }
 
+// recvEntryName is the receiver's name in the ENTRY block. In a self-tail-call
+// function the parameter's value name is a PHI in the loop block, which does not
+// dominate the entry, so a prologue that used it produced IR clang rejects with
+// "Instruction does not dominate all uses" (R48). The entry block has the
+// ARGUMENT, and that is what both prologues (sovereign borrow and read-only
+// stable registration) need.
+func (e *irEmitter) recvEntryName() (s string) {
+	s = e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
+	if e.tailOn && len(e.tailArgNames) > 0 && e.tailArgNames[0] != "" {
+		s = e.tailArgNames[0]
+	}
+	return s
+}
+
 func (e *irEmitter) emitArenaPrologue() (ok bool) {
 	// Sovereign arena prologue: borrow the receiver's arena instead of
 	// FnArenaPush. This is decided before the codec gate below: that gate asks
@@ -724,7 +738,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		if named != nil {
 			if e.isSovereignNamedType(named) {
 				e.noteSovereignMutating(named)
-				recvName := e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
+				recvName := e.recvEntryName()
 				// Acquire the receiver's sovereign group (root-arena
 				// hashmap keyed by receiver address), register its data
 				// arena as stable, open an allocation batch, and borrow the
@@ -780,7 +794,7 @@ func (e *irEmitter) emitArenaPrologue() (ok bool) {
 		// as stable so returned views into receiver data stay views, while the
 		// method's own scratch lives in this fn arena and is freed at return.
 		if named := e.recvNamedType(); named != nil && e.isSovereignNamedType(named) && !recvWritesReceiver(e.pkg, e.curFunc) {
-			recvName := e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
+			recvName := e.recvEntryName()
 			e.w("  call void @runtime.codecRegStable(ptr ") ; e.w(recvName) ; e.w(", ptr null)\n")
 			e.declareRuntime("runtime.codecRegStable", "void", "ptr")
 			e.stableReg = true
