@@ -481,12 +481,14 @@ func patchMoxieSliceBuiltins(dir string) {
 		"\t_New:     {\"new\", 1, false, expression},",
 		"\t_New:     {\"__ptralloc\", 1, false, expression},")
 
-	// append is removed outright: no spelling of it resolves, and there is no
-	// internal alias left for the compiler to lower. push/pop/resize are the
-	// slice mutators.
+	// append is a SECOND SPELLING of push, not a separate builtin: it is
+	// declared as a statement builtin so go/types accepts `append(s, v)` in the
+	// same position push is used, and the lowering maps the name to the push
+	// path. push remains the name in the documentation; append exists because
+	// the corpus and every Go-trained hand reach for it.
 	src = mustReplace(f, src,
-		"\t_Append:  {\"append\", 1, true, expression},\n",
-		"")
+		"\t_Append:  {\"append\", 1, true, expression},",
+		"\t_Append:  {\"append\", 1, true, statement},")
 
 	// complex numbers are removed from Moxie: the complex/real/imag builtins
 	// resolve as undefined.
