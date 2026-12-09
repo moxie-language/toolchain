@@ -423,21 +423,28 @@ two results are two copies, which is R37's open decision.
 ### F7. stdlib witness
 
 The packages that use the five constructs. This tier turns the §3.7 backlog into
-a red or green line.
+a red or green line, and it is the one tier whose failures are not the
+compiler's own code but the stdlib it must still compile.
 
-| id | requirement | command |
+| id | requirement | fixture |
 |---|---|---|
-| F7.1 | `compress/flate` round trip | `tests/unitrun.sh --units compress_roundtrip` |
-| F7.2 | `compress/bzip2` round trip (known SIGSEGV) | `--units bzip2_gif_roundtrip` |
-| F7.3 | `math/rand` (known constant overflow) | `--units asn1_builder_der` |
-| F7.4 | `archive/tar` | a new fixture |
-| F7.5 | `encoding/asn1` | `--units asn1_oid_der` |
-| F7.6 | `sort` generics (`sort.Slice` missing from the export) | a new fixture |
-| F7.7 | `crypto/internal/fips140/sha256` (R18 constant overflow) | a new fixture |
-| F7.8 | `compress/gzip` (R18 parallel-worker return) | `--units` via phase 1b |
+| F7.1 | `compress/flate` round trip: compress, decompress, compare | `f7/flate` (BLOCKED: R18) |
+| F7.2 | `compress/gzip` round trip | `f7/gzip` (BLOCKED: R18) |
+| F7.3 | `crypto/sha256` digests "abc" to the known hex | `f7/sha256` (BLOCKED: R18) |
+| F7.4 | `sort` orders ints and strings through the non-generic entry points | `f7/sort` (BLOCKED: R18) |
+| F7.5 | `encoding/asn1` marshal/unmarshal | not written: its API takes `unsafe.Pointer` type descriptors, so it belongs to the unit runner |
+| F7.6 | `archive/tar` write and read a header | not written: same reason, and it is one unit away |
+| F7.7 | `math/rand`, `encoding/asn1`, `sort.Slice` through the unit runner | `tests/unitrun.sh --units asn1_oid_der`, `--units compress_roundtrip` |
 
-Each is a build and a run under both compilers, or a named R-item with the
-failing command recorded.
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
+**0 of 4, all four blocked by one defect.** Every witness dies in the parallel
+build with `codec: raw block of 1204002 bytes`, an empty `from:`, and
+`mxc: parallel build failed`; the package that was being compiled is `io`, which
+all four import. That is R18's third defect, and it is the tier's gate: no F7
+witness can run until a worker's large return frame is either carried or
+reported with the package named.
+
+---
 
 ## 6. Defect protocol
 
@@ -471,7 +478,7 @@ failing command recorded.
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
 | F5 generics | 11 | A1-A4 on 11 of 11 | R38's constraint half open | **green, 11/11** |
 | F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
-| F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
+| F7 stdlib witness | 4 | none | R18 **open** (blocks all four) | 0 of 4: every witness dies in the parallel build on a 1.2MB worker return frame while compiling `io` |
 
 Measured 2026-12-09 from `tmp/all-features7.log` on pair A `f4aff9b2` / B
 `03a2132e`: **70 passed, 1 failed**. The one red is `maps/codec` (R27): a map
