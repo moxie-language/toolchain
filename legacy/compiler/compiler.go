@@ -2369,7 +2369,7 @@ func (b *builder) createBuiltin(argTypes []types.Type, argValues []llvm.Value, c
 			result = b.CreateSelect(cmp, result, arg, "")
 		}
 		return result, nil
-	case "push", "put", "append":
+	case "push", "put":
 		rtFn := "slicePush"
 		if callName == "put" {
 			rtFn = "slicePut"
