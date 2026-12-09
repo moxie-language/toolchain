@@ -1193,6 +1193,31 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		}
 	}
 	memLine("     tyP6")
+	// Register the package's constant-valued BINDINGS before the type pass: a
+	// type's extent can name one (`vec [rngLen]int64`), and the type pass runs
+	// before the var pass that would otherwise register it. Moxie has no const
+	// keyword, so the stdlib's extents arrive as bindings (R39).
+	for _, d := range file.DeclList {
+		vd, isVar := syntax.AsVarDecl(d)
+		if !isVar || vd == nil {
+			continue
+		}
+		for vi, vn := range vd.NameList {
+			ve := varInitValueExpr(vd, int32(vi))
+			if ve.IsNil() {
+				continue
+			}
+			if ci := types.AsConstInt(tcEvalConstExpr(ve, scope, -1)); ci != nil {
+				saved := runtime.CurrentArena()
+				runtime.SetCurrentArena(runtime.RootArena())
+				if cctx.constValMap.len() == 0 {
+					cctx.constValMap.reserve(256)
+				}
+				cctx.constValMap.set(vn.Value, ci.V)
+				runtime.SetCurrentArena(saved)
+			}
+		}
+	}
 	for _, d := range file.DeclList {
 		if td, ok := syntax.AsTypeDecl(d); ok {
 			if td.Alias && boundAlias.Has(td.Name.Value) {
