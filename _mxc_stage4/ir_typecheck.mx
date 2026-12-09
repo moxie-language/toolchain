@@ -89,6 +89,12 @@ type compileCtx struct {
 	constErrPkg          []string // the 8 most recent const errors, as a ring
 	constErrMsg          []string
 	constValMap          int64ByStr
+	// bindingConsts holds package-level BINDINGS whose initializer is an integer
+	// literal. It is deliberately NOT constValMap: that map is also consulted
+	// while typing call arguments, so putting a binding there made
+	// `AllThreadsSyscall(sys_SETGID, ...)` take an int32 where uintptr was
+	// wanted. Only the array-extent path reads this one (R39).
+	bindingConsts        int64ByStr
 	embedVars            embedByStr
 	linkDataVars         linkDataByStr
 	linknameMap          []strPair
@@ -895,6 +901,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 	cctx.parseErrors = nil
 	cctx.pkgGenerics = nil
 	cctx.constValMap.clear()
+	cctx.bindingConsts.clear()
 	cctx.tcPkgSrc = []byte{:len(src)}; copy(cctx.tcPkgSrc, src)
 	cctx.compileExportMap = scanExportPragmas(cctx.tcPkgSrc)
 	file, _ := syntax.ParseBytesArena(token.NewFileBase(name|".mx"), src, collectParseError, nil, 0, arena)
@@ -1193,6 +1200,32 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		}
 	}
 	memLine("     tyP6")
+	// A package-level binding whose initializer is an integer literal is usable
+	// as an array extent (`rngLen = 607`, `[rngLen]int64`), and the type pass
+	// below resolves field extents BEFORE the var pass would register anything.
+	// Literals only: a call-shaped initializer takes its type from the
+	// conversion, and evaluating it here changed that (R39).
+	for _, d := range file.DeclList {
+		vd, isVar := syntax.AsVarDecl(d)
+		if !isVar || vd == nil {
+			continue
+		}
+		for vi, vn := range vd.NameList {
+			ve := varInitValueExpr(vd, int32(vi))
+			if ve.IsNil() || ve.KindOf() != syntax.ExprBasicLit {
+				continue
+			}
+			if ci := types.AsConstInt(tcEvalConstExpr(ve, scope, -1)); ci != nil {
+				saved := runtime.CurrentArena()
+				runtime.SetCurrentArena(runtime.RootArena())
+				if cctx.bindingConsts.len() == 0 {
+					cctx.bindingConsts.reserve(256)
+				}
+				cctx.bindingConsts.set(vn.Value, ci.V)
+				runtime.SetCurrentArena(saved)
+			}
+		}
+	}
 	for _, d := range file.DeclList {
 		if td, ok := syntax.AsTypeDecl(d); ok {
 			if td.Alias && boundAlias.Has(td.Name.Value) {
@@ -3391,6 +3424,13 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 				if cv != nil {
 					if ci := types.AsConstInt(cv); ci != nil {
 						n = ci.V
+					}
+				}
+				if n == -1 && cctx.bindingConsts.len() > 0 {
+					if ln, isName := syntax.AsName(ex.Len); isName {
+						if bv, okB := cctx.bindingConsts.get(ln.Value); okB {
+							n = bv
+						}
 					}
 				}
 				if n == -1 && cctx.constValMap.len() > 0 {
