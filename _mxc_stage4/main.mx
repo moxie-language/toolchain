@@ -254,6 +254,7 @@ func keepStr(s string) (out string) {
 // never reassigned; fields are mutated through the pointer.
 type buildState struct {
 	selfHash        string
+	selfBinary      string
 	buildID         string
 	globalModPrefix string
 	globalModDir    string
@@ -1379,7 +1380,33 @@ func compilerBuildID() (s string) {
 // in the directory too: a stale binary must not seed the next compiler's cache.
 func moxieCacheDir() (s string) {
 	return mxutil.JoinPath(mxutil.JoinPath(getMoxiePath(), "cache"),
-		"mxc-" | mxcVersion() | "-" | compilerHash() | "-" | compilerBuildID() | "-" | mxutil.TargetOS() | "-" | mxutil.TargetArch())
+		"mxc-" | mxcVersion() | "-" | compilerHash() | "-" | selfBinaryHash() | "-" | mxutil.TargetOS() | "-" | mxutil.TargetArch())
+}
+
+// selfBinaryHash is the hash of the RUNNING binary, always, with no build-time
+// stamp in front of it. It keys the object cache, and two compilers that differ
+// as binaries must never share one: measured 2026-12-09, the legacy-built and
+// self-built stage4 shared a cache directory (their build-time stamps agreed),
+// and a fixture built warm printed `?` where the same source built cold printed
+// `(2,3)` - a mixed cache, not a compiler divergence. Hashing the binary costs a
+// different cache directory per build, which is the price of never mixing.
+func selfBinaryHash() (s string) {
+	if bst != nil && bst.selfBinary != "" {
+		return bst.selfBinary
+	}
+	if data, ok := mxutil.ReadFile("/proc/self/exe"); ok && len(data) > 0 {
+		keepStrInto(&s, fnvHash(data))
+		bst.selfBinary = s
+		return s
+	}
+	if len(os.Args) > 0 && os.Args[0] != "" {
+		if data, ok := mxutil.ReadFile(os.Args[0]); ok && len(data) > 0 {
+			keepStrInto(&s, fnvHash(data))
+			bst.selfBinary = s
+			return s
+		}
+	}
+	return "nobinhash"
 }
 
 
