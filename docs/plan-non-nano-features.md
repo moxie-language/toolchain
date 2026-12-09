@@ -435,6 +435,7 @@ compiler's own code but the stdlib it must still compile.
 | F7.5 | `encoding/asn1` marshal/unmarshal | not written: its API takes `unsafe.Pointer` type descriptors, so it belongs to the unit runner |
 | F7.6 | `archive/tar` write and read a header | not written: same reason, and it is one unit away |
 | F7.7 | `math/rand`, `encoding/asn1`, `sort.Slice` through the unit runner | `tests/unitrun.sh --units asn1_oid_der`, `--units compress_roundtrip` |
+| F7.8 | a package-level binding of an untyped constant above 2^31 keeps its type until the use, so it can be assigned to a `uint32` | `f7/const_binding` (RED: R39/R40) |
 
 Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
 **0 of 4, all four blocked.** Two walls, and the first was cleared:
@@ -484,7 +485,7 @@ Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
 | F5 generics | 11 | A1-A4 on 11 of 11 | R38's constraint half open | **green, 11/11** |
 | F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
-| F7 stdlib witness | 4 | none | R18 **open** (blocks all four) | 0 of 4: every witness dies in the parallel build on a 1.2MB worker return frame while compiling `io` |
+| F7 stdlib witness | 5 | none | R18 **open** (blocks all four), R39/R40 **open** (`const_binding`) | 0 of 5: the four witnesses die in the parallel build on a 1.2MB worker return frame while compiling `io`; `const_binding` isolates the constant-typing defect with a real position |
 
 Measured 2026-12-09 from `tmp/all-features7.log` on pair A `f4aff9b2` / B
 `03a2132e`: **70 passed, 1 failed**. The one red is `maps/codec` (R27): a map
