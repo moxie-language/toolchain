@@ -227,10 +227,12 @@ combined := sliceA | sliceB
 
 The `...` token is valid in variadic parameter declarations
 (`func f(args ...T)`) and in variadic call sites (`f(slice...)`).
-`append` does not exist in any spelling - use `push(s, v...)` for element
-insertion and `a | b` for slice concatenation. The name is not predeclared and
-the compiler carries no append code path: the internal alias it once lowered to
-(`__moxie_append`) is gone, so neither name resolves.
+`push(s, v...)` inserts elements and `a | b` concatenates slices. `append` is a
+SECOND SPELLING of `push` - the same builtin, so the same growth, spread and
+store-back rules - because every Go-trained hand reaches for it; `push` is the
+name the rest of this document uses. `a | b` is not `append`'s job: it allocates
+one buffer for the whole chain (see "The concatenation operator" below), while
+`push` grows the slice in place.
 
 ### Integer Literals
 

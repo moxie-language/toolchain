@@ -33,7 +33,6 @@ warning, it is a name that resolves to nothing, so a program may declare its own
 
 | removed | replacement |
 |---|---|
-| `append(s, v...)` | `push(s, v...)` |
 | `make(T, ...)` | literal syntax: `[]T{:n}`, `[]T{:n:c}`, `chan T{}`, `chan T{:N}`, `map[K]V{}` |
 | `new(T)` | `&T{}`, or `var x T; p := &x` |
 | `complex`, `real`, `imag` | not available |
