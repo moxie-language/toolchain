@@ -281,6 +281,20 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	e.typeCache.clear()
 	e.spawnWrappers = mxutil.StrTab{}
 	e.wasmAttrID = 99
+	// These three outlive every member: a type id, a spawn wrapper and a wasm
+	// spawn index are module-global, and the member frame that happens to fill
+	// them is reset after that member (see emitBuiltMember's note on
+	// ArenaReset). A table that grows in a member frame and is read from the
+	// next one is the R41 corruption, so their buckets go in the ROOT arena,
+	// the same way extDecls and extGlobals are built. The bound is stated so
+	// the growth happens here and not in a callee: exceeding it grows in the
+	// next Set's frame, so it is generous on purpose.
+	rootSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(runtime.RootArena())
+	e.typeIDs.Reserve(4096)
+	e.spawnWrappers.Reserve(512)
+	e.wasmSpawnIndex.Reserve(512)
+	runtime.SetCurrentArena(rootSave)
 }
 
 func (e *irEmitter) w(s string) {
