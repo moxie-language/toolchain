@@ -437,12 +437,18 @@ compiler's own code but the stdlib it must still compile.
 | F7.7 | `math/rand`, `encoding/asn1`, `sort.Slice` through the unit runner | `tests/unitrun.sh --units asn1_oid_der`, `--units compress_roundtrip` |
 
 Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
-**0 of 4, all four blocked by one defect.** Every witness dies in the parallel
-build with `codec: raw block of 1204002 bytes`, an empty `from:`, and
-`mxc: parallel build failed`; the package that was being compiled is `io`, which
-all four import. That is R18's third defect, and it is the tier's gate: no F7
-witness can run until a worker's large return frame is either carried or
-reported with the package named.
+**0 of 4, all four blocked.** Two walls, and the first was cleared:
+
+1. R17's mixed comparisons still had 18 sites in `src/bytes` and `src/unicode`
+   (`utf8.RuneSelf` is a uint8, `MaxLatin1` a rune), found by building a witness
+   and following the diagnostics package by package. Cleared; the suite is
+   unchanged at 70 green, so nothing regressed.
+2. R18's constant overflow in `crypto/internal/fips140/sha256` is the next wall
+   (`cannot use 3238371032 as int32 in assignment`, reported with `main` as the
+   file rather than a source position), and the parallel build still dies on
+   `io` with `codec: raw block of 1204002 bytes`, an empty `from:` and
+   `mxc: parallel build failed`. That last one is the tier's gate: a worker's
+   large frame is neither carried nor reported with the package named.
 
 ---
 
