@@ -1293,6 +1293,27 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 				if typ == nil {
 					continue
 				}
+				// A package-level binding whose initializer is a constant IS a
+				// constant in every constant context - an array extent, another
+				// binding's initializer, a case label. Moxie has no `const`
+				// keyword, so the bindings the stdlib uses as extents arrive
+				// here (`rngLen = 607`, used as [rngLen]int64), and without this
+				// they were variables and no array could use one (R39).
+				if ve := varInitValueExpr(dd, int32(i)); !ve.IsNil() {
+					if cv := tcEvalConstExpr(ve, vfs, -1); cv != nil {
+						if ci := types.AsConstInt(cv); ci != nil {
+							// Read later by other packages' array lengths, so the
+							// buckets must outlive this package's typecheck arena.
+							saved := runtime.CurrentArena()
+							runtime.SetCurrentArena(runtime.RootArena())
+							if cctx.constValMap.len() == 0 {
+								cctx.constValMap.reserve(256)
+							}
+							cctx.constValMap.set(n.Value, ci.V)
+							runtime.SetCurrentArena(saved)
+						}
+					}
+				}
 				obj := scope.Lookup(n.Value)
 				if obj != nil {
 					if v := types.AsTCVar(obj); v != nil && (v != nil && v.Typ == nil) {
@@ -2519,6 +2540,26 @@ func constTypeIsTyped(t types.Type) (ok bool) {
 // difference is that a binding is a VARIABLE: an untyped literal takes its
 // default type (int32, float64, string, bool), which is exactly what go/types
 // does for the legacy compiler's equivalent `var Name = Expr`.
+// varInitValueExpr returns the i-th value expression of a var declaration, the
+// same element varInitType reads. The binding form declares one name, so a
+// tuple-valued initializer has no element for it.
+func varInitValueExpr(d *syntax.VarDecl, i int32) (e syntax.Expr) {
+	if d == nil || d.Values.IsNil() {
+		return e
+	}
+	e = d.Values
+	if le, isList := syntax.AsListExpr(e); isList {
+		if i >= int32(len(le.ElemList)) {
+			return syntax.Expr{}
+		}
+		return le.ElemList[i]
+	}
+	if int32(len(d.NameList)) != 1 {
+		return syntax.Expr{}
+	}
+	return e
+}
+
 func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) {
 	if d.Values.IsNil() {
 		return nil
