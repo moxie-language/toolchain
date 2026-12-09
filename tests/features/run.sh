@@ -79,8 +79,18 @@ first_error() {
 # run_build COMPILER SRC OUT LOG -> 0 on success
 run_build() {
 	local c="$1" src="$2" out="$3" log="$4"
+	# A warm build reuses the COMPILER's object cache, and that cache is keyed by
+	# source, not by the compiler that produced the objects: after a pair rebuild
+	# the suite silently reported the previous compiler's behaviour (iface/stringer
+	# printed "?" warm and the correct "(2,3)" cold). So a build is cold whenever
+	# the compiler binary differs from the one the cache was built with.
 	local cold=""
 	[ "$COLD" = 1 ] && cold="-a"
+	# A build that FAILS leaves the previous run's output in place, and comparing
+	# against it reported a difference that no compiler produced: iface/stringer
+	# "printed ?" for three rounds because a failed build's stale run-A.1 was
+	# diffed against a fresh expect (2026-12-09). Remove them before building.
+	rm -f "$dir"/run-*.1 "$dir"/run-*.2
 	MOXIEROOT="$ROOT" "$c" build $cold -o "$out" "$src" >"$log" 2>&1
 }
 
