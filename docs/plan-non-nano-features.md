@@ -453,6 +453,15 @@ Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
 3. R18's parallel build still dies on `io` with `codec: raw block of 1204002
    bytes`, an empty `from:` and `mxc: parallel build failed`. A worker's large
    frame is neither carried nor reported with the package named.
+4. R41, a compiler SEGV in `math/rand`'s emission, was root-caused by
+   symbolising the crash dump (`addr2line` names `(*mxutil.StrTab).Get`): the
+   emitter's per-function tables were filled from helpers, so their buckets were
+   allocated in a callee's frame and read after it returned. Reserving them in
+   the emission frame removes the fault on that path (900s without one, not
+   finished, so "not observed"). The package-wide tables have the same hazard
+   and cannot take an owner arena, because `pkg/mxutil` may not import `runtime`;
+   they are per-MEMBER by design, so the fix belongs at the top of
+   `emitBuiltMember`.
 
 ---
 
