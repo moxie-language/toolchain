@@ -444,7 +444,39 @@ table := []int32{:0:100}      // length 0, capacity 100
 items := []string{"a", "b"}   // composite literal
 ```
 
-#### Slice Equality
+#### Package-Level Bindings That Hold a Constant
+
+Moxie has no `const` keyword. A package-level binding whose initializer is an
+integer literal is nevertheless usable where a constant is required, because
+that is what the stdlib's tables are: `rngLen = 607` is the extent of
+`[rngLen]int64`, and the same shape appears in every generated table.
+
+```moxie
+rngLen = 607
+rngTap = 273
+
+type rngSource struct {
+	tap  int32
+	feed int32
+	vec  []int64   // allocated to rngLen by Seed
+}
+```
+
+- **An array extent may name a binding.** The compiler resolves it from the
+  binding's literal initializer, so the extent is a constant as far as the type
+  is concerned.
+- **The value is the DECLARATION's.** A binding that `init` later reassigns
+  would still resolve to its declared value in a constant context. Go forbids
+  that program outright, because its binding would be a `const`; Moxie allows
+  the reassignment and uses the declared value wherever a constant is needed.
+  Do not write a binding that is both reassigned and used as an extent.
+- **State the type when the value does not fit `int32`.** An untyped integer
+  binding takes `int32` at its declaration, so `rngMax = 1 << 63` overflows it
+  and is refused. Write `rngMax = uint64(1) << 63`. This is the same rule as
+  every other untyped constant in Moxie: it has a default type, and a value
+  outside that type needs the type spelled out.
+
+## Slice Equality
 
 Any slice with a comparable element type supports `==` and `!=`. The comparison
 asks one question - are these two buffers equal - and the buffers are the
