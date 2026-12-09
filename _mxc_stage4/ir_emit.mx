@@ -2674,7 +2674,17 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 			}
 		}
 	}
+	// Both tables are filled HERE and read from helpers called from here, so
+	// their buckets must live in this frame's arena rather than in a helper's:
+	// a Set inside a callee allocates the buckets in the CALLEE's frame, which
+	// is released at its return, and the next Has then reads freed memory -
+	// a layout-dependent SEGV (R41). Reserve states the bound in this arena.
+	resvN := int32(0)
+	for _, b := range f.Blocks {
+		resvN += int32(len(b.Instrs))
+	}
 	e.storedTo.Clear()
+	e.storedTo.Reserve(resvN + 1)
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			if s := (*SSAStore)(asStore(instr)); s != nil && !ssaIsNil(s.Addr) {
@@ -2686,6 +2696,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		}
 	}
 	e.usedAs.Clear()
+	e.usedAs.Reserve(resvN*2 + 1)
 	instrNo := int32(0)
 	e.mulByBase = newStrsTab(runtime.CurrentArena())
 	e.faByBase = ptrsByStr{}
