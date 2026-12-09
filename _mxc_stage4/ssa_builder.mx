@@ -6807,7 +6807,7 @@ func (fb *ssaFuncBuilder) buildOperation(e *syntax.Operation) (s SSAValue) {
 	switch op {
 	case OpEql, OpNeq, OpLss, OpLeq, OpGtr, OpGeq:
 		b.typ = types.Typ[types.Bool].Type()
-		fb.checkCompareTypes(x, y)
+		fb.checkCompareTypes(x, y, op)
 	default:
 		xT := (x).SSAType()
 		yT := (y).SSAType()
@@ -10372,10 +10372,57 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 // emitter compares both as unsigned at the wider width: `uint16(65535) <=
 // int32(-1)` answered true. legacy (go/types) rejects the same source, so this
 // is stage4 catching up, not a new rule.
-func (fb *ssaFuncBuilder) checkCompareTypes(x, y SSAValue) {
+// orderedType reports whether values of t have an order, so `<`, `<=`, `>` and
+// `>=` mean something: integers, floats and strings. Everything else - a struct,
+// a map, a slice, an interface, a pointer, a channel, a function - has none, and
+// accepting one emits a comparison LLVM rejects.
+func orderedType(t types.Type) (ok bool) {
+	b := types.AsBasic(types.SafeUnderlying(t))
+	if b == nil {
+		return false
+	}
+	if b.Info&types.IsOrdered != 0 {
+		return true
+	}
+	// An UNTYPED constant is ordered by its kind: the universe table marks those
+	// numeric and untyped but not IsOrdered, and a constant is always a number or
+	// a string. Without this the rule rejected `'a' <= c` in mxregexp.
+	return b.Info&types.IsUntyped != 0 && b.Info&(types.IsInteger|types.IsFloat|types.IsString) != 0
+}
+
+// cmpOpText is the operator as source spells it, for the diagnostic.
+func cmpOpText(op SSAOp) (s string) {
+	switch op {
+	case OpLss:
+		return "<"
+	case OpLeq:
+		return "<="
+	case OpGtr:
+		return ">"
+	case OpGeq:
+		return ">="
+	}
+	return "=="
+}
+
+func (fb *ssaFuncBuilder) checkCompareTypes(x, y SSAValue, op SSAOp) {
 	xt, yt := (x).SSAType(), (y).SSAType()
 	if xt == nil || yt == nil {
 		return
+	}
+	// An ORDERING operator needs an ordered operand. This is the rule legacy
+	// gets from go/types ("operator > not defined on Point"); stage4 used to
+	// accept it and emit `icmp` on a struct, which the assembler rejected with
+	// "icmp requires integer operands" and no source position (R38).
+	if op == OpLss || op == OpLeq || op == OpGtr || op == OpGeq {
+		if !orderedType(xt) || !orderedType(yt) {
+			bad := xt
+			if orderedType(xt) {
+				bad = yt
+			}
+			reportCompileError(fb.errPos() | "invalid operation: operator " | cmpOpText(op) | " not defined on " | types.TypeString(bad))
+			return
+		}
 	}
 	xb := types.AsBasic(types.SafeUnderlying(xt))
 	yb := types.AsBasic(types.SafeUnderlying(yt))
