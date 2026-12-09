@@ -1200,11 +1200,13 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		}
 	}
 	memLine("     tyP6")
-	// A package-level binding whose initializer is an integer literal is usable
-	// as an array extent (`rngLen = 607`, `[rngLen]int64`), and the type pass
-	// below resolves field extents BEFORE the var pass would register anything.
-	// Literals only: a call-shaped initializer takes its type from the
-	// conversion, and evaluating it here changed that (R39).
+	// A package-level binding whose initializer is a CONSTANT EXPRESSION is usable
+	// as an array extent (`rngLen = 607`, `[rngLen]int64`, and the stdlib's
+	// `1 << huffmanChunkBits`), and the type pass below resolves field extents
+	// BEFORE the var pass would register anything. The expression may name
+	// bindings registered earlier in this same loop; a call-shaped initializer
+	// (`Y = uintptr(X)`) is still refused, because evaluating one here sent
+	// varInitType down the value's default type (R39).
 	for _, d := range file.DeclList {
 		vd, isVar := syntax.AsVarDecl(d)
 		if !isVar || vd == nil {
@@ -1212,16 +1214,16 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 		}
 		for vi, vn := range vd.NameList {
 			ve := varInitValueExpr(vd, int32(vi))
-			if ve.IsNil() || ve.KindOf() != syntax.ExprBasicLit {
+			if ve.IsNil() {
 				continue
 			}
-			if ci := types.AsConstInt(tcEvalConstExpr(ve, scope, -1)); ci != nil {
+			if bv, okE := evalBindingConst(ve, scope, 0); okE {
 				saved := runtime.CurrentArena()
 				runtime.SetCurrentArena(runtime.RootArena())
 				if cctx.bindingConsts.len() == 0 {
 					cctx.bindingConsts.reserve(256)
 				}
-				cctx.bindingConsts.set(vn.Value, ci.V)
+				cctx.bindingConsts.set(vn.Value, bv)
 				runtime.SetCurrentArena(saved)
 			}
 		}
@@ -2895,6 +2897,96 @@ func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
 	return nil
 }
 
+// evalBindingConst evaluates a constant expression whose leaves are integer
+// literals or package-level bindings registered in bindingConsts. It exists for
+// array extents, which the stdlib writes as expressions over its own tables
+// (`[maxNumLit + maxNumDist]int32`, `[1 << huffmanChunkBits]uint32`). It reads
+// bindingConsts and never constValMap, so constant folding elsewhere is
+// unaffected (R39).
+func evalBindingConst(e syntax.Expr, scope *types.Scope, depth int32) (v int64, ok bool) {
+	if e.IsNil() || depth > 16 {
+		return 0, false
+	}
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(e)
+		if ex.Kind != token.IntLit {
+			return 0, false
+		}
+		return irParseInt64(ex.Value), true
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
+		return evalBindingConst(ex.X, scope, depth+1)
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if bv, found := cctx.bindingConsts.get(ex.Value); found {
+			return bv, true
+		}
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() {
+			inner, okIn := evalBindingConst(ex.X, scope, depth+1)
+			if !okIn {
+				return 0, false
+			}
+			switch ex.Op {
+			case token.Sub:
+				return -inner, true
+			case token.Xor:
+				return ^inner, true
+			case token.Add:
+				return inner, true
+			}
+			return 0, false
+		}
+		lv, okL := evalBindingConst(ex.X, scope, depth+1)
+		if !okL {
+			return 0, false
+		}
+		rv, okR := evalBindingConst(ex.Y, scope, depth+1)
+		if !okR {
+			return 0, false
+		}
+		switch ex.Op {
+		case token.Add:
+			return lv + rv, true
+		case token.Sub:
+			return lv - rv, true
+		case token.Mul:
+			return lv * rv, true
+		case token.Div:
+			if rv == 0 {
+				return 0, false
+			}
+			return lv / rv, true
+		case token.Rem:
+			if rv == 0 {
+				return 0, false
+			}
+			return lv % rv, true
+		case token.Shl:
+			if rv < 0 || rv > 62 {
+				return 0, false
+			}
+			return lv << uint32(rv), true
+		case token.Shr:
+			if rv < 0 || rv > 63 {
+				return 0, false
+			}
+			return lv >> uint32(rv), true
+		case token.And:
+			return lv & rv, true
+		case token.Or:
+			return lv | rv, true
+		case token.Xor:
+			return lv ^ rv, true
+		case token.AndNot:
+			return lv &^ rv, true
+		}
+	}
+	return 0, false
+}
+
 func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.ConstVal) {
 	if e.IsNil() {
 		return nil
@@ -3427,10 +3519,8 @@ func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
 					}
 				}
 				if n == -1 && cctx.bindingConsts.len() > 0 {
-					if ln, isName := syntax.AsName(ex.Len); isName {
-						if bv, okB := cctx.bindingConsts.get(ln.Value); okB {
-							n = bv
-						}
+					if bv, okE := evalBindingConst(ex.Len, scope, 0); okE {
+						n = bv
 					}
 				}
 				if n == -1 && cctx.constValMap.len() > 0 {
