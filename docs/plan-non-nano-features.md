@@ -391,14 +391,13 @@ because the body may only use what the constraint promises.
 | F5.10 | a method receiver naming an INSTANTIATION is refused, because the declared result type would otherwise be a lie for the other instantiations | `generics/reject_receiver` |
 | F5.11 | a type argument that does not satisfy the constraint is refused, and the refusal names the position and the instantiated function | `generics/reject_constraint` |
 
-Acceptance: A1-A8. Measured 2026-12-09 on pair A `8194524b` / B `dc0ba4e6`:
-**10 of 11 green**, the one red being R36.1 (a map range whose key and value are
-type parameters has no element type). A dedicated constraint diagnostic at the
-instantiation is still missing: a violation is caught by the general rule that
-`>` has no meaning for a struct, which names the position and the instantiated
-function, and that is what the fixture now pins (R38). Two plan corrections came
-out of the tier: F5.8 was expected red and is green, and the variadic generic
-was expected to be refused and works.
+Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
+**11 of 11 green**. A dedicated constraint diagnostic at the instantiation is
+still missing: a violation is caught by the general rule that `>` has no meaning
+for a struct, which names the position and the instantiated function, and that is
+what F5.11's fixture pins (R38's open half). Two plan corrections came out of the
+tier: F5.8 was expected red and is green, and the variadic generic was expected
+to be refused and works.
 
 ### F6. combinations and the codec
 
@@ -470,14 +469,14 @@ failing command recorded.
 | F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** |
 | F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
 | F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
-| F5 generics | 11 | A1-A4 on 10 of 11 | R36.1 open; R38's constraint half open | 10 green; `constraints` red on R36.1 |
+| F5 generics | 11 | A1-A4 on 11 of 11 | R38's constraint half open | **green, 11/11** |
 | F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
 | F7 stdlib witness | 0 | - | - | not started; `fmt` builds and runs, and `iface/stringer` is the first witness |
 
-Measured 2026-12-09 from `tmp/all-features6.log` on pair A `8194524b` / B
-`dc0ba4e6`: **69 passed, 2 failed**, and both reds are fixtures that state the
-documented behaviour and fail while the implementation does not provide it
-(R27 once, R36.1 once). A1-A4 only: A5 is green wherever a `reject` file
+Measured 2026-12-09 from `tmp/all-features7.log` on pair A `f4aff9b2` / B
+`03a2132e`: **70 passed, 1 failed**. The one red is `maps/codec` (R27): a map
+sent on a channel that never crossed a spawn boundary is still the sender's
+hashmap. A1-A4 only: A5 is green wherever a `reject` file
 exists, A6 is the box the run happens in, and A7 (cold) and A8 (bootstrap
 fixpoint) are the tier-close gates and have not been run for these tiers.
 

@@ -12336,6 +12336,23 @@ func matchTypeParam(paramType syntax.Expr, argType types.Type, tparams []*syntax
 				matchTypeParam(r.Type, sig.Results.At(int32(i)).Typ, tparams, typeMap)
 			}
 		}
+	case syntax.ExprMapType:
+		// A map parameter binds BOTH of its type parameters: `map[K]V` against
+		// `map[string]int32` gives K=string and V=int32. Without this case the
+		// inference bound nothing, the clone was built with unsubstituted K and
+		// V, and a `range` over the map had no element type - it compiled with a
+		// WARN and the loop ran zero times (R36.1).
+		pt, _ := syntax.AsMapType(paramType)
+		if m := types.AsTCMap(types.SafeUnderlying(argType)); m != nil {
+			matchTypeParam(pt.Key, m.Key, tparams, typeMap)
+			matchTypeParam(pt.Value, m.Elem, tparams, typeMap)
+		}
+	case syntax.ExprChanType:
+		// The same for a channel parameter: `chan T` against `chan int32`.
+		pt, _ := syntax.AsChanType(paramType)
+		if c := types.AsTCChan(types.SafeUnderlying(argType)); c != nil {
+			matchTypeParam(pt.Elem, c.Elem, tparams, typeMap)
+		}
 	case syntax.ExprIndex:
 		pt, _ := syntax.AsIndexExpr(paramType)
 		// Generic instantiation Curve[T] in the parameter: bind the type
