@@ -8178,9 +8178,15 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 	if ssaIsNil(recv) {
 		return SSAValue{}
 	}
+	errsBeforeMv := compileErrorCount()
 	mv := fb.buildMethodValue(e, recv)
 	if ssaIsNil(mv) {
-		fb.reportUndefinedField(e, (recv).SSAType())
+		// buildMethodValue reports a bound method value as the capture it is.
+		// Reporting the selector as an undefined field on top of that named the
+		// wrong problem: the method exists and is being refused for a reason.
+		if compileErrorCount() == errsBeforeMv {
+			fb.reportUndefinedField(e, (recv).SSAType())
+		}
 	}
 	return mv
 }
@@ -8188,6 +8194,22 @@ func (fb *ssaFuncBuilder) buildSelector(e *syntax.SelectorExpr) (s SSAValue) {
 func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAValue) (s SSAValue) {
 	fn, fixedRecv := fb.resolveMethodCallWithRecv(sel, recv)
 	if fn == nil || fn.Signature == nil {
+		return SSAValue{}
+	}
+	// A bound method value HOLDS its receiver: `f := c.Close` would need an
+	// environment to carry the operand, and this language has no closure
+	// environment. Legacy rejects it for that reason, and the comment on
+	// buildDeferStmt above states the same rule - but nothing enforced it, so
+	// the wrapper below bound the receiver as a parameter and the program
+	// compiled. `defer c.Close()` stays legal because the thunk passes the
+	// receiver as an argument on the defer record, and a method CALL never
+	// arrives here at all.
+	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil &&
+		(bst == nil || !bst.allowCaptures) &&
+		isUserPackagePath(restrictPath(fb.fn.Pkg.Pkg.Path)) {
+		addCompileError(fb.errPos() | "closure captures outer variable(s) [recv]; " |
+			sel.Sel.Value | " is a bound method value, and its receiver would have to " |
+			"travel in an environment - call it, or defer the call")
 		return SSAValue{}
 	}
 	methodSig := fn.Signature
