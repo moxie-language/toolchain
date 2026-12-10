@@ -2610,6 +2610,15 @@ func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) 
 		// one name, so there is no element to read.
 		return nil
 	}
+	return varInitExprType(e, scope)
+}
+
+// varInitExprType is the expression half of varInitType, split out so a binary
+// expression can ask its OPERANDS what they are. Without that recursion a
+// binding whose initialiser is `len(x) + 4 + 4` typed as nil, and the emitter
+// then loaded the binding as whatever the neighbouring operand was - a slice -
+// and clang rejected the module with `sext void` (R52).
+func varInitExprType(e syntax.Expr, scope *types.Scope) (t types.Type) {
 	switch e.KindOf() {
 	case syntax.ExprCall:
 		ex, _ := syntax.AsCallExpr(e)
@@ -2622,6 +2631,19 @@ func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) 
 			// rune is int32 in Moxie; an untyped rune binding takes it.
 			return types.Typ[types.Int32].Type()
 		}
+	case syntax.ExprOperation:
+		// Only an operand that is NOT a constant can decide the binding's
+		// type. A constant operand has a default type (int32 for `1`), and
+		// taking it made `Log2E = 1 / Ln2` an int32 binding with a float64
+		// value; a constant-only expression falls through to the folded-value
+		// path below, which is what decides `1 / Ln2` correctly.
+		op, _ := syntax.AsOperation(e)
+		if lt := varInitExprType(op.X, scope); lt != nil && !untypedType(lt) && tcEvalConstExpr(op.X, scope, -1) == nil {
+			return lt
+		}
+		if rt := varInitExprType(op.Y, scope); rt != nil && !untypedType(rt) && tcEvalConstExpr(op.Y, scope, -1) == nil {
+			return rt
+		}
 	}
 	t = tcInferConstTypeFromExpr(e, scope)
 	if t == nil {
@@ -2633,6 +2655,13 @@ func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) 
 		}
 	}
 	return defaultTypedVar(t)
+}
+
+// untypedType reports whether t is an untyped constant kind, which must not
+// decide a binding's storage type on its own.
+func untypedType(t types.Type) (ok bool) {
+	b := types.AsBasic(types.SafeUnderlying(t))
+	return b != nil && b.Info&types.IsUntyped != 0
 }
 
 func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
