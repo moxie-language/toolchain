@@ -30,6 +30,24 @@ func main() {
 		println("reader", rerr.Error())
 		return
 	}
-	out, _ := io.ReadAll(r)
-	println("out", len(out), string(out) == string(src))
+	// The error was discarded here, which hid a real defect: the trailer is read
+	// into a SUBSLICE COPY (`io.ReadFull(z.r, z.buf[:8])`), so the CRC and size
+	// it compares are stale bytes and a corrupt file passes. Assert both.
+	out, readErr := io.ReadAll(r)
+	println("out", len(out), string(out) == string(src), readErr == nil)
+
+	// A corrupted trailer must be REJECTED, not silently accepted: the last 8
+	// bytes carry the CRC-32 and the uncompressed size.
+	bad := []byte(nil)
+	for i := 0; i < len(packed); i++ {
+		push(bad, packed[i])
+	}
+	bad[len(bad)-8] = bad[len(bad)-8] ^ 0xff
+	r2, e2 := gzip.NewReader(bytes.NewReader(bad))
+	if e2 != nil {
+		println("bad reader", e2.Error())
+		return
+	}
+	o2, e3 := io.ReadAll(r2)
+	println("bad", len(o2), e3 != nil)
 }

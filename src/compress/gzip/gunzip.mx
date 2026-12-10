@@ -136,6 +136,16 @@ func (z *Reader) Multistream(ok bool) {
 // It treats the bytes read as being encoded as ISO 8859-1 (Latin-1) and
 // will output a string encoded using UTF-8.
 // This method always updates z.digest with the data read.
+// readIntoBuf reads n bytes and returns the STORAGE it read into. Callers used
+// `io.ReadFull(z.r, z.buf[:n])`, but a subslice is a COPY in Moxie, so the read
+// filled a throwaway and z.buf kept its old bytes - which made the header CRC
+// and the trailer CRC compare stale data and report ErrChecksum on every file.
+func (z *Reader) readIntoBuf(n int32) (b []byte, err error) {
+	b = []byte{:n}
+	_, err = io.ReadFull(z.r, b)
+	return b, err
+}
+
 func (z *Reader) readString() (out []byte, rerr error) {
 	// Declared once, outside the loop: a declaration in a loop in a
 	// self-mutating method is rejected, and the scratch would otherwise be
@@ -205,11 +215,12 @@ func (z *Reader) readHeader() (hdr Header, err error) {
 	z.digest = z.cc.ChecksumIEEE(z.buf[:10])
 
 	if flg&flagExtra != 0 {
-		if _, err = io.ReadFull(z.r, z.buf[:2]); err != nil {
-			return hdr, noEOF(err)
+		lenB, lenErr := z.readIntoBuf(2)
+		if lenErr != nil {
+			return hdr, noEOF(lenErr)
 		}
-		z.digest = z.cc.Update(z.digest, z.cc.IEEETable(), z.buf[:2])
-		dataLen := int32(binary.LittleEndian().Uint16(z.buf[:2]))
+		z.digest = z.cc.Update(z.digest, z.cc.IEEETable(), lenB)
+		dataLen := int32(binary.LittleEndian().Uint16(lenB))
 		data := []byte{:dataLen}
 		if _, err = io.ReadFull(z.r, data); err != nil {
 			return hdr, noEOF(err)
@@ -234,10 +245,11 @@ func (z *Reader) readHeader() (hdr Header, err error) {
 	}
 
 	if flg&flagHdrCrc != 0 {
-		if _, err = io.ReadFull(z.r, z.buf[:2]); err != nil {
-			return hdr, noEOF(err)
+		crcB, crcErr := z.readIntoBuf(2)
+		if crcErr != nil {
+			return hdr, noEOF(crcErr)
 		}
-		digest := binary.LittleEndian().Uint16(z.buf[:2])
+		digest := binary.LittleEndian().Uint16(crcB)
 		if digest != uint16(z.digest) {
 			return hdr, ErrHeader
 		}
@@ -273,12 +285,13 @@ func (z *Reader) Read(p []byte) (n int32, rerr error) {
 		}
 
 		// Finished file; check checksum and size.
-		if _, err := io.ReadFull(z.r, z.buf[:8]); err != nil {
-			z.err = noEOF(err)
+		trailer, terr := z.readIntoBuf(8)
+		if terr != nil {
+			z.err = noEOF(terr)
 			return n, z.err
 		}
-		digest = binary.LittleEndian().Uint32(z.buf[:4])
-		size = binary.LittleEndian().Uint32(z.buf[4:8])
+		digest = binary.LittleEndian().Uint32(trailer[:4])
+		size = binary.LittleEndian().Uint32(trailer[4:8])
 		if digest != z.digest || size != z.size {
 			z.err = ErrChecksum
 			return n, z.err
