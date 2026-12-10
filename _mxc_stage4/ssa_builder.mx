@@ -5090,6 +5090,35 @@ func (fb *ssaFuncBuilder) buildSwitch(s *syntax.SwitchStmt) {
 		defaultBlock = (*SSABasicBlock)(fb.newBlock("switch.default"))
 	}
 
+	// Two case clauses with the same constant can never both run, and go/types
+	// rejects it on the legacy side while stage4 compiled the second silently.
+	// Values written differently (1 and 0x1, or K and 2) are the same case, so
+	// the comparison is on the folded constant, not on the source text.
+	{
+		dupSeen := newStrSetGrow(runtime.CurrentArena())
+		for _, clause := range s.Body {
+			if clause.Cases.IsNil() {
+				continue
+			}
+			dupExprs := []syntax.Expr{clause.Cases}
+			if list, ok := syntax.AsListExpr(clause.Cases); ok {
+				dupExprs = list.ElemList
+			}
+			for _, de := range dupExprs {
+				cv := tcEvalConstExpr(de, fb.fileScope, -1)
+				if cv == nil {
+					continue
+				}
+				dkey := types.ConstText(cv)
+				if dupSeen.has(dkey) {
+					addCompileError(fb.errPos() | "duplicate case in switch: " | dkey | " appears twice")
+					continue
+				}
+				dupSeen.add(dkey)
+			}
+		}
+	}
+
 	{
 		var zzq11 []syntax.Expr
 	for _, clause := range s.Body {
