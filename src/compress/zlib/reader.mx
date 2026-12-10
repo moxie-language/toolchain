@@ -33,8 +33,10 @@ import (
 	"io"
 )
 
-zlibDeflate   = 8
-zlibMaxWindow = 7
+// Spelled, because an unspelled package binding is an int32 and cannot be
+// compared with the byte the header is read into.
+zlibDeflate   byte = 8
+zlibMaxWindow byte = 7
 
 
 type reader struct {
@@ -92,15 +94,16 @@ func (z *reader) Read(p []byte) (n int32, rerr error) {
 	}
 
 	// Finished file; check checksum.
-	if _, err := io.ReadFull(z.r, z.scratch[0:4]); err != nil {
-		if err == io.EOF {
-			err = io.ErrUnexpectedEOF
+	trailer, terr := z.readIntoScratch(4)
+	if terr != nil {
+		if terr == io.EOF {
+			terr = io.ErrUnexpectedEOF
 		}
-		z.err = err
+		z.err = terr
 		return n, z.err
 	}
 	// ZLIB (RFC 1950) is big-endian, unlike GZIP (RFC 1952).
-	checksum := binary.BigEndian().Uint32(z.scratch[:4])
+	checksum := binary.BigEndian().Uint32(trailer)
 	if checksum != z.digest.Sum32() {
 		z.err = ErrChecksum
 		return n, z.err
@@ -119,6 +122,17 @@ func (z *reader) Close() (err error) {
 	return z.err
 }
 
+// readIntoScratch reads n bytes and returns the STORAGE it read into. Callers
+// used `io.ReadFull(z.r, z.scratch[0:n])`, but a subslice is a COPY in Moxie, so
+// the read filled a throwaway and z.scratch kept its old bytes - which made the
+// header check fail on every stream ("zlib: invalid header") and the Adler-32
+// trailer compare stale data. Same defect as gzip (R60).
+func (z *reader) readIntoScratch(n int32) (b []byte, err error) {
+	b = []byte{:n}
+	_, err = io.ReadFull(z.r, b)
+	return b, err
+}
+
 func (z *reader) Reset(r io.Reader, dict []byte) (err error) {
 	*z = reader{decompressor: z.decompressor}
 	// Always buffer: see gzip.Reset. The Adler-32 trailer is read from this
@@ -126,28 +140,30 @@ func (z *reader) Reset(r io.Reader, dict []byte) (err error) {
 	z.r = bufio.NewReader(r)
 
 	// Read the header (RFC 1950 section 2.2.).
-	_, z.err = io.ReadFull(z.r, z.scratch[0:2])
-	if z.err != nil {
-		if z.err == io.EOF {
-			z.err = io.ErrUnexpectedEOF
+	hdrB, hdrErr := z.readIntoScratch(2)
+	if hdrErr != nil {
+		if hdrErr == io.EOF {
+			hdrErr = io.ErrUnexpectedEOF
 		}
+		z.err = hdrErr
 		return z.err
 	}
-	h := binary.BigEndian().Uint16(z.scratch[:2])
-	if (z.scratch[0]&0x0f != zlibDeflate) || (z.scratch[0]>>4 > zlibMaxWindow) || (h%31 != 0) {
+	h := binary.BigEndian().Uint16(hdrB)
+	if (hdrB[0]&0x0f != zlibDeflate) || (hdrB[0]>>4 > zlibMaxWindow) || (h%31 != 0) {
 		z.err = ErrHeader
 		return z.err
 	}
-	haveDict := z.scratch[1]&0x20 != 0
+	haveDict := hdrB[1]&0x20 != 0
 	if haveDict {
-		_, z.err = io.ReadFull(z.r, z.scratch[0:4])
-		if z.err != nil {
-			if z.err == io.EOF {
-				z.err = io.ErrUnexpectedEOF
+		dictB, dictErr := z.readIntoScratch(4)
+		if dictErr != nil {
+			if dictErr == io.EOF {
+				dictErr = io.ErrUnexpectedEOF
 			}
+			z.err = dictErr
 			return z.err
 		}
-		checksum := binary.BigEndian().Uint32(z.scratch[:4])
+		checksum := binary.BigEndian().Uint32(dictB)
 		if checksum != adler32.Checksum(dict) {
 			z.err = ErrDictionary
 			return z.err
