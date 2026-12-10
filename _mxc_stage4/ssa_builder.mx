@@ -10443,6 +10443,11 @@ func (fb *ssaFuncBuilder) buildUnsafeSlice(argList []syntax.Expr) (s SSAValue) {
 // a map, a slice, an interface, a pointer, a channel, a function - has none, and
 // accepting one emits a comparison LLVM rejects.
 func orderedType(t types.Type) (ok bool) {
+	// Asked FIRST: a byte slice is not a Basic, and the early return below
+	// would otherwise make the string case unreachable.
+	if byteSliceOrdered(t) {
+		return true
+	}
 	b := types.AsBasic(types.SafeUnderlying(t))
 	if b == nil {
 		return false
@@ -10454,6 +10459,20 @@ func orderedType(t types.Type) (ok bool) {
 	// numeric and untyped but not IsOrdered, and a constant is always a number or
 	// a string. Without this the rule rejected `'a' <= c` in mxregexp.
 	return b.Info&types.IsUntyped != 0 && b.Info&(types.IsInteger|types.IsFloat|types.IsString) != 0
+}
+
+// byteSliceOrdered reports whether t is a byte slice, which in Moxie IS a
+// string: `string` and `[]byte` are one type, and a string is ordered, so two
+// byte slices compare lexicographically. R38's rule refused every slice and
+// therefore refused this one, which is what sort.SearchStrings and
+// sort.compareByteSlices do (f7/sort, and search.mx before it).
+func byteSliceOrdered(t types.Type) (ok bool) {
+	s := types.AsSlice(types.SafeUnderlying(t))
+	if s == nil {
+		return false
+	}
+	eb := types.AsBasic(types.SafeUnderlying(s.Elem))
+	return eb != nil && eb.Kind == types.Uint8
 }
 
 // cmpOpText is the operator as source spells it, for the diagnostic.
