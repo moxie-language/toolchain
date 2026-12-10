@@ -719,6 +719,6 @@ The compiler automatically marks functions as `async` when they contain channel 
 - [language.md](language.md) — complete language reference
 - [concurrency.md](concurrency.md) — spawn, channels, select
 - [memory.md](memory.md) — arenas, ownership, the return protocol
-- [restrictions.md](restrictions.md) — every removed construct and its replacement
+- [type-rules.md](type-rules.md) — every removed construct and its replacement
 - [patterns.md](patterns.md) — the shapes that follow from the axioms
 - [README.md](README.md) — the rest of the set

@@ -14,7 +14,7 @@ a rule.
 | 1 | [axioms.md](axioms.md) | the three axioms, the pentalogue and octalogue, the 49 lemmas, the residue, the tooling corollaries |
 | 2 | [architecture.md](architecture.md) | domains, the compilation pipeline, coupling, where state lives |
 | 3 | [language.md](language.md) | the complete language reference |
-| 4 | [restrictions.md](restrictions.md) | what is removed and what replaces it (all compile errors) |
+| 4 | [type-rules.md](type-rules.md) | the type rules, each stated with the invariant it protects (all compile errors) |
 | 5 | [memory.md](memory.md) | arenas, ownership, the return protocol, sovereign types, growth |
 | 6 | [slices.md](slices.md) | slice discipline, the reader/writer shapes, the cost model |
 | 7 | [concurrency.md](concurrency.md) | spawn, channels, select, breakers, managers and workers, wasm hub |
