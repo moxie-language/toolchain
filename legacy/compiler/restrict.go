@@ -1215,7 +1215,6 @@ func (c *compilerContext) checkPackageRestrictions(pkg *loader.Package) {
 	if !isUserPackageByPath(checkPath) {
 		return
 	}
-	isMainPkg := pkg.Pkg.Name() == "main"
 	initCount := 0
 	for _, f := range pkg.Files {
 		for _, decl := range f.Decls {
@@ -1223,9 +1222,9 @@ func (c *compilerContext) checkPackageRestrictions(pkg *loader.Package) {
 			case *ast.FuncDecl:
 				if d.Name.Name == "init" && d.Recv == nil {
 					initCount++
-					if isMainPkg {
-						c.addError(d.Pos(), "moxie: init() is not allowed in main package: use main() for program entry")
-					}
+					// R68: init() in package main is legal. The initialiser runs
+					// for every package including main, so refusing it was a
+					// restriction with nothing behind it.
 					if initCount > 1 {
 						c.addError(d.Pos(), "moxie: at most one init() per package")
 					}
