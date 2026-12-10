@@ -231,6 +231,25 @@ A tier closes only when every fixture in it is green under A1-A8. A defect found
 in F3 does not stop F4's fixtures from being written, but it does stop F3 from
 closing, and the R-item stays open.
 
+**Measured 2026-12-10** (A on both sides; the pair is unusable, see R49/R55), from the
+suite's own log, per directory:
+
+| directory | pass | fail |
+|---|---|---|
+| `push` | 20 | 0 |
+| `maps` | 16 | 1 case (`maps/codec`, R53) |
+| `generics` | 11 | 0 |
+| `iface` | 9 | 0 |
+| `f7` | 8 | 0 |
+| `combo` | 6 | 0 |
+| `arrays` | 4 | 0 |
+| `put` | 2 | 0 |
+| `restrict`, `sovereign`, `syntax` | 1 each | 0 |
+
+Total **79 passed, 1 failed**. The tiers F0-F6 are green in that measure; F7 is green
+apart from `maps/codec`, which is F7.10 and belongs to the map tier (F3) as well - a
+map crossing a channel is an F3 shape and an F7 witness at once.
+
 ---
 
 ### F0. the two compilers agree on the source text and on the rule set
