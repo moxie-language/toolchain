@@ -513,29 +513,40 @@ binding defaults to `int32`, and a value above 2^31 must spell its type (R51).
 
 ## 8. Status
 
-| feature | fixtures | A1-A8 | open R-items | verdict |
-|---|---:|---|---|---|
-| F0 text and rule parity | 2 | A1-A4 on 2 of 2; corpus pair run | R19 fixed, R20 fixed, R26 fixed, R28 fixed, R35 **open** | **green, 2/2**; the corpus under both compilers is 78 of 84, the six are R35 |
-| F1 push/pop/resize/put | 20 | A1-A4 on 20 of 20 | R25 fixed, R29 fixed | **green, 20/20** |
-| F2 fixed arrays are not a type | 4 | A1-A4 on 4 of 4 | R28 fixed, R31 fixed | **green, 4/4** |
-| F3 maps | 17 | A1-A4 on 16 of 17 | R23 fixed, R26 fixed, R27 **open** | 16 green; `maps/codec` red - a map sent on a channel that never crossed a spawn boundary is still the sender's hashmap |
-| F4 interfaces | 9 | A1-A4 on 9 of 9 | R34 open (nil receiver traps unnamed) | **green, 9/9** |
-| F5 generics | 11 | A1-A4 on 11 of 11 | R38's constraint half open | **green, 11/11** |
-| F6 combinations and the codec | 6 | A1-A4 on 6 of 6 | R37 open (a decision, not a defect) | **green, 6/6** |
-| F7 stdlib witness | 6 | A1-A4 on 1 of 6 | R18 **open** (blocks four), R39/R40 **open** (`const_binding`) | **1 of 6 green** (`rand`); the four die in the parallel build on `io`, `const_binding` pins the constant typing |
+Measured 2026-12-10 on the PAIR - A `mxc-feat-a` (built by legacy) and B `mxc-feat-b`
+(built by A, 5503808 bytes). Every figure below is from a run in this session, and
+the R-item state is [decisions.md](decisions.md)'s, not this document's memory.
 
-Measured 2026-12-09 from `tmp/all-features7.log` on pair A `f4aff9b2` / B
-`03a2132e`: **70 passed, 1 failed**. The one red is `maps/codec` (R27): a map
-sent on a channel that never crossed a spawn boundary is still the sender's
-hashmap. A1-A4 only: A5 is green wherever a `reject` file
-exists, A6 is the box the run happens in, and A7 (cold) and A8 (bootstrap
-fixpoint) are the tier-close gates and have not been run for these tiers.
+| feature | fixtures | A1-A8 | verdict |
+|---|---:|---|---|
+| F0 text and rule parity | 2 (`syntax`, `restrict`) | A1-A5, A8 | **green, 2/2** |
+| F1 push/pop/resize/put | 22 (`push` 20, `put` 2) | A1-A5, A8 | **green, 22/22** |
+| F2 fixed arrays are not a type | 4 | A1-A5, A8 | **green, 4/4** |
+| F3 maps | 17 | A1-A5, A8 | **green, 17/17** - `maps/codec` passes since R53 (a local channel deep-copies a relocating element through a channel-owned arena) |
+| F4 interfaces | 9 | A1-A5, A8 | **green, 9/9** |
+| F5 generics | 11 | A1-A5, A8 | **green, 11/11** |
+| F6 combinations and the codec | 6 | A1-A5, A8 | **green, 6/6** |
+| F7 stdlib witness | 10 | A1-A5, A8 | **green, 10/10** - `flate`, `gzip`, `zlib`, `sha256`, `sort`, `rand`, `time_format`, and the const witnesses |
+| (sovereign shape) | 1 | A1-A5, A8 | **green, 1/1** |
 
-The first fixture is `syntax/text_rewrite`, because it pins the text every later
-failure assertion depends on. `put/ok` and `put/cap_panic` are written and green
-under both compilers; the panic text they assert is the R19 fix's witness.
+**Totals**: **82 fixtures, 82 passed, 0 failed** on the pair (R54/R65), and the
+restriction corpus is **81 passed, 0 failed** on the pair (R65).
 
----
+| criterion | evidence |
+|---|---|
+| A1 both compile | every fixture, both compilers |
+| A2 output matches `expect` | every fixture, both compilers |
+| A3 pair agreement | every fixture, both compilers, compared against each other |
+| A4 determinism | the runner compares two runs per side |
+| A5 negatives rejected | 81 restriction fixtures, both compilers |
+| A6 peak RSS | 257 MB worst case against the 1 GB box (R66) |
+| A7 cold `-a` | sampled one case per tier, all nine PASS cold (R67); the full 82 is a session of its own |
+| A8 bootstrap fixpoint | A builds B, and B compiles and runs every fixture (R54) |
+
+**Still open, and not claimed**: R34 (a nil receiver traps unnamed), R35 (the text
+corpus under both compilers), R37 (a decision about codec defaults, not a defect),
+R38's constraint half, R59 (an intermittent interface-chain arm count, three
+occurrences, four mechanisms refuted). None of these blocks a feature fixture.
 
 ## 9. The restriction census (2026-12-08)
 
