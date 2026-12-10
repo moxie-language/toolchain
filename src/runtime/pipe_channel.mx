@@ -458,7 +458,28 @@ func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 		PipeChanSendStructural(ch, td, value)
 		return
 	}
-	chanSend(ch, value, op)
+	if ch == nil || td == nil {
+		chanSend(ch, value, op)
+		return
+	}
+	// LOCAL channel, relocating element. The queue is a ring of fixed slots
+	// written with a memcpy, so storing the element's bytes would hand the
+	// receiver the SENDER's pointers - a map would cross as its hashmap
+	// pointer and the two ends would share one map (R53). The bytes are still
+	// what goes in the slot, but their CONTENT is decoded into the channel's
+	// own arena first, so the receiver gets a copy that outlives this frame.
+	frame, ok := codecFrameEncode(nil, td, value, ch.elementSize)
+	if !ok {
+		runtimePanic("chan: cannot encode a local send")
+	}
+	tmp := alloc(ch.elementSize, nil, nil)
+	SovereignSetArena(ch.arena)
+	decoded := codecFrameDecode(nil, td, tmp, ch.elementSize, frame)
+	SovereignRestoreArena(ch.arena)
+	if !decoded {
+		runtimePanic("chan: cannot decode a local send into the channel arena")
+	}
+	chanSend(ch, tmp, op)
 }
 
 // ChanRecvStructural is ChanRecvDual's structural counterpart.
@@ -466,7 +487,21 @@ func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 	if ch != nil && ch.class == chanClassShared {
 		return PipeChanRecvStructural(ch, td, value)
 	}
-	return chanRecv(ch, value, op)
+	if ch == nil || td == nil {
+		return chanRecv(ch, value, op)
+	}
+	// LOCAL channel, relocating element: the slot holds a copy owned by the
+	// channel's arena, so it is encoded again and decoded into the CALLER's
+	// arena - which is what makes the received value the receiver's own.
+	tmp := alloc(ch.elementSize, nil, nil)
+	if !chanRecv(ch, tmp, op) {
+		return false
+	}
+	frame, ok := codecFrameEncode(nil, td, tmp, ch.elementSize)
+	if !ok {
+		runtimePanic("chan: cannot encode a local receive")
+	}
+	return codecFrameDecode(nil, td, value, ch.elementSize, frame)
 }
 
 // tryPipeSend attempts a NON-blocking send on a spawn-bound channel, encoding
