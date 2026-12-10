@@ -7910,16 +7910,18 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		// or not depending on what ran before, which makes "rebuild all" do
 		// different work on the same tree. With -a the prepass typechecks it
 		// and rewrites the file.
-		if !bst.forceRebuild && mxutil.FileExists(cachedMxh) {
-			// Every package's mxh is on disk, so nothing here needs a graph:
-			// a later package whose mxh is missing loads this one from the
-			// file as part of its own closure, and the dispatch index below
-			// is built by reading the text. Loading it eagerly made the
-			// registry hold every package compiled so far, and a typecheck
-			// then paid for that universe on every pointer its return
-			// protocol walked.
-			continue
-		}
+		// The `.mxh` skip that used to be here was UNSOUND and is gone.
+		// Skipping the typecheck leaves the package with types but no SSA, and
+		// `findIfaceImpls` scans SSA members for the arms a dispatch chain can
+		// call: measured 2026-12-09, a warm build of `f7/flate` emitted a chain
+		// of 18 arms that did not contain `bytes.(*Reader).Read`, so
+		// `flate.NewReader(bytes.NewReader(packed))` panicked with "interface
+		// dispatch: no impl for Read (18 impl(s), none matches)" while the same
+		// source built cold worked (R50). The typecheck is what registers a
+		// package's functions; the `.mxh` carries its TYPES and not its arms, so
+		// the file can save the type resolution and never the typecheck itself.
+		// It is still written and still read (below, for closures that only need
+		// names), it just no longer decides whether a package is typechecked.
 		// The typecheck needs its import closure in the registry, in
 		// dependency order, so each mxh resolves its imports' names while it
 		// parses - and nothing beyond it. Everything outside this package's
