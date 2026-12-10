@@ -1804,12 +1804,24 @@ func (pb *ssaPkgBuilder) buildVarInitStores(fb *ssaFuncBuilder) {
 				if ssaIsNil(multiVals[ni]) {
 					break
 				}
+				if d.Type.IsNil() {
+					fb.checkBindingRepr(name.Value, multiVals[ni])
+				}
 				fb.buildStore(exprName(name), multiVals[ni])
 				continue
 			}
 			if !rhsBuilt {
 				rhs = fb.buildExpr(d.Values)
 				rhsBuilt = true
+				if d.Type.IsNil() {
+					// A spelled type is the fix, not the error: the initialiser
+					// converts to it, so only an UNSPELLED binding is checked.
+					// The line comes from the DECLARATION: the binding is stored
+					// by a synthetic __varinit, and a diagnostic that named that
+					// could not be located in the source.
+					fb.curLine = int32(d.Pos().Line())
+					fb.checkBindingRepr(name.Value, rhs)
+				}
 			}
 			if ssaIsNil(rhs) {
 				break
@@ -3757,6 +3769,43 @@ func (fb *ssaFuncBuilder) checkDefaultRepr(val SSAValue, what string) {
 	if msg := constReprError(cv, dt); msg != "" && !constReprSkipUnsigned(dt, cv, explicitNeg) {
 		addCompileError(fb.errPos() | "cannot use " | types.ConstText(cv) | " as " | types.TypeString(dt) | " value in " | what | " (" | msg | ")")
 	}
+}
+
+// checkBindingRepr reports a PACKAGE-LEVEL binding whose constant initialiser
+// does not fit the type it takes by default. The binding is a variable, Moxie's
+// integer default is int32, and docs/language.md says a value above 2^31 must
+// spell its type - so the diagnostic belongs at the DECLARATION and must name
+// the fix. Before this, `Big = 0xC1059ED8` was accepted at the declaration and
+// failed at every USE with "cannot use value of type int32 as uint32 in
+// assignment", which names neither the declaration nor the overflow (R39/R40).
+func (fb *ssaFuncBuilder) checkBindingRepr(name string, val SSAValue) {
+	if ssaIsNil(val) || (val).SSAType() == nil || name == "" {
+		return
+	}
+	if fb.fn == nil || fb.fn.Pkg == nil || fb.fn.Pkg.Pkg == nil {
+		return
+	}
+	b := types.AsBasic(types.SafeUnderlying((val).SSAType()))
+	if b == nil || b.Info&types.IsUntyped == 0 {
+		return
+	}
+	cv, explicitNeg := constValueOf(val)
+	if cv == nil {
+		return
+	}
+	dt := defaultReprType(b)
+	if dt == nil {
+		return
+	}
+	if msg := constReprError(cv, dt); msg == "" || constReprSkipUnsigned(dt, cv, explicitNeg) {
+		return
+	}
+	sugg := "int64"
+	if u32 := types.Typ[types.Uint32].Type(); constReprError(cv, u32) == "" {
+		sugg = "uint32"
+	}
+	addCompileError(fb.errPos() | "value " | types.ConstText(cv) | " overflows " | types.TypeString(dt) |
+		" in package binding " | name | "; spell the type (e.g. `" | name | " " | sugg | " = " | types.ConstText(cv) | "`)")
 }
 
 // adoptSiblingType gives an untyped shift its sibling operand's type when that
