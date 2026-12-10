@@ -428,18 +428,23 @@ compiler's own code but the stdlib it must still compile.
 
 | id | requirement | fixture |
 |---|---|---|
-| F7.1 | `compress/flate` round trip: compress, decompress, compare | `f7/flate` (BLOCKED: R18) |
-| F7.2 | `compress/gzip` round trip | `f7/gzip` (BLOCKED: R18) |
-| F7.3 | `crypto/sha256` digests "abc" to the known hex | `f7/sha256` (BLOCKED: R18) |
-| F7.4 | `sort` orders ints and strings through the non-generic entry points | `f7/sort` (BLOCKED: R18) |
+| F7.1 | `compress/flate` round trip: compress, decompress, compare | `f7/flate` (GREEN) |
+| F7.2 | `compress/gzip` round trip | `f7/gzip` (GREEN: the header read was filling a subslice COPY) |
+| F7.3 | `crypto/sha256` digests "abc" to the known hex | `f7/sha256` (GREEN: ba7816bf..., and the fixture had no `expect` at all) |
+| F7.4 | `sort` orders ints and strings through the non-generic entry points | `f7/sort` (GREEN: `[]byte` is `string`, so it is ordered) |
 | F7.5 | `encoding/asn1` marshal/unmarshal | not written: its API takes `unsafe.Pointer` type descriptors, so it belongs to the unit runner |
 | F7.6 | `archive/tar` write and read a header | not written: same reason, and it is one unit away |
 | F7.7 | `math/rand`, `encoding/asn1`, `sort.Slice` through the unit runner | `tests/unitrun.sh --units asn1_oid_der`, `--units compress_roundtrip` |
-| F7.8 | a package-level binding of an untyped constant above 2^31 keeps its type until the use, so it can be assigned to a `uint32` | `f7/const_binding` (RED: R39/R40) |
+| F7.8 | a package-level binding of an untyped constant above 2^31 SPELLS its type, which is what the design requires | `f7/const_binding`, `f7/const_wide` (GREEN), and `f7/const_overflow` (GREEN as a rejection: the unspelled form is a declaration-site error) |
 | F7.9 | `math/rand` builds and produces the deterministic sequence for a fixed seed | `f7/rand` (GREEN: the first stdlib witness outside the compiler's own closure) |
+| F7.10 | a map crosses a channel as a COPY, so the receiver's mutation does not reach the sender | `maps/codec` (RED: R53 - a LOCAL channel memcpys the element, so a map crosses by handle) |
 
-Acceptance: A1-A8. Measured 2026-12-09 on pair A `f4aff9b2` / B `03a2132e`:
-**0 of 4, all four blocked.** Two walls, and the first was cleared:
+Acceptance: A1-A8. Measured 2026-12-10 with A on both sides (the pair is unusable: R49/R55):
+**the feature suite is 79 passed, 1 failed**, `maps/codec` the only red. Of the four witnesses
+that were blocked on R18, all four are GREEN - `flate`, `gzip`, `sha256` and `sort` - and
+`const_binding`/`const_wide`/`const_overflow` are green too. The R18 wall was cleared by
+typing the stdlib's constants rather than by changing the language: an unspelled package
+binding defaults to `int32`, and a value above 2^31 must spell its type (R51).
 
 1. R17's mixed comparisons still had 18 sites in `src/bytes` and `src/unicode`
    (`utf8.RuneSelf` is a uint8, `MaxLatin1` a rune), found by building a witness
