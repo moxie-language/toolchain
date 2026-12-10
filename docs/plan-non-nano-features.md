@@ -570,34 +570,46 @@ The corpus is 83 fixtures after the three the array and `pop` changes retired
 So "remove the restrictions" is 22 items, not 83. The other 61 are either what
 makes the language coherent or what makes a wrong program fail.
 
-### The 23 feature removals, cheapest first
+### The 23 rows, reclassified against the spec (2026-12-10)
 
-| # | fixture | refuses | removing it means | cost |
-|---|---|---|---|---|
-| 1 | ~~`reject_pop_expression`~~ | `v := pop(s)` | **DONE** (R29): stage4 drops the statement-only error and always emits the shrink; legacy hoists the value form into a read plus a resize before the statement that used it | S |
-| 2 | `reject_plus_text`, `reject_plus_text_const`, `reject_plusassign_text` | `+` and `+=` on text | delete the rejection; the `+` rewrite to a concat call already exists | S |
-| 3 | `reject_append_builtin`, `reject_internal_append` | `append` | bind `append` to `push` in the universe | S |
-| 4 | `reject_new_builtin` | `new(T)` | lower `new(T)` to `&T{}` | S |
-| 5 | `reject_init_in_main` | `init()` in package main | delete the check; the initialiser already runs | S |
-| 6 | `reject_edge_user_struct` | a user struct in the `edge` argument | delete the check | S |
-| 7 | `reject_int_type`, `reject_uint_type` | predeclared `int`, `uint` | declare them as `int32`/`uint32` aliases | S-M |
-| 8 | `reject_fallthrough` | `fallthrough` | lower it in both SSA builders | M |
-| 9 | `reject_const_anywhere` | package-scope `const` | real constant declarations in both front ends | M |
-| 10 | `reject_global_mutation_closure` | a package global written outside `init` | delete the check: each domain has its own copy, so a write is domain-local and safe | M |
-| 11 | `reject_go_statement` | `go f()` | lower to `spawn` | M |
-| 12 | `reject_method_value` | `x.M` as a value | a method value is a receiver-bound code pointer | M |
-| 13 | `reject_variadic_generic` | a variadic generic function | instantiate the variadic signature | M |
-| 14 | `reject_chan_pointer`, `reject_chan_pointer_value`, `reject_chan_opaque_pointer`, `reject_spawn_pointer_param` | a pointer across a spawn boundary | the structural codec already deep-copies a value graph; a pointer is the same walk | M-L |
-| 15 | `reject_closure_capture` | a closure reading the enclosing frame | needs a closure environment, which the arena model deliberately lacks: the enclosing frame is released at return | L |
-| 16 | `reject_complex64` | `complex64`, `complex128`, `complex`, `real`, `imag` | a new basic kind through arithmetic, printing, the codec and the descriptors | L |
-| 17 | (no fixture) | a value receiver on a defined type: `func (u Unit) M()` is refused with "value receiver is not allowed: use pointer receiver" | delete the check; a value receiver is a copy, and losing a mutation is the author's business, not a language error. A named slice or map is already the exception | S |
+The table below was written as "23 feature removals" on the theory that a refused
+feature was always debt. **That theory is wrong for 21 of the 23 rows**, and this
+column is the correction: each row was checked against the normative documents, and
+what the census called debt is in almost every case a decision the language states
+plainly. Implementing them would have contradicted the spec, which is exactly what
+happened when row 2 was implemented on 2026-12-10 and had to be reverted (R63).
 
-Item 17 has no fixture, which is the census's own blind spot: a rule the compiler enforces and the corpus never exercises is invisible to a count taken from the corpus. It was found by writing F4.1 - the interface fixture's "value receiver satisfies the interface" case - and it is worth a fixture of its own for exactly that reason.
+| # | refuses | verified disposition | where the rule is stated |
+|---|---|---|---|
+| 1 | `v := pop(s)` | **DONE** (R29) | - |
+| 2 | `+` / `+=` on text | **SPEC** - text is a slice; `\|` concatenates slices | language.md "text is a mutable byte slice"; R63 withdrew the implementation |
+| 3 | `append` | **SPEC** - "does not exist in any spelling" | language.md:230 |
+| 4 | `new(T)` | **SPEC** - not in the predeclared list | language.md:141-170 |
+| 5 | `init()` in main | **DONE** (R68) | - |
+| 6 | a user struct as an Edge | **MODEL** - D19 rule 2: identity, not shape | docs/memory-model.md section 4 |
+| 7 | predeclared `int`, `uint` | **SPEC** - not in the predeclared list | language.md:141-170 |
+| 8 | `fallthrough` | **SPEC** - "There is no `fallthrough` statement" | language.md:1176 |
+| 9 | package-scope `const` | **SPEC** - "Moxie has no `const` keyword" | language.md:449 |
+| 10 | a global written outside `init` | **MODEL** - each domain has its own copy, so a write means two things | CLAUDE.md "Package-scoped variables remain IMMUTABLE" |
+| 11 | `go f()` | **SPEC** - a domain is a thread; `spawn` is the primitive | CLAUDE.md "no goroutines" |
+| 12 | `x.M` as a value | **MODEL** - a closure has no environment to carry the receiver | CLAUDE.md "Closures Do Not Capture Outer Scope" |
+| 13 | a variadic generic | **OPEN** - the only row that looks like a real gap: nothing in the spec forbids it | - |
+| 14 | a pointer across a spawn bound | **MODEL** - spawn passes copied values and channel handles only | CLAUDE.md "Values are copied; channels are shared" |
+| 15 | a closure reading the enclosing frame | **MODEL** - there is no closure environment, by design | CLAUDE.md "Closures Do Not Capture Outer Scope" |
+| 16 | `complex64`, `complex128`, `complex`, `real`, `imag` | **SPEC** - removed names | CLAUDE.md "no `complex`" |
+| 17 | a value receiver on a struct | **SPEC** - "compile error: value receiver" | language.md:816 |
 
-Order is by machinery, not by preference: 1-6 are deletions of a check plus one
-lowering each; 7-13 need a real front-end change; 14-16 need runtime machinery.
-The array removal (D1) is not in this list: `[N]T` is a type the language does not
-have, so a program that writes one gets `undefined` like any other unknown type.
+**So the count is not 23 removals.** It is: 2 done (rows 1 and 5), 1 open and
+plausibly real (row 13), and **20 rules that the language states on purpose**. The
+plan's own triage already had the right category for them - "construct definitions:
+keep the rule, rename it, and say which invariant it protects" - and the 23-row
+table simply filed them in the wrong group.
+
+What that means for the work: the remaining task is not implementation, it is
+**renaming and documentation** - `docs/restrictions.md` becomes `docs/type-rules.md`,
+each rule states the invariant it protects, and the fixtures stop being called
+"reject" cases and start being called what they are. Row 13 is the one item to
+investigate as a defect.
 
 ### What this changes in the plan
 
