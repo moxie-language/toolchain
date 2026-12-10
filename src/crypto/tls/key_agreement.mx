@@ -84,9 +84,16 @@ func (ka *rsaKeyAgreement) generateClientKeyExchange(config *Config, clientHello
 	preMasterSecret := []byte{:48}
 	preMasterSecret[0] = byte(clientHello.vers >> 8)
 	preMasterSecret[1] = byte(clientHello.vers)
-	_, err := io.ReadFull(config.rand(), preMasterSecret[2:])
-	if err != nil {
+	// `preMasterSecret[2:]` is a SUBSLICE COPY, so the random bytes landed in a
+	// throwaway and the premaster secret kept 46 zeros - every RSA key exchange
+	// would derive a session key the server does not share (R60). Read into a
+	// local and copy the result into the secret.
+	randBytes := []byte{:46}
+	if _, err := io.ReadFull(config.rand(), randBytes); err != nil {
 		return nil, nil, err
+	}
+	for i := 0; i < 46; i++ {
+		preMasterSecret[i+2] = randBytes[i]
 	}
 
 	rsaKey, ok := cert.PublicKey.(*rsa.PublicKey)
