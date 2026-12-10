@@ -174,7 +174,11 @@ func (z *Reader) readString() (out []byte, rerr error) {
 // readHeader reads the GZIP header according to section 2.3.1.
 // This method does not set z.err.
 func (z *Reader) readHeader() (hdr Header, err error) {
-	if _, err = io.ReadFull(z.r, z.buf[:10]); err != nil {
+	// Read into a LOCAL slice and copy it in: a subslice is a COPY in Moxie, so
+	// `io.ReadFull(z.r, z.buf[:10])` filled a throwaway and left z.buf zero,
+	// which read as an invalid header on every stream (f7/gzip).
+	head := []byte{:10}
+	if _, err = io.ReadFull(z.r, head); err != nil {
 		// RFC 1952, section 2.2, says the following:
 		//	A gzip file consists of a series of "members" (compressed data sets).
 		//
@@ -183,6 +187,9 @@ func (z *Reader) readHeader() (hdr Header, err error) {
 		// side of caution, Go interprets this to mean "zero or more".
 		// Thus, it is okay to return io.EOF here.
 		return hdr, err
+	}
+	for i := 0; i < 10; i++ {
+		z.buf[i] = head[i]
 	}
 	if z.buf[0] != gzipID1 || z.buf[1] != gzipID2 || z.buf[2] != gzipDeflate {
 		return hdr, ErrHeader
