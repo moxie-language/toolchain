@@ -1,16 +1,18 @@
 # Nanoize: the remaining open issues
 
-Revision 2, 2026-12-11. Working plan, and mostly executed. The feature work it
-follows is [plan-non-nano-features.md](plan-non-nano-features.md): **82 of 82
-feature fixtures passed on the pair** (A built by legacy, B built by A) and **81 of
-81 restriction fixtures passed on the pair** before this plan's changes; the pair
-is being re-measured against the current compiler. The defect record is
+Revision 3, 2026-12-11. Working plan, executed. The feature work it follows is
+[plan-non-nano-features.md](plan-non-nano-features.md), whose acceptance was
+**82 of 82 feature fixtures on the pair** (A built by legacy, B built by A) and
+**81 of 81 restriction fixtures**; this plan's changes moved both numbers and the
+tree now measures **85 of 85** and **79 of 79** (two restriction fixtures were
+retired as testing rules that do not exist). The defect record is
 [decisions.md](decisions.md); the rules are [type-rules.md](type-rules.md).
 
-Of the six defects this plan named, five are closed (R34, R33, R35, R37, R22) and
-two - R59 and R44 - closed as **not reproducible over 18 builds** rather than
-fixed. What is left is the measurement: the full pair run and the cold sweep.
-Section 2 says what each one turned out to be.
+All six defects this plan named are closed. R34, R33, R35, R37 and R22 as
+decisions or fixes; **R59 was reproduced, root-caused and fixed** on the last
+run, and R44 stays closed as not reproducible. The pair is green on the final
+tree: **85 of 85 features, 79 of 79 restrictions**. What is left is the cold
+sweep (A7). Section 2 says what each one turned out to be.
 
 ## 0. What "remaining" means
 
@@ -87,18 +89,18 @@ remove is gone: the only OPEN rows left are the ones this plan names.
 All six are closed on 2026-12-11. The measurements are in
 [decisions.md](decisions.md); this is what each one turned out to be.
 
-**R59 - an interface chain with too few arms. NOT REPRODUCIBLE, 0 of 18 builds.**
-The plan's instrument was the arm count of `fmt.(*pp).handleMethods`, and the
-provocation was the first build after a compiler rebuild. Both were run: with
-`mxc-feat-a` (legacy-built) eight warm builds of `tests/features/iface/stringer`
-and one `-a` build all produced `83615a5bdaf060df`; with `mxc-feat-b` rebuilt by
-A, the FIRST build afterwards and eight more produced `4eddaeccd0b985ca` every
-time, `handleMethods` at `0x10a0`, output `(2,3)`. The `.mxh` half of the old
-theory is moot in this tree - the cache holds `pkg-*.bc` and no `.mxh` at all,
-because R50 removed the typecheck skip that made a stale `.mxh` dangerous. The
-mechanism was never named, so it stays on the watch list as "not reproducible"
-rather than "fixed": what closes is the acceptance's first half, and the rate is
-0 of 18.
+**R59 - an interface chain with too few arms. REPRODUCED, FIXED.** The
+reproduction was not the first build after a compiler rebuild: it was the full
+feature suite, where `iface/stringer` printed `?` where `(2,3)` belongs on both
+compilers, with the same binary hash and `fmt.(*pp).handleMethods` at `0x1039`
+against `0x10a0` for the correct build - the 103-byte shortfall the row
+described, measured on a bad build for the first time. The mechanism is the build
+prepass, which skipped the typecheck of any package with a valid `.mxh`; the arm
+scan reads SSA members, so a cached provider contributed no arms and every chain
+in that build was short. R50 removed that skip from the dispatch-index prepass
+and this second prepass kept it. The fix typechecks unconditionally, and the
+suite that reproduced it now passes 85 of 85. The cost is that a warm build
+typechecks every package: the run went from 60m41s to 66m21s.
 
 **R44 - the `errors`/`mxutil.strHash` segfault. NOT REPRODUCIBLE** in the same 18
 builds, every one of which compiles `errors` and `pkg/mxutil`.
@@ -176,8 +178,8 @@ first because the measurements needed it.
 
 1. **Reconcile 2.1.** Done; twelve rows, one measurement each.
 2. **Harness hardening (2.3).** Done; the pair guard and the case typo.
-3. **R59, with R44.** Measured: 0 of 18 builds, including the post-rebuild first
-   build. Not reproducible, on the watch list.
+3. **R59, with R44.** Reproduced by the suite, root-caused to the prepass's
+   `.mxh` skip, fixed, and re-verified. R44 stays not reproducible.
 4. **R33, R35, R37.** Decided, stated in the spec, and pinned by fixtures.
 5. **R34.** Fixed in both compilers, with the fixture and the upstream bug it
    found.
@@ -196,11 +198,11 @@ first because the measurements needed it.
 
 ## 5. Standing risks
 
-- **An intermittent defect is invisible to a green suite.** R59 and R44 were
-  measured at 0 of 18 builds and closed as "not reproducible", which is not the
-  same as fixed: the earlier evidence was real and the mechanism was never named.
-  Any claim that the compiler is correct must say what rate it was measured at,
-  or it is a claim about one run.
+- **An intermittent defect is invisible to a green suite, and a green suite is
+  how R59 was caught.** Eighteen builds had been measured correct; the nineteenth
+  run, the full suite, printed `?`. The lesson is not that a rate is useless but
+  that the suite's own sequence is a condition worth reproducing: the defect
+  needed the cache state the suite creates as it goes.
 - **B is a snapshot.** Every compiler change makes the pair evidence stale until B
   is rebuilt, and a stale B looks exactly like a fixture regression. The runners
   now refuse to start on a stale B (`scripts/pair_guard.sh`), so the trap is
