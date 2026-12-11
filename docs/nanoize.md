@@ -162,8 +162,12 @@ found a real bug on its first build - `sigMatchesIfaceMethod` called
 
 ### 2.3 Verification gaps
 
-**A7 - the cold sweep.** Nine cases, one per tier, all pass. The full set has
-never run cold. Still the open measurement, and the last one.
+**A7 - the cold sweep.** Nine cases had run cold, one per tier. The full set is
+running now under `tests/features/run.sh --cold`: 35 of 85 at the time of
+writing, zero failures, ~3.5 minutes a case with three workers (each case builds
+twice, once per compiler, and `-a` recompiles the whole closure each time). The
+per-worker peak is 429 MB and the tree peak 1.42 GB, both from the cold logs. It
+is the last measurement this plan asks for.
 
 **The full pair run.** The 82/0 pair figure describes the compiler of that
 moment. The compiler has changed since (R34, and the tuple canonicalisation that
