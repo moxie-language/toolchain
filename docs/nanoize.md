@@ -158,6 +158,12 @@ Since then the compiler changed (R68), so the current tree's pair evidence is th
 run plus two targeted cases. A fresh full pair run is about three hours at 1.9
 minutes a case, and it is the number to publish.
 
+**Closed since this plan was written (2026-12-10):** the codec's deep copy of
+pointer-bearing slices - `[]*T`, `[]struct{*T}`, `struct{[]*T}`, `map[string][]*T`,
+`[]map[K]V`, pointer identity within a message, and `[]*T` across a spawn boundary -
+was checked and is pinned by `tests/features/combo/slice_of_ptr` (R71). It had no
+fixture before, which is the same gap class as R33/R35/R37 below.
+
 **Harness hardening, both learned the hard way:**
 - `run.sh --case <typo>` prints no PASS/FAIL line at all, which reads as a pass in
   a grep pipeline. It should exit non-zero and say the case does not exist.
