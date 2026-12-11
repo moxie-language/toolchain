@@ -720,6 +720,57 @@ func (e *irEmitter) recvEntryName() (s string) {
 	return s
 }
 
+// emitNilReceiverCheck names the fault a call through a nil receiver would
+// otherwise produce as SIGTRAP with nothing on stderr.
+//
+// Without it the call runs with a null receiver, the first field load from it
+// is undefined behaviour, and the optimiser is free to fold the whole tail to
+// `unreachable`: the program then runs into the int3 the linker pads the
+// function with and dies on SIGTRAP, exit 133 (R34).
+//
+// It sits in the CALLEE's prologue, before the arena prologue, so every route
+// reaches it - a direct call, an interface dispatch, a deferred replay - and so
+// a nil receiver never borrows an arena it does not have. Only a pointer
+// receiver is checked: a receiver of a named slice or map type is a header, and
+// nil is a legitimate value for it.
+//
+// A pointer to a ZERO-SIZE object is also left alone. Such a pointer carries no
+// address information - there is nothing at the end of it and nothing to
+// dereference - so nil is not a fault there, and a method on an empty handle
+// (os.unixFilesystem is the one in this tree) never reads its receiver. The
+// check exists to name a fault, not to invent one.
+func (e *irEmitter) emitNilReceiverCheck() {
+	f := e.curFunc
+	if f == nil || f.Signature == nil || f.Signature.Recv == nil || len(f.Params) == 0 {
+		return
+	}
+	ptr := types.AsPointer(types.SafeUnderlying(f.Signature.Recv.Typ))
+	if ptr == nil {
+		return
+	}
+	if typeDescSize(ptr.Base) == 0 {
+		return
+	}
+	recv := e.recvEntryName()
+	if recv == "" {
+		return
+	}
+	sym := e.funcSymbol(f)
+	if len(sym) > 0 && sym[0] == '@' {
+		sym = sym[1:]
+	}
+	if len(sym) >= 2 && sym[0] == '"' && sym[len(sym)-1] == '"' {
+		sym = sym[1 : len(sym)-1]
+	}
+	msg := "nil receiver: " | sym | " called on nil"
+	sty := e.sliceType()
+	idx := e.addStringConst(msg)
+	ipt := e.intptrType()
+	slen := irItoa64(int64(len(msg)))
+	e.w("  call void @runtime.nilReceiverPanic(ptr ") ; e.w(recv) ; e.w(", ") ; e.w(sty) ; e.w(" { ptr ") ; e.w(e.strConstGlobal(idx)) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(slen) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(slen) ; e.w(" }, ptr null)\n")
+	e.declareRuntime("runtime.nilReceiverPanic", "void", "ptr, " | sty)
+}
+
 func (e *irEmitter) emitArenaPrologue() (ok bool) {
 	// Sovereign arena prologue: borrow the receiver's arena instead of
 	// FnArenaPush. This is decided before the codec gate below: that gate asks

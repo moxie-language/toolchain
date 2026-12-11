@@ -127,6 +127,11 @@ copies a value; nothing else crosses.
   not an address
   ```
 
+  The rule is **opacity, not pointerhood**: a typed `*T` names what it points at,
+  so the structural codec follows it and relocates the pointee, and a `*T` (or a
+  `[]*T`, or a struct holding one) crosses as a copy. `unsafe.Pointer` is the one
+  pointer whose extent the codec cannot know, so it is the one that cannot cross.
+
   The criterion is **opacity, not boundability**: eight bytes are perfectly
   boundable, which is why the frame budget accepted the element before this rule
   existed. But the codec copies the address and never follows it, so the

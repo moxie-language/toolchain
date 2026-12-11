@@ -493,6 +493,14 @@ println(a == b)               // true
 println([]int32{1, 2} == []int32{1, 2, 0})   // false: lengths differ
 ```
 
+Text equality is the same rule, because `string` is `[]byte`. A four-byte buffer
+whose first two bytes are `ab` and whose last two were never written is NOT equal
+to `"ab"`: the zero tail is past the length, and past the length is not part of
+the question. This is a decision, not an oversight - the alternative rule (a zero
+tail is unwritten, so ignore it) makes every zero-filled buffer equal to `""`,
+and a lookup that asks "is this key empty" then answers yes for an
+uninitialised key. `tests/features/push/equality` pins the decision.
+
 An element that is itself a header is compared as a header. A string element is
 a `{ptr, len, cap}` header, and a string constant is one object per occurrence,
 so two separately built `[]string` values holding the same text are NOT equal:

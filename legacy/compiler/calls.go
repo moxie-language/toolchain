@@ -84,6 +84,30 @@ func (b *builder) createRuntimeInvoke(fnName string, args []llvm.Value, name str
 	return b.createRuntimeCallCommon(fnName, args, name, true)
 }
 
+// makeStringValue builds the value a `string` parameter takes: a constant
+// {ptr, len, cap} over a private global. The nil-receiver guard passes its
+// message this way so the fault names the method instead of reporting an
+// address, and it must match stage4's emission byte for byte - the two
+// compilers build the same binary (A8).
+func (b *builder) makeStringValue(s string) llvm.Value {
+	n := llvm.ConstInt(b.uintptrType, uint64(len(s)), false)
+	var ptr llvm.Value
+	if len(s) > 0 {
+		globalType := llvm.ArrayType(b.ctx.Int8Type(), len(s))
+		global := llvm.AddGlobal(b.mod, globalType, "nilrecv")
+		global.SetInitializer(b.ctx.ConstString(s, false))
+		global.SetLinkage(llvm.InternalLinkage)
+		global.SetGlobalConstant(false)
+		global.SetUnnamedAddr(true)
+		global.SetAlignment(1)
+		zero := llvm.ConstInt(b.ctx.Int32Type(), 0, false)
+		ptr = llvm.ConstInBoundsGEP(globalType, global, []llvm.Value{zero, zero})
+	} else {
+		ptr = llvm.ConstNull(b.dataPtrType)
+	}
+	return llvm.ConstNamedStruct(b.getLLVMRuntimeType("_string"), []llvm.Value{ptr, n, n})
+}
+
 // createCall creates a call to the given function with the arguments possibly
 // expanded.
 func (b *builder) createCall(fnType llvm.Type, fn llvm.Value, args []llvm.Value, name string) llvm.Value {

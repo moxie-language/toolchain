@@ -117,6 +117,16 @@ Two decisions inside the codec make this affordable:
   aliased, because no return inside the phase releases it. (It must still not be
   *stored* past `ManualArenaExit`; the phase exit is a real exit.)
 
+**Two results are two messages.** Each named result is encoded and decoded on
+its own, so sharing BETWEEN results is not preserved: a map and a pointer that
+named one object in the callee name two copies in the caller. Sharing WITHIN one
+result is preserved, because that is what makes a cycle representable at all -
+the codec registers a value before walking it, so a back-edge becomes a
+back-reference. `tests/features/combo/cyclic` pins both halves: the ring closes
+(`head.Next.Next.Next == head`) and `index["n0"] == head` is false. A caller that
+expects identity across two results is expecting shared memory, and a domain has
+none to share.
+
 ### Codec dispatch policy
 
 Chosen by the element type before any code is generated:

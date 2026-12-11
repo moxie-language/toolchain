@@ -1654,6 +1654,28 @@ func (b *builder) createFunctionStart(intrinsic bool) {
 		b.deferInitFunc()
 	}
 
+	// A call through a nil receiver is a named fault, emitted in the CALLEE so
+	// a direct call, an interface dispatch and a deferred replay all reach it,
+	// and before the arena prologue so a nil receiver never borrows an arena it
+	// does not have. Without it the first field load from the null receiver is
+	// undefined behaviour and the optimiser folds the tail to `unreachable`: the
+	// program dies on the linker's int3 padding as SIGTRAP, exit 133, with
+	// nothing on stderr (R34). Matches stage4 emitNilReceiverCheck.
+	//
+	// A pointer to a ZERO-SIZE object is left alone: it carries no address
+	// information, there is nothing to dereference, and a method on an empty
+	// handle (os.unixFilesystem) never reads its receiver. The check names a
+	// fault; it does not invent one.
+	if b.hasReceiver() {
+		if ptr, ok := b.fn.Signature.Recv().Type().(*types.Pointer); ok {
+			if b.targetData.TypeAllocSize(b.getLLVMType(ptr.Elem())) > 0 {
+				recvPtr := b.CreateBitCast(b.locals[b.fn.Params[0]], b.dataPtrType, "nr.recv")
+				msg := b.makeStringValue("nil receiver: " + b.getFunctionInfo(b.fn).linkName + " called on nil")
+				b.createRuntimeCall("nilReceiverPanic", []llvm.Value{recvPtr, msg}, "")
+			}
+		}
+	}
+
 	// Arena prologue. Only methods that actually write to receiver fields
 	// borrow the receiver's sovereign arena, so receiver writes land directly
 	// in the object's stable arena (no relocation table needed). Every other

@@ -1,0 +1,46 @@
+// A method call on a nil pointer receiver is a NAMED fault, and the fault
+// belongs to the call rather than to whatever produced the nil.
+//
+// The assertion must still yield (nil, false) - a failed comma-ok is not an
+// error - and the next statement is what dies, saying which method was called
+// on what. Without the guard the call ran with a null receiver, the first field
+// load from it was undefined behaviour, and the optimiser folded the tail to
+// `unreachable`: the program then died on the int3 the linker pads the function
+// with, SIGTRAP, exit 133, with nothing on stderr (R34).
+//:feature iface
+//:expect-panic nil receiver: main.(*Sq).Area called on nil
+package main
+
+type Shape interface {
+	Area() (a int32)
+}
+
+type Sq struct {
+	S int32
+}
+
+func (q *Sq) Area() (a int32) {
+	a = q.S * q.S
+	return a
+}
+
+type Circ struct {
+	R int32
+}
+
+func (c *Circ) Area() (a int32) {
+	a = 3 * c.R * c.R
+	return a
+}
+
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+	var sh Shape = &Circ{R: 2}
+	sq, ok := sh.(*Sq)
+	println("miss", sq == nil, ok)
+	println(sq.Area())
+}
