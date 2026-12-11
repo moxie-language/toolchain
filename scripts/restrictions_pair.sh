@@ -4,6 +4,7 @@
 #   scripts/restrictions_pair.sh            warm cache
 #   scripts/restrictions_pair.sh --cold     -a on every build
 #   scripts/restrictions_pair.sh --unit NAME
+#   scripts/restrictions_pair.sh --allow-stale   measure a B older than the source
 #
 # tests/restrictions/run.sh runs the corpus under ONE compiler, which is how
 # stage4 lost the shutdown rule without a red unit (R20) and how it accepted a
@@ -33,11 +34,13 @@ export MOXIEROOT="$ROOT"
 
 COLD=0
 UNIT=""
+ALLOW_STALE=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--cold) COLD=1; shift ;;
 	--unit) UNIT="${2:-}"; shift 2 ;;
-	-h | --help) sed -n '2,22p' "$0"; exit 0 ;;
+	--allow-stale) ALLOW_STALE=1; shift ;;
+	-h | --help) sed -n '2,23p' "$0"; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
 done
@@ -49,6 +52,8 @@ for c in "$FEAT_A" "$FEAT_B"; do
 		exit 2
 	fi
 done
+. "$ROOT/scripts/pair_guard.sh"
+pair_guard "$FEAT_B" "$ALLOW_STALE" || exit 2
 
 rm -rf "$WORK"
 mkdir -p "$WORK"

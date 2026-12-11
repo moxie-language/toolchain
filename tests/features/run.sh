@@ -5,6 +5,7 @@
 #   tests/features/run.sh --feature put          one feature
 #   tests/features/run.sh --case put/ok          one case
 #   tests/features/run.sh --feature put --record rewrite expect from compiler A
+#   tests/features/run.sh --allow-stale          measure a B older than the source
 #
 # Every case is compiled by BOTH compilers, run twice, and held to four
 # comparisons: run 1 against the `expect` file, run 2 against run 1 (map order,
@@ -41,6 +42,7 @@ RECORD=0
 COLD=0
 LIST=0
 PAIR=""
+ALLOW_STALE=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--feature) FEATURE="${2:-}"; shift 2 ;;
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
 	--list) LIST=1; shift ;;
 	--unit) CASE="${2:-}"; shift 2 ;;
 	--pair) PAIR="${2:-}"; shift 2 ;;
+	--allow-stale) ALLOW_STALE=1; shift ;;
 	-h | --help) sed -n '2,26p' "$0"; exit 0 ;;
 	*) echo "unknown argument: $1" >&2; exit 2 ;;
 	esac
@@ -71,6 +74,8 @@ for c in "$FEAT_A" "$FEAT_B"; do
 		exit 2
 	fi
 done
+. "$ROOT/scripts/pair_guard.sh"
+pair_guard "$FEAT_B" "$ALLOW_STALE" || exit 2
 
 first_error() {
 	grep -v '^\[mem\]' "$1" 2>/dev/null | grep -v '^# ' | grep -v '^codec: raw block' | grep -v '^  from:' | head -1
@@ -266,7 +271,14 @@ if [ "$LIST" = 1 ]; then
 	exit 0
 fi
 if [ "${#NAMES[@]}" -eq 0 ]; then
-	echo "no cases matched${FEATURE:+ feature=$FEATURE}${CASE:+ case=$CASE}" >&2
+	# A typo used to print nothing and read as a pass in a grep pipeline: name
+	# the thing that does not exist, and exit non-zero.
+	if [ -n "$CASE" ]; then
+		echo "no such case: $CASE" >&2
+	else
+		echo "no such feature: $FEATURE" >&2
+	fi
+	echo "list the cases with --list" >&2
 	exit 1
 fi
 for k in "${!NAMES[@]}"; do
