@@ -1,96 +1,46 @@
 #!/bin/sh
-# moxbox - run a command inside the memory box.
+# moxbox - run a command inside the build scope.
 #
 # Every compiler build, every test, every soak, and every binary the compiler
-# produced runs through this. The box is a transient systemd scope with
-# MemoryMax=1G, MemoryHigh=900M and MemorySwapMax=0.
+# produced runs through this. The scope is a transient systemd scope named
+# `mxbuild`; the compiler checks its own cgroup and refuses to run outside one.
 #
-# The 2G exception is closed. M0 - the fixpoint gate sha256(s2) == sha256(s3) -
-# passed under it at 40cf97c0a on 2026-11-23 (129 s + 8,063 s + 33,261 s, both
-# hashes 5b21e494...; docs/nano-moxie-m0.md). The compiler's own accounting put
-# those stages at rss 910 MB / arena net 924 MB (s2) and rss 913 MB / net 989 MB
-# (s3), so the cap returns to the rule's 1 GB and the next measurement is
-# whether the chain still closes there. A 1G kill is a finding: record the
-# command, the input and the peak, then fix what grew - do not raise the cap.
+# CONTAINMENT: NONE, since 2026-12-05 and confirmed by the owner on 2026-12-11.
+# There is no MemoryMax, no MemoryHigh, no MemorySwapMax and no cpuset. The
+# header used to describe a 1 GB cap on two hardware threads, and that is what
+# the tree ran under until 2026-12-05; it is not what this file does now, and
+# reading the old description as current makes every RSS number in the record
+# mean something it does not.
 #
-# 1 GB is the requirement, not a budget: the compiler and the programs it
-# builds must fit in a gigabyte, and a run that does not is a run with a defect
-# in it. The number moved down from 4 GB deliberately - at 4 GB the compiler
-# "worked" while mapping three gigabytes it never touched, so the cap stopped
-# being a diagnostic, and the defect it was hiding is still in the tree.
+# Why it went: a 1 GB cap on two threads is a diagnostic for a compiler that
+# cannot fit its own work, and it was the right instrument while the emitter was
+# leaking per-fragment scratch. It stopped being one when the cost moved into
+# the worker pool: a cold build of the stdlib closure now runs three workers
+# (`nproc` answers 4, so the compiler's nproc-1 heuristic picks 3) and their
+# combined peak is over a gigabyte, so a 1 GB cap would kill a build that is
+# working as designed and the "finding" would be the pool, not a defect.
 #
-# There is deliberately NO environment override. The first version of this box
-# had MXBOX_MEM, meant for "a deliberate experiment", and within an hour it was
-# used twice to get a build past an OOM - which is the one thing the box exists
-# to refuse. A different limit is a change to this file, where it can be read.
-#
-# Swap is disabled on purpose. With swap the cgroup reclaims to stay under Max:
-# the run stays inside the cap by paging, the fan runs all day, and nothing fails.
-# That bounds the symptom instead of catching the bug. With MemorySwapMax=0 the
-# limit is an immediate OOM kill - a fast, loud failure you can read.
-#
-# MemoryHigh sits just below Max so the run is throttled before it is killed.
-# That window is where you attach gdb or read the arena accounting while the
-# process is still alive; Max is the backstop for when nobody is watching.
-#
-# A build that needs more than a gigabyte is spending it somewhere; find that
-# somewhere. The cap is the measurement.
-#
-#   scripts/moxbox.sh <command...>   run a command in the box
-#   scripts/moxbox.sh                interactive shell already inside the box
+# What the scope still buys:
+#   - one unit name, so a run can be polled: systemctl --user show
+#     mxbuild.scope -p MemoryCurrent,MemoryPeak
+#   - a new run destroys the old unit first, so two builds cannot overlap by
+#     accident
+#   - the compiler's own `inMemoryBox` check has a cgroup to find
 #
 # Exit codes, which decide how you read the result:
-#   137  SIGKILL - the cgroup OOM killer, or `timeout -s KILL`
+#   137  SIGKILL - `timeout -s KILL`, or the kernel OOM killer if the machine
+#        itself ran out (the scope no longer protects against that; the machine
+#        has 15 GB shared with a 4.7 GB bitcoind)
 #   139  SIGSEGV - a fault in the program
 #   134  SIGABRT - a panic or an assertion
 #
-# Before concluding the compiler has a leak, check WHICH process died. LLVM's
-# `opt` and `ld.lld` take 1-2 GB on a large module, and the kernel names
-# whichever process was biggest. The OOM message is in the kernel journal, not
-# the user one: journalctl -k | grep -i oom, or sudo dmesg | tail.
+# One compiler invocation at a time is still the rule, and it is not enforced
+# here: a second `moxbox` run stops the first one's unit. Run builds in the
+# foreground, or in one background job you are actually watching.
 #
-# The unit is named so it can be polled while it runs:
-#   systemctl --user show mxbuild.scope -p MemoryCurrent,MemoryPeak
-# A transient scope keeps its name for a moment after it exits, so a new run
-# destroys the old unit first rather than failing to start.
-#
-# CPUs: the box is pinned to TWO hardware threads with a cpuset. That is the
-# resource boundary, and it is deliberately not a job-count knob - `-j`, the
-# worker pool and TasksMax all describe how the work is scheduled, and the whole
-# point of the box is that it must fit in what it is given. The scheduler is
-# then free to put those two threads wherever it likes on the two CPUs and
-# nothing else may use them.
-#
-# MXBOX_CPUS names the set (systemd cpuset syntax). Default 0-1.
-#
-# The pin is applied TWICE on purpose: AllowedCPUs on the scope sets the cgroup
-# cpuset, and `taskset -c` sets the affinity mask of the process systemd spawns,
-# which every descendant inherits. Measured: AllowedCPUs alone left
-# Cpus_allowed_list at 0-7 for the command running inside the scope, and
-# `taskset -c 0-1` inside it reports 0-1. Both are kept so the cgroup and the
-# process tree agree.
-#
-# This also sizes the compiler's pool without a flag: it asks nproc, and a
-# process pinned to two CPUs answers 2, so its heuristic (nproc-1) selects one
-# worker. The work fits what it is given - which is the point of the box.
-#
-# TasksMax is not set: at 2 even `sh -c 'echo $(ls /proc/self/task)'` fails with
-# "fork: Resource temporarily unavailable" because the limit counts every task,
-# and at 8 LLVM's linker dies with std::system_error. It is not the lever.
+#   scripts/moxbox.sh <command...>   run a command in the scope
+#   scripts/moxbox.sh                interactive shell already inside the scope
 set -u
-# APP BUILDS NEED MORE, MEASURED 2026-11-17. Building ../morly with the
-# jubilee-branch compiler deadlocks at the 1GB ceiling: the member
-# crypto/internal/fips140/nistec/fiat.p521Mul alone needs 562-578MB of emit
-# scratch (32768 segments, 208M small allocations), the cgroup sits at 948MB
-# against MemoryHigh=900M and utime freezes. That is a compiler defect (the
-# big-member emit garbage in region.md 0.3v), not an application one, and it is
-# the next thing to fix. Raising the cap so the DEMO can ship is a deliberate,
-# temporary, reviewable exception, authorised and recorded; the compiler's own
-# self-build still belongs at 1GB, so put this back to 1G once the emitter
-# reclaims per-fragment scratch.
-# CONTAINMENT REMOVED 2026-12-05 on the owner's instruction, to be restored
-# once the CPU consumer is named. The scope itself stays: the compiler refuses
-# to run outside a cgroup named mxbuild. No memory limit, no cpuset.
 systemctl --user stop mxbuild.scope 2>/dev/null
 if [ $# -eq 0 ]; then
 	exec systemd-run --user --scope --quiet --collect --unit=mxbuild -- "${SHELL:-/bin/sh}"

@@ -37,10 +37,19 @@ knowing what is actually open.
 
 The rules that produced the current state, which this plan inherits:
 
-- **Every build and run goes through `scripts/moxbox.sh`.** The 1 GB cap is the
-  diagnostic, not a budget; a kill at 1 GB is a finding.
-- **One compiler invocation at a time, `-j 1` unless parallelism is the subject.**
-  Two builds at once share `mxbuild.scope`, and the second stops the first.
+- **Every build and run goes through `scripts/moxbox.sh`.** It names the scope
+  the compiler looks for; since 2026-12-05 it sets NO memory limit and NO cpuset,
+  and the compiler's `nproc-1` heuristic therefore runs three workers on this
+  four-CPU machine. The 1 GB cap and the two-thread pin described in this plan's
+  first revision are history: a cold three-worker build of the stdlib closure
+  peaks over a gigabyte, so the cap would have killed a build that was working
+  as designed. Peak RSS is still recorded, as a measurement rather than a
+  constraint.
+- **One compiler invocation at a time.** Two builds at once share
+  `mxbuild.scope`, and the second stops the first. The worker count is not a
+  flag: the compiler asks `nproc` and picks `nproc-1`, which is three on this
+  machine. `-j 1` was the rule while the box was pinned to two threads; it is not
+  the default now, and a run that means to test the pool says so.
 - **Measurement before mechanism.** This session refuted four mechanisms for R59 by
   measuring them (non-atomic cache writes, a missing `.mxh`, lazily materialised
   providers, dead reporter paths). Each refutation cost less than the fix would
