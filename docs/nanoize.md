@@ -44,7 +44,12 @@ The rules that produced the current state, which this plan inherits:
   first revision are history: a cold three-worker build of the stdlib closure
   peaks over a gigabyte, so the cap would have killed a build that was working
   as designed. Peak RSS is still recorded, as a measurement rather than a
-  constraint.
+  constraint: the largest single worker sits at ~460 MB and the whole three-way
+  tree at ~1.27 GB including clang and ld.
+  The box is not a gate on builds any more, and it is still the instrument for a
+  PROGRAM that uses a lot of memory: box the feature run, read the peak, profile
+  what grew. That is the owner's rule from 2026-12-11 and it is in
+  `scripts/moxbox.sh`.
 - **One compiler invocation at a time.** Two builds at once share
   `mxbuild.scope`, and the second stops the first. The worker count is not a
   flag: the compiler asks `nproc` and picks `nproc-1`, which is three on this

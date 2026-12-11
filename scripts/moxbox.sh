@@ -20,6 +20,17 @@
 # combined peak is over a gigabyte, so a 1 GB cap would kill a build that is
 # working as designed and the "finding" would be the pool, not a defect.
 #
+# The discipline that produced that: the cap was in place while the emitter
+# leaked per-fragment scratch, and every kill was a measurement that named a
+# leak. Nano-ization removed the bloat, so the compiler now fits per process
+# (~460 MB for the largest worker at 3-way parallelism; 1.27 GB for the whole
+# tree including clang and ld). The cap measured a TREE, so a pool of three
+# exceeds it while no single process does - which is why the gate came off.
+#
+# POLICY: the box is not a gate on builds. It IS the instrument for a PROGRAM
+# that uses a lot of memory - a feature run, a relay, a soak. Box that, read the
+# peak, and profile what grew; a kill there is still a finding.
+#
 # What the scope still buys:
 #   - one unit name, so a run can be polled: systemctl --user show
 #     mxbuild.scope -p MemoryCurrent,MemoryPeak
