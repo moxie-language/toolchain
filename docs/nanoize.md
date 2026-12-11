@@ -162,12 +162,13 @@ found a real bug on its first build - `sigMatchesIfaceMethod` called
 
 ### 2.3 Verification gaps
 
-**A7 - the cold sweep.** Nine cases had run cold, one per tier. The full set is
-running now under `tests/features/run.sh --cold`: 35 of 85 at the time of
-writing, zero failures, ~3.5 minutes a case with three workers (each case builds
-twice, once per compiler, and `-a` recompiles the whole closure each time). The
-per-worker peak is 429 MB and the tree peak 1.42 GB, both from the cold logs. It
-is the last measurement this plan asks for.
+**A7 - the cold sweep. DONE 2026-12-11: 85 of 85, 380m08s.** Every tier, every
+case, `-a` on every build: zero failures. The worst per-case peak is 473 MB
+(`f7/gzip`), the tree peak 1.42 GB at three workers, and 90 of the 96 measured
+case directories are under 300 MB. The fixtures for the three rules this session
+changed - `iface/nil_receiver` (R34), `iface/stringer` (R59) and `push/equality`
+(R33) - all pass cold as well as warm. It was the last measurement this plan
+asked for.
 
 **The full pair run.** The 82/0 pair figure describes the compiler of that
 moment. The compiler has changed since (R34, and the tuple canonicalisation that
