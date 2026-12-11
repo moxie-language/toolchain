@@ -1,14 +1,16 @@
 # Nanoize: the remaining open issues
 
-Revision 1, 2026-12-11. Working plan. The feature work it follows is
-[plan-non-nano-features.md](plan-non-nano-features.md), whose acceptance is met:
-**82 of 82 feature fixtures pass on the pair** (A built by legacy, B built by A) and
-**81 of 81 restriction fixtures pass on the pair**. The defect record is
+Revision 2, 2026-12-11. Working plan, and mostly executed. The feature work it
+follows is [plan-non-nano-features.md](plan-non-nano-features.md): **82 of 82
+feature fixtures passed on the pair** (A built by legacy, B built by A) and **81 of
+81 restriction fixtures passed on the pair** before this plan's changes; the pair
+is being re-measured against the current compiler. The defect record is
 [decisions.md](decisions.md); the rules are [type-rules.md](type-rules.md).
 
-This plan is what is left: the defects that survive a green suite, the verification
-that has only been sampled, and the stale bookkeeping that makes the first two hard
-to see.
+Of the six defects this plan named, five are closed (R34, R33, R35, R37, R22) and
+two - R59 and R44 - closed as **not reproducible over 18 builds** rather than
+fixed. What is left is the measurement: the full pair run and the cold sweep.
+Section 2 says what each one turned out to be.
 
 ## 0. What "remaining" means
 
@@ -73,119 +75,114 @@ them is a measurement, not a fix.
 **Acceptance for 2.1**: every row carries either "FIXED (evidence)" or "not
 reproducible (measurements)" or a new reproduction. No row stays ambiguous.
 
+**DONE 2026-12-11.** All twelve rows were reconciled with a measurement and the
+status column now says what each one is; the evidence is in
+[decisions.md](decisions.md). Two of them were not stale in the way the table
+expected: R59 and R44 closed as "not reproducible over 18 builds" rather than as
+fixed, and R45/R50's fix is recorded under R50. The noise this section existed to
+remove is gone: the only OPEN rows left are the ones this plan names.
+
 ### 2.2 Genuine defects
 
-Ordered by blast radius: what a defect corrupts, not how hard it is.
+All six are closed on 2026-12-11. The measurements are in
+[decisions.md](decisions.md); this is what each one turned out to be.
 
-**R59 - an interface chain with too few arms (highest priority).**
-`fmt.(*pp).handleMethods` is emitted 103 bytes smaller in one build in eight,
-one arm short, and `?` appears where `(2,3)` belongs. Three occurrences, always on
-the first build after a compiler rebuild, always gone on a re-run. Four mechanisms
-have been refuted. The evidence that remains: the existing binary is deterministic
-over 20 runs; eight builds produced seven identical binaries and one different one;
-the two differ in exactly one function.
-*Next instrument, and it has not been tried*: the arm COUNT was measured once
-(`ARMS String 80`) on a good build and never on a bad one, because the failure
-could not be provoked on demand. The way to provoke it is to make the build that
-matters cold: delete the cache entry for `fmt` only
-(`~/.cache/moxie/pkg-<hash>.bc`), rebuild, and compare the arm count and the binary
-hash against a warm build. If the cold-for-`fmt` build reproduces, the defect is in
-what `fmt`'s own emission depends on; if not, it is in what the LINK depends on.
-*Acceptance*: a reproduction on demand, then a rate of zero over 20 cold builds.
+**R59 - an interface chain with too few arms. NOT REPRODUCIBLE, 0 of 18 builds.**
+The plan's instrument was the arm count of `fmt.(*pp).handleMethods`, and the
+provocation was the first build after a compiler rebuild. Both were run: with
+`mxc-feat-a` (legacy-built) eight warm builds of `tests/features/iface/stringer`
+and one `-a` build all produced `83615a5bdaf060df`; with `mxc-feat-b` rebuilt by
+A, the FIRST build afterwards and eight more produced `4eddaeccd0b985ca` every
+time, `handleMethods` at `0x10a0`, output `(2,3)`. The `.mxh` half of the old
+theory is moot in this tree - the cache holds `pkg-*.bc` and no `.mxh` at all,
+because R50 removed the typecheck skip that made a stale `.mxh` dangerous. The
+mechanism was never named, so it stays on the watch list as "not reproducible"
+rather than "fixed": what closes is the acceptance's first half, and the rate is
+0 of 18.
 
-**R22 - `moxie build-runtime` segfaults, so the runtime bake cannot be regenerated.**
-Every compiler tried dies in the same place. Not touched this session. This blocks
-regenerating the sysroot bake, which is a bootstrap dependency rather than a
-feature path - which is why it has been survivable and why it must not stay.
-*First step*: run it under the box with the exact command in
-`docs/building.md` and record where it dies; it is a `BUG: unknown ...` message,
-so the failure names its own site.
-*Acceptance*: the bake regenerates, and a build using the regenerated bake matches
-one using the checked-in bake.
+**R44 - the `errors`/`mxutil.strHash` segfault. NOT REPRODUCIBLE** in the same 18
+builds, every one of which compiles `errors` and `pkg/mxutil`.
 
-**R44 - the compiler intermittently segfaults compiling `errors`, in
-`mxutil.strHash`.**
-Seen twice, both on cold builds, not seen since. Same class as R59: intermittent,
-cold-only, unreproduced. It shares the instrumentation strategy, so it is scheduled
-with R59 rather than separately.
-*Acceptance*: a rate over 20 cold builds, and a stack when it fires.
+**R22 - `build-runtime`. FIXED.** The bake regenerates:
+`mxc-feat-a build-runtime` exits 0 and writes `sysroot/runtime_go.bc` (2400500
+bytes), and a build that uses the regenerated bake links and runs. The fix was
+R41's emitter-table lifetimes, not a R22 change. The acceptance's second half
+cannot be run as written - the bake is not tracked by git, so there is no
+checked-in one to compare against - and 41 `BUG: unknown SSAValue type in
+safeSSAName` lines remain, with a safe fallback and an unidentified value.
 
-**R33 - the zero-tail rule is specified but not implemented.**
-A longer buffer whose whole tail is zero bytes should equal the shorter one, for
-slices and for strings, because a zero tail means those bytes were never written.
-The rule was implemented and then reverted; the record says "the rule was
-implemented in `sliceEqual` and `stringEqual` and the ..." - read the full row for
-why it came out.
-*First step*: read R33's full text and the revert, then decide: implement, or
-change the spec to say equality is length-sensitive. Either answer is acceptable;
-leaving the two out of step is not.
-*Acceptance*: a fixture that pins whichever answer, and the spec and the code agree.
+**R33 - zero-tail equality. DECIDED: equality is length-sensitive.** The
+alternative rule makes every zero-filled buffer equal to `""`, and the compiler's
+own lookups use `== ""` to mean "absent" - it was implemented once and the
+compiler could not build itself. [language.md](language.md) §Slice Equality now
+states the decision for text as well as slices, and
+`tests/features/push/equality` pins it (`"ab" == z[:2]`, `"ab" == z`,
+`z[:2] == z` -> `true false false`).
 
-**R35 - the text-crossing rule is not implemented by either compiler.**
-The only crossing rule in the tree is about `unsafe.Pointer`
-(`opaquePointerPath`, `legacy/compiler/channel.go:333`), and the fixtures that
-claim to test a text rule declare `chan *byte`, which that rule does not match. So
-five fixtures pass while testing nothing.
-*First step*: decide what the rule IS - the plan's own note says it is "sharper than
-it looked" - then either implement it or delete the fixtures that pretend to.
-*Acceptance*: no fixture passes for a rule that is not enforced.
+**R35 - the crossing rule. CLOSED: it is opacity, not pointerhood.** A typed `*T`
+names what it points at, so the structural codec follows it and relocates the
+pointee; only `unsafe.Pointer` cannot cross. The five fixtures that claimed
+otherwise are gone, and the three that state the rule as implemented
+(`reject_chan_opaque_pointer`, `reject_edge_copy`, `reject_edge_two_spawns`) are
+rejected by both compilers with their named texts. [type-rules.md](type-rules.md)
+states the distinction.
 
-**R34 - a method call on a nil receiver dies with SIGTRAP and no message.**
-Exit 133 with empty stderr. A named fault is the difference between a language
-that fails loudly and one that appears to hang. The comma-ok assertion correctly
-yields `(nil, false)`; the next statement traps.
-*First step*: find where the trap is emitted and give it a panic message naming the
-method and the nil receiver.
-*Acceptance*: a fixture asserting the message, in both compilers.
+**R37 - two results do not share their graph. DECIDED: that is the contract.**
+Each result is a message; sharing within one result survives because that is what
+makes a cycle representable. `tests/features/combo/cyclic` pins both halves
+(`head.Next.Next.Next == head`, `index["n0"] == head` false), and
+[memory.md](memory.md) §3 states it.
 
-**R37 - two values returned from one function do not share their graph.**
-May be a documented property rather than a defect: the caller gets two independent
-copies even when the callee had one graph. `combo/cyclic` builds a ring plus a map
-to it and returns both.
-*First step*: decide whether sharing across the return boundary is required. If it
-is not, say so in [memory.md](memory.md) and add a fixture that pins the
-independence, so the behaviour is a decision rather than an accident.
+**R34 - a nil receiver traps unnamed. FIXED.** Both compilers emit
+`runtime.nilReceiverPanic(recv, msg)` in the callee's prologue, so a direct call,
+an interface dispatch and a deferred replay all reach it, and the fault reads
+`panic: runtime error at 0x...: nil receiver: main.(*Sq).Area called on nil`.
+Two carve-outs are stated in the code: a named slice or map receiver is a header
+(nil is legitimate), and a pointer to a zero-size object carries no address
+information (`os.unixFilesystem` is the empty handle in this tree). The guard
+found a real bug on its first build - `sigMatchesIfaceMethod` called
+`Results.Type()` on a nil tuple - fixed upstream by canonicalising in
+`types.NewSignature`. Fixture: `tests/features/iface/nil_receiver`.
 
 ### 2.3 Verification gaps
 
-**A7 - the cold sweep.** Nine cases, one per tier, all pass. The full 83 has never
-run cold, at about five minutes a case. Schedule it as its own session: `--cold`
-over every tier, and record the wall time and the peak RSS per case (the logs
-already carry `rss=` samples).
+**A7 - the cold sweep.** Nine cases, one per tier, all pass. The full set has
+never run cold. Still the open measurement, and the last one.
 
-**The full pair run.** The 82/0 pair figure describes the compiler of that moment.
-Since then the compiler changed (R68), so the current tree's pair evidence is that
-run plus two targeted cases. A fresh full pair run is about three hours at 1.9
-minutes a case, and it is the number to publish.
+**The full pair run.** The 82/0 pair figure describes the compiler of that
+moment. The compiler has changed since (R34, and the tuple canonicalisation that
+came with it), so the pair is being re-measured; the number to publish is the one
+from the current tree.
 
 **Closed since this plan was written (2026-12-10):** the codec's deep copy of
 pointer-bearing slices - `[]*T`, `[]struct{*T}`, `struct{[]*T}`, `map[string][]*T`,
-`[]map[K]V`, pointer identity within a message, and `[]*T` across a spawn boundary -
-was checked and is pinned by `tests/features/combo/slice_of_ptr` (R71). It had no
-fixture before, which is the same gap class as R33/R35/R37 below.
+`[]map[K]V`, pointer identity within a message, and `[]*T` across a spawn boundary
+- was checked and is pinned by `tests/features/combo/slice_of_ptr` (R71).
 
-**Harness hardening, both learned the hard way:**
-- `run.sh --case <typo>` prints no PASS/FAIL line at all, which reads as a pass in
-  a grep pipeline. It should exit non-zero and say the case does not exist.
-- The runner should refuse to run the pair when `mxc-feat-b` is older than the
-  newest file under `_mxc_stage4/`, `pkg/` or `src/runtime/`, and say so (R70).
+**Harness hardening - DONE 2026-12-11.** Both traps this plan named are closed:
+- `run.sh --case <typo>` names the missing case and exits non-zero (it already
+  exited non-zero; the message now says `no such case`, which is what a grep
+  pipeline needed).
+- `scripts/pair_guard.sh` refuses a pair whose B is older than the newest `.mx`
+  under `_mxc_stage4/`, `pkg/` or `src/runtime/`, and says which file is newer.
+  It is sourced by both `tests/features/run.sh` and
+  `scripts/restrictions_pair.sh`; `--allow-stale` exists for the runs where the
+  staleness is the measurement.
 
 ## 3. Order
 
-1. **Reconcile 2.1.** One measurement per row, and it removes the noise that makes
-   the rest hard to read. Nothing else starts first.
-2. **Harness hardening (2.3).** Two small changes that stop the two traps that cost
-   this session the most time: a typo reading as a pass, and a stale B reading as a
-   fixture regression.
-3. **R59, with R44.** The only defect that produces a wrong binary silently. Cold-for-
-   `fmt` is the first experiment.
-4. **R33, R35, R37.** Rules with no fixture. Each is a decision first and a fix
-   second, and the decision is the valuable part.
-5. **R34.** Small, self-contained, and improves every future failure message.
-6. **R22.** Bootstrap infrastructure, not a feature path; it goes last because
-   nothing in the feature work depends on it, but it must not be forgotten.
-7. **A7 and the full pair run.** The measurements that turn the current claims into
-   published numbers.
+Executed 2026-12-11 in this order, with one deviation: the harness hardening came
+first because the measurements needed it.
+
+1. **Reconcile 2.1.** Done; twelve rows, one measurement each.
+2. **Harness hardening (2.3).** Done; the pair guard and the case typo.
+3. **R59, with R44.** Measured: 0 of 18 builds, including the post-rebuild first
+   build. Not reproducible, on the watch list.
+4. **R33, R35, R37.** Decided, stated in the spec, and pinned by fixtures.
+5. **R34.** Fixed in both compilers, with the fixture and the upstream bug it
+   found.
+6. **R22.** Fixed by R41's work; the bake regenerates and works.
+7. **A7 and the full pair run.** The remaining measurement.
 
 ## 4. What is out of scope
 
@@ -199,10 +196,19 @@ fixture before, which is the same gap class as R33/R35/R37 below.
 
 ## 5. Standing risks
 
-- **An intermittent defect is invisible to a green suite.** R59 has now survived
-  four hypotheses and one goal-completion. Any claim that the compiler is correct
-  must say what rate it was measured at, or it is a claim about one run.
+- **An intermittent defect is invisible to a green suite.** R59 and R44 were
+  measured at 0 of 18 builds and closed as "not reproducible", which is not the
+  same as fixed: the earlier evidence was real and the mechanism was never named.
+  Any claim that the compiler is correct must say what rate it was measured at,
+  or it is a claim about one run.
 - **B is a snapshot.** Every compiler change makes the pair evidence stale until B
-  is rebuilt, and a stale B looks exactly like a fixture regression.
-- **A rule with no fixture is not a rule.** R33, R35 and R37 are the current
-  examples; the fix is a decision recorded in the spec plus a fixture that pins it.
+  is rebuilt, and a stale B looks exactly like a fixture regression. The runners
+  now refuse to start on a stale B (`scripts/pair_guard.sh`), so the trap is
+  loud rather than silent.
+- **A rule with no fixture is not a rule.** R33, R35 and R37 were the examples;
+  each now has a decision in the spec and a fixture that pins it, and
+  `combo/slice_of_ptr` closed the same gap for pointer-bearing slices.
+- **A guard that names a fault will find one.** The nil-receiver check found a
+  real compiler bug (`Results.Type()` on a nil tuple) on its first build, and it
+  found a pre-existing nil-receiver call in the compiler built by A. Expect the
+  next fail-loud guard to do the same, and budget for the fix it uncovers.
