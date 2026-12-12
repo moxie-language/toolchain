@@ -3024,6 +3024,49 @@ func evalBindingConst(e syntax.Expr, scope *types.Scope, depth int32) (v int64, 
 	return 0, false
 }
 
+// tcConcatChain folds a left-associative '|' chain of string operands in ONE
+// allocation. Folding it pairwise allocates the accumulated text at every step,
+// which is quadratic in the number of segments: unicode/norm's tables are chains
+// of thousands of 16-byte segments, and its type pass spent 2.6GB on the
+// intermediates, all of it in the build-lifetime root arena and never freed. The
+// compiler crossed its own 3GiB mapped-bytes ceiling on that one package.
+//
+// The spine is walked iteratively rather than by recursion so a chain of any
+// length costs one pass, and the join writes through the buffer with CopyAt
+// because a subslice is a copy in Moxie - `copy(buf[off:], s)` would land in a
+// throwaway.
+func tcConcatChain(ex *syntax.Operation, scope *types.Scope, iotaVal int64) (out string, ok bool) {
+	segs := []string{:0}
+	cur := ex
+	for {
+		rs := types.AsConstStr(tcEvalConstExpr(cur.Y, scope, iotaVal))
+		if rs == nil {
+			return "", false
+		}
+		segs = push(segs, rs.S)
+		lx, isOp := syntax.AsOperation(cur.X)
+		if !isOp || lx.Op != token.Or {
+			ls := types.AsConstStr(tcEvalConstExpr(cur.X, scope, iotaVal))
+			if ls == nil {
+				return "", false
+			}
+			segs = push(segs, ls.S)
+			break
+		}
+		cur = lx
+	}
+	total := int32(0)
+	for _, s := range segs {
+		total += int32(len(s))
+	}
+	buf := []byte{:total}
+	off := int32(0)
+	for i := len(segs) - 1; i >= 0; i-- {
+		off += mxutil.CopyAt(buf, off, segs[i])
+	}
+	return string(buf), true
+}
+
 func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.ConstVal) {
 	if e.IsNil() {
 		return nil
@@ -3061,6 +3104,11 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 				}
 			}
 			return r
+		}
+		if ex.Op == token.Or {
+			if s, ok := tcConcatChain(ex, scope, iotaVal); ok {
+				return (&types.ConstStr{Kind: types.ConstStrKind, S:s}).Const()
+			}
 		}
 		xr2 := tcEvalConstExpr(ex.X, scope, iotaVal)
 		yr := tcEvalConstExpr(ex.Y, scope, iotaVal)
