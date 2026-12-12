@@ -7741,13 +7741,52 @@ func (fb *ssaFuncBuilder) buildBuiltinCall(e *syntax.CallExpr, b *SSABuiltin, ar
 		fb.emit(callS.toInstr())
 		return ssaMake(unsafe.Pointer(callS))
 	case types.BuiltinMin, types.BuiltinMax:
+		// min and max have one type T for every argument, and an untyped
+		// constant takes the type of the first TYPED one. The result type used
+		// to be args[0]'s and the operands were emitted at their own widths, so
+		// `min(x uint64, y uint32)` - which go/types refuses, because one T
+		// cannot take two typed arguments - compiled and emitted
+		// `icmp ult i64 %t17, %t18` with %t18 an i32 load. clang caught this
+		// one; two widths that happened to agree would have compared the wrong
+		// bytes in silence.
+		nm := "min"
+		if b.id == types.BuiltinMax {
+			nm = "max"
+		}
+		var t0 types.Type
+		for i := 0; i < len(args); i++ {
+			if ssaIsNil(args[i]) {
+				continue
+			}
+			at := (args[i]).SSAType()
+			if at == nil {
+				continue
+			}
+			if ab := types.AsBasic(types.SafeUnderlying(at)); ab != nil && (ab.Info&types.IsUntyped != 0) {
+				continue
+			}
+			if t0 == nil {
+				t0 = at
+				continue
+			}
+			if types.Identical(at, t0) {
+				continue
+			}
+			addCompileError(fb.errPos() | nm | ": argument " | ssaItoa(int32(i+1)) | " has type " | types.TypeString(at) | ", want " | types.TypeString(t0) | "; spell the conversion")
+			return SSAValue{}
+		}
+		if t0 == nil {
+			t0 = types.Typ[types.Int32].Type()
+		}
+		for i := 0; i < len(args); i++ {
+			if ssaIsNil(args[i]) {
+				continue
+			}
+			args[i] = fb.coerceArg(args[i], t0)
+		}
 		call8 := &SSACall{Call: SSACallCommon{Value: ssaMake(unsafe.Pointer(b)), Args: args}}
 		ssaTag(unsafe.Pointer(call8), instrCall)
-		if len(args) > 0 && !ssaIsNil(args[0]) {
-			call8.typ = (args[0]).SSAType()
-		} else {
-			call8.typ = types.Typ[types.Int32].Type()
-		}
+		call8.typ = t0
 		call8.name = fb.nextName()
 		fb.emit(call8.toInstr())
 		return ssaMake(unsafe.Pointer(call8))

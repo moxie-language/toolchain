@@ -19,15 +19,15 @@ type writer interface {
 
 // A code is a 12 bit value, stored as a uint32 when encoding to avoid
 // type conversions when shifting bits.
-maxCode     = 1<<12 - 1
-invalidCode = 1<<32 - 1
+maxCode     uint32 = 1<<12 - 1
+invalidCode uint32 = 0xffffffff
 // There are 1<<12 possible codes, which is an upper bound on the number of
 // valid hash table entries at any given point in time. tableSize is 4x that.
-tableSize = 4 * 1 << 12
-tableMask = tableSize - 1
+tableSize int32  = 4 * 1 << 12
+tableMask uint32 = 0x3fff
 // A hash table entry is a uint32. Zero is an invalid entry since the
 // lower 12 bits of a valid entry must be a non-literal code.
-invalidEntry = 0
+invalidEntry uint32 = 0
 
 // Writer is an LZW compressor. It writes the compressed form of the data
 // to an underlying writer (see [NewWriter]).
@@ -56,7 +56,7 @@ type Writer struct {
 	// entry contains key<<12|val and collisions resolve by linear probing.
 	// The keys consist of a 12-bit code prefix and an 8-bit byte suffix.
 	// The values are a 12-bit code.
-	table [tableSize]uint32
+	table []uint32
 }
 
 // writeLSB writes the code c for "Least Significant Bits first" data.
@@ -163,13 +163,13 @@ loop:
 		// If there is a hash table hit for this key then we continue the loop
 		// and do not emit a code yet.
 		hash = (key>>12 ^ key) & tableMask
-		for h, t := hash, w.table[hash]; t != invalidEntry; {
+		for h, t := hash, w.table[int32(hash)]; t != invalidEntry; {
 			if key == t>>12 {
 				code = t & maxCode
 				continue loop
 			}
 			h = (h + 1) & tableMask
-			t = w.table[h]
+			t = w.table[int32(h)]
 		}
 		// Otherwise, write the current code, and literal becomes the start of
 		// the next emitted code.
@@ -188,8 +188,8 @@ loop:
 		}
 		// Otherwise, insert key -> e.hi into the map that e.table represents.
 		for {
-			if w.table[hash] == invalidEntry {
-				w.table[hash] = (key << 12) | w.hi
+			if w.table[int32(hash)] == invalidEntry {
+				w.table[int32(hash)] = (key << 12) | w.hi
 				break
 			}
 			hash = (hash + 1) & tableMask
@@ -269,6 +269,7 @@ func newWriter(dst io.Writer, order Order, litWidth int32) (out *Writer) {
 }
 
 func (w *Writer) init(dst io.Writer, order Order, litWidth int32) {
+	w.table = []uint32{:tableSize}
 	switch order {
 	case LSB:
 		w.write = (*Writer).writeLSB

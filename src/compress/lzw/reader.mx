@@ -37,9 +37,10 @@ enum (
 	MSB
 )
 
-maxWidth           = 12
-decoderInvalidCode = 0xffff
-flushBuffer        = 1 << maxWidth
+maxWidth           uint32 = 12
+decoderInvalidCode uint16 = 0xffff
+maxCodes           int32  = 1 << 12 // 1 << maxWidth, the code-table extent
+flushBuffer        int32  = maxCodes
 
 // Reader is an [io.Reader] which can be used to read compressed data in the
 // LZW format.
@@ -70,8 +71,8 @@ type Reader struct {
 	//   prefix[c] is the code for all but the last byte.
 	//   This code can either be a literal code or another code in [lo, c).
 	// The c == hi case is a special case.
-	suffix [1 << maxWidth]uint8
-	prefix [1 << maxWidth]uint16
+	suffix []uint8
+	prefix []uint16
 
 	// output is the temporary output buffer.
 	// Literal codes are accumulated from the start of the buffer.
@@ -80,7 +81,7 @@ type Reader struct {
 	// to the start of the buffer.
 	// It is flushed when it contains >= 1<<maxWidth bytes,
 	// so that there is always room to decode an entire code.
-	output [2 * 1 << maxWidth]byte
+	output []byte
 	o      int32    // write index into output
 	toRead []byte // bytes to return from Read
 }
@@ -279,6 +280,11 @@ func newReader(src io.Reader, order Order, litWidth int32) (out *Reader) {
 }
 
 func (r *Reader) init(src io.Reader, order Order, litWidth int32) {
+	// The code tables and the output buffer are extents the reader owns, so
+	// they are allocated here and again on Reset (which zeroes the struct).
+	r.suffix = []uint8{:maxCodes}
+	r.prefix = []uint16{:maxCodes}
+	r.output = []byte{:2 * maxCodes}
 	switch order {
 	case LSB:
 		r.read = (*Reader).readLSB
