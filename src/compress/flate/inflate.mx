@@ -116,7 +116,7 @@ huffmanValueShift = 4
 
 type huffmanDecoder struct {
 	min      int32                      // the minimum code length
-	chunks   [huffmanNumChunks]uint32 // chunks as described above
+	chunks   []uint32 // chunks as described above
 	links    [][]uint32               // overflow links
 	linkMask uint32                   // mask the width of the link table
 }
@@ -133,7 +133,14 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 	var sanity = false
 
 	if h.min != 0 {
+		chunks := h.chunks
 		*h = huffmanDecoder{}
+		h.chunks = chunks
+	}
+	if h.chunks == nil {
+		h.chunks = []uint32{:huffmanNumChunks}
+	} else {
+		clear(h.chunks)
 	}
 
 	// Count number of codes of each length,
@@ -149,7 +156,7 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 	var chunkIdx int32
 	var value uint32
 	var linkTable []uint32
-	var count [maxCodeLen]int32
+	count := []int32{:maxCodeLen}
 	var minLen, maxLen int32
 	for _, n := range lengths {
 		if n == 0 {
@@ -176,7 +183,7 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 	}
 
 	code := 0
-	var nextcode [maxCodeLen]int32
+	nextcode := []int32{:maxCodeLen}
 	for i := minLen; i <= maxLen; i++ {
 		code <<= 1
 		nextcode[i] = code
@@ -194,7 +201,7 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 
 	h.min = minLen
 	if maxLen > huffmanChunkBits {
-		numLinks := 1 << (uint32(maxLen) - huffmanChunkBits)
+		numLinks := 1 << (maxLen - huffmanChunkBits)
 		h.linkMask = uint32(numLinks - 1)
 
 		// create link tables
@@ -207,7 +214,7 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 			if sanity && h.chunks[reverse] != 0 {
 				panic("impossible: overwriting existing chunk")
 			}
-			h.chunks[reverse] = uint32(linkOff<<huffmanValueShift | (huffmanChunkBits + 1))
+			h.chunks[reverse] = uint32(linkOff<<huffmanValueShift | uint32(huffmanChunkBits + 1))
 			h.links[linkOff] = []uint32{:numLinks}
 		}
 	}
@@ -302,8 +309,8 @@ type decompressor struct {
 	h1, h2 huffmanDecoder
 
 	// Length arrays used to define Huffman codes.
-	bits     *[maxNumLit + maxNumDist]int32
-	codebits *[numCodes]int32
+	bits     []int32
+	codebits []int32
 
 	// Output history, buffer.
 	dict dictDecoder
@@ -771,11 +778,11 @@ func (f *decompressor) huffSym(h *huffmanDecoder) (v int32, err error) {
 			b |= uint32(c) << (nb & 31)
 			nb += 8
 		}
-		chunk = h.chunks[b&(huffmanNumChunks-1)]
-		n = uint32(chunk & huffmanCountMask)
+		chunk = h.chunks[b&uint32(huffmanNumChunks-1)]
+		n = chunk & uint32(huffmanCountMask)
 		if n > uint32(huffmanChunkBits) {
 			chunk = h.links[chunk>>huffmanValueShift][(b>>huffmanChunkBits)&h.linkMask]
-			n = uint32(chunk & huffmanCountMask)
+			n = chunk & uint32(huffmanCountMask)
 		}
 		if n <= nb {
 			if n == 0 {
@@ -852,8 +859,8 @@ func NewReader(r io.Reader) (rc io.ReadCloser) {
 	var f decompressor
 	f.initFixedHuffmanDecoder()
 	f.makeReader(r)
-	f.bits = &[maxNumLit + maxNumDist]int32{}
-	f.codebits = &[numCodes]int32{}
+	f.bits = []int32{:maxNumLit + maxNumDist}
+	f.codebits = []int32{:numCodes}
 	f.step = (*decompressor).nextBlock
 	f.buf = []byte{:4}
 	f.dict.init(maxMatchOffset, nil)
@@ -871,8 +878,8 @@ func NewReaderDict(r io.Reader, dict []byte) (rc io.ReadCloser) {
 	var f decompressor
 	f.initFixedHuffmanDecoder()
 	f.makeReader(r)
-	f.bits = &[maxNumLit + maxNumDist]int32{}
-	f.codebits = &[numCodes]int32{}
+	f.bits = []int32{:maxNumLit + maxNumDist}
+	f.codebits = []int32{:numCodes}
 	f.step = (*decompressor).nextBlock
 	f.buf = []byte{:4}
 	f.dict.init(maxMatchOffset, dict)

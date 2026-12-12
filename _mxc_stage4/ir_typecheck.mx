@@ -2632,12 +2632,20 @@ func varInitExprType(e syntax.Expr, scope *types.Scope) (t types.Type) {
 			return types.Typ[types.Int32].Type()
 		}
 	case syntax.ExprOperation:
+		// A comparison or a logical operator yields bool whatever its operands
+		// are. Taking the left operand's type here made `AMD64 = goarch.IsAmd64
+		// == 1` an int32 binding whose value is a bool, so the stdlib's
+		// crypto/internal/fips140deps/cpu did not compile.
+		op, _ := syntax.AsOperation(e)
+		switch op.Op {
+		case token.Eql, token.Neq, token.Lss, token.Leq, token.Gtr, token.Geq, token.AndAnd, token.OrOr:
+			return types.Typ[types.Bool].Type()
+		}
 		// Only an operand that is NOT a constant can decide the binding's
 		// type. A constant operand has a default type (int32 for `1`), and
 		// taking it made `Log2E = 1 / Ln2` an int32 binding with a float64
 		// value; a constant-only expression falls through to the folded-value
 		// path below, which is what decides `1 / Ln2` correctly.
-		op, _ := syntax.AsOperation(e)
 		if lt := varInitExprType(op.X, scope); lt != nil && !untypedType(lt) && tcEvalConstExpr(op.X, scope, -1) == nil {
 			return lt
 		}
@@ -3069,7 +3077,7 @@ func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.
 			xs := types.AsConstStr(xr2) != nil
 			ys := types.AsConstStr(yr) != nil
 			if xs || ys {
-				reportConstOverflow(cctx.curPkgPath, "'+' is not allowed for text concatenation, use | operator")
+				reportConstOverflow(cctx.curPkgPath, genSiteString(ex.Pos()) | ": '+' is not allowed for text concatenation, use | operator")
 				return nil
 			}
 		}

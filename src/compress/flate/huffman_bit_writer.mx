@@ -43,8 +43,8 @@ type huffmanBitWriter struct {
 	// sequentially into the bytes array.
 	bits            uint64
 	nbits           uint32
-	bytes           [bufferSize]byte
-	codegenFreq     [codegenCodeCount]int32
+	bytes           []byte
+	codegenFreq     []int32
 	nbytes          int32
 	literalFreq     []int32
 	offsetFreq      []int32
@@ -67,6 +67,8 @@ func newHuffmanBitWriter(w io.Writer) (hbw *huffmanBitWriter) {
 
 	return &huffmanBitWriter{
 		writer:               w,
+		bytes:                []byte{:bufferSize},
+		codegenFreq:          []int32{:codegenCodeCount},
 		literalFreq:          []int32{:maxNumLit},
 		offsetFreq:           []int32{:offsetCodeCount},
 		codegen:              []uint8{:maxNumLit+offsetCodeCount+1},
@@ -175,7 +177,7 @@ func (w *huffmanBitWriter) writeBytes(bytes []byte) {
 //	numOffsets       The number of offsets in offsetEncoding
 //	litenc, offenc   The literal and offset encoder to use
 func (w *huffmanBitWriter) generateCodegen(numLiterals int32, numOffsets int32, litEnc, offEnc *huffmanEncoder) {
-	clear(w.codegenFreq[:])
+	clear(w.codegenFreq)
 	// Note that we are using codegen both as a temporary variable for holding
 	// a copy of the frequencies, and as the place where we put the result.
 	// This is fine because the output is always shorter than the input used
@@ -416,7 +418,7 @@ func (w *huffmanBitWriter) writeBlock(tokens []token, eof bool, input []byte) {
 		return
 	}
 
-	tokens = push(tokens, endBlockMarker)
+	tokens = push(tokens, token(endBlockMarker))
 	numLiterals, numOffsets := w.indexTokens(tokens)
 
 	// The number of extra bits needed by length code X - LENGTH_CODES_START.
@@ -488,7 +490,7 @@ func (w *huffmanBitWriter) writeBlockDynamic(tokens []token, eof bool, input []b
 		return
 	}
 
-	tokens = push(tokens, endBlockMarker)
+	tokens = push(tokens, token(endBlockMarker))
 	numLiterals, numOffsets := w.indexTokens(tokens)
 
 	// Generate codegen and codegenFrequencies, which indicates how to encode
@@ -525,13 +527,13 @@ func (w *huffmanBitWriter) indexTokens(tokens []token) (numLiterals, numOffsets 
 	var length uint32
 	var offset uint32
 	for _, t := range tokens {
-		if t < matchType {
+		if t < token(matchType) {
 			w.literalFreq[t.literal()]++
 			continue
 		}
 		length = t.length()
 		offset = t.offset()
-		w.literalFreq[lengthCodesStart+lengthCode(length)]++
+		w.literalFreq[lengthCodesStart+int32(lengthCode(length))]++
 		w.offsetFreq[offsetCode(offset)]++
 	}
 
@@ -566,14 +568,14 @@ func (w *huffmanBitWriter) writeTokens(tokens []token, leCodes, oeCodes []hcode)
 	// The length indicated by length code X - LENGTH_CODES_START.
 	// offset code word extra bits.
 	for _, t := range tokens {
-		if t < matchType {
+		if t < token(matchType) {
 			w.writeCode(leCodes[t.literal()])
 			continue
 		}
 		// Write the length
 		length := t.length()
 		lc := lengthCode(length)
-		w.writeCode(leCodes[lc+lengthCodesStart])
+		w.writeCode(leCodes[int32(lc)+lengthCodesStart])
 		extraLengthBits := uint32(lengthExtraBits[lc])
 		if extraLengthBits > 0 {
 			extraLength := int32(length - lengthBase[lc])
