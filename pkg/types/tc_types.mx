@@ -644,8 +644,27 @@ func (t *TCInterface) String() (s string) {
 }
 
 // Complete fills AllMethods from XMethods + Embeds (called once after all types are resolved).
-func (t *TCInterface) Complete() {
+func (t *TCInterface) Complete() { t.completeAt(0) }
+
+// completeAt is Complete carrying the embed depth. An interface embedding
+// cycle (A embeds B, B embeds A) is not rejected upstream, and the walk used to
+// re-enter until the sovereign borrow stack ran out: compiling src/builtin died
+// with "sovereign: borrow stack overflow" at fnTop 511, one Complete frame per
+// hop. The depth bounds it and names the shape, because an interface carries no
+// name of its own. Marking Completed before the walk instead would close the
+// cycle silently and leave an incomplete method set, which segfaulted
+// downstream in the emitter.
+func (t *TCInterface) completeAt(depth int32) {
 	if t.Completed {
+		return
+	}
+	if depth > completeDepthMax {
+		mxutil.WriteStr(2, "complete-cycle depth "|token.Itoa(depth)|
+			" xm "|token.Itoa(int32(len(t.XMethods)))|" em "|token.Itoa(int32(len(t.Embeds))))
+		for _, em := range t.Embeds {
+			mxutil.WriteStr(2, " embed "|TypeString(em))
+		}
+		mxutil.WriteStr(2, "\n")
 		return
 	}
 	seen := mxutil.StrTab{}
@@ -665,7 +684,7 @@ func (t *TCInterface) Complete() {
 		}
 		iface = AsTCInterface(u)
 		if iface != nil {
-			iface.Complete()
+			iface.completeAt(depth + 1)
 			for _, m := range iface.AllMethods {
 				if !seen.Has(m.Name) {
 					growMethods(&t.AllMethods, m)
@@ -676,6 +695,11 @@ func (t *TCInterface) Complete() {
 	}
 	t.Completed = true
 }
+
+// completeDepthMax bounds the embed walk. A well-formed interface tree is a
+// handful of levels deep; 64 is far past anything a real program nests and far
+// short of the 512-slot borrow stack the unguarded walk filled.
+completeDepthMax int32 = 64
 
 // ----------------------------------------------------------------------------
 // TypeParam (generics)
