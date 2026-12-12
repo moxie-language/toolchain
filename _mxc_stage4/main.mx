@@ -360,6 +360,10 @@ type buildState struct {
 	printCommands bool
 	// keepWork is -work: keep the build scratch directory and echo its path.
 	keepWork bool
+	// emptyPkg names the last package discoverPkg found on disk but emptied
+	// by build constraints, so the caller's fatal can say why instead of
+	// "cannot find package". Cleared at the top of every discoverPkg call.
+	emptyPkg string
 	// cover is -cover: emit a coverage hit per basic block and write the site
 	// table beside the output.
 	cover bool
@@ -4320,6 +4324,7 @@ type pkgInfo struct {
 }
 
 func discoverPkg(pkgPath, root string) (p *pkgInfo) {
+	bst.emptyPkg = ""
 	var dir string
 	if pkgPath == "." || pkgPath == ".." || mxutil.HasPrefix(pkgPath, "/") || mxutil.HasPrefix(pkgPath, "./") || mxutil.HasPrefix(pkgPath, "../") {
 		dir = pkgPath
@@ -4438,6 +4443,12 @@ func discoverPkg(pkgPath, root string) (p *pkgInfo) {
 		files.add(f)
 	}
 	if len(files) == 0 {
+		if len(mxFiles) > 0 {
+			// The directory exists and holds sources; every one of them is
+			// excluded for this target. `build ./src/syscall/js` on
+			// linux/amd64 is correct and says so now.
+			bst.emptyPkg = pkgPath | ": every .mx file is excluded by its build constraints for this target"
+		}
 		return nil
 	}
 	allImports := []string{:0:len(files) * 4}
@@ -4519,6 +4530,9 @@ func (r *resolver) walk(path, importer string) {
 		// not exist in this tree at all while phase 1b reported "41 packages
 		// ok": a blank import of a missing package compiles to nothing.
 		// legacy answers `package %q not found`; same rule, importer named.
+		if bst.emptyPkg != "" {
+			fatal("cannot find package " | bst.emptyPkg)
+		}
 		if importer == "" {
 			fatal("cannot find package " | path)
 		}

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Compile every package under src/ with one compiler, one at a time.
+# Compile every package under src/ with one compiler, one at a time, in
+# dependency order.
 #
 #   scripts/stdlib_sweep.sh                 sweep with ./mxc-feat-a
 #   SWEEP_COMPILER=./mxc-feat-b scripts/stdlib_sweep.sh
@@ -8,6 +9,13 @@
 # compile is a package whose array sites, untyped constants or slice copies have
 # not been converted yet. Per-package rc and the first diagnostic are written to
 # tmp/stdlib-sweep.log; the summary is printed.
+#
+# ORDER IS THE WHOLE COST. The compiler's package cache is keyed per package, so
+# a build only pays for the target's own files once its imports are cached. In
+# alphabetical order almost every package is a cold closure (measured: 2.5
+# minutes each, twelve hours for the tree); leaves first makes each one a ten
+# second compile. The order is Kahn's algorithm over the real import graph, not
+# an estimate, and packages left in a cycle are swept last in name order.
 #
 # Sequential by construction. Rule 1 applies to the sweep itself: a parallel
 # sweep measures the memory box, not the tree.
@@ -19,23 +27,79 @@ export MOXIEROOT="$ROOT"
 COMPILER="${SWEEP_COMPILER:-$ROOT/mxc-feat-a}"
 LOG="${SWEEP_LOG:-$ROOT/tmp/stdlib-sweep.log}"
 TMO="${SWEEP_TIMEOUT:-900}"
-: > "$LOG"
-: > "$LOG.progress"
 
+pkgs=()
+for d in $(find src -type d -not -path '*testdata*' | sort); do
+	ls "$d"/*.mx >/dev/null 2>&1 && pkgs+=("$d")
+done
+
+# deps[dir] is the set of in-tree directories that dir imports.
+declare -A deps
+for d in "${pkgs[@]}"; do
+	out=""
+	for imp in $(grep -ho '"[^"]*"' "$d"/*.mx | tr -d '"' | sort -u); do
+		case "$imp" in
+		moxielang.dev/*) cand="src/${imp#moxielang.dev/}" ;;
+		*.*/* | *.*) continue ;;
+		*) cand="src/$imp" ;;
+		esac
+		[ "$cand" != "$d" ] && [ -d "$cand" ] && out="$out $cand"
+	done
+	deps[$d]="$out"
+done
+
+# Kahn: emit a package once every in-tree import of it has been emitted.
+declare -A seen
+order=()
+progress=1
+while [ ${#order[@]} -lt ${#pkgs[@]} ] && [ $progress -eq 1 ]; do
+	progress=0
+	for d in "${pkgs[@]}"; do
+		[ -n "${seen[$d]:-}" ] && continue
+		ready=1
+		for dep in ${deps[$d]}; do
+			[ -n "${seen[$dep]:-}" ] || { ready=0; break; }
+		done
+		if [ $ready -eq 1 ]; then
+			seen[$d]=1
+			order+=("$d")
+			progress=1
+		fi
+	done
+done
+for d in "${pkgs[@]}"; do
+	[ -n "${seen[$d]:-}" ] || order+=("$d")
+done
+
+if [ "${SWEEP_DRYRUN:-}" = "1" ]; then
+	for d in "${order[@]}"; do
+		echo "$d"
+	done
+	exit 0
+fi
+
+: >"$LOG"
+: >"$LOG.progress"
 pass=0
 fail=0
+skip=0
 n=0
-for d in $(find src -type d -not -path '*testdata*' | sort); do
-	ls "$d"/*.mx >/dev/null 2>&1 || continue
+for d in "${order[@]}"; do
 	n=$((n + 1))
 	out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
 	rc=$?
 	if [ $rc -eq 0 ]; then
 		pass=$((pass + 1))
 		echo "PASS $d" >>"$LOG"
+	elif printf '%s' "$out" | grep -q 'excluded by its build constraints'; then
+		# A package that is correct for another target (syscall/js on
+		# linux/amd64) is not a failure. Counted apart so the pass total keeps
+		# meaning "compiles here".
+		skip=$((skip + 1))
+		echo "SKIP $d (no files for this target)" >>"$LOG"
 	else
 		fail=$((fail + 1))
-		first=$(printf '%s\n' "$out" | grep -m1 -E 'error|undefined|cannot use|invalid operation|not a type|out of memory|panic' | cut -c1-240)
+		first=$(printf '%s\n' "$out" | grep -m1 -E '^[^ ]*\.mx:[0-9]+|^; [a-z_]*\.mx:[0-9]+|out of memory|panic:' | cut -c1-240)
 		echo "FAIL $d rc=$rc :: ${first:-no diagnostic}" >>"$LOG"
 		printf '%s\n' "$out" >>"$LOG"
 		echo "----" >>"$LOG"
@@ -43,4 +107,4 @@ for d in $(find src -type d -not -path '*testdata*' | sort); do
 	fi
 	echo "[$n] $d pass=$pass fail=$fail" >>"$LOG.progress"
 done
-echo "sweep: $n packages, $pass pass, $fail fail"
+echo "sweep: $n packages, $pass pass, $skip skip, $fail fail"
