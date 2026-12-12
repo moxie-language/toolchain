@@ -43,11 +43,11 @@ func (ss *streamSafe) first(p Properties) {
 // insert returns a ssState value to indicate whether a rune represented by p
 // can be inserted.
 func (ss *streamSafe) next(p Properties) ssState {
-	if *ss > maxNonStarters {
+	if *ss > streamSafe(maxNonStarters) {
 		panic("streamSafe was not reset")
 	}
 	n := p.nLeadingNonStarters()
-	if *ss += streamSafe(n); *ss > maxNonStarters {
+	if *ss += streamSafe(n); *ss > streamSafe(maxNonStarters) {
 		*ss = 0
 		return ssOverflow
 	}
@@ -70,11 +70,11 @@ func (ss *streamSafe) next(p Properties) ssState {
 // for the first rune. The state of the streamSafe retains the count of
 // the non-starters loaded.
 func (ss *streamSafe) backwards(p Properties) ssState {
-	if *ss > maxNonStarters {
+	if *ss > streamSafe(maxNonStarters) {
 		panic("streamSafe was not reset")
 	}
 	c := *ss + streamSafe(p.nTrailingNonStarters())
-	if c > maxNonStarters {
+	if c > streamSafe(maxNonStarters) {
 		return ssOverflow
 	}
 	*ss = c
@@ -85,7 +85,7 @@ func (ss *streamSafe) backwards(p Properties) ssState {
 }
 
 func (ss streamSafe) isMax() bool {
-	return ss == maxNonStarters
+	return ss == streamSafe(maxNonStarters)
 }
 
 // GraphemeJoiner is inserted after maxNonStarters non-starter runes.
@@ -97,8 +97,8 @@ GraphemeJoiner = "\u034F"
 // the UTF-8 characters in order.  Only the rune array is maintained in sorted
 // order. flush writes the resulting segment to a byte array.
 type reorderBuffer struct {
-	rune  [maxBufferSize]Properties // Per character info.
-	byte  [maxByteBufferSize]byte   // UTF-8 buffer. Referenced by runeInfo.pos.
+	rune  []Properties // Per character info.
+	byte  []byte       // UTF-8 buffer. Referenced by runeInfo.pos.
 	nbyte uint8                     // Number or bytes.
 	ss    streamSafe                // For limiting length of non-starter sequence.
 	nrune int32                       // Number of runeInfos.
@@ -112,7 +112,18 @@ type reorderBuffer struct {
 	flushF flushFunc
 }
 
+// allocBuffers gives the buffer its two fixed-size scratch extents. They are
+// slices rather than array fields because a fixed extent is not a type in
+// Moxie, and they are allocated HERE because every constructor path - Iter's
+// Init and the two Form methods that build a reorderBuffer literal - reaches
+// init or initString.
+func (rb *reorderBuffer) allocBuffers() {
+	rb.rune = []Properties{:maxBufferSize}
+	rb.byte = []byte{:maxByteBufferSize}
+}
+
 func (rb *reorderBuffer) init(f Form, src []byte) {
+	rb.allocBuffers()
 	rb.f = *initFormTable()[f]
 	rb.src.setBytes(src)
 	rb.nsrc = len(src)
@@ -120,6 +131,7 @@ func (rb *reorderBuffer) init(f Form, src []byte) {
 }
 
 func (rb *reorderBuffer) initString(f Form, src []byte) {
+	rb.allocBuffers()
 	rb.f = *initFormTable()[f]
 	rb.src.setString(src)
 	rb.nsrc = len(src)
@@ -273,7 +285,7 @@ func (rb *reorderBuffer) insertDecomposed(dcomp []byte) insertErr {
 		if info.BoundaryBefore() && rb.nrune > 0 && !rb.doFlush() {
 			return iShortDst
 		}
-		i += mxutil.CopyAt(rb.byte[:], int32(rb.nbyte), dcomp[i:i+int32(info.size)])
+		i += mxutil.CopyAt(rb.byte, int32(rb.nbyte), dcomp[i:i+int32(info.size)])
 		rb.insertOrdered(info)
 	}
 	return iSuccess
@@ -282,7 +294,7 @@ func (rb *reorderBuffer) insertDecomposed(dcomp []byte) insertErr {
 // insertSingle inserts an entry in the reorderBuffer for the rune at
 // position i. info is the runeInfo for the rune at position i.
 func (rb *reorderBuffer) insertSingle(src input, i int32, info Properties) {
-	src.copySlice(rb.byte[rb.nbyte:], i, i+int32(info.size))
+	src.copySliceAt(rb.byte, int32(rb.nbyte), i, i+int32(info.size))
 	rb.insertOrdered(info)
 }
 
@@ -294,7 +306,7 @@ func (rb *reorderBuffer) insertCGJ() {
 // appendRune inserts a rune at the end of the buffer. It is used for Hangul.
 func (rb *reorderBuffer) appendRune(r rune) {
 	bn := rb.nbyte
-	sz := utf8.EncodeRuneAt(rb.byte[:], int32(bn), rune(r))
+	sz := utf8.EncodeRuneAt(rb.byte, int32(bn), rune(r))
 	rb.nbyte += utf8.UTFMax
 	rb.rune[rb.nrune] = Properties{pos: bn, size: uint8(sz)}
 	rb.nrune++
@@ -303,7 +315,7 @@ func (rb *reorderBuffer) appendRune(r rune) {
 // assignRune sets a rune at position pos. It is used for Hangul and recomposition.
 func (rb *reorderBuffer) assignRune(pos int32, r rune) {
 	bn := rb.rune[pos].pos
-	sz := utf8.EncodeRuneAt(rb.byte[:], int32(bn), rune(r))
+	sz := utf8.EncodeRuneAt(rb.byte, int32(bn), rune(r))
 	rb.rune[pos] = Properties{pos: bn, size: uint8(sz)}
 }
 
@@ -323,18 +335,18 @@ func (rb *reorderBuffer) bytesAt(n int32) []byte {
 
 // For Hangul we combine algorithmically, instead of using tables.
 hangulBase  = 0xAC00 // UTF-8(hangulBase) -> EA B0 80
-hangulBase0 = 0xEA
-hangulBase1 = 0xB0
+hangulBase0 byte = 0xEA
+hangulBase1 byte = 0xB0
 hangulBase2 = 0x80
 
 hangulEnd  = hangulBase + jamoLVTCount // UTF-8(0xD7A4) -> ED 9E A4
-hangulEnd0 = 0xED
-hangulEnd1 = 0x9E
-hangulEnd2 = 0xA4
+hangulEnd0 byte = 0xED
+hangulEnd1 byte = 0x9E
+hangulEnd2 byte = 0xA4
 
 jamoLBase  = 0x1100 // UTF-8(jamoLBase) -> E1 84 00
-jamoLBase0 = 0xE1
-jamoLBase1 = 0x84
+jamoLBase0 byte = 0xE1
+jamoLBase1 byte = 0x84
 jamoLEnd   = 0x1113
 jamoVBase  = 0x1161
 jamoVEnd   = 0x1176
