@@ -440,6 +440,33 @@ func arenaPhaseChainCap() (n uintptr) {
 // the program sets the number.
 sysMemCeiling uint64
 
+// sysMapTrace is the size at or above which sysMap names the mapping it makes,
+// or 0 for silent. A build that crosses the ceiling while RSS stays small is
+// over-mapping rather than using memory, and this is the instrument that says
+// which request did it.
+sysMapTrace uintptr
+
+// SysSetMapTrace sets that threshold. 0 disables it.
+func SysSetMapTrace(n uintptr) {
+	sysMapTrace = n
+}
+
+// sysMapTraceOne reports one mapping, with the live total and the requesters.
+func sysMapTraceOne(size uintptr) {
+	if sysMapTrace == 0 || size < sysMapTrace {
+		return
+	}
+	printFD = 2
+	printstring("sysMap ")
+	printuint64(uint64(size))
+	printstring(" live ")
+	printuint64(sysMapBytes - sysUnmapBytes)
+	printstring(" arenas ")
+	printuint64(uint64(LiveArenaCount()))
+	printstring("\n")
+	SovPrintStackWords(8)
+}
+
 // SysSetMemoryCeiling makes every mapping past n live bytes die with a stack.
 // n == 0 disables it. Call it once at startup, before the work begins.
 func SysSetMemoryCeiling(n uint64) {
@@ -478,6 +505,7 @@ func sysMap(size uintptr) unsafe.Pointer {
 		return nil
 	}
 	RecordSysMap(size)
+	sysMapTraceOne(size)
 	if sysMemCeiling != 0 && sysMapBytes-sysUnmapBytes > sysMemCeiling {
 		sysMapDie(size)
 	}

@@ -8471,6 +8471,13 @@ func main() {
 	// size and the callers. 3G against the 4G box leaves room for the LLVM
 	// tools the build spawns.
 	runtime.SysSetMemoryCeiling(3 << 30)
+	// MOXIE_MAP_TRACE names every mapping of 8MB or more: the size, the live
+	// total and the requesting stack. The ceiling is on live mapped bytes, so a
+	// build that crosses it while RSS stays small is over-mapping, and this is
+	// what says which request did it.
+	if v := getenv("MOXIE_MAP_TRACE"); v != "" {
+		runtime.SysSetMapTrace(uintptr(mxutil.ParseInt64(v)))
+	}
 	// Root arena is the domain root's arena, set up by the runtime.
 	// 2GB virtual - pages committed on touch by the MMU.
 	initCompilerState()
@@ -9322,6 +9329,13 @@ func memLine(tag string) {
 	if cctx != nil && cctx.compileArena != nil {
 		cau = int32(runtime.ArenaUsed(cctx.compileArena) >> 20)
 		cac = int32(runtime.ArenaCap(cctx.compileArena) >> 20)
+	}
+	// A build that reaches twenty thousand live arenas is holding one small
+	// mapping per arena and heading for the ceiling on mapped bytes, not on
+	// data. The scope report names the phase that holds them; it is printed
+	// only in that state, so a healthy build stays quiet.
+	if runtime.LiveArenaCount() > 20000 {
+		mxutil.WriteStr(2, "  scope "|string(runtime.ArenaScopeReport()))
 	}
 	mxutil.WriteStr(2, "  mem "|tag|" rss="|simpleItoa(int32(rssKB()/1024))|"MB maps="|simpleItoa(maps)|" mapMB="|simpleItoa(int32(mapKB/1024))|" root="|simpleItoa(int32(rnreg))|"/"|simpleItoa(int32(ralloc/1048576))|"MB cau="|simpleItoa(cau)|"MB cac="|simpleItoa(cac)|"MB net="|simpleItoa(int32(net/1048576))|" acap="|simpleItoa(int32(acap/1048576))|" narena="|simpleItoa(runtime.LiveArenaCount())|" lrep="|simpleItoa(int32(runtime.LiveWalkRepeats()))|" dfgap="|simpleItoa(int32(gap/1048576))|" glive="|simpleItoa(int32(glive/1048576))|" gcap="|simpleItoa(int32(gcap/1048576))|" reg="|simpleItoa(reg)|" byname="|simpleItoa(byname)|" mxhg="|simpleItoa(mxhg)|" scang="|simpleItoa(scang)|" genS="|simpleItoa(genS)|" genF="|simpleItoa(genF)|" genM="|simpleItoa(genM)|" iren="|simpleItoa(iren)|"\n")
 }
