@@ -214,7 +214,7 @@ func (x *Float) MinPrec() (rn uint32) {
 	if x.form != finite {
 		return 0
 	}
-	return uint32(len(x.mant))*_W - natTrailingZeroBits(x.mant)
+	return uint32(len(x.mant))*uint32(_W) - natTrailingZeroBits(x.mant)
 }
 
 // Mode returns the rounding mode of x.
@@ -278,14 +278,14 @@ func (x *Float) MantExp(mant *Float) (rexp int32) {
 }
 
 func (z *Float) setExpAndRound(exp int64, sbit uint32) {
-	if exp < MinExp {
+	if exp < int64(MinExp) {
 		// underflow
 		z.acc = makeAcc(z.neg)
 		z.form = zero
 		return
 	}
 
-	if exp > MaxExp {
+	if exp > int64(MaxExp) {
 		// overflow
 		z.acc = makeAcc(!z.neg)
 		z.form = inf
@@ -375,7 +375,7 @@ func (x *Float) validate0() (rb []byte) {
 	if m == 0 {
 		return "nonzero finite number with empty mantissa"
 	}
-	var msb = 1 << (_W - 1)
+	var msb Word = 1 << uint32(_W-1)
 	if x.mant[m-1]&msb == 0 {
 		return fmt.Sprintf("msb not set in last word %#x of %s", x.mant[m-1], x.Text('p', 0))
 	}
@@ -407,7 +407,7 @@ func (z *Float) round(sbit uint32) {
 	// m > 0 implies z.prec > 0 (checked by validate)
 
 	m := uint32(len(z.mant)) // present mantissa length in words
-	nb := m * _W             // present mantissa bits; nb > 0
+	nb := m * uint32(_W)             // present mantissa bits; nb > 0
 	if nb <= z.prec {
 		// mantissa fits => nothing to do
 		return
@@ -437,7 +437,7 @@ func (z *Float) round(sbit uint32) {
 	sbit &= 1 // be safe and ensure it's a single bit
 
 	// cut off extra words
-	n := (z.prec + (_W - 1)) / _W // mantissa length in words for desired precision
+	n := (z.prec + uint32(_W-1)) / uint32(_W) // mantissa length in words for desired precision
 	if m > n {
 		// Move the n last words to the front, by index: copy(z.mant, z.mant[m-n:])
 		// would read a copy of the tail once a sub-slice is a copy.
@@ -448,7 +448,7 @@ func (z *Float) round(sbit uint32) {
 	}
 
 	// determine number of trailing zero bits (ntz) and compute lsb mask of mantissa's least-significant word
-	ntz := n*_W - z.prec // 0 <= ntz < _W
+	ntz := n*uint32(_W) - z.prec // 0 <= ntz < uint32(_W)
 	lsb := Word(1) << ntz
 
 	// round if result is inexact
@@ -492,7 +492,7 @@ func (z *Float) round(sbit uint32) {
 				// adjust mantissa: divide by 2 to compensate for exponent adjustment
 				rshVU(z.mant, z.mant, 1)
 				// set msb == carry == 1 from the mantissa overflow above
-				var msb = 1 << (_W - 1)
+				var msb Word = 1 << uint32(_W-1)
 				z.mant[n-1] |= msb
 			}
 		}
@@ -875,7 +875,7 @@ func (x *Float) Float32() (rfloat32 float32, raccuracy Accuracy) {
 			// If m > 0.5, it is rounded up to 1.0; i.e., the smallest denormal.
 			// If m == 0.5, it is rounded down to even, i.e., 0.0.
 			// If p < 0, the mantissa value m is <= "0.25" which is never rounded up.
-			if p < 0 /* m <= 0.25 */ || p == 0 && natSticky(x.mant, uint32(len(x.mant))*_W-1) == 0 /* m == 0.5 */ {
+			if p < 0 /* m <= 0.25 */ || p == 0 && natSticky(x.mant, uint32(len(x.mant))*uint32(_W)-1) == 0 /* m == 0.5 */ {
 				// underflow to ±0
 				if x.neg {
 					var z float32
@@ -888,9 +888,9 @@ func (x *Float) Float32() (rfloat32 float32, raccuracy Accuracy) {
 			// Float.round doesn't support rounding to 0 bits of precision.
 			if p == 0 {
 				if x.neg {
-					return -math.SmallestNonzeroFloat32, Below
+					return float32(-math.SmallestNonzeroFloat32), Below
 				}
-				return math.SmallestNonzeroFloat32, Above
+				return float32(math.SmallestNonzeroFloat32), Above
 			}
 		}
 		// p > 0
@@ -995,7 +995,7 @@ func (x *Float) Float64() (rfloat64 float64, raccuracy Accuracy) {
 			// If m > 0.5, it is rounded up to 1.0; i.e., the smallest denormal.
 			// If m == 0.5, it is rounded down to even, i.e., 0.0.
 			// If p < 0, the mantissa value m is <= "0.25" which is never rounded up.
-			if p < 0 /* m <= 0.25 */ || p == 0 && natSticky(x.mant, uint32(len(x.mant))*_W-1) == 0 /* m == 0.5 */ {
+			if p < 0 /* m <= 0.25 */ || p == 0 && natSticky(x.mant, uint32(len(x.mant))*uint32(_W)-1) == 0 /* m == 0.5 */ {
 				// underflow to ±0
 				if x.neg {
 					var z float64
@@ -1102,7 +1102,7 @@ func (x *Float) Int() (rint *Int, raccuracy Accuracy) {
 
 		// 1 <= |x| < +Inf
 		// determine minimum required precision for x
-		allBits := uint32(len(x.mant)) * _W
+		allBits := uint32(len(x.mant))*uint32(_W)
 		exp := uint32(x.exp)
 		if x.MinPrec() <= exp {
 			acc = Exact
@@ -1225,8 +1225,8 @@ func (z *Float) uadd(x, y *Float) {
 
 	// compute exponents ex, ey for mantissa with "binary point"
 	// on the right (mantissa.0) - use int64 to avoid overflow
-	ex := int64(x.exp) - int64(len(x.mant))*_W
-	ey := int64(y.exp) - int64(len(y.mant))*_W
+	ex := int64(x.exp) - int64(len(x.mant))*int64(_W)
+	ey := int64(y.exp) - int64(len(y.mant))*int64(_W)
 
 	al := alias(z.mant, x.mant) || alias(z.mant, y.mant)
 
@@ -1256,7 +1256,7 @@ func (z *Float) uadd(x, y *Float) {
 	}
 	// len(z.mant) > 0
 
-	z.setExpAndRound(ex+int64(len(z.mant))*_W-fnorm(z.mant), 0)
+	z.setExpAndRound(ex+int64(len(z.mant))*int64(_W)-fnorm(z.mant), 0)
 }
 
 // z = x - y for |x| > |y|, ignoring signs of x and y for the subtraction
@@ -1272,8 +1272,8 @@ func (z *Float) usub(x, y *Float) {
 		validateBinaryOperands(x, y)
 	}
 
-	ex := int64(x.exp) - int64(len(x.mant))*_W
-	ey := int64(y.exp) - int64(len(y.mant))*_W
+	ex := int64(x.exp) - int64(len(x.mant))*int64(_W)
+	ey := int64(y.exp) - int64(len(y.mant))*int64(_W)
 
 	al := alias(z.mant, x.mant) || alias(z.mant, y.mant)
 
@@ -1309,7 +1309,7 @@ func (z *Float) usub(x, y *Float) {
 	}
 	// len(z.mant) > 0
 
-	z.setExpAndRound(ex+int64(len(z.mant))*_W-fnorm(z.mant), 0)
+	z.setExpAndRound(ex+int64(len(z.mant))*int64(_W)-fnorm(z.mant), 0)
 }
 
 // z = x * y, ignoring signs of x and y for the multiplication
@@ -1346,7 +1346,7 @@ func (z *Float) uquo(x, y *Float) {
 	// mantissa length in words for desired result precision + 1
 	// (at least one extra bit so we get the rounding bit after
 	// the division)
-	n := int32(z.prec/_W) + 1
+	n := int32(z.prec/uint32(_W)) + 1
 
 	// compute adjusted x.mant such that we get enough result precision
 	xadj := x.mant
@@ -1370,7 +1370,7 @@ func (z *Float) uquo(x, y *Float) {
 	defer stk.free()
 	var r []Word
 	z.mant, r = natDiv(z.mant, stk, nil, xadj, y.mant)
-	e := int64(x.exp) - int64(y.exp) - int64(d-len(z.mant))*_W
+	e := int64(x.exp) - int64(y.exp) - int64(d-len(z.mant))*int64(_W)
 
 	// The result is long enough to include (at least) the rounding bit.
 	// If there's a non-zero remainder, the corresponding fractional part

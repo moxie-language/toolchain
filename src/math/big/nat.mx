@@ -351,7 +351,7 @@ func natTrailingZeroBits(x []Word) (rn uint32) {
 		i++
 	}
 	// x[i] != 0
-	return i*_W + uint32(bits.TrailingZeros(uint32(x[i])))
+	return i*uint32(_W) + uint32(bits.TrailingZeros(uint32(x[i])))
 }
 
 // isPow2 returns i, true when x == 2**i and 0, false otherwise.
@@ -361,7 +361,7 @@ func natIsPow2(x []Word) (rn uint32, rok bool) {
 		i++
 	}
 	if i == uint32(len(x))-1 && x[i]&(x[i]-1) == 0 {
-		return i*_W + uint32(bits.TrailingZeros(uint32(x[i]))), true
+		return i*uint32(_W) + uint32(bits.TrailingZeros(uint32(x[i]))), true
 	}
 	return 0, false
 }
@@ -387,9 +387,9 @@ func natLsh(z []Word, x []Word, s uint32) (rnat []Word) {
 	}
 	// m > 0
 
-	n := m + int32(s/_W)
+	n := m + int32(s/uint32(_W))
 	z = natAlloc(z, n + 1)
-	if s %= _W; s == 0 {
+	if s %= uint32(_W); s == 0 {
 		// Backward walk: z may alias x with the destination shifted up
 		// (natLsh(z, z, s)), and copy() is a memmove that copes with it. A
 		// forward loop would read the word it just wrote.
@@ -417,14 +417,14 @@ func natRsh(z []Word, x []Word, s uint32) (rnat []Word) {
 	}
 
 	m := len(x)
-	n := m - int32(s/_W)
+	n := m - int32(s/uint32(_W))
 	if n <= 0 {
 		return resize(z, 0)
 	}
 	// n > 0
 
 	z = natAlloc(z, n)
-	if s %= _W; s == 0 {
+	if s %= uint32(_W); s == 0 {
 		for i := int32(0); i < n; i++ {
 			z[i] = x[m-n+i]
 		}
@@ -436,8 +436,8 @@ func natRsh(z []Word, x []Word, s uint32) (rnat []Word) {
 }
 
 func natSetBit(z []Word, x []Word, i uint32, b uint32) (rnat []Word) {
-	j := int32(i / _W)
-	m := Word(1) << (i % _W)
+	j := int32(i / uint32(_W))
+	m := Word(1) << (i % uint32(_W))
 	n := len(x)
 	switch b {
 	case 0:
@@ -466,18 +466,18 @@ func natSetBit(z []Word, x []Word, i uint32, b uint32) (rnat []Word) {
 
 // bit returns the value of the i'th bit, with lsb == bit 0.
 func natBit(x []Word, i uint32) (rn uint32) {
-	j := i / _W
+	j := i / uint32(_W)
 	if j >= uint32(len(x)) {
 		return 0
 	}
 	// 0 <= j < len(x)
-	return uint32(x[j] >> (i % _W) & 1)
+	return uint32(x[j] >> (i % uint32(_W)) & 1)
 }
 
 // sticky returns 1 if there's a 1 bit within the
 // i least significant bits, otherwise it returns 0.
 func natSticky(x []Word, i uint32) (rn uint32) {
-	j := i / _W
+	j := i / uint32(_W)
 	if j >= uint32(len(x)) {
 		if len(x) == 0 {
 			return 0
@@ -490,7 +490,7 @@ func natSticky(x []Word, i uint32) (rn uint32) {
 			return 1
 		}
 	}
-	if x[j]<<(_W-i%_W) != 0 {
+	if x[j]<<(uint32(_W)-i%uint32(_W)) != 0 {
 		return 1
 	}
 	return 0
@@ -514,14 +514,14 @@ func natAnd(z []Word, x, y []Word) (rnat []Word) {
 
 // trunc returns z = x mod 2ⁿ.
 func natTrunc(z []Word, x []Word, n uint32) (rnat []Word) {
-	w := (n + _W - 1) / _W
+	w := (n + uint32(_W) - 1) / uint32(_W)
 	if uint32(len(x)) < w {
 		return natSet(z, x)
 	}
 	z = natAlloc(z, int32(w))
 	copy(z, x)
-	if n%_W != 0 {
-		z[len(z)-1] &= 1<<(n%_W) - 1
+	if n%uint32(_W) != 0 {
+		z[len(z)-1] &= 1<<(n%uint32(_W)) - 1
 	}
 	return natNorm(z)
 }
@@ -597,7 +597,7 @@ func natRandom(z []Word, rnd *rand.Rand, limit []Word, n int32) (rnat []Word) {
 
 	bitLengthOfMSW := uint32(n % _W)
 	if bitLengthOfMSW == 0 {
-		bitLengthOfMSW = _W
+		bitLengthOfMSW = uint32(_W)
 	}
 	mask := Word((1 << bitLengthOfMSW) - 1)
 
@@ -696,7 +696,7 @@ func natExpNN(z []Word, stk *stack, x, y, m []Word, slow bool) (rnat []Word) {
 	v <<= shift
 	var q []Word
 
-	var mask = 1 << (_W - 1)
+	var mask Word = 1 << uint32(_W-1)
 
 	// We walk through the bits of the exponent one by one. Each time we
 	// see a bit, we square, thus doubling the power. If the bit is a one,
@@ -814,12 +814,12 @@ func natExpNNWindowed(z []Word, stk *stack, x, y []Word, logM uint32) (rnat []Wo
 	// zz is used to avoid allocating in mul as otherwise
 	// the arguments would alias.
 	defer stk.restore(stk.save())
-	w := int32((logM + _W - 1) / _W)
+	w := int32((logM + uint32(_W) - 1) / uint32(_W))
 	zz := stk.nat(w)
 
 	var n = 4
 	// powers[i] contains x^i.
-	var powers [1 << n][]Word
+	powers := [][]Word{:1 << n}
 	for pi := range powers {
 		powers[pi] = stk.nat(w)
 	}
@@ -839,9 +839,9 @@ func natExpNNWindowed(z []Word, stk *stack, x, y []Word, logM uint32) (rnat []Wo
 	// Instead of allocating a new y, we start reading y at the right word
 	// and truncate it appropriately at the start of the loop.
 	i := len(y) - 1
-	mtop := int32((logM - 2) / _W) // -2 because the top word of N bits is the (N-1)/W'th word.
+	mtop := int32((logM - 2) / uint32(_W)) // -2 because the top word of N bits is the (N-1)/W'th word.
 	mmask := ^Word(0)
-	if mbits := (logM - 1) & (_W - 1); mbits != 0 {
+	if mbits := (logM - 1) & (uint32(_W) - 1); mbits != 0 {
 		mmask = (1 << mbits) - 1
 	}
 	if i > mtop {
@@ -932,7 +932,7 @@ func natExpNNMontgomery(z []Word, stk *stack, x, y, m []Word) (rnat []Word) {
 
 	var n = 4
 	// powers[i] contains x^i
-	var powers [1 << n][]Word
+	powers := [][]Word{:1 << n}
 	powers[0] = natMontgomery(powers[0], one, RR, m, k0, numWords)
 	powers[1] = natMontgomery(powers[1], x, RR, m, k0, numWords)
 	for i := 2; i < 1<<n; i++ {
@@ -1147,7 +1147,7 @@ func natSubMod2N(z []Word, x, y []Word, n uint32) (rnat []Word) {
 	}
 	// x - y < 0; x - y mod 2ⁿ = x - y + 2ⁿ = 2ⁿ - (y - x) = 1 + 2ⁿ-1 - (y - x) = 1 + ^(y - x).
 	z = natSub(z, y, x)
-	for uint32(len(z))*_W < n {
+	for uint32(len(z))*uint32(_W) < n {
 		z = push(z, 0)
 	}
 	for i := range z {
