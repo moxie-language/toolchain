@@ -5375,6 +5375,10 @@ func arenaAllocRaw(a *Arena, size uintptr) unsafe.Pointer {
 // tail is reused - the arena ratchets instead of expanding. Every
 // allocation on a sovereign data arena is recorded in the group's
 // allocation map (opaque records; referrers walk their interiors).
+// rootMidN counts the root arena's mid-band requests so the stack trace samples
+// them instead of printing a stack for every one of the 189k.
+rootMidN uint64
+
 func ArenaAlloc(a *Arena, size uintptr) unsafe.Pointer {
 	return ArenaAllocTD(a, size, nil)
 }
@@ -5395,13 +5399,18 @@ func ArenaAllocTD(a *Arena, size uintptr, td *RawType) unsafe.Pointer {
 		printstring("\n")
 		SovPrintStackWords(10)
 	} else if sysMapTrace != 0 && a.scope == ArenaScopeRoot && size >= 4096 {
-		// The band between a page and a quarter megabyte, size only: a build
-		// that maps gigabytes without touching them is repeating one presize,
-		// and the histogram of these lines names the size.
+		// The band between a page and a quarter megabyte: every size is printed
+		// so the histogram is exact, and every sixty-fourth also carries the
+		// stack that asked for it, because the distribution is broad and the
+		// question is which callers over-reserve, not which size.
 		printFD = 2
 		printstring("rootmid ")
 		printuint64(uint64(size))
 		printstring("\n")
+		rootMidN++
+		if rootMidN%64 == 0 {
+			SovPrintStackWords(12)
+		}
 	}
 	size = align(size)
 	ptr := arenaBump(a, size)
@@ -5657,6 +5666,26 @@ func LiveArenaCap() (n uint64) {
 // small ones.
 func LiveArenaCount() (n int32) {
 	return ArenaLiveCount()
+}
+
+// SysMapTraceOn reports whether the mapping trace is enabled, so the compiler
+// only prints its debug lines when the instrument is on.
+func SysMapTraceOn() (on bool) {
+	return sysMapTrace != 0
+}
+
+// PrintRootArenaTag names the current domain's root arena on stderr, so a trace
+// line that names an arena can be matched against the one the mem line reports.
+func PrintRootArenaTag() {
+	if domainRoot == nil {
+		return
+	}
+	printFD = 2
+	printstring("  rootarena ")
+	printuint64(uint64(uintptr(unsafe.Pointer(&domainRoot.root))))
+	printstring(" nreg ")
+	printuint64(uint64(uint32(domainRoot.root.nregions)))
+	printstring("\n")
 }
 
 func ArenaRootUsage() (nregions int32, bytes uint64) {
