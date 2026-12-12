@@ -5380,6 +5380,21 @@ func ArenaAlloc(a *Arena, size uintptr) unsafe.Pointer {
 }
 
 func ArenaAllocTD(a *Arena, size uintptr, td *RawType) unsafe.Pointer {
+	// A root-tagged arena that hands out megabytes and leaves the pages
+	// untouched is an over-sized request repeated. MOXIE_MAP_TRACE names those
+	// requests with the stack that made them, which is the only way to tell an
+	// over-reserved presize from real build-lifetime data.
+	if sysMapTrace != 0 && a.scope == ArenaScopeRoot && size >= 262144 {
+		printFD = 2
+		printstring("rootalloc ")
+		printuint64(uint64(size))
+		printstring(" off ")
+		printuint64(uint64(a.regions[a.active].off))
+		printstring(" cap ")
+		printuint64(uint64(a.regions[a.active].cap))
+		printstring("\n")
+		SovPrintStackWords(10)
+	}
 	size = align(size)
 	ptr := arenaBump(a, size)
 	if a.sovereign != 0 && a.owner != nil && !a.owner.compacting {
