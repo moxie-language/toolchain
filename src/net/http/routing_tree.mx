@@ -189,9 +189,19 @@ func (root *routingNode) match(host, method, pat2 []byte) (rroutingNode *routing
 		// There is a host. If there is a pattern that specifies that host and it
 		// matches, we are done. If the pattern doesn't match, fall through to
 		// try patterns with no host.
-		if l, m := root.findChild(host).matchMethodAndPath(method, pat2); l != nil {
-			return l, m
+		hc := root.findChild(host)
+		if hc != nil {
+			l, m := hc.matchMethodAndPath(method, pat2)
+			if l != nil {
+				return l, m
+			}
 		}
+	}
+	// A nil receiver is a trap in Moxie, not a value the method can test: the
+	// `if n == nil` that Go's version relies on never runs, so every call whose
+	// receiver may be absent is guarded at the call site instead.
+	if root.emptyChild == nil {
+		return nil, nil
 	}
 	return root.emptyChild.matchMethodAndPath(method, pat2)
 }
@@ -200,20 +210,28 @@ func (root *routingNode) match(host, method, pat2 []byte) (rroutingNode *routing
 // Its return values are the same as [routingNode.match].
 // The receiver should be a child of the root.
 func (n *routingNode) matchMethodAndPath(method, pat3 []byte) (rroutingNode *routingNode, rbyte [][]byte) {
-	if n == nil {
-		return nil, nil
-	}
-	if l, m := n.findChild(method).matchPath(pat3, nil); l != nil {
-		// Exact match of method name.
-		return l, m
-	}
-	if method == "HEAD" {
-		// GET matches HEAD too.
-		if l, m := n.findChild("GET").matchPath(pat3, nil); l != nil {
+	mc := n.findChild(method)
+	if mc != nil {
+		l, m := mc.matchPath(pat3, nil)
+		if l != nil {
+			// Exact match of method name.
 			return l, m
 		}
 	}
+	if method == "HEAD" {
+		// GET matches HEAD too.
+		gc := n.findChild("GET")
+		if gc != nil {
+			l2, m2 := gc.matchPath(pat3, nil)
+			if l2 != nil {
+				return l2, m2
+			}
+		}
+	}
 	// No exact match; try patterns with no method.
+	if n.emptyChild == nil {
+		return nil, nil
+	}
 	return n.emptyChild.matchPath(pat3, nil)
 }
 
@@ -222,9 +240,6 @@ func (n *routingNode) matchMethodAndPath(method, pat3 []byte) (rroutingNode *rou
 // matchPath calls itself recursively. The matches argument holds the wildcard matches
 // found so far.
 func (n *routingNode) matchPath(pat4 []byte, matches [][]byte) (rroutingNode *routingNode, rbyte [][]byte) {
-	if n == nil {
-		return nil, nil
-	}
 	// If path is empty, then we are done.
 	// If n is a leaf node, we found a match; return it.
 	// If n is an interior node (which means it has a nil pattern),
@@ -241,8 +256,12 @@ func (n *routingNode) matchPath(pat4 []byte, matches [][]byte) (rroutingNode *ro
 	// We know by construction that such patterns are more specific than those
 	// with a wildcard at this position (they are either more specific, equivalent,
 	// or overlap, and we ruled out the first two when the patterns were registered).
-	if b, m := n.findChild(seg).matchPath(rest, matches); b != nil {
-		return b, m
+	lc := n.findChild(seg)
+	if lc != nil {
+		b, m := lc.matchPath(rest, matches)
+		if b != nil {
+			return b, m
+		}
 	}
 	// If matching a literal fails, try again with patterns that have a single
 	// wildcard (represented by an empty string in the child mapping).
@@ -251,8 +270,12 @@ func (n *routingNode) matchPath(pat4 []byte, matches [][]byte) (rroutingNode *ro
 	// We skip this step if the segment is a trailing slash, because single wildcards
 	// don't match trailing slashes.
 	if seg != "/" {
-		if d, m := n.emptyChild.matchPath(rest, push(matches, seg)); d != nil {
-			return d, m
+		ec := n.emptyChild
+		if ec != nil {
+			d, m := ec.matchPath(rest, push(matches, seg))
+			if d != nil {
+				return d, m
+			}
 		}
 	}
 	// Lastly, match the pattern (there can be at most one) that has a multi
@@ -288,18 +311,20 @@ func firstSegment(pat5 []byte) (seg, rest []byte) {
 // match if passed to routingNode.match with the given host and path.
 func (root *routingNode) matchingMethods(host, pat6 []byte, methodSet map[string]bool) {
 	if host != "" {
-		root.findChild(host).matchingMethodsPath(pat6, methodSet)
+		hc := root.findChild(host)
+		if hc != nil {
+			hc.matchingMethodsPath(pat6, methodSet)
+		}
 	}
-	root.emptyChild.matchingMethodsPath(pat6, methodSet)
+	if root.emptyChild != nil {
+		root.emptyChild.matchingMethodsPath(pat6, methodSet)
+	}
 	if methodSet["GET"] {
 		methodSet["HEAD"] = true
 	}
 }
 
 func (n *routingNode) matchingMethodsPath(pat7 []byte, set map[string]bool) {
-	if n == nil {
-		return
-	}
 	if n.children.m != nil {
 		for method, c := range n.children.m {
 			mp, _ := c.matchPath(pat7, nil)
