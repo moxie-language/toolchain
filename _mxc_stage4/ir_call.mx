@@ -782,6 +782,29 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				elemsLen = e.nextReg2("ap")
 				e.w("  ") ; e.w(elemsLen) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(elems) ; e.w(", 1\n")
 			} else {
+				// The value must reach the element slot at the element's WIDTH.
+				// push([]int32, uint64(7)) used to store an i64 into an i32 slot
+				// and clang refused the module, naming a line of IR and nothing
+				// in the source. The multi-value path below already truncates
+				// each element for exactly this reason; this is the same rule
+				// for the one-value form.
+				arg1tv := (c.Call.Args[1]).SSAType()
+				if arg1tv != nil {
+					argLLT := e.llvmType(arg1tv)
+					if len(argLLT) > 1 && argLLT[0] == 'i' && len(elemType) > 1 && elemType[0] == 'i' && argLLT != elemType {
+						aw := irParseIntWidth(argLLT)
+						ew := irParseIntWidth(elemType)
+						if ew > 0 && aw > ew {
+							tr := e.nextReg2("ap")
+							e.w("  ") ; e.w(tr) ; e.w(" = trunc ") ; e.w(argLLT) ; e.w(" ") ; e.w(elems) ; e.w(" to ") ; e.w(elemType) ; e.w("\n")
+							elems = tr
+						} else if ew > 0 && aw > 0 && aw < ew {
+							ex := e.nextReg2("ap")
+							e.w("  ") ; e.w(ex) ; e.w(" = zext ") ; e.w(argLLT) ; e.w(" ") ; e.w(elems) ; e.w(" to ") ; e.w(elemType) ; e.w("\n")
+							elems = ex
+						}
+					}
+				}
 				alloca := e.nextReg2("ap")
 				e.w("  ") ; e.w(alloca) ; e.w(" = alloca ") ; e.w(elemType) ; e.w("\n")
 				e.w("  store ") ; e.w(elemType) ; e.w(" ") ; e.w(elems) ; e.w(", ptr ") ; e.w(alloca) ; e.w("\n")
