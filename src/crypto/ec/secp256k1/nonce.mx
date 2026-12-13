@@ -31,7 +31,10 @@ func _oneInitializer() (b []byte) { return bytes.Repeat([]byte{0x01}, sha256.Siz
 // hmacsha256 implements a resettable version of HMAC-SHA256.
 type hmacsha256 struct {
 	inner, outer hash.Hash
-	ipad, opad   [sha256.BlockSize]byte
+	// Slices, not [sha256.BlockSize]byte: a fixed extent sized by a package
+	// binding is not a constant length here, and the array form made every
+	// copy(h.ipad[:], ...) write into a COPY - the pads were never set.
+	ipad, opad   []byte
 }
 
 // Write adds data to the running hash.
@@ -44,15 +47,15 @@ func (h *hmacsha256) initKey(key []byte) {
 		h.outer.Write(key)
 		key = h.outer.Sum(nil)
 	}
-	copy(h.ipad[:], key)
-	copy(h.opad[:], key)
+	copy(h.ipad, key)
+	copy(h.opad, key)
 	for i := range h.ipad {
 		h.ipad[i] ^= 0x36
 	}
 	for i := range h.opad {
 		h.opad[i] ^= 0x5c
 	}
-	h.inner.Write(h.ipad[:])
+	h.inner.Write(h.ipad)
 }
 
 // ResetKey resets the HMAC-SHA256 to its initial state and then initializes it
@@ -61,28 +64,28 @@ func (h *hmacsha256) initKey(key []byte) {
 func (h *hmacsha256) ResetKey(key []byte) {
 	h.inner.Reset()
 	h.outer.Reset()
-	copy(h.ipad[:], _zeroInitializer())
-	copy(h.opad[:], _zeroInitializer())
+	copy(h.ipad, _zeroInitializer())
+	copy(h.opad, _zeroInitializer())
 	h.initKey(key)
 }
 
 // Resets the HMAC-SHA256 to its initial state using the current key.
 func (h *hmacsha256) Reset() {
 	h.inner.Reset()
-	h.inner.Write(h.ipad[:])
+	h.inner.Write(h.ipad)
 }
 
 // Sum returns the hash of the written data.
 func (h *hmacsha256) Sum() (b []byte) {
 	h.outer.Reset()
-	h.outer.Write(h.opad[:])
+	h.outer.Write(h.opad)
 	h.outer.Write(h.inner.Sum(nil))
 	return h.outer.Sum(nil)
 }
 
 // newHMACSHA256 returns a new HMAC-SHA256 hasher using the provided key.
 func newHMACSHA256(key []byte) (out *hmacsha256) {
-	h := &hmacsha256{}
+	h := &hmacsha256{ipad: []byte{:sha256.BlockSize}, opad: []byte{:sha256.BlockSize}}
 	h.inner = sha256.New()
 	h.outer = sha256.New()
 	h.initKey(key)

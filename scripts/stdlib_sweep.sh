@@ -83,9 +83,21 @@ fi
 pass=0
 fail=0
 skip=0
+resumed=0
 n=0
+# SWEEP_RESUME=1 skips the packages this log already records. A full sweep is
+# hours of wall clock and nothing else can use the compiler while it runs, so it
+# is run in chunks; without this every chunk restarted from package one.
+done_before=""
+if [ "${SWEEP_RESUME:-0}" = "1" ] && [ -f "$LOG" ]; then
+	done_before=$(grep -oE '^(PASS|FAIL|SKIP) [^ ]+' "$LOG" | awk '{print $2}' | sort -u)
+fi
 for d in "${order[@]}"; do
 	n=$((n + 1))
+	if [ -n "$done_before" ] && printf '%s\n' "$done_before" | grep -qxF "$d"; then
+		resumed=$((resumed + 1))
+		continue
+	fi
 	out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
 	rc=$?
 	if [ $rc -eq 0 ]; then
@@ -111,7 +123,12 @@ for d in "${order[@]}"; do
 		echo "SKIP $d (no files for this target)" >>"$LOG"
 	else
 		fail=$((fail + 1))
-		first=$(printf '%s\n' "$out" | grep -m1 -E '^[^ ]*\.mx:[0-9]+|^; [a-z_]*\.mx:[0-9]+|out of memory|panic:' | cut -c1-240)
+		# A diagnostic can be `; <msg>: <file>.mx:<line>` as well as
+		# `; <file>.mx:<line> in <fn>: <msg>`, and the compiler's own
+		# "mxc: compile error for" line is a diagnostic too. Matching only the
+		# second shape reported five packages as "no diagnostic" and hid the one
+		# line that named the cause (secp256k1's nonce.mx:34 array length).
+		first=$(printf '%s\n' "$out" | grep -m1 -E '\.mx:[0-9]+|out of memory|panic:|mxc: compile error' | cut -c1-240)
 		echo "FAIL $d rc=$rc :: ${first:-no diagnostic}" >>"$LOG"
 		printf '%s\n' "$out" >>"$LOG"
 		echo "----" >>"$LOG"
@@ -119,4 +136,4 @@ for d in "${order[@]}"; do
 	fi
 	echo "[$n] $d pass=$pass fail=$fail" >>"$LOG.progress"
 done
-echo "sweep: $n packages, $pass pass, $skip skip, $fail fail"
+echo "sweep: $n packages, $pass pass, $skip skip, $fail fail, $resumed already recorded"
