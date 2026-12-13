@@ -15,6 +15,7 @@
 package scanner
 
 import (
+	"moxielang.dev/pkg/mxutil"
 	"bytes"
 	"fmt"
 	"io"
@@ -110,7 +111,7 @@ func TokenString(tok rune) (out []byte) {
 
 // GoWhitespace is the default value for the [Scanner]'s Whitespace field.
 // Its value selects Go's white space characters.
-GoWhitespace = 1<<'\t' | 1<<'\n' | 1<<'\r' | 1<<' '
+GoWhitespace int64= 1<<'\t' | 1<<'\n' | 1<<'\r' | 1<<' '
 
 bufLen = 1024 // at least utf8.UTFMax
 
@@ -120,7 +121,11 @@ type Scanner struct {
 	src io.Reader
 
 	// Source buffer
-	srcBuf [bufLen + 1]byte // +1 for sentinel for common case of s.next()
+	// A slice, not [bufLen+1]byte: a fixed extent is not a type here, and both
+	// writes below went through array-to-slice COPIES - the unread bytes were
+	// never moved to the front and src.Read filled a throwaway, so any source
+	// longer than the buffer lost data.
+	srcBuf []byte // +1 for sentinel for common case of s.next()
 	srcPos int32              // reading position (srcBuf index)
 	srcEnd int32              // source end (srcBuf index)
 
@@ -185,6 +190,7 @@ func (s *Scanner) Init(src io.Reader) (out *Scanner) {
 
 	// initialize source buffer
 	// (the first call to next() will fill it by calling src.Read)
+	s.srcBuf = []byte{:bufLen + 1}
 	s.srcBuf[0] = utf8.RuneSelf // sentinel
 	s.srcPos = 0
 	s.srcEnd = 0
@@ -206,8 +212,8 @@ func (s *Scanner) Init(src io.Reader) (out *Scanner) {
 	// initialize public fields
 	s.Error = nil
 	s.ErrorCount = 0
-	s.Mode = GoTokens
-	s.Whitespace = GoWhitespace
+	s.Mode = uint32(GoTokens)
+	s.Whitespace = uint64(GoWhitespace)
 	s.Line = 0 // invalidate token position
 
 	return s
@@ -220,7 +226,7 @@ func (s *Scanner) Init(src io.Reader) (out *Scanner) {
 func (s *Scanner) next() (out rune) {
 	ch, width := rune(s.srcBuf[s.srcPos]), 1
 
-	if ch >= utf8.RuneSelf {
+	if ch >= rune(utf8.RuneSelf) {
 		// uncommon case: not ASCII or not enough bytes
 		// Declared once, outside the loop: declarations in a loop in a
 		// self-mutating method are rejected, and the scratch would otherwise
@@ -237,7 +243,7 @@ func (s *Scanner) next() (out rune) {
 				// s.tokEnd is set by Scan()
 			}
 			// move unread bytes to beginning of buffer
-			copy(s.srcBuf[:], s.srcBuf[s.srcPos:s.srcEnd])
+			copy(s.srcBuf, s.srcBuf[s.srcPos:s.srcEnd])
 			s.srcBufOffset += s.srcPos
 			// read more bytes
 			// (an io.Reader must return io.EOF when it reaches
@@ -245,7 +251,10 @@ func (s *Scanner) next() (out rune) {
 			// n == 0 will make this loop retry forever; but the
 			// error is in the reader implementation in that case)
 			i = s.srcEnd - s.srcPos
-			n, err = s.src.Read(s.srcBuf[i:bufLen])
+			// A subslice is a COPY, so Read into a window and copy it back.
+			win := s.srcBuf[i:bufLen]
+			n, err = s.src.Read(win)
+			mxutil.CopyAt(s.srcBuf, i, win[:n])
 			s.srcPos = 0
 			s.srcEnd = i + n
 			s.srcBuf[s.srcEnd] = utf8.RuneSelf // sentinel
@@ -270,7 +279,7 @@ func (s *Scanner) next() (out rune) {
 		}
 		// at least one byte
 		ch = rune(s.srcBuf[s.srcPos])
-		if ch >= utf8.RuneSelf {
+		if ch >= rune(utf8.RuneSelf) {
 			// uncommon case: not ASCII
 			ch, width = utf8.DecodeRune(s.srcBuf[s.srcPos:s.srcEnd])
 			if ch == utf8.RuneError && width == 1 {
