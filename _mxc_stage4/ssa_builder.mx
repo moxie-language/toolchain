@@ -8589,7 +8589,22 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 		callerPkg = fb.fn.Pkg.Pkg.Path
 	}
 	recordGen("M", pkgPath, named.Obj.Name, methodName, callerPkg, named.TArgs, token.Pos{})
-	srcScope := cctx.genericPkgScopes.get(pkgPath)
+	// The LIVE package scope when the method's package is the one being
+	// compiled, exactly as monomorphizeAndCall does. genericPkgScopes holds
+	// COPIES of the package's types, so resolving a method's signature there
+	// minted a second Named for every plain type it names: a generic method
+	// whose body calls a generic function returning a package type failed with
+	// "cannot use value of type *main.Thing as *main.Thing in return statement",
+	// while the same shape written as a generic FUNCTION compiled. The
+	// copied-scope path is for another package's declaration, where there is no
+	// live scope to use.
+	var srcScope *types.Scope
+	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && fb.fn.Pkg.Pkg.Path == pkgPath {
+		srcScope = fb.fn.Pkg.Pkg.Scope
+	}
+	if srcScope == nil {
+		srcScope = cctx.genericPkgScopes.get(pkgPath)
+	}
 	savedImports := cctx.sigDeclPkgImports
 	if fb.fn != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && fb.fn.Pkg.Pkg.Path == pkgPath {
 		cctx.sigDeclPkgImports = fb.fn.Pkg.Pkg.Imports
