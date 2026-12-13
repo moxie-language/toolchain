@@ -14,7 +14,11 @@ import (
 )
 
 type xchacha20poly1305 struct {
-	key [KeySize]byte
+	// A slice, not [KeySize]byte: a fixed extent is not a type here, and the
+	// array form made CopyAt(ret.key[:], ...) write into a COPY - the key was
+	// never installed and every seal ran with a zero key (a round trip still
+	// passes, which is why only a known-answer test catches it).
+	key []byte
 }
 
 // NewX returns a XChaCha20-Poly1305 AEAD that uses the given 256-bit key.
@@ -27,8 +31,8 @@ func NewX(key []byte) (cipher.AEAD, error) {
 	if len(key) != KeySize {
 		return nil, errors.New("chacha20poly1305: bad key length")
 	}
-	ret := &xchacha20poly1305{}
-	mxutil.CopyAt(ret.key[:], 0, key)
+	ret := &xchacha20poly1305{key: []byte{:KeySize}}
+	mxutil.CopyAt(ret.key, 0, key)
 	return ret, nil
 }
 
@@ -54,9 +58,12 @@ func (x *xchacha20poly1305) Seal(dst, nonce, plaintext, additionalData []byte) [
 		panic("chacha20poly1305: plaintext too large")
 	}
 
-	c := &chacha20poly1305{}
-	hKey, _ := chacha20.HChaCha20(x.key[:], nonce[0:16])
-	mxutil.CopyAt(c.key[:], 0, hKey)
+	// key must be ALLOCATED here: it is a slice now, and a bare
+	// &chacha20poly1305{} left it nil, so the derived key went nowhere and the
+	// inner cipher was built from an empty key - Seal panicked on a nil Cipher.
+	c := &chacha20poly1305{key: []byte{:KeySize}}
+	hKey, _ := chacha20.HChaCha20(x.key, nonce[0:16])
+	mxutil.CopyAt(c.key, 0, hKey)
 
 	// The first 4 bytes of the final nonce are unused counter space.
 	cNonce := []byte{:NonceSize}
@@ -76,9 +83,12 @@ func (x *xchacha20poly1305) Open(dst, nonce, ciphertext, additionalData []byte) 
 		panic("chacha20poly1305: ciphertext too large")
 	}
 
-	c := &chacha20poly1305{}
-	hKey, _ := chacha20.HChaCha20(x.key[:], nonce[0:16])
-	mxutil.CopyAt(c.key[:], 0, hKey)
+	// key must be ALLOCATED here: it is a slice now, and a bare
+	// &chacha20poly1305{} left it nil, so the derived key went nowhere and the
+	// inner cipher was built from an empty key - Seal panicked on a nil Cipher.
+	c := &chacha20poly1305{key: []byte{:KeySize}}
+	hKey, _ := chacha20.HChaCha20(x.key, nonce[0:16])
+	mxutil.CopyAt(c.key, 0, hKey)
 
 	// The first 4 bytes of the final nonce are unused counter space.
 	cNonce := []byte{:NonceSize}

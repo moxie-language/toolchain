@@ -44,7 +44,12 @@ type Cipher struct {
 	// The last len bytes of buf are leftover key stream bytes from the previous
 	// XORKeyStream invocation. The size of buf depends on how many blocks are
 	// computed at a time by xorKeyStreamBlocks.
-	buf [bufSize]byte
+	// A slice, not [bufSize]byte: a fixed extent is not a type here, and every
+	// s.buf[:] handed to xorKeyStreamBlocks was a COPY - the keystream was
+	// written into a throwaway and the buffered tail of every message came out
+	// as the plaintext (a 114-byte RFC 8439 vector matched for 64 bytes and then
+	// returned the input verbatim).
+	buf []byte
 	len int32
 
 	// overflow is set when the counter overflowed, no more blocks can be
@@ -73,7 +78,7 @@ func NewUnauthenticatedCipher(key, nonce []byte) (*Cipher, error) {
 	// This function is split into a wrapper so that the Cipher allocation will
 	// be inlined, and depending on how the caller uses the return value, won't
 	// escape to the heap.
-	c := &Cipher{}
+	c := &Cipher{buf: []byte{:bufSize}}
 	return newUnauthenticatedCipher(c, key, nonce)
 }
 
@@ -228,14 +233,14 @@ func (s *Cipher) XORKeyStream(dst, src []byte) {
 	// one that does one block at a time.
 	var blocksPerBuf = bufSize / blockSize
 	if uint64(s.counter)+blocksPerBuf > 1<<32 {
-		s.buf = [bufSize]byte{}
+		zeroBytes(s.buf)
 		rem1 := int32(len(src)) - pos
 		numBlocks1 := (rem1 + blockSize - 1) / blockSize
 		off := int32(bufSize) - numBlocks1*blockSize
 		for i := int32(0); i < rem1; i++ {
 			s.buf[off+i] = src[pos+i]
 		}
-		s.xorKeyStreamBlocksGeneric(s.buf[:], off, s.buf[:], off, numBlocks1*blockSize)
+		s.xorKeyStreamBlocksGeneric(s.buf, off, s.buf, off, numBlocks1*blockSize)
 		for i := int32(0); i < rem1; i++ {
 			dst[pos+i] = s.buf[off+i]
 		}
@@ -246,16 +251,24 @@ func (s *Cipher) XORKeyStream(dst, src []byte) {
 	// If we have a partial (multi-)block, pad it for xorKeyStreamBlocks, and
 	// keep the leftover keystream for the next XORKeyStream invocation.
 	if int32(len(src)) > pos {
-		s.buf = [bufSize]byte{}
+		zeroBytes(s.buf)
 		rem2 := int32(len(src)) - pos
 		for i := int32(0); i < rem2; i++ {
 			s.buf[i] = src[pos+i]
 		}
-		s.xorKeyStreamBlocks(s.buf[:], 0, s.buf[:], 0, bufSize)
+		s.xorKeyStreamBlocks(s.buf, 0, s.buf, 0, bufSize)
 		for i := int32(0); i < rem2; i++ {
 			dst[pos+i] = s.buf[i]
 		}
 		s.len = int32(bufSize) - rem2
+	}
+}
+
+// zeroBytes clears a buffer in place. The array spelling (buf = [n]byte{}) was a
+// fresh zero array; a slice needs the loop.
+func zeroBytes(b []byte) {
+	for i := int32(0); i < int32(len(b)); i++ {
+		b[i] = 0
 	}
 }
 
