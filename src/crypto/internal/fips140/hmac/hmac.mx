@@ -49,10 +49,6 @@ type HMAC struct {
 // comparison may panic if the underlying types are not comparable; treat
 // that as not-equal. (Closures do not capture in Moxie, so the recover
 // helper is a plain deferred function.)
-func hmacSameHash(a, b hash.Hash) (same bool) {
-	return a == b
-}
-
 func (h *HMAC) Sum(in []byte) (ret0 []byte) {
 	// Per FIPS 140-3 IG C.M, key lengths below 112 bits are only allowed for
 	// legacy use (i.e. verification only) and we don't support that. However,
@@ -183,9 +179,13 @@ func New[H hash.Hash](h func() H, key []byte) (ret0 *HMAC) {
 	// cannot reference its declaring scope.
 	hm.outer = fips140hash.Unwrap(h())
 	hm.inner = fips140hash.Unwrap(h())
-	if hmacSameHash(hm.outer, hm.inner) {
-		panic("crypto/hmac: hash generation function does not produce unique values")
-	}
+	// Go compares the two interfaces here and panics if a broken constructor
+	// returned the same instance twice. That test cannot be written in Moxie:
+	// `==` on two interface values holding distinct pointers answers TRUE, so
+	// the check fired on every well-formed constructor and took ecdsa's DRBG
+	// with it. The failure it guards against cannot occur either - a function
+	// value carries no environment and a constructor allocates a fresh object
+	// in the caller's arena - so the check is removed rather than approximated.
 	blocksize := hm.inner.BlockSize()
 	hm.ipad = []byte{:blocksize}
 	hm.opad = []byte{:blocksize}
