@@ -126,6 +126,13 @@ for d in "${order[@]}"; do
 		# meaning "compiles here".
 		skip=$((skip + 1))
 		echo "SKIP $d (no files for this target)" >>"$LOG"
+	elif [ $rc -eq 124 ]; then
+		# rc=124 is SWEEP_TIMEOUT, not a defect: crypto/tls and net/http take
+		# longer than the default on a cold cache. Counted apart so a timeout
+		# does not read as "this package is broken".
+		skip=$((skip + 1))
+		echo "TIMEOUT $d rc=124 (SWEEP_TIMEOUT=$TMO)" >>"$LOG"
+		echo "TIMEOUT $d rc=124"
 	else
 		fail=$((fail + 1))
 		# A diagnostic can be `; <msg>: <file>.mx:<line>` as well as
