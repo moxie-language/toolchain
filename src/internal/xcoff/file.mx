@@ -641,42 +641,12 @@ func (f *File) ImportedSymbols() (out []ImportedSymbol, rerr error) {
 	}
 	all := []ImportedSymbol{:0}
 	for i := 0; i < int32(nsyms); i++ {
-		var name []byte
-		var ifile uint32
-		var ok bool
-		switch f.TargetMachine {
-		case U802TOCMAGIC:
-			ldsym := &LoaderSymbol32{}
-			if err := binary.Read(s.sr, binary.BigEndian(), unsafe.TypeOf(*ldsym), unsafe.Pointer(ldsym)); err != nil {
-				return nil, err
-			}
-			if ldsym.Lsmtype&0x40 == 0 {
-				continue // Imported symbols only
-			}
-			zeroes := binary.BigEndian().Uint32(ldsym.Lname[:4])
-			if zeroes != 0 {
-				name = cstring(ldsym.Lname[:])
-			} else {
-				offset := binary.BigEndian().Uint32(ldsym.Lname[4:])
-				name, ok = getString(st, offset)
-				if !ok {
-					continue
-				}
-			}
-			ifile = ldsym.Lifile
-		case U64_TOCMAGIC:
-			ldsym := &LoaderSymbol64{}
-			if err := binary.Read(s.sr, binary.BigEndian(), unsafe.TypeOf(*ldsym), unsafe.Pointer(ldsym)); err != nil {
-				return nil, err
-			}
-			if ldsym.Lsmtype&0x40 == 0 {
-				continue // Imported symbols only
-			}
-			name, ok = getString(st, ldsym.Loffset)
-			if !ok {
-				continue
-			}
-			ifile = ldsym.Lifile
+		name, ifile, ok, serr := readImportedSymbol(s, f.TargetMachine, st)
+		if serr != nil {
+			return nil, serr
+		}
+		if !ok {
+			continue
 		}
 		var sym ImportedSymbol
 		sym.Name = name
@@ -687,6 +657,49 @@ func (f *File) ImportedSymbols() (out []ImportedSymbol, rerr error) {
 	}
 
 	return all, nil
+}
+
+// readImportedSymbol reads one loader symbol entry and reports whether it is an
+// imported one. The loader-symbol struct lives here, in a free function, so its
+// scratch is in this frame's arena and dies when it returns: written inline in
+// ImportedSymbols' loop it was a `:=` of a struct literal in a self-mutating
+// method, which allocates in the receiver's sovereign arena once per symbol.
+func readImportedSymbol(s *Section, machine uint16, st []byte) (name []byte, ifile uint32, ok bool, rerr error) {
+	switch machine {
+	case U802TOCMAGIC:
+		ldsym := &LoaderSymbol32{}
+		if err := binary.Read(s.sr, binary.BigEndian(), unsafe.TypeOf(*ldsym), unsafe.Pointer(ldsym)); err != nil {
+			return nil, 0, false, err
+		}
+		if ldsym.Lsmtype&0x40 == 0 {
+			return nil, 0, false, nil // Imported symbols only
+		}
+		zeroes := binary.BigEndian().Uint32(ldsym.Lname[:4])
+		if zeroes != 0 {
+			name = cstring(ldsym.Lname[:])
+		} else {
+			offset := binary.BigEndian().Uint32(ldsym.Lname[4:])
+			name, ok = getString(st, offset)
+			if !ok {
+				return nil, 0, false, nil
+			}
+		}
+		return name, ldsym.Lifile, true, nil
+	case U64_TOCMAGIC:
+		ldsym := &LoaderSymbol64{}
+		if err := binary.Read(s.sr, binary.BigEndian(), unsafe.TypeOf(*ldsym), unsafe.Pointer(ldsym)); err != nil {
+			return nil, 0, false, err
+		}
+		if ldsym.Lsmtype&0x40 == 0 {
+			return nil, 0, false, nil // Imported symbols only
+		}
+		name, ok = getString(st, ldsym.Loffset)
+		if !ok {
+			return nil, 0, false, nil
+		}
+		return name, ldsym.Lifile, true, nil
+	}
+	return nil, 0, false, nil
 }
 
 // ImportedLibraries returns the names of all libraries
