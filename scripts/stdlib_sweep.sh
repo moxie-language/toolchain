@@ -78,8 +78,13 @@ if [ "${SWEEP_DRYRUN:-}" = "1" ]; then
 	exit 0
 fi
 
-: >"$LOG"
 : >"$LOG.progress"
+# The log is the resume record, so a RESUMING run must not truncate it - the
+# resume check reads it a few lines below, and truncating first made
+# SWEEP_RESUME=1 skip nothing and re-sweep from package one every chunk.
+if [ "${SWEEP_RESUME:-0}" != "1" ]; then
+	: >"$LOG"
+fi
 pass=0
 fail=0
 skip=0
