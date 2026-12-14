@@ -183,3 +183,5 @@ A new design note is not a rule. It becomes one by: landing in both compilers
 (wood law) or being marked stage4-only with a reason, being added to
 **Implemented** here, and having the document it supersedes deleted - not left
 beside it.
+
+**R87 next finding, 2026-12-14 (Unwrap's module kept).** `fips140hash.Unwrap` itself is correct on its fast path: `bb.3` loads the parameter `{i64, ptr} %h`, stores it to `out`, and returns it unchanged after `codecRetStable`. So the swap is either in `codecRetStable`'s verdict (the slow path runs when it should not) or in `codecEncodeValue`/`codecDecodeValue` for `hash.Hash`, which is what `ff.slow34` does: encode the interface, pop the frame, decode into the caller. The receiver at the fault is the TYPE word, so a decode that wrote `{data, type}` would produce exactly this. Next: a direct codec round trip of an interface value, or a print of `codecRetStable`'s result for this call.
