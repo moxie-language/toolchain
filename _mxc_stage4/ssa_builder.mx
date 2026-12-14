@@ -12984,6 +12984,28 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	// its package names against the package scope, which holds no imports.
 	if fd != nil && fb.fn.Pkg != nil && fb.fn.Pkg.Pkg != nil && srcPkgPath == fb.fn.Pkg.Pkg.Path && fb.fn.Pkg.b != nil {
 		subFb.fileScope = fb.fn.Pkg.b.declScope(syntax.NewDecl(unsafe.Pointer(fd), syntax.DeclFunc))
+	} else if len(cctx.sigDeclPkgImports) > 0 {
+		// A clone of ANOTHER package's declaration has no file of its own and no
+		// builder for that package, so it resolved its package names against the
+		// CALLER's imports. crypto/ecdsa instantiates
+		// crypto/internal/fips140/ecdsa's fipsPCT, and that clone's
+		// `newDRBG(sha512.New, ...)` resolved `sha512` to crypto/sha512 - the
+		// interface-returning wrapper - while the instantiation was for
+		// crypto/internal/fips140/sha512.Digest. The func value was then called
+		// through a one-word result signature, RAX held the interface's TYPE
+		// word, and hmac.New stored it as the hash: every ECDSA Sign died in
+		// sha512.(*Digest).Write with the type descriptor as the receiver (R87).
+		//
+		// The declaring package's own import list is the scope the body was
+		// written against, so build one from it.
+		declImports := types.NewScope(nil)
+		for _, imp := range cctx.sigDeclPkgImports {
+			if imp == nil || imp.Name == "" {
+				continue
+			}
+			declImports.Insert(types.NewPkgName(nil, imp.Name, imp).Object())
+		}
+		subFb.fileScope = declImports
 	}
 	// The BODY is source from the declaring package too, so its qualified
 	// types and methods resolve through the declaring package's imports for
