@@ -10689,6 +10689,20 @@ func (fb *ssaFuncBuilder) lookupObject(name string) (o types.Object) {
 			}
 		}
 	}
+	// An IMPORT NAME is file-scoped, so the file scope answers for a package
+	// name BEFORE the package scope does. The package scope holds a `sha512`
+	// PkgName of its own, and consulting it first made one identifier resolve
+	// two ways inside a single generic clone: the signature's type argument
+	// took crypto/internal/fips140/sha512 (correct) while the body's
+	// `sha512.New` took crypto/sha512, the interface-returning wrapper. The func
+	// value was then called through a one-word result signature and RAX carried
+	// the interface's TYPE word - every ECDSA Sign died in sha512.Write with the
+	// type descriptor as the receiver (R87).
+	if fb.fileScope != nil {
+		if _, obj := fb.fileScope.LookupParent(name); obj != nil && types.AsPkgName(obj) != nil {
+			return obj
+		}
+	}
 	if fb.srcScope != nil {
 		if _, obj := fb.srcScope.LookupParent(name); obj != nil {
 			return obj
