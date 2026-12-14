@@ -3539,6 +3539,21 @@ func constClass(T types.Type) (c int32) {
 // intFitsKind reports whether v is representable in the integer kind k.
 // uintptr is treated as unsigned 64-bit so the same source does not report a
 // false overflow on the wide targets while wasm32 accepts it.
+// uintFitsKind reads v as the unsigned bit pattern it is, which is what an
+// unsigned constant's V holds when no exact value came with it.
+func uintFitsKind(v int64, k types.BasicKind) (ok bool) {
+	u := uint64(v)
+	switch k {
+	case types.Uint8:
+		return u <= 255
+	case types.Uint16:
+		return u <= 65535
+	case types.Uint32:
+		return u <= 4294967295
+	}
+	return true
+}
+
 func intFitsKind(v int64, k types.BasicKind) (ok bool) {
 	switch k {
 	case types.Int8:
@@ -3580,8 +3595,20 @@ func constReprError(cv types.ConstVal, T types.Type) (msg string) {
 			// there and was reported as an overflow. For an unsigned target a
 			// negative EXACT value is out of range (uint64(0) - 1); a
 			// non-negative one fits when its bit length fits the target.
-			if c.Exact != nil && bt.Info&types.IsUnsigned != 0 {
-				if c.Exact.Sign() < 0 || c.Exact.BitLen() > intTypeBits(T) {
+			if bt.Info&types.IsUnsigned != 0 {
+				if c.Exact != nil {
+					if c.Exact.Sign() < 0 || c.Exact.BitLen() > intTypeBits(T) {
+						return "overflows " | types.TypeString(T)
+					}
+					return ""
+				}
+				// No exact value was recorded for this constant, so V is the
+				// only witness and it holds the low 64 bits. For an unsigned
+				// target that bit pattern IS the value: `^uint64(0) - 1` folds
+				// to 18446744073709551614, whose V is -2 read as int64, and
+				// judging it that way reported a legal uint64 constant as an
+				// overflow.
+				if !uintFitsKind(c.V, bt.Kind) {
 					return "overflows " | types.TypeString(T)
 				}
 				return ""
