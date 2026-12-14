@@ -3175,6 +3175,21 @@ func safeName(pkg string) (s string) {
 	return string(b)
 }
 
+// keepIRFor writes the emitted module for path when MOXIE_KEEP_IR names it. The
+// .ll is deleted with the scratch dir, so a codegen defect that only shows up at
+// RUN time - a bad receiver, a wrong slot - has no artefact to read.
+func keepIRFor(path string, ir []byte) {
+	keep := getenv("MOXIE_KEEP_IR")
+	// A `-c ./src/...` target keeps that spelling while an import keeps the
+	// import path, so the match is on the tail.
+	if keep == "" || (keep != path && !mxutil.HasSuffix(path, keep)) {
+		return
+	}
+	kept := "keep-" | safeName(path) | ".ll"
+	writeFile(kept, ir, 0644)
+	mxutil.WriteStr(2, "mxc: kept the IR of " | path | " in " | kept | "\n")
+}
+
 func extractPkgName(data []byte) (s string) {
 	for i := int32(0); i < int32(len(data)); i++ {
 		if i+8 < int32(len(data)) && string(data[i:i+8]) == "package " {
@@ -6132,6 +6147,7 @@ func cmdCacheWarm() {
 		ir := compileSource(src, compilePath, triple, pkg.dir)
 		llFile := stableLlPath(tmpdir, pkg.path)
 		writeFile(llFile, []byte(ir), 0644)
+		keepIRFor(pkg.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
 		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
 		if rc != 0 {
@@ -7075,6 +7091,7 @@ func cmdUpdate(rebuildAll bool) {
 		ir := compileSource(src, compilePath, triple, pkg.dir)
 		llFile := stableLlPath(tmpdir, pkg.path)
 		writeFile(llFile, []byte(ir), 0644)
+		keepIRFor(pkg.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
 		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
 		if rc != 0 {
@@ -7464,6 +7481,7 @@ func cmdTest(args []string) {
 		}
 		llFile := stableLlPath(tmpdir, llName)
 		writeFile(llFile, []byte(ir), 0644)
+		keepIRFor(dp.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | objSuffix | ".bc")
 		drc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
 		if drc != 0 {
@@ -9568,6 +9586,15 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			// Non-streaming fallback (error messages start with ';')
 			writeFile(llFile, []byte(ir), 0644)
 		}
+		// The streaming path above never materialises the module in memory, so
+		// the keeper has to copy the file rather than the buffer.
+		if keep := getenv("MOXIE_KEEP_IR"); keep != "" && (keep == pkg.path || mxutil.HasSuffix(pkg.path, keep)) {
+			if data, rok2 := mxutil.ReadFile(llFile); rok2 {
+				kept := "keep-" | safeName(pkg.path) | ".ll"
+				writeFile(kept, data, 0644)
+				mxutil.WriteStr(2, "mxc: kept the IR of " | pkg.path | " in " | kept | "\n")
+			}
+		}
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
 		// Defer clang call - collect for parallel execution after all IR emitted.
 		growStrLists(&deferredClang, []string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
@@ -10282,14 +10309,7 @@ func workerCompilePkg(pkg *pkgInfo, hash string, meta *workerMeta, idxByPath *pa
 
 	llFile := stableLlPath(meta.tmpdir, pkg.path)
 	writeFile(llFile, []byte(ir), 0644)
-	// MOXIE_KEEP_IR=<import path> keeps that package's emitted module. The .ll is
-	// deleted with the scratch dir, so a codegen defect that only shows up at
-	// RUN time (a bad receiver, a wrong slot) has no artefact to read.
-	if keep := getenv("MOXIE_KEEP_IR"); keep != "" && keep == pkg.path {
-		kept := "keep-" | safeName(pkg.path) | ".ll"
-		writeFile(kept, []byte(ir), 0644)
-		mxutil.WriteStr(2, "mxc: kept the IR of " | pkg.path | " in " | kept | "\n")
-	}
+	keepIRFor(pkg.path, []byte(ir))
 
 	bcFile := mxutil.JoinPath(meta.tmpdir, safeName(pkg.path) | ".bc")
 	rc := run([]string{meta.clang, "--target=" | meta.triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
@@ -10737,6 +10757,7 @@ func cmdBuildRuntime() {
 		ir := compileSource(src, compilePath, triple, dp.dir)
 		llFile := stableLlPath(tmpdir, dp.path)
 		writeFile(llFile, []byte(ir), 0644)
+		keepIRFor(dp.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | ".bc")
 		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
 		if rc != 0 {
