@@ -525,6 +525,19 @@ func codecEscapeNote(typ *RawType) {
 // real protocol runs. A pointer that looks invalid answers false for the same
 // reason: the encode turns those into nil, and this must not hand the caller a
 // pointer the codec would have dropped.
+// SetRetTrace turns on the return-stability trace: every pointer return that is
+// judged STABLE says what it saw. A wrong "stable" is the one decision that can
+// hand a caller a dangling pointer from a correct module.
+codecRetTraceOn int32 = 0
+
+func SetRetTrace() {
+	codecRetTraceOn = 1
+}
+
+func codecRetTrace() (ok bool) {
+	return codecRetTraceOn == 1
+}
+
 func codecRetStable(ptr unsafe.Pointer, typ *RawType) (ok bool) {
 	if typ == nil || ptr == nil {
 		return false
@@ -630,7 +643,24 @@ func codecRetStableInner(ptr unsafe.Pointer, tp uintptr) (ok bool) {
 		if !codecIsStableAddr(uintptr(p)) && !codecInManualArena(uintptr(p)) {
 			return false
 		}
-		return codecInManualArena(uintptr(p)) || !retPointeeDies(p, retElemAddr(tp))
+		{
+			// MOXIE_RET_TRACE: a pointer return that is judged STABLE hands the
+			// caller an address in the callee's frame, and the pointee dies with
+			// it. This is the one decision that can produce a dangling pointer
+			// from a correct IR, so it says what it saw.
+			ok2 := codecInManualArena(uintptr(p)) || !retPointeeDies(p, retElemAddr(tp))
+			if ok2 && codecRetTrace() {
+				q := *(*unsafe.Pointer)(ptr)
+				inFrame := false
+				if domainRoot != nil && domainRoot.fnTop >= 1 {
+					inFrame = codecArenaContains(domainRoot.fnStack[domainRoot.fnTop], uintptr(q))
+				}
+				if inFrame {
+					print("ret-stable DANGLING q=", uintptr(q), "\n")
+				}
+			}
+			return ok2
+		}
 	case KindBytes:
 		sv := *(*_string)(ptr)
 		if sv.ptr == nil {
