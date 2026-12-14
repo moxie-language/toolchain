@@ -538,6 +538,33 @@ func codecRetTrace() (ok bool) {
 	return codecRetTraceOn == 1
 }
 
+// CheckPtr panics when p is in no live arena. It is the diagnostic for a
+// pointer that outlived the arena that owned it: the fault it prevents is a
+// write into a released mapping, which reads as a random SIGSEGV at a different
+// offset on every run.
+func CheckPtr(p unsafe.Pointer) {
+	if p == nil || domainRoot == nil {
+		return
+	}
+	u := uintptr(p)
+	if codecArenaContains(trueRootArena(), u) {
+		return
+	}
+	if domainRoot.stableArena != nil && codecArenaContains(domainRoot.stableArena, u) {
+		return
+	}
+	for i := int32(0); i <= domainRoot.fnTop; i++ {
+		if codecArenaContains(domainRoot.fnStack[i], u) {
+			return
+		}
+	}
+	if codecInManualFrame(u) {
+		return
+	}
+	print("ptr-lost ", u, "\n")
+	panic("pointer is in no live arena")
+}
+
 func codecRetStable(ptr unsafe.Pointer, typ *RawType) (ok bool) {
 	if typ == nil || ptr == nil {
 		return false
