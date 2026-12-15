@@ -129,7 +129,12 @@ for d in "${order[@]}"; do
 		if [ $waited -gt 0 ]; then
 			echo "WAIT $d ${waited}s for ${MXBOX_UNIT:-mxbuild}.scope to be free" >>"$LOG"
 		fi
-		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
+		# -j 1: a cold -c build compiles the whole closure in one process, and
+		# three packages at once took the parent past 3.7 GB and the kernel
+		# SIGKILLed it (rc=137, no diagnostic) on a machine shared with
+		# bitcoind. One worker is the rule's default anyway (CLAUDE.md: -j 1
+		# unless the pool is the subject).
+		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -j 1 -c "./$d" 2>&1)
 		rc=$?
 		# rc=124 is the per-package TIMEOUT, and the compiler's graceful stop
 		# path prints "build interrupted" for the SIGTERM that produced it, so
