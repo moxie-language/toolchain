@@ -34,8 +34,9 @@
 # What the scope still buys:
 #   - one unit name, so a run can be polled: systemctl --user show
 #     mxbuild.scope -p MemoryCurrent,MemoryPeak
-#   - a new run destroys the old unit first, so two builds cannot overlap by
-#     accident
+#   - a new run destroys ITS OWN unit first, so two runs of one workstream
+#     cannot overlap by accident; a different MXBOX_UNIT is a different scope
+#     and runs beside it, which is how two workstreams share the machine
 #   - the compiler's own `inMemoryBox` check has a cgroup to find
 #
 # Exit codes, which decide how you read the result:
@@ -45,15 +46,24 @@
 #   139  SIGSEGV - a fault in the program
 #   134  SIGABRT - a panic or an assertion
 #
-# One compiler invocation at a time is still the rule, and it is not enforced
-# here: a second `moxbox` run stops the first one's unit. Run builds in the
-# foreground, or in one background job you are actually watching.
+# One compiler invocation at a time is still the rule WITHIN a workstream, and
+# it is not enforced here: a second `moxbox` run with the same MXBOX_UNIT stops
+# the first one's. Run builds in the foreground, or in one background job you
+# are actually watching.
 #
 #   scripts/moxbox.sh <command...>   run a command in the scope
 #   scripts/moxbox.sh                interactive shell already inside the scope
 set -u
-systemctl --user stop mxbuild.scope 2>/dev/null
+# MXBOX_UNIT names the scope. The default stays `mxbuild` because the compiler's
+# inMemoryBox check looks for that substring in /proc/self/cgroup, and every
+# existing caller depends on it. A second workstream on the same machine sets
+# MXBOX_UNIT=mxbuild-<name> and gets its own scope: it does not stop the other
+# one's unit, and `mxbuild-<name>` still satisfies the check because the match
+# is a substring. Two builds then run side by side instead of killing each
+# other, which is what the old single name forced.
+UNIT="${MXBOX_UNIT:-mxbuild}"
+systemctl --user stop "$UNIT.scope" 2>/dev/null
 if [ $# -eq 0 ]; then
-	exec systemd-run --user --scope --quiet --collect --unit=mxbuild -- "${SHELL:-/bin/sh}"
+	exec systemd-run --user --scope --quiet --collect --unit="$UNIT" -- "${SHELL:-/bin/sh}"
 fi
-exec systemd-run --user --scope --quiet --collect --unit=mxbuild -- "$@"
+exec systemd-run --user --scope --quiet --collect --unit="$UNIT" -- "$@"

@@ -113,6 +113,22 @@ for d in "${order[@]}"; do
 	# ./src/crypto/ec` scope starting between them.
 	attempt=1
 	while : ; do
+		# Do not TAKE the scope while someone else holds it: scripts/moxbox.sh's
+		# first line stops mxbuild.scope, so starting a build over another
+		# session's build kills it. Waiting is the only direction that costs
+		# nobody anything, and it is bounded and logged.
+		waited=0
+		while systemctl --user is-active --quiet "${MXBOX_UNIT:-mxbuild}.scope" 2>/dev/null; do
+			if [ $waited -ge 1800 ]; then
+				echo "WAIT $d gave up after ${waited}s (${MXBOX_UNIT:-mxbuild}.scope held by another build)" >>"$LOG"
+				break
+			fi
+			sleep 5
+			waited=$((waited + 5))
+		done
+		if [ $waited -gt 0 ]; then
+			echo "WAIT $d ${waited}s for ${MXBOX_UNIT:-mxbuild}.scope to be free" >>"$LOG"
+		fi
 		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
 		rc=$?
 		interrupted=0
