@@ -103,8 +103,29 @@ for d in "${order[@]}"; do
 		resumed=$((resumed + 1))
 		continue
 	fi
-	out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
-	rc=$?
+	# Another session on this machine can run scripts/moxbox.sh in the same tree,
+	# and that script's first line stops mxbuild.scope, which kills an in-flight
+	# build through the compiler's graceful stop path: "moxie: build interrupted",
+	# rc=130. That is not a compile result, and recording it as FAIL makes the
+	# failing set mean nothing, so it is retried and the interruptions are logged
+	# as RETRY lines. Measured 2026-12-15: four packages recorded rc=130 with no
+	# diagnostic, and the journal showed a foreign `mxc-feat-a build -c
+	# ./src/crypto/ec` scope starting between them.
+	attempt=1
+	while : ; do
+		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
+		rc=$?
+		interrupted=0
+		if [ $rc -eq 130 ] || printf '%s' "$out" | grep -q 'build interrupted'; then
+			interrupted=1
+		fi
+		if [ $interrupted -eq 0 ] || [ $attempt -ge 3 ]; then
+			break
+		fi
+		echo "RETRY $d attempt=$attempt rc=$rc (mxbuild.scope stopped under it)" >>"$LOG"
+		attempt=$((attempt + 1))
+		sleep 2
+	done
 	if [ $rc -eq 0 ]; then
 		pass=$((pass + 1))
 		echo "PASS $d" >>"$LOG"
