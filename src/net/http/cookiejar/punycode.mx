@@ -35,8 +35,9 @@ func encode(prefix, s string) (rs string, rerr error) {
 	copy(output, prefix)
 	delta, n, bias := int32(0), initialN, initialBias
 	b, remaining := int32(0), int32(0)
-	for _, r := range s {
-		if r < utf8.RuneSelf {
+	rs := runesOf(s)
+	for _, r := range rs {
+		if r < rune(utf8.RuneSelf) {
 			b++
 			output = push(output, byte(r))
 		} else {
@@ -49,7 +50,7 @@ func encode(prefix, s string) (rs string, rerr error) {
 	}
 	for remaining != 0 {
 		m := int32(0x7fffffff)
-		for _, r := range s {
+		for _, r := range rs {
 			if m > r && r >= n {
 				m = r
 			}
@@ -59,7 +60,7 @@ func encode(prefix, s string) (rs string, rerr error) {
 			return "", fmt.Errorf("cookiejar: invalid label %q", s)
 		}
 		n = m
-		for _, r := range s {
+		for _, r := range rs {
 			if r < n {
 				delta++
 				if delta < 0 {
@@ -94,6 +95,22 @@ func encode(prefix, s string) (rs string, rerr error) {
 		n++
 	}
 	return string(output), nil
+}
+
+// runesOf decodes s into code points. Ranging a string yields BYTES in Moxie -
+// string and []byte are one type - while punycode (RFC 3492) is defined over
+// code points, so the encoder's three passes range over this instead.
+func runesOf(s []byte) (out []rune) {
+	out = []rune{:0}
+	for i := int32(0); i < len(s); {
+		r, size := utf8.DecodeRuneInStringAt(s, i)
+		if size <= 0 {
+			break
+		}
+		out = push(out, r)
+		i += size
+	}
+	return out
 }
 
 func encodeDigit(digit int32) (rn byte) {
