@@ -131,14 +131,19 @@ for d in "${order[@]}"; do
 		fi
 		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
 		rc=$?
+		# rc=124 is the per-package TIMEOUT, and the compiler's graceful stop
+		# path prints "build interrupted" for the SIGTERM that produced it, so
+		# the message alone cannot tell a timeout from a scope that was stopped
+		# under the build. The rc can: 124 is a timeout and is recorded as one,
+		# only 130 is an interruption worth retrying.
 		interrupted=0
-		if [ $rc -eq 130 ] || printf '%s' "$out" | grep -q 'build interrupted'; then
+		if [ $rc -eq 130 ]; then
 			interrupted=1
 		fi
 		if [ $interrupted -eq 0 ] || [ $attempt -ge 3 ]; then
 			break
 		fi
-		echo "RETRY $d attempt=$attempt rc=$rc (mxbuild.scope stopped under it)" >>"$LOG"
+		echo "RETRY $d attempt=$attempt rc=$rc (interrupted, not a compile result)" >>"$LOG"
 		attempt=$((attempt + 1))
 		sleep 2
 	done
