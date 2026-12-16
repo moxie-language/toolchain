@@ -49,6 +49,8 @@ VERIFIED: `mxc-feat-a build -c ./src/net/textproto` exits 0.
 | CVE-2026-32283 / GO-2026-4870 | `crypto/tls` | The bug is a mutex deadlock: `handleKeyUpdate` holds the write lock and `setReadTrafficSecret`'s failure path calls `sendAlert`, which takes the same lock. This port has **no mutexes** - `grep sync.Mutex src/crypto/tls/*.mx` is empty and `sendAlert` is `return c.sendAlertLocked(err)`. A domain is one thread; there is no second locker to deadlock with. |
 | CVE-2026-33810 | `crypto/x509` | The bug is that excluded constraints applied to a wildcard DNS SAN compared case-sensitively. `matchDomainConstraint` here compares every label with `bytes.EqualFold` (`verify.mx:542`) and there is no second, case-sensitive wildcard path, so the defect has no site. |
 | CVE-2026-56866 / GO-2026-6605 | `net/http` transport | The advisory's mechanism is "Transport returns the connection to the IDLE POOL". This port's transport is `dialAndExchange`: it dials, writes one request, reads one response, reads the whole body, and calls `tc.Close()`. There is no pool, no `persistConn`, no reuse, and `cm.scheme() != "http"` is refused outright ("TLS needs the concurrent transport"). Nothing to desynchronize. |
+| CVE-2026-46600 / GO-2026-5942 | `net` / `vendor/golang.org/x/net/dns/dnsmessage` | The bug is `unpackSVCBResource` reading past the message buffer when a parameter value's declared size overflows it. There is **no SVCB or HTTPS record parsing in this port at all** - `grep -ri 'svcb\|httpsrr' src` is empty - so the function and its caller do not exist. |
+| CVE-2026-97054 / GO-2026-6859 | `net/http` `MaxBytesReader` | The bug is an unsynchronised `Connection: close` header set racing a handler's own header write. This port already guards it (`server.mx:522`: `if !w.wroteHeader { w.Header().Set("Connection", "close") }`) and a domain is one thread, so there is neither the unlocked write nor a second locker. |
 | policy-mapping DoS | `crypto/x509` | Already bounded: `checkNameConstraints` carries `comparisonCount` against `maxConstraintComparisons`. |
 | os.Root escapes (CVE-2025-22873 and the ReadDir/Readdir TOCTOU) | `os` | There is no `os.Root` in this port (`grep 'type Root\|OpenRoot' src/os/*.mx` is empty). Nothing to escape from. |
 
@@ -59,14 +61,14 @@ Absent packages, so their advisories are N/A by construction: `html/template`,
 ## Open
 
 These are inherited from the port and are not patched yet. Each names the fix
-reference so the work is a porting job, not a re-investigation.
+reference so the work is a porting job, not a re-investigation. Two remain:
+the h2 trailer deduplication cost and the multipart `Content-Disposition`
+pinning, both denial-of-service class, neither memory-unsafe.
 
 | advisory | package | what to change |
 |---|---|---|
 | CVE-2026-97047 / GO-2026-7052 (cl/862201, 868107, 868481, 868821) | `net/http`, `net/http/h2_bundle.mx` | Trailer deduplication is quadratic in the number of trailers; the fix is a map-based dedup in `declareTrailer`/`promoteUndeclaredTrailers`/`writeChunk`. |
 | CVE-2026-97049 | `mime/multipart` | A large `Content-Disposition` header must not be pinned in memory by the header parser. |
-| CVE-2026-46600 | `net` (dns message parser) | Out-of-bounds read; fixed in 1.26.6. |
-| CVE-2026-97054 / GO-2026-6859 | `net/http` `MaxBytesReader` | The advisory is a data race on the `Connection: close` header. A domain is one thread, so the race as described cannot happen, but the header mutation should still be checked against a handler that has already written its header. Low severity here, recorded rather than dismissed. |
 
 ## Not yet trawled
 
