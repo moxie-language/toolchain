@@ -48,6 +48,7 @@ VERIFIED: `mxc-feat-a build -c ./src/net/textproto` exits 0.
 |---|---|---|
 | CVE-2026-32283 / GO-2026-4870 | `crypto/tls` | The bug is a mutex deadlock: `handleKeyUpdate` holds the write lock and `setReadTrafficSecret`'s failure path calls `sendAlert`, which takes the same lock. This port has **no mutexes** - `grep sync.Mutex src/crypto/tls/*.mx` is empty and `sendAlert` is `return c.sendAlertLocked(err)`. A domain is one thread; there is no second locker to deadlock with. |
 | CVE-2026-33810 | `crypto/x509` | The bug is that excluded constraints applied to a wildcard DNS SAN compared case-sensitively. `matchDomainConstraint` here compares every label with `bytes.EqualFold` (`verify.mx:542`) and there is no second, case-sensitive wildcard path, so the defect has no site. |
+| CVE-2026-56866 / GO-2026-6605 | `net/http` transport | The advisory's mechanism is "Transport returns the connection to the IDLE POOL". This port's transport is `dialAndExchange`: it dials, writes one request, reads one response, reads the whole body, and calls `tc.Close()`. There is no pool, no `persistConn`, no reuse, and `cm.scheme() != "http"` is refused outright ("TLS needs the concurrent transport"). Nothing to desynchronize. |
 | policy-mapping DoS | `crypto/x509` | Already bounded: `checkNameConstraints` carries `comparisonCount` against `maxConstraintComparisons`. |
 | os.Root escapes (CVE-2025-22873 and the ReadDir/Readdir TOCTOU) | `os` | There is no `os.Root` in this port (`grep 'type Root\|OpenRoot' src/os/*.mx` is empty). Nothing to escape from. |
 
@@ -62,7 +63,6 @@ reference so the work is a porting job, not a re-investigation.
 
 | advisory | package | what to change |
 |---|---|---|
-| CVE-2026-56866 / GO-2026-6605 (cl/847306) | `net/http` transport | Upstream adds `isConnect` to the keep-alive decision so a connection is never pooled after a CONNECT, and `httputil.ReverseProxy` answers CONNECT with 405. This port has no `readLoop`/`alive` decision - its transport is `dialAndExchange` - so the equivalent is a "never reuse after CONNECT" rule at the point the response is classified, plus the 405 in the proxy if that is ever ported. |
 | CVE-2026-97047 / GO-2026-7052 (cl/862201, 868107, 868481, 868821) | `net/http`, `net/http/h2_bundle.mx` | Trailer deduplication is quadratic in the number of trailers; the fix is a map-based dedup in `declareTrailer`/`promoteUndeclaredTrailers`/`writeChunk`. |
 | CVE-2026-97049 | `mime/multipart` | A large `Content-Disposition` header must not be pinned in memory by the header parser. |
 | CVE-2026-46600 | `net` (dns message parser) | Out-of-bounds read; fixed in 1.26.6. |
