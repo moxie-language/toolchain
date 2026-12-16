@@ -629,7 +629,14 @@ func parseAuthority(authority string) (user *Userinfo, host string, err error) {
 // parseHost parses host as an authority without user
 // information. That is, as host[:port].
 func parseHost(host string) (rs string, rerr error) {
-	if openBracketIdx := bytes.LastIndex(host, "["); openBracketIdx != -1 {
+	if openBracketIdx := bytes.Index(host, "["); openBracketIdx != -1 {
+		// An IP-literal must START the host. LastIndex accepted
+		// "garbage[::1]" and treated everything before the bracket as
+		// ignorable, which let an invalid authority through as a valid one
+		// (fixed upstream in go1.25.8/go1.26.1).
+		if openBracketIdx != 0 {
+			return "", errors.New("invalid character \"[\" in host")
+		}
 		// Parse an IP-Literal in RFC 3986 and RFC 6874.
 		// E.g., "[fe80::1]", "[fe80::1%25en0]", "[fe80::1]:80".
 		closeBracketIdx := bytes.LastIndex(host, "]")
@@ -896,6 +903,14 @@ func (u *URL) String() (rs string) {
 			}
 		}
 		escPath := u.EscapedPath()
+		if u.OmitHost && len(escPath) >= 2 && escPath[0] == '/' && escPath[1] == '/' {
+			// The host was omitted, so a path starting "//" would be read
+			// back as an authority: escape the first slash, so
+			// {Scheme:"file", OmitHost:true, Path:"//host/path"} prints
+			// "file:%2F/host/path" and not "file://host/path" (fixed
+			// upstream 2026-03, commit b8dea877).
+			escPath = "%2F" | escPath[1:]
+		}
 		if escPath != "" && escPath[0] != '/' && u.Host != "" {
 			buf.WriteByte('/')
 		}

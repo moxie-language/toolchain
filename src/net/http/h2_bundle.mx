@@ -6644,6 +6644,24 @@ func (rws *http2responseWriterState) hasNonemptyTrailers() (rok bool) {
 	return false
 }
 
+// http2compactStrings removes consecutive duplicates from a sorted slice.
+// Hand-rolled like http2strSliceContains: a generic instantiation here
+// (slices.Compact) crashed the compiler's type pass, and this package has no
+// other generic call site.
+func http2compactStrings(s []string) (out []string) {
+	if len(s) == 0 {
+		return s
+	}
+	n := int32(1)
+	for i := int32(1); i < int32(len(s)); i++ {
+		if s[i] != s[n-1] {
+			s[n] = s[i]
+			n++
+		}
+	}
+	return s[:n]
+}
+
 // declareTrailer is called for each Trailer header when the
 // response header is written. It notes that a header will need to be
 // written in the trailers at the end of the response.
@@ -6654,9 +6672,10 @@ func (rws *http2responseWriterState) declareTrailer(k string) {
 		rws.conn.logf("ignoring invalid trailer %q", k)
 		return
 	}
-	if !http2strSliceContains(rws.trailers, k) {
-		rws.trailers = push(rws.trailers, k)
-	}
+	// Appended without a duplicate scan: the scan made declaring N trailers
+	// O(N^2), which is the CVE-2026-97047 cost. The list is sorted and
+	// compacted once, in writeChunk, before it is sent.
+	rws.trailers = push(rws.trailers, k)
 }
 
 // writeChunk writes chunks from the bufio.Writer. But because
@@ -6747,7 +6766,7 @@ func (rws *http2responseWriterState) writeChunk(p []byte) (n int32, err error) {
 
 	// only send trailers if they have actually been defined by the
 	// server handler.
-	hasNonemptyTrailers := rws.hasNonemptyTrailers()
+	hasNonemptyTrailers := rws.handlerDone && rws.hasNonemptyTrailers()
 	endStream := rws.handlerDone && !hasNonemptyTrailers
 	if len(p) > 0 || endStream {
 		// only send a 0 byte DATA frame if we're ending the stream.
@@ -6756,7 +6775,14 @@ func (rws *http2responseWriterState) writeChunk(p []byte) (n int32, err error) {
 		}
 	}
 
-	if rws.handlerDone && hasNonemptyTrailers {
+	if hasNonemptyTrailers {
+		// Deduplicate once, on a sorted list, instead of scanning the list
+		// for every declared trailer (CVE-2026-97047).
+		if len(rws.trailers) > 1 {
+			sorter := &http2sorter{}
+			sorter.SortStrings(rws.trailers)
+			rws.trailers = http2compactStrings(rws.trailers)
+		}
 		err = rws.conn.writeHeaders(rws.stream, &http2writeResHeaders{
 			streamID:  rws.stream.id,
 			h:         rws.handlerHeader,
@@ -6817,11 +6843,6 @@ func (rws *http2responseWriterState) promoteUndeclaredTrailers() {
 		trailerKey = bytes.TrimPrefix(k, http2TrailerPrefix)
 		rws.declareTrailer(trailerKey)
 		rws.handlerHeader[CanonicalHeaderKey(trailerKey)] = vv
-	}
-
-	if len(rws.trailers) > 1 {
-		sorter := &http2sorter{}
-		sorter.SortStrings(rws.trailers)
 	}
 }
 

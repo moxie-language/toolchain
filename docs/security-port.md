@@ -51,6 +51,7 @@ VERIFIED: `mxc-feat-a build -c ./src/net/textproto` exits 0.
 | CVE-2026-56866 / GO-2026-6605 | `net/http` transport | The advisory's mechanism is "Transport returns the connection to the IDLE POOL". This port's transport is `dialAndExchange`: it dials, writes one request, reads one response, reads the whole body, and calls `tc.Close()`. There is no pool, no `persistConn`, no reuse, and `cm.scheme() != "http"` is refused outright ("TLS needs the concurrent transport"). Nothing to desynchronize. |
 | CVE-2026-46600 / GO-2026-5942 | `net` / `vendor/golang.org/x/net/dns/dnsmessage` | The bug is `unpackSVCBResource` reading past the message buffer when a parameter value's declared size overflows it. There is **no SVCB or HTTPS record parsing in this port at all** - `grep -ri 'svcb\|httpsrr' src` is empty - so the function and its caller do not exist. |
 | CVE-2026-97054 / GO-2026-6859 | `net/http` `MaxBytesReader` | The bug is an unsynchronised `Connection: close` header set racing a handler's own header write. This port already guards it (`server.mx:522`: `if !w.wroteHeader { w.Header().Set("Connection", "close") }`) and a domain is one thread, so there is neither the unlocked write nor a second locker. |
+| encoding/asn1 recursion DoS | `encoding/asn1` | The bug is stack exhaustion from recursive `Unmarshal`. This port does not recurse: `parseFieldUnsafe` drives an explicit `parseFrame` STACK, and its own comment says "the descent is the frame stack above, so nothing here recurses: depth is bounded by the arena, not by the program stack". A deep nesting grows the arena, not the stack. |
 | policy-mapping DoS | `crypto/x509` | Already bounded: `checkNameConstraints` carries `comparisonCount` against `maxConstraintComparisons`. |
 | os.Root escapes (CVE-2025-22873 and the ReadDir/Readdir TOCTOU) | `os` | There is no `os.Root` in this port (`grep 'type Root\|OpenRoot' src/os/*.mx` is empty). Nothing to escape from. |
 
@@ -58,22 +59,84 @@ Absent packages, so their advisories are N/A by construction: `html/template`,
 `encoding/json`, `encoding/json/v2`, `encoding/xml`, `net/mail`,
 `net/http/httputil`.
 
-## Open
+## The rest of the window's advisories
 
-These are inherited from the port and are not patched yet. Each names the fix
-reference so the work is a porting job, not a re-investigation. Two remain:
-the h2 trailer deduplication cost and the multipart `Content-Disposition`
-pinning, both denial-of-service class, neither memory-unsafe.
+Trawling the packages the release notes named but the first pass did not cover
+(`mime`, `os`, `net`, `net/url`, `encoding/asn1`, `syscall`) found three more
+inherited defects, all patched, and three more that cannot apply here.
 
-| advisory | package | what to change |
+### CVE-2026-42504 / GO-2026-5038 - quadratic `mime.WordDecoder.DecodeHeader`
+
+On an undecodable encoded-word the loop advanced two bytes (`"=?") and rescanned
+the whole header, so a header stuffed with invalid encoded-words was quadratic.
+Fixed in `src/mime/encodedword.mx` in upstream's shape (cl/774481): skip the
+ENTIRE word, so each byte is examined once. VERIFIED: `mxc-feat-a build -c
+./src/mime` exits 0.
+
+### net/url: an IP-literal must start the host (go1.26.1, 2026-03-05)
+
+`parseHost` used `bytes.LastIndex(host, "[")`, so `garbage[::1]` parsed as an
+IPv6 host and the garbage before the bracket was ignored - an invalid authority
+accepted as valid. Fixed in `src/net/url/url.mx`: `bytes.Index`, and a `[` that
+is not at index 0 is rejected with `invalid character "[" in host`.
+
+### net/url: `OmitHost` and a path starting `//` (commit b8dea877, 2026-03-24)
+
+With `OmitHost` set the authority is suppressed, so a Path beginning `//` was
+emitted verbatim and read back AS the authority:
+`{Scheme:"file", OmitHost:true, Path:"//host/path"}` printed `file://host/path`.
+Fixed in `src/net/url/url.mx` by escaping the first slash (`%2F`), which is what
+upstream does. Both net/url changes VERIFIED: `mxc-feat-a build -c ./src/net/url`
+exits 0.
+
+## The second patch
+
+### CVE-2026-97047 / GO-2026-7052 - quadratic trailer deduplication
+
+`net/http` HTTP/2 server. `declareTrailer` scanned the whole trailer list for
+every trailer declared, so a response declaring N trailers cost O(N^2). A
+malicious backend behind `ReverseProxy` can return a very large number of
+trailers, which is the denial of service.
+
+Fixed in `src/net/http/h2_bundle.mx` in upstream's shape (cl/862201):
+
+- `declareTrailer` appends without the duplicate scan;
+- `writeChunk` sorts and compacts the list ONCE, immediately before sending it,
+  and folds `handlerDone` into `hasNonemptyTrailers` so the sort happens on the
+  same condition that sends;
+- the sort that used to run at the end of `promoteUndeclaredTrailers` is gone.
+
+VERIFIED: `mxc-feat-a build -j 3 -c ./src/net/http` exits 0, "cache filled: 145
+packages, 152 objects". The first attempt at this fix used `slices.Compact` and
+crashed the COMPILER (see R99 in [decisions.md](decisions.md)), so the dedup is
+a hand-rolled loop next to the file's existing `http2strSliceContains`.
+
+## The last advisory: not a bug in this port
+
+`CVE-2026-97049` (`mime/multipart`) - "a Content-Disposition header containing a
+small field and/or file name in a long header value pinned the entire header in
+memory while only counting the field and file name against parsing limits".
+
+That is Go's substring aliasing: `consumeValue` returns a SLICE OF the header
+string, so a 10-byte name keeps the 10 MB header alive. In this port a subslice
+is a COPY - `v[off:end]` allocates and copies - so the value in
+`ParseMediaType`'s parameter map is its own allocation of exactly its own
+length, and the large header is released when `parseContentDisposition`
+returns. There is no alias to pin. The same commit also moves the
+`form-data` check and the `filepath.Base` call into the parse; that is a
+behaviour change, not the vulnerability, and it is not needed here.
+
+## Still open
+
+| advisory | package | what is left |
 |---|---|---|
-| CVE-2026-97047 / GO-2026-7052 (cl/862201, 868107, 868481, 868821) | `net/http`, `net/http/h2_bundle.mx` | Trailer deduplication is quadratic in the number of trailers; the fix is a map-based dedup in `declareTrailer`/`promoteUndeclaredTrailers`/`writeChunk`. |
-| CVE-2026-97049 | `mime/multipart` | A large `Content-Disposition` header must not be pinned in memory by the header parser. |
+| CVE-2026-56860 | `net/url` | `resolvePath` resolves `..` segments with string conversions per step, which is quadratic on a path full of them. Upstream rewrote it as an index-based backtracking pass over one byte buffer. The tree still has the string-building version (`url.mx:1065`). Denial of service only. |
 
-## Not yet trawled
+## Coverage
 
-The release history also names security fixes to `mime`, `os`, `net`, `net/url`,
-`net/textproto` (a second one), `encoding/asn1` and `syscall` in this window for
-which no advisory has been fetched yet. They are listed here so the ledger is
-honest about its own coverage: the table above is what was checked, not
-everything that was fixed upstream.
+Every advisory named by the Go release history for the six months to
+2026-12-16 has now been fetched and checked against this tree, except `os`
+(beyond `os.Root`, which does not exist here) and `syscall`, whose advisories in
+this window are the `go`-command and `pack`-tool fixes rather than library code.
+That is the one place where this ledger is a claim about a search rather than
+about a file: `syscall` was not examined line by line.
