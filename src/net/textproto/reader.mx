@@ -178,7 +178,7 @@ func (r *Reader) readContinuedLineSlice(lim int64, validateFirstLine func([]byte
 		}
 		cont, rerr = r.readLineSlice(lim - int64(len(r.buf)))
 		if rerr != nil {
-			break
+			return nil, rerr
 		}
 		r.buf = push(r.buf, trim(cont)...)
 	}
@@ -526,9 +526,17 @@ func readMIMEHeader(r *Reader, maxMemory, maxHeaders int64) (rmIMEHeader MIMEHea
 	}
 	_ = strs
 
+	// A negative budget means the caller has no allowance left at all. It
+	// must be refused HERE: readLineSlice treats a negative limit as
+	// "unlimited", so passing it on handed the caller an arbitrarily long
+	// header line (CVE-2026-94440, fixed upstream in go1.26.9 and go1.27.2 by
+	// returning errMessageTooLarge and dropping the 400-byte adjustment that
+	// used to make a small budget negative).
+	if maxMemory < 0 {
+		return nil, errMessageTooLarge
+	}
+
 	m := MIMEHeader{}
-	maxMemory -= 400
-	var mapEntryOverhead = 200
 
 	if buf, err := r.R.Peek(1); err == nil && (buf[0] == ' ' || buf[0] == '\t') {
 		var errorLimit int64 = 80
@@ -570,8 +578,11 @@ func readMIMEHeader(r *Reader, maxMemory, maxHeaders int64) (rmIMEHeader MIMEHea
 
 		vv := m[key]
 		if vv == nil {
+			// Account for per-entry overhead. 200 bytes is based on
+			// benchmarks circa Go 1.20. (A literal, not a const: Moxie has no
+			// in-function constant declaration.)
 			maxMemory -= int64(len(key))
-			maxMemory -= mapEntryOverhead
+			maxMemory -= 200
 		}
 		maxMemory -= int64(len(value))
 		if maxMemory < 0 {
