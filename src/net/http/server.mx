@@ -1291,6 +1291,16 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 		w.closeAfterReply = true
 	}
 
+	// A 2xx response to a CONNECT request converts the connection into a
+	// tunnel. If the handler did not hijack it, the bytes after the response
+	// are tunnel payload, not HTTP, so the connection must not be read as if
+	// it carried more requests: an intermediate proxy treats it as a tunnel
+	// while the server treats it as HTTP, which is a smuggling vector
+	// (CVE-2026-94439, fixed upstream 2026-10-08).
+	if w.req.Method == "CONNECT" && w.status >= 200 && w.status <= 299 {
+		w.closeAfterReply = true
+	}
+
 	// If the client wanted a 100-continue but we never sent it to
 	// them (or, more strictly: we never finished reading their
 	// request body), don't reuse this connection.

@@ -3071,8 +3071,14 @@ type http2metaHeaderSink struct {
 	hdec       *hpack.Decoder
 	mh         *http2MetaHeadersFrame
 	remainSize uint32
-	sawRegular bool
-	invalid    error // pseudo header field errors
+	// trailersRemainSize is a SEPARATE budget for the "trailer" declaration.
+	// Each name in it becomes a map entry in Request.Trailer, so its memory
+	// cost is not its wire cost, and charging it to remainSize let a client
+	// declare a huge number of fields for a few hundred bytes
+	// (CVE-2026-78659, fixed upstream in go1.26.9, cl/847185).
+	trailersRemainSize uint32
+	sawRegular         bool
+	invalid            error // pseudo header field errors
 }
 
 func (s *http2metaHeaderSink) EmitField(hf hpack.HeaderField) {
@@ -3100,14 +3106,26 @@ func (s *http2metaHeaderSink) EmitField(hf hpack.HeaderField) {
 		return
 	}
 
-	size := hf.Size()
-	if size > s.remainSize {
+	var budget *uint32
+	size := uint32(0)
+	if hf.Name == "trailer" {
+		// Count each declared name at a full HeaderField (32 bytes of
+		// overhead for an empty one) rather than at its wire cost.
+		fieldCount := bytes.Count(hf.Value, ",") + 1
+		size = uint32(len(hf.Value)-fieldCount+1) + uint32(fieldCount)*32
+		budget = &s.trailersRemainSize
+	} else {
+		size = hf.Size()
+		budget = &s.remainSize
+	}
+	if size > *budget {
 		s.hdec.SetEmitEnabled(false)
 		s.mh.Truncated = true
 		s.remainSize = 0
+		s.trailersRemainSize = 0
 		return
 	}
-	s.remainSize -= size
+	*budget -= size
 
 	s.mh.Fields = push(s.mh.Fields, hf)
 }
@@ -3123,7 +3141,7 @@ func (fr *http2Framer) readMetaFrame(hf *http2HeadersFrame) (rhttp2Frame http2Fr
 		http2HeadersFrame: hf,
 	}
 	hdec := fr.ReadMetaHeaders
-	hsink := &http2metaHeaderSink{fr: fr, hdec: hdec, mh: mh, remainSize: fr.maxHeaderListSize()}
+	hsink := &http2metaHeaderSink{fr: fr, hdec: hdec, mh: mh, remainSize: fr.maxHeaderListSize(), trailersRemainSize: fr.maxHeaderListSize()}
 	hdec.SetEmitEnabled(true)
 	hdec.SetMaxStringLength(fr.maxHeaderStringLen())
 	hdec.SetEmitFunc(hsink)
@@ -3143,7 +3161,7 @@ func (fr *http2Framer) readMetaFrame(hf *http2HeadersFrame) (rhttp2Frame http2Fr
 		// exceeded the max header list size (in which case remainSize is 0),
 		// or a frame whose encoded size is more than twice the remaining
 		// header list bytes we're willing to accept.
-		if int64(len(frag)) > int64(2*hsink.remainSize) {
+		if int64(len(frag)) > int64(2*(hsink.remainSize+hsink.trailersRemainSize)) {
 			if http2VerboseLogs {
 				log.Printf("http2: header list too large")
 			}
@@ -7296,6 +7314,19 @@ func _http2connHeaders() (rbyte [][]byte) {
 // checkValidHTTP2RequestHeaders checks whether h is a valid HTTP/2 request,
 // per RFC 7540 Section 8.1.2.2.
 // The returned error is reported to users.
+// http2checkValidHTTP2ResponseHeaders rejects the connection-specific header
+// fields RFC 9113 section 8.2.2 forbids, in the field list of a response.
+func http2checkValidHTTP2ResponseHeaders(fields []hpack.HeaderField) (rerr error) {
+	for _, hf := range fields {
+		for _, k := range _http2connHeaders() {
+			if bytes.EqualFold([]byte(hf.Name), []byte(k)) {
+				return fmt.Errorf("response header %q is not valid in HTTP/2", hf.Name)
+			}
+		}
+	}
+	return nil
+}
+
 func http2checkValidHTTP2RequestHeaders(h Header) (rerr error) {
 	http2connHeaders := _http2connHeaders()
 	for _, k := range http2connHeaders {
@@ -9582,6 +9613,16 @@ func (rl *http2clientConnReadLoop) processHeaders(f *http2MetaHeadersFrame) (rer
 func (rl *http2clientConnReadLoop) handleResponse(cs *http2clientStream, f *http2MetaHeadersFrame) (rresponse *Response, rerr error) {
 	if f.Truncated {
 		return nil, http2errResponseHeaderListSize
+	}
+
+	// RFC 9113 section 8.2.2: connection-specific header fields must not be
+	// used in HTTP/2, and a response carrying them cannot be forwarded to an
+	// HTTP/1 client without becoming a response-smuggling vector. They cannot
+	// interfere with HTTP/2 framing, which is why they were tolerated, but a
+	// reverse proxy passes them on (CVE-2026-78660, fixed upstream in
+	// go1.26.9).
+	if verr := http2checkValidHTTP2ResponseHeaders(f.RegularFields()); verr != nil {
+		return nil, verr
 	}
 
 	status := f.PseudoValue("status")

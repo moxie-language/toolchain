@@ -138,17 +138,44 @@ per backtrack and reintroduce the quadratic; the port keeps an explicit length
 and copies once, at the end. VERIFIED: `mxc-feat-a build -c ./src/net/url` exits
 0.
 
-## Still open
+## The 2026-10-08 batch
 
-Four net/http advisories from the 2026-10-08 batch (go1.26.9 / go1.27.2) were
-found by the last pass of this trawl and are NOT patched:
+### CVE-2026-78667 - no limit on the number of `Range` ranges
 
-| advisory | package | what is left |
-|---|---|---|
-| CVE-2026-78659 | `net/http` (h2 server) | HTTP/2 server memory exhaustion from Trailer headers. Related to, but not the same as, the deduplication cost fixed above. |
-| CVE-2026-78660 | `net/http` (h2 transport) | The HTTP/2 transport accepts malformed framing-related headers. |
-| CVE-2026-78667 | `net/http` | No limit on the size of parsed `Range` headers. |
-| CVE-2026-94439 | `net/http` (HTTP/1 server) | Connection desynchronization after a 2xx CONNECT response. |
+`FileServer`, `ServeContent` and `ServeFile` seek and copy once per range, so a
+header with hundreds of tiny ranges is CPU per request. Fixed in
+`src/net/http/fs.mx`: past 200 ranges the header is ignored and the whole body
+is sent, which is what upstream does (go1.26.9/go1.27.2, gated there by the
+`httpservecontentmaxranges` GODEBUG).
+
+### CVE-2026-94439 - HTTP/1 server reuses the connection after a 2xx CONNECT
+
+A 2xx response to CONNECT turns the connection into a tunnel. If the handler
+returns without hijacking it, the server went on reading HTTP requests from
+bytes the proxy considers tunnel payload - a smuggling vector. Fixed in
+`src/net/http/server.mx`: a 2xx to CONNECT sets `closeAfterReply`.
+
+### CVE-2026-78659 - HTTP/2 server memory from a `Trailer` declaration
+
+Every name in a `Trailer` request header becomes a map entry in
+`Request.Trailer`, so 20 names cost ~250 bytes on the wire and ~900 bytes of
+map. The framer charged the declaration against the ordinary header budget, at
+its WIRE cost. Fixed in `src/net/http/h2_bundle.mx` with upstream's shape
+(cl/847185): the `trailer` field has its own budget, each declared name is
+charged at a full `HeaderField` (32 bytes of overhead), and the CONTINUATION
+fragment check counts both budgets.
+
+### CVE-2026-78660 - HTTP/2 transport forwards framing-related headers
+
+RFC 9113 section 8.2.2 forbids connection-specific header fields in HTTP/2.
+They cannot disturb HTTP/2 framing, so they were tolerated - but a reverse
+proxy hands them to an HTTP/1 client, which is response smuggling. Fixed in
+`src/net/http/h2_bundle.mx`: `http2checkValidHTTP2ResponseHeaders` rejects a
+response whose regular fields name any of `_http2connHeaders()`, before the
+response is built.
+
+VERIFIED: `mxc-feat-a build -j 3 -c ./src/net/http` exits 0, "cache filled: 145
+packages, 152 objects", with all five net/http changes in the tree.
 
 ## Coverage
 
