@@ -27,6 +27,7 @@ export MOXIEROOT="$ROOT"
 COMPILER="${SWEEP_COMPILER:-$ROOT/mxc-feat-a}"
 LOG="${SWEEP_LOG:-$ROOT/tmp/stdlib-sweep.log}"
 TMO="${SWEEP_TIMEOUT:-900}"
+JOBS="${SWEEP_JOBS:-1}"
 
 pkgs=()
 for d in $(find src -type d -not -path '*testdata*' | sort); do
@@ -129,16 +130,27 @@ for d in "${order[@]}"; do
 		if [ $waited -gt 0 ]; then
 			echo "WAIT $d ${waited}s for ${MXBOX_UNIT:-mxbuild}.scope to be free" >>"$LOG"
 		fi
-		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -c "./$d" 2>&1)
+		# SWEEP_JOBS is the worker count, default 1: a cold -c build compiles the
+		# whole closure in one process, and three workers took the parent past
+		# 3.7 GB and the kernel SIGKILLed it (rc=137, no diagnostic) on the
+		# net/http closure. One worker is the rule's default anyway (CLAUDE.md:
+		# -j 1 unless the pool is the subject); raise it only for a tail whose
+		# closures are known small.
+		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -j "$JOBS" -c "./$d" 2>&1)
 		rc=$?
+		# rc=124 is the per-package TIMEOUT, and the compiler's graceful stop
+		# path prints "build interrupted" for the SIGTERM that produced it, so
+		# the message alone cannot tell a timeout from a scope that was stopped
+		# under the build. The rc can: 124 is a timeout and is recorded as one,
+		# only 130 is an interruption worth retrying.
 		interrupted=0
-		if [ $rc -eq 130 ] || printf '%s' "$out" | grep -q 'build interrupted'; then
+		if [ $rc -eq 130 ]; then
 			interrupted=1
 		fi
 		if [ $interrupted -eq 0 ] || [ $attempt -ge 3 ]; then
 			break
 		fi
-		echo "RETRY $d attempt=$attempt rc=$rc (mxbuild.scope stopped under it)" >>"$LOG"
+		echo "RETRY $d attempt=$attempt rc=$rc (interrupted, not a compile result)" >>"$LOG"
 		attempt=$((attempt + 1))
 		sleep 2
 	done

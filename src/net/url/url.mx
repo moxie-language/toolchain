@@ -629,7 +629,14 @@ func parseAuthority(authority string) (user *Userinfo, host string, err error) {
 // parseHost parses host as an authority without user
 // information. That is, as host[:port].
 func parseHost(host string) (rs string, rerr error) {
-	if openBracketIdx := bytes.LastIndex(host, "["); openBracketIdx != -1 {
+	if openBracketIdx := bytes.Index(host, "["); openBracketIdx != -1 {
+		// An IP-literal must START the host. LastIndex accepted
+		// "garbage[::1]" and treated everything before the bracket as
+		// ignorable, which let an invalid authority through as a valid one
+		// (fixed upstream in go1.25.8/go1.26.1).
+		if openBracketIdx != 0 {
+			return "", errors.New("invalid character \"[\" in host")
+		}
 		// Parse an IP-Literal in RFC 3986 and RFC 6874.
 		// E.g., "[fe80::1]", "[fe80::1%25en0]", "[fe80::1]:80".
 		closeBracketIdx := bytes.LastIndex(host, "]")
@@ -896,6 +903,14 @@ func (u *URL) String() (rs string) {
 			}
 		}
 		escPath := u.EscapedPath()
+		if u.OmitHost && len(escPath) >= 2 && escPath[0] == '/' && escPath[1] == '/' {
+			// The host was omitted, so a path starting "//" would be read
+			// back as an authority: escape the first slash, so
+			// {Scheme:"file", OmitHost:true, Path:"//host/path"} prints
+			// "file:%2F/host/path" and not "file://host/path" (fixed
+			// upstream 2026-03, commit b8dea877).
+			escPath = "%2F" | escPath[1:]
+		}
 		if escPath != "" && escPath[0] != '/' && u.Host != "" {
 			buf.WriteByte('/')
 		}
@@ -1076,54 +1091,68 @@ func resolvePath(base, ref string) (rs string) {
 		return ""
 	}
 
-	var (
-		elem string
-		dst  bytes.Buffer
-	)
-	first := true
+	// A byte buffer with an explicit cursor, not a bytes.Buffer: the
+	// bytes.Buffer version called dst.String() and dst.WriteString() per
+	// iteration, so a path full of ".." was quadratic in time and allocation
+	// (CVE-2026-56860, fixed upstream in go1.25.13/go1.26.6). The cursor also
+	// matters here in a way it does not upstream: a subslice is a COPY in
+	// Moxie, so `dst = dst[:i+1]` would allocate per backtrack and put the
+	// quadratic back. One presized buffer, one final copy.
+	dst := []byte{:0:len(full) + 1}
+	n := int32(0)
+	// We want to return a leading '/', so write it now. The buffer is sized
+	// for the worst case (one leading slash plus every byte of full), so this
+	// push cannot grow it.
+	dst = push(dst, '/')
+	n = 1
+	elem := ""
 	remaining := full
-	// We want to return a leading '/', so write it now.
-	dst.WriteByte('/')
+	first := true
 	found := true
 	for found {
 		elem, remaining, found = bytes.Cut(remaining, "/")
-		if elem == "." {
+		switch elem {
+		case ".":
 			first = false
-			// drop
-			continue
-		}
-
-		if elem == ".." {
-			// Ignore the leading '/' we already wrote.
-			str := dst.String()[1:]
-			index := bytes.LastIndexByte(str, '/')
-
-			dst.Reset()
-			dst.WriteByte('/')
-			if index == -1 {
-				first = true
+		case "..":
+			// Ignore the leading '/' we already wrote: find the last '/' in
+			// dst[1:n] and cut back to it.
+			cut := int32(-1)
+			for j := n - 1; j >= 1; j-- {
+				if dst[j] == '/' {
+					cut = j
+					break
+				}
+			}
+			if cut >= 0 {
+				n = cut + 1
 			} else {
-				dst.WriteString(str[:index])
+				n = 1
 			}
-		} else {
+			first = n == 1
+		default:
 			if !first {
-				dst.WriteByte('/')
+				dst = push(dst, '/')
+				n++
 			}
-			dst.WriteString(elem)
+			for k := int32(0); k < int32(len(elem)); k++ {
+				dst = push(dst, elem[k])
+				n++
+			}
 			first = false
 		}
 	}
 
 	if elem == "." || elem == ".." {
-		dst.WriteByte('/')
+		dst = push(dst, '/')
+		n++
 	}
 
 	// We wrote an initial '/', but we don't want two.
-	r := dst.String()
-	if len(r) > 1 && r[1] == '/' {
-		r = r[1:]
+	if n > 1 && dst[1] == '/' {
+		return string(dst[1:n])
 	}
-	return r
+	return string(dst[:n])
 }
 
 // IsAbs reports whether the [URL] is absolute.
