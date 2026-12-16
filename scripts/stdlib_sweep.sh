@@ -27,6 +27,7 @@ export MOXIEROOT="$ROOT"
 COMPILER="${SWEEP_COMPILER:-$ROOT/mxc-feat-a}"
 LOG="${SWEEP_LOG:-$ROOT/tmp/stdlib-sweep.log}"
 TMO="${SWEEP_TIMEOUT:-900}"
+JOBS="${SWEEP_JOBS:-1}"
 
 pkgs=()
 for d in $(find src -type d -not -path '*testdata*' | sort); do
@@ -129,12 +130,13 @@ for d in "${order[@]}"; do
 		if [ $waited -gt 0 ]; then
 			echo "WAIT $d ${waited}s for ${MXBOX_UNIT:-mxbuild}.scope to be free" >>"$LOG"
 		fi
-		# -j 1: a cold -c build compiles the whole closure in one process, and
-		# three packages at once took the parent past 3.7 GB and the kernel
-		# SIGKILLed it (rc=137, no diagnostic) on a machine shared with
-		# bitcoind. One worker is the rule's default anyway (CLAUDE.md: -j 1
-		# unless the pool is the subject).
-		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -j 1 -c "./$d" 2>&1)
+		# SWEEP_JOBS is the worker count, default 1: a cold -c build compiles the
+		# whole closure in one process, and three workers took the parent past
+		# 3.7 GB and the kernel SIGKILLed it (rc=137, no diagnostic) on the
+		# net/http closure. One worker is the rule's default anyway (CLAUDE.md:
+		# -j 1 unless the pool is the subject); raise it only for a tail whose
+		# closures are known small.
+		out=$(timeout "$TMO" scripts/moxbox.sh "$COMPILER" build -j "$JOBS" -c "./$d" 2>&1)
 		rc=$?
 		# rc=124 is the per-package TIMEOUT, and the compiler's graceful stop
 		# path prints "build interrupted" for the SIGTERM that produced it, so
