@@ -253,6 +253,10 @@ func keepStr(s string) (out string) {
 // outlives individual package compilations. Allocated once at init and
 // never reassigned; fields are mutated through the pointer.
 type buildState struct {
+	// codegen selects the IR-to-object unit: "" or "llvm" is llc, "mxc" is
+	// this tree's own backend (cmd/mxc-llc). It is a driver choice, so it
+	// changes nothing the compiler emits.
+	codegen         string
 	selfHash        string
 	selfBinary      string
 	buildID         string
@@ -752,6 +756,18 @@ func objReusable(oFile, stamp string) (ok bool) {
 // keeps the -O2 code quality clang -O0 loses (measured: -O0 objects cost 1.5x
 // on every per-call bench, time.Now 293 vs 206 ns).
 func objTool(clang string) (s string) {
+	if bst.codegen == "mxc" {
+		if e := getenv("MOXIE_MXC_LLC"); e != "" {
+			return e
+		}
+		return "mxc-llc"
+	}
+	return objToolLlvm(clang)
+}
+
+// objToolLlvm is the llc beside the configured clang. It stays in use under
+// -codegen=mxc for bitcode inputs, which the backend cannot read.
+func objToolLlvm(clang string) (s string) {
 	slash := int32(-1)
 	for i := int32(0); i < int32(len(clang)); i++ {
 		if clang[i] == '/' {
@@ -766,7 +782,14 @@ func objTool(clang string) (s string) {
 
 func objCmd(clang, triple, bcFile, oFile string) (a []string) {
 	sl := strlist([]string{:0:12})
-	sl.add(objTool(clang))
+	// -codegen=mxc selects the backend for IR TEXT. A .bc input is bitcode -
+	// the C halves, the prebuilt runtime, the sysroot objects - and mxc-llc
+	// refuses it by suffix because it cannot parse it, so those keep llc.
+	if bst.codegen == "mxc" && !mxutil.HasSuffix(bcFile, ".ll") {
+		sl.add(objToolLlvm(clang))
+	} else {
+		sl.add(objTool(clang))
+	}
 	sl.add("-O2")
 	sl.add("-filetype=obj")
 	sl.add("-mtriple=" | triple)
@@ -3069,7 +3092,13 @@ func versionedCacheName(hash, version, ext string) (s string) {
 }
 
 func cachedBcPath(cacheBase, pkgPath, hash, version string) (s string) {
-	return mxutil.JoinPath(mxutil.JoinPath(cacheBase, safeName(pkgPath)), versionedCacheName(hash, version, ".bc"))
+	ext := ".bc"
+	if bst.codegen == "mxc" {
+		// The backend reads IR text, so what the cache carries and the object
+		// step consumes is the text, not bitcode.
+		ext = ".ll"
+	}
+	return mxutil.JoinPath(mxutil.JoinPath(cacheBase, safeName(pkgPath)), versionedCacheName(hash, version, ext))
 }
 
 // setLlSubDir names the scratch subdirectory that holds this build's .ll files.
@@ -5382,7 +5411,7 @@ func mxhParseIfaceMethods(d string, start, end int32) (methods []*types.IfaceMet
 			if eqIdx > seg {
 				mname := string(d[seg:eqIdx])
 				msig := parseSignatureDesc(string(d[eqIdx+1 : i]))
-				growMethods(&methods, types.NewTCIfaceMethod(mname, msig))
+				push(methods, types.NewTCIfaceMethod(mname, msig))
 			}
 			seg = i + 1
 		}
@@ -6149,13 +6178,18 @@ func cmdCacheWarm() {
 		writeFile(llFile, []byte(ir), 0644)
 		keepIRFor(pkg.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
-		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
-		if rc != 0 {
-			mxutil.WriteStr(2, "  FAIL: " | pkg.path | "\n")
-			failed++
-			continue
+		if bst.codegen == "mxc" {
+			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
+			writeFile(bcFile, []byte(ir), 0644)
+		} else {
+			rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+			if rc != 0 {
+				mxutil.WriteStr(2, "  FAIL: " | pkg.path | "\n")
+				failed++
+				continue
+			}
+			optBc(bcFile)
 		}
-		optBc(bcFile)
 		cdir := mxutil.JoinPath(cacheBase, safeName(pkg.path))
 		mkdirAll(cdir, 0755)
 		data, rok := mxutil.ReadFile(bcFile)
@@ -7100,12 +7134,17 @@ func cmdUpdate(rebuildAll bool) {
 		writeFile(llFile, []byte(ir), 0644)
 		keepIRFor(pkg.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
-		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
-		if rc != 0 {
-			mxutil.WriteStr(2, "    FAIL: clang for " | pkg.path | "\n")
-			continue
+		if bst.codegen == "mxc" {
+			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
+			writeFile(bcFile, []byte(ir), 0644)
+		} else {
+			rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+			if rc != 0 {
+				mxutil.WriteStr(2, "    FAIL: clang for " | pkg.path | "\n")
+				continue
+			}
+			optBc(bcFile)
 		}
-		optBc(bcFile)
 		hash := pkgHash(pkg)
 		cached := cachedBcPath(cacheBase, pkg.path, hash, pkg.version)
 		cdir := mxutil.JoinPath(cacheBase, safeName(pkg.path))
@@ -7200,6 +7239,13 @@ func cmdTest(args []string) {
 			i++
 		} else if args[i] == "-no-sov-notes" {
 			bst.noSovNotes = true
+			i++
+		} else if mxutil.HasPrefix(args[i], "-codegen=") {
+			cg := args[i][9:]
+			if cg != "mxc" && cg != "llvm" {
+				fatal("-codegen must be mxc or llvm, not '" | cg | "'")
+			}
+			bst.codegen = cg
 			i++
 		} else if args[i] == "-print-allocs" {
 			if i+1 >= int32(len(args)) {
@@ -7497,7 +7543,16 @@ func cmdTest(args []string) {
 		writeFile(llFile, []byte(ir), 0644)
 		keepIRFor(dp.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | objSuffix | ".bc")
-		drc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		if bst.codegen == "mxc" {
+			// The backend consumes the emitted IR directly: no clang, no opt,
+			// and the object step's input is the text under a .ll name.
+			bcFile = mxutil.JoinPath(tmpdir, safeName(dp.path) | objSuffix | ".ll")
+			writeFile(bcFile, []byte(ir), 0644)
+		}
+		drc := 0
+		if bst.codegen != "mxc" {
+			drc = run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		}
 		if drc != 0 {
 			// A clang rejection names a LINE of the emitted module, and the
 			// module is deleted with the scratch dir - so the one artefact that
@@ -8727,6 +8782,13 @@ func main() {
 		} else if args[i] == "-no-sov-notes" {
 			bst.noSovNotes = true
 			i++
+		} else if mxutil.HasPrefix(args[i], "-codegen=") {
+			cg := args[i][9:]
+			if cg != "mxc" && cg != "llvm" {
+				fatal("-codegen must be mxc or llvm, not '" | cg | "'")
+			}
+			bst.codegen = cg
+			i++
 		} else if args[i] == "-print-allocs" {
 			if i+1 >= int32(len(args)) {
 				fatal("flag needs an argument: -print-allocs")
@@ -8978,7 +9040,13 @@ func main() {
 
 	var allBcFiles []string
 	var hasRuntimePkg bool
-	if bst.buildJobs > 1 {
+	// The codegen selection does not cross the worker boundary: a worker is a
+	// spawned domain, package globals are thread-local, and workerMeta does not
+	// carry the setting - so a worker always built bitcode with clang, which is
+	// why -codegen=mxc produced zero backend invocations and died in
+	// "clang failed for errors". Until the metadata carries it, the backend
+	// builds serially, where the choice is visible.
+	if bst.buildJobs > 1 && bst.codegen != "mxc" {
 		a, h := buildPkgsParallel(pkgs, triple, clang, tmpdir, cacheBase, forceRebuild, bst.buildJobs)
 		allBcFiles = a
 		hasRuntimePkg = h
@@ -9610,8 +9678,15 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 			}
 		}
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
-		// Defer clang call - collect for parallel execution after all IR emitted.
-		growStrLists(&deferredClang, []string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		if bst.codegen == "mxc" {
+			// The backend reads the emitted IR itself: no clang, no opt, and the
+			// object step's input is the text under a .ll name.
+			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
+			writeFile(bcFile, []byte(ir), 0644)
+		} else {
+			// Defer clang call - collect for parallel execution after all IR emitted.
+			growStrLists(&deferredClang, []string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		}
 		// mxh written inside CompileToIR's arena before it dies.
 		if len(cctx.lastMxhData) > 0 {
 			cdir := mxutil.JoinPath(cacheBase, safeName(pkg.path))
@@ -10773,7 +10848,17 @@ func cmdBuildRuntime() {
 		writeFile(llFile, []byte(ir), 0644)
 		keepIRFor(dp.path, []byte(ir))
 		bcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | ".bc")
-		rc := run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		if bst.codegen == "mxc" {
+			// The backend reads the emitted IR directly, so this package never
+			// touches clang: no bitcode stage, no optimizer, and the object
+			// step's input is the text under a .ll name.
+			bcFile = mxutil.JoinPath(tmpdir, safeName(dp.path) | ".ll")
+			writeFile(bcFile, []byte(ir), 0644)
+		}
+		rc := 0
+		if bst.codegen != "mxc" {
+			rc = run([]string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
+		}
 		if rc != 0 {
 			// Keep the module: clang names a LINE of it, and the scratch dir
 			// takes it away before anyone can look.
@@ -10782,7 +10867,9 @@ func cmdBuildRuntime() {
 			mxutil.WriteStr(2, "mxc: kept the emitted IR in "|keep|"\n")
 			fatal("clang failed for " | dp.path)
 		}
-		optBc(bcFile)
+		if bst.codegen != "mxc" {
+			optBc(bcFile)
+		}
 		bcFiles.add(bcFile)
 		for _, cf := range dp.cfiles {
 			cPath := mxutil.JoinPath(dp.dir, cf)

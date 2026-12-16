@@ -1553,7 +1553,15 @@ func (pb *ssaPkgBuilder) registerVar(d *syntax.VarDecl) {
 		// The node lives in the package's own arena, not in whatever arena
 		// was current: this method is a package builder, so its sovereign
 		// arena is the wrong home for a node the package retains.
+		// A package member and the type of its global are package state: the
+		// SSA package build runs in a per-member arena (scope 41) that is
+		// released and reused before the IR is emitted, so both the SSAGlobal
+		// node and the pointer type it carries have to go to the compile arena.
+		// Registered without this, `internal/task.currentTask`'s type node was
+		// reused by another type object and its Base read as nil.
+		saveDurable := durableBegin()
 		pb.pkg.SetMember(name.Value, newMemberGlobal(newSSAGlobal(pb.pkg, name.Value, obj, varDeclType(pb.pkg, d, obj))))
+		durableEnd(saveDurable)
 	}
 	if !d.Values.IsNil() {
 		growVarDecls(&pb.varInits, d)
@@ -2893,7 +2901,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 			x := fb.buildExpr(ae.X)
 			assertedType := fb.resolveType(ae.Type)
 			if !ssaIsNil(x) && assertedType != nil {
-				ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
+				ta := &SSATypeAssert{X: x, AssertedType: assertedType, AssertedIface: pinAssertedIface(assertedType), CommaOk: true}
 				ssaTag(unsafe.Pointer(ta), instrTypeAssert)
 				ta.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
@@ -4147,7 +4155,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 				if ssaIsNil(x) {
 					x = ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: types.NewTCInterface(nil, nil).Type()})))
 				}
-				ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
+				ta := &SSATypeAssert{X: x, AssertedType: assertedType, AssertedIface: pinAssertedIface(assertedType), CommaOk: true}
 				ssaTag(unsafe.Pointer(ta), instrTypeAssert)
 				ta.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
@@ -5435,7 +5443,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 				if assertedType == nil {
 					assertedType = types.Typ[types.Invalid].Type()
 				}
-				zzq56 = &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
+				zzq56 = &SSATypeAssert{X: x, AssertedType: assertedType, AssertedIface: pinAssertedIface(assertedType), CommaOk: true}
 				ssaTag(unsafe.Pointer(zzq56), instrTypeAssert)
 				zzq56.typ = types.NewTuple(
 					types.NewTCVar(nil, "val", assertedType),
@@ -8018,6 +8026,7 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 		if len(sizeArgs) > 1 {
 			ms.Cap = sizeArgs[1]
 		}
+		mxutil.WriteStr(2, "DBGM2 node="|simpleItoa64(int64(uintptr(unsafe.Pointer(ms))))|" typ="|simpleItoa64(int64(uintptr(unsafe.Pointer(ms.typ))))|"\n")
 		fb.emit(ms.toInstr())
 		return ssaMake(unsafe.Pointer(ms))
 	}
@@ -9460,7 +9469,7 @@ func (fb *ssaFuncBuilder) buildAssert(e *syntax.AssertExpr) (s SSAValue) {
 	if !fb.checkAssertOperand(x) {
 		return SSAValue{}
 	}
-	ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: false}
+	ta := &SSATypeAssert{X: x, AssertedType: assertedType, AssertedIface: pinAssertedIface(assertedType), CommaOk: false}
 	ssaTag(unsafe.Pointer(ta), instrTypeAssert)
 	ta.typ = assertedType
 	ta.name = fb.nextName()
@@ -11846,7 +11855,7 @@ func (fb *ssaFuncBuilder) resolveInterfaceTypeAST(e *syntax.InterfaceType) (t *t
 		}
 		sig := fb.resolveFuncTypeAST(ft)
 		if sig != nil {
-			growIfaceMethods(&methods, types.NewTCIfaceMethod(f.Name.Value, sig))
+			push(methods, types.NewTCIfaceMethod(f.Name.Value, sig))
 		}
 	}
 	iface := types.NewTCInterface(methods, nil)
@@ -13264,7 +13273,7 @@ func resolveInterfaceFromAST(e *syntax.InterfaceType) (t *types.TCInterface) {
 		for _, f := range e.MethodList {
 			if f.Name != nil {
 				m := types.NewTCIfaceMethod(f.Name.Value, nil)
-				growIfaceMethods(&methods, m)
+				push(methods, m)
 			}
 		}
 	}
@@ -13272,3 +13281,17 @@ func resolveInterfaceFromAST(e *syntax.InterfaceType) (t *types.TCInterface) {
 	iface.Complete()
 	return iface
 }
+
+// pinAssertedIface pins the interface a type assertion targets, while the type
+// object is still in its builder's frame.
+func pinAssertedIface(at types.Type) (i *types.TCInterface) {
+	if at == nil {
+		return nil
+	}
+	u := types.SafeUnderlying(at)
+	if u == nil {
+		return nil
+	}
+	return types.PinInterface(types.AsTCInterface(u))
+}
+

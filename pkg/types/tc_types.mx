@@ -602,8 +602,107 @@ type TCInterface struct {
 	AllMethods []*IfaceMethod
 }
 
+// ifaceRootString copies s into the root arena, because a method name parsed
+// out of a type tail is a substring of a string built in some frame.
+func ifaceRootString(s string) (out string) {
+	if len(s) == 0 {
+		return ""
+	}
+	p := runtime.ArenaAlloc(runtime.RootArena(), uintptr(len(s)))
+	dst := unsafe.Slice((*byte)(unsafe.Pointer(p)), len(s))
+	for i := int32(0); i < int32(len(s)); i++ {
+		dst[i] = s[i]
+	}
+	return string(dst)
+}
+
+// ifaceRootMethods copies a method list, and each method with its name bytes,
+// into the root arena.
+func ifaceRootMethods(src []*IfaceMethod) (out []*IfaceMethod) {
+	n := int32(len(src))
+	if n == 0 {
+		return nil
+	}
+	var zero IfaceMethod
+	var zeroPtr *IfaceMethod
+	p := runtime.ArenaAlloc(runtime.RootArena(), uintptr(n)*unsafe.Sizeof(zeroPtr))
+	out = unsafe.Slice((**IfaceMethod)(unsafe.Pointer(p)), n)
+	for i := int32(0); i < n; i++ {
+		m := src[i]
+		if m == nil {
+			continue
+		}
+		q := runtime.ArenaAlloc(runtime.RootArena(), unsafe.Sizeof(zero))
+		c := (*IfaceMethod)(unsafe.Pointer(q))
+		c.Name = ifaceRootString(m.Name)
+		c.Sig = m.Sig
+		out[i] = c
+	}
+	return out
+}
+
+// ifaceRootPtrs copies a method pointer array into the root arena. The methods
+// themselves are already root copies (NewTCInterface) or belong to an embed
+// that completed first; only the array can be a frame buffer, because it is
+// assembled with | and the growth helpers.
+func ifaceRootPtrs(src []*IfaceMethod) (out []*IfaceMethod) {
+	n := int32(len(src))
+	if n == 0 {
+		return nil
+	}
+	var zeroPtr *IfaceMethod
+	p := runtime.ArenaAlloc(runtime.RootArena(), uintptr(n)*unsafe.Sizeof(zeroPtr))
+	out = unsafe.Slice((**IfaceMethod)(unsafe.Pointer(p)), n)
+	for i := int32(0); i < n; i++ {
+		out[i] = src[i]
+	}
+	return out
+}
+
+// ifaceRootTypes copies a type list into the root arena.
+func ifaceRootTypes(src []Type) (out []Type) {
+	n := int32(len(src))
+	if n == 0 {
+		return nil
+	}
+	var zero Type
+	p := runtime.ArenaAlloc(runtime.RootArena(), uintptr(n)*unsafe.Sizeof(zero))
+	out = unsafe.Slice((*Type)(unsafe.Pointer(p)), n)
+	for i := int32(0); i < n; i++ {
+		out[i] = src[i]
+	}
+	return out
+}
+
+// PinInterface returns a root-arena copy of an interface, with its method and
+// embed lists copied too. An SSA node outlives the frame that built the type it
+// refers to, so anything the node keeps must be pinned before that frame
+// returns.
+func PinInterface(i *TCInterface) (out *TCInterface) {
+	if i == nil {
+		return nil
+	}
+	var zero TCInterface
+	q := runtime.ArenaAlloc(runtime.RootArena(), unsafe.Sizeof(zero))
+	out = (*TCInterface)(unsafe.Pointer(q))
+	out.TypeTag = i.TypeTag
+	out.XMethods = ifaceRootMethods(i.XMethods)
+	out.Embeds = ifaceRootTypes(i.Embeds)
+	out.AllMethods = ifaceRootPtrs(i.AllMethods)
+	out.Completed = i.Completed
+	return out
+}
+
 func NewTCInterface(methods []*IfaceMethod, embeds []Type) (t *TCInterface) {
-	t = (&TCInterface{}); t.TypeTag = typeapi.TagInterface; t.XMethods = methods; t.Embeds = embeds; return t
+	// An interface is a type object: it is cached in the universe and read long
+	// after the frame that declared it has returned. Its method set therefore
+	// cannot live in a frame arena, or a later read finds whatever reused that
+	// memory - which is how a method pointer came back as the head of the IR
+	// text buffer.
+	t = (&TCInterface{}); t.TypeTag = typeapi.TagInterface
+	t.XMethods = ifaceRootMethods(methods)
+	t.Embeds = ifaceRootTypes(embeds)
+	return t
 }
 func (t *TCInterface) NumMethods() (n int32) { return len(t.AllMethods) }
 func (t *TCInterface) Method(i int32) (i2 *IfaceMethod) { return t.AllMethods[i] }
@@ -693,6 +792,10 @@ func (t *TCInterface) completeAt(depth int32) {
 			}
 		}
 	}
+	// The walk assembles AllMethods with | and the growth helpers, both of which
+	// allocate in the completing frame. The interface is a type object cached in
+	// the universe, so the array must outlive that frame.
+	t.AllMethods = ifaceRootPtrs(t.AllMethods)
 	t.Completed = true
 }
 
