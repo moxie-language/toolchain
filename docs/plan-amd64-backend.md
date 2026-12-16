@@ -561,7 +561,10 @@ estimate stays falsifiable.
 
 - **The optimizer stage.** No mem2reg, no GVN, no DCE, no inlining, no
   peepholes beyond the compare/branch fold. It is the next plan, and it is
-  ranked by M7's measurements rather than by taste.
+  ranked by M7's measurements rather than by taste. Its first item is already
+  known: mem2reg-shaped promotion of the alloca/load/store shape §0 measures,
+  because that is what `opt -O2` was buying and what the 1.5x first-tier cost
+  pays for. Nothing cleverer enters before that lands.
 - **Global register allocation.** Block-local only.
 - **Other targets.** arm64, darwin and wasm stay on LLVM. The unit is amd64.
 - **The linker.** `ld.lld` stays. A Moxie linker is a different boundary.
