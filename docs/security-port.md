@@ -3,7 +3,8 @@
 The stdlib under `src/` is a port of Go's standard library, so every security
 fix Go makes to that library is a fix this tree either inherited, inherited the
 bug of, or cannot have because the package is not here. This document is that
-ledger: what was checked, what was found, and what is still open.
+ledger: what was checked, what was found, what was patched, and why the rest
+cannot apply. Nothing in this window is left open.
 
 Method: the Go release history (`https://go.dev/doc/devel/release`) names the
 packages each minor revision patched; the per-advisory detail comes from
