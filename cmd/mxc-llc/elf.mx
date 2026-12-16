@@ -1,0 +1,945 @@
+package main
+
+import "os"
+
+// ELF64 relocatable writer for linux/amd64, static, non-PIC.
+//
+// Sections: one `.text.<symbol>` per defined function, one section per module
+// global (`.rodata.<name>`, `.data.<name>`, `.bss.<name>`, `.tbss.<name>`,
+// `.tdata.<name>`), one `.rela.<section>` per section that holds relocations,
+// an empty `.note.GNU-stack`, and the symbol and string tables.
+//
+// Relocation types: PLT32 for calls, PC32 for RIP-relative addresses, 64 for
+// pointers inside data. TLS uses TPOFF32 once the code path exists.
+//
+// Not here yet: COMDAT groups, SHF_GNU_RETAIN, and TPOFF32 for TLS accesses.
+
+shtProgbits = uint32(1)
+shtSymtab   = uint32(2)
+shtStrtab   = uint32(3)
+shtRela     = uint32(4)
+shtNobits   = uint32(8)
+shtGroup    = uint32(17)
+
+shfWrite     = uint64(1)
+shfAlloc     = uint64(2)
+shfExecInstr = uint64(4)
+shfTls       = uint64(0x400)
+shfInfoLink  = uint64(0x40)
+
+stbLocal  = byte(0)
+stbGlobal = byte(1)
+stbWeak   = byte(2)
+sttNotype = byte(0)
+sttObject = byte(1)
+sttFunc   = byte(2)
+sttSection = byte(3)
+sttTls    = byte(6)
+
+stvHidden = byte(2)
+
+rX86Pc32  = uint32(2)
+rX86Plt32 = uint32(4)
+rX8664    = uint32(1)
+rX86Tpoff32 = uint32(23)
+
+type Sec struct {
+	nameOff uint32
+	name    string
+	typ     uint32
+	flags   uint64
+	align   uint64
+	off     int64
+	size    int64
+	link    uint32
+	info    uint32
+	entsize uint64
+	data    []byte
+}
+
+type Sym struct {
+	nameOff uint32
+	info    byte
+	other   byte
+	shndx   uint16
+	value   uint64
+	size    uint64
+}
+
+type OutFn struct {
+	fi      int32
+	name    string
+	code    []byte
+	relocs  []Reloc
+	textSec int32
+	symIdx  int32
+}
+
+type OutGlobal struct {
+	data   []byte
+	relocs []Reloc
+	sec    int32
+	symIdx int32
+	size   int32
+}
+
+type ExtraSym struct {
+	name string
+	sym  int32
+}
+
+type RelaJob struct {
+	sec    int32
+	relocs []Reloc
+}
+
+func alignTo(v, a int64) (r int64) {
+	if a <= 1 {
+		return v
+	}
+	return (v + a - 1) / a * a
+}
+
+func putU16(b []byte, at int32, v uint16) {
+	b[at] = byte(v)
+	b[at+1] = byte(v >> 8)
+}
+
+func putU32(b []byte, at int32, v uint32) {
+	b[at] = byte(v)
+	b[at+1] = byte(v >> 8)
+	b[at+2] = byte(v >> 16)
+	b[at+3] = byte(v >> 24)
+}
+
+func putU64(b []byte, at int32, v uint64) {
+	putU32(b, at, uint32(v))
+	putU32(b, at+4, uint32(v>>32))
+}
+
+func hexVal(c byte) (v int32) {
+	if c >= '0' && c <= '9' {
+		return int32(c - '0')
+	}
+	if c >= 'a' && c <= 'f' {
+		return int32(c-'a') + 10
+	}
+	if c >= 'A' && c <= 'F' {
+		return int32(c-'A') + 10
+	}
+	return -1
+}
+
+// irName materialises an IR identifier, undoing LLVM's \XX escapes.
+func irName(src []byte, off, n int32) (s string) {
+	if n <= 0 {
+		return ""
+	}
+	has := false
+	for i := off; i < off+n; i++ {
+		if src[i] == '\\' {
+			has = true
+			break
+		}
+	}
+	if !has {
+		return src[off : off+n]
+	}
+	b := []byte{:n}
+	k := int32(0)
+	for i := off; i < off+n; i++ {
+		c := src[i]
+		if c == '\\' && i+2 < off+n {
+			h1 := hexVal(src[i+1])
+			h2 := hexVal(src[i+2])
+			if h1 >= 0 && h2 >= 0 {
+				b[k] = byte(h1*16 + h2)
+				k++
+				i += 2
+				continue
+			}
+		}
+		b[k] = c
+		k++
+	}
+	return b[:k]
+}
+
+// unescapeBytes expands a c"..." body into a fixed-size output buffer.
+func unescapeBytes(src []byte, off, n int32, size int32) (b []byte) {
+	b = []byte{:size}
+	k := int32(0)
+	for i := off; i < off+n && k < size; i++ {
+		c := src[i]
+		if c == '\\' && i+2 < off+n {
+			if src[i+1] == '\\' || src[i+1] == '"' {
+				b[k] = src[i+1]
+				k++
+				i++
+				continue
+			}
+			h1 := hexVal(src[i+1])
+			h2 := hexVal(src[i+2])
+			if h1 >= 0 && h2 >= 0 {
+				b[k] = byte(h1*16 + h2)
+				k++
+				i += 2
+				continue
+			}
+		}
+		b[k] = c
+		k++
+	}
+	return b
+}
+
+// ---- global data ----------------------------------------------------------
+
+type DataFill struct {
+	src    []byte
+	n      int32
+	lx     Lexer
+	tt     *TypeTab
+	m      *Mod
+	out    []byte
+	relocs []Reloc
+	ok     bool
+	err    string
+}
+
+func (d *DataFill) fail(msg string) {
+	if d.ok {
+		d.ok = false
+		d.err = msg
+	}
+}
+
+// skipType consumes a type written inside an aggregate initialiser. The field
+// type is already known from the module, so the written one is skipped rather
+// than checked.
+func (d *DataFill) skipType() {
+	t := d.lx.next()
+	if t.kind == kLocal {
+		return
+	}
+	if t.kind == kPunct && (t.ch == '{' || t.ch == '[') {
+		depth := int32(0)
+		open := t.ch
+		clos := byte('}')
+		if open == '[' {
+			clos = ']'
+		}
+		depth = 1
+		for d.lx.pos < d.lx.n && depth > 0 {
+			u := d.lx.next()
+			if u.kind == kEOF {
+				return
+			}
+			if u.kind == kPunct {
+				if u.ch == open {
+					depth++
+				} else if u.ch == clos {
+					depth--
+				}
+			}
+		}
+		return
+	}
+	if t.kind == kWord && (spanEq(d.src, t.off, t.len, "void") || spanEq(d.src, t.off, t.len, "ptr") ||
+		spanEq(d.src, t.off, t.len, "float") || spanEq(d.src, t.off, t.len, "double")) {
+		return
+	}
+	// An integer type: i8, i16, i32, i64.
+}
+
+// eatComma consumes one ',' if it is next.
+func (d *DataFill) eatComma() {
+	save := d.lx.pos
+	t := d.lx.next()
+	if t.kind == kPunct && t.ch == ',' {
+		return
+	}
+	d.lx.pos = save
+}
+
+func (d *DataFill) storeInt(off int32, v int64, ty int32) {
+	size := d.tt.size(ty)
+	if size > int32(len(d.out))-off {
+		size = int32(len(d.out)) - off
+	}
+	for i := int32(0); i < size && i < 8; i++ {
+		d.out[off+i] = byte(uint64(v) >> (uint64(i) * 8))
+	}
+}
+
+func (d *DataFill) storePtr(off int32, nameOff, nameLen int32) {
+	if off+8 <= int32(len(d.out)) {
+		d.relocs = push(d.relocs, Reloc{at: off, nameOff: nameOff, nameLen: nameLen, addend: 0, typ: rX8664})
+	}
+}
+
+// value fills one scalar leaf at off. typed says the text carries its type.
+func (d *DataFill) value(ty int32, off int32, typed bool) {
+	if typed {
+		d.skipType()
+	}
+	t := d.lx.next()
+	if t.kind == kGlobal {
+		d.storePtr(off, t.off, t.len)
+		return
+	}
+	if t.kind == kInt {
+		d.storeInt(off, spanIntSigned(d.src, t.off, t.len), ty)
+		return
+	}
+	if t.kind == kWord {
+		if spanEq(d.src, t.off, t.len, "null") || spanEq(d.src, t.off, t.len, "undef") ||
+			spanEq(d.src, t.off, t.len, "poison") || spanEq(d.src, t.off, t.len, "zeroinitializer") {
+			d.storeInt(off, 0, ty)
+			return
+		}
+		d.fail("unsupported global initialiser value")
+		return
+	}
+	if t.kind == kFloat {
+		isFloat := d.tt.kind(ty) == tkFloat
+		bits, fok := floatBitsOf(d.src, t.off, t.len, isFloat)
+		if !fok {
+			d.fail("malformed floating point initialiser")
+			return
+		}
+		d.storeInt(off, bits, ty)
+		return
+	}
+	d.fail("expected a global initialiser value")
+}
+
+// fill writes the value of type ty at off. top says this is the initialiser's
+// outermost value, which for a scalar is written untyped.
+func (d *DataFill) fill(ty int32, off int32, top bool) {
+	k := d.tt.kind(ty)
+	if k == tkStruct || k == tkArray {
+		if !top {
+			d.skipType()
+		}
+		if k == tkArray {
+			// An array of i8 may be written as a c"..." literal.
+			save := d.lx.pos
+			st := d.lx.next()
+			if st.kind == kWord && spanEq(d.src, st.off, st.len, "c") {
+				st = d.lx.next()
+			}
+			if st.kind == kStr {
+				b := unescapeBytes(d.src, st.off, st.len, d.tt.size(ty))
+				for i := int32(0); i < int32(len(b)); i++ {
+					if off+i < int32(len(d.out)) {
+						d.out[off+i] = b[i]
+					}
+				}
+				return
+			}
+			d.lx.pos = save
+		}
+		open := byte('{')
+		clos := byte('}')
+		if k == tkArray {
+			open = '['
+			clos = ']'
+		}
+		t := d.lx.next()
+		if t.kind != kPunct || t.ch != open {
+			d.fail("expected an aggregate initialiser")
+			return
+		}
+		if k == tkStruct {
+			foff := int32(0)
+			for i := int32(0); i < d.tt.recs[ty].count; i++ {
+				f := d.tt.fieldAt(ty, i)
+				foff = roundUp(foff, d.tt.align(f))
+				d.fill(f, off+foff, false)
+				if !d.ok {
+					return
+				}
+				d.eatComma()
+				foff += d.tt.size(f)
+			}
+		} else {
+			elem := d.tt.recs[ty].elem
+			es := d.tt.size(elem)
+			for i := int32(0); i < d.tt.recs[ty].n; i++ {
+				d.fill(elem, off+i*es, false)
+				if !d.ok {
+					return
+				}
+				d.eatComma()
+			}
+		}
+		u := d.lx.next()
+		if u.kind != kPunct || u.ch != clos {
+			d.fail("unterminated aggregate initialiser")
+		}
+		return
+	}
+	d.value(ty, off, !top)
+}
+
+// globalData builds the bytes and relocations for one global.
+func globalData(m *Mod, tt *TypeTab, src []byte, gi int32) (data []byte, relocs []Reloc, ok bool, err string) {
+	g := m.globals[gi]
+	size := tt.size(g.ty)
+	if size < 0 {
+		size = 0
+	}
+	if g.kind == gkBytes {
+		return unescapeBytes(src, g.initOff, g.initLen, size), []Reloc{}, true, ""
+	}
+	if g.kind == gkZero || g.initOff < 0 || g.initLen <= 0 {
+		return []byte{:size}, []Reloc{}, true, ""
+	}
+	d := DataFill{src: src, n: int32(len(src)), tt: tt, m: m, out: []byte{:size}, ok: true}
+	d.lx.src = src
+	d.lx.n = int32(len(src))
+	d.lx.pos = g.initOff
+	d.lx.line = 1
+	d.fill(g.ty, 0, true)
+	if !d.ok {
+		return data, relocs, false, d.err
+	}
+	return d.out, d.relocs, true, ""
+}
+
+// resolveReloc points a reloc at its symbol, appending an undefined symbol when
+// the name is not defined in this module. syms is presized so it never grows.
+func resolveReloc(src []byte, m *Mod, symOf *SpanTab, syms []Sym, nsyms int32, rl *Reloc) (next int32) {
+	if idx, found := symOf.get(src, rl.nameOff, rl.nameLen); found {
+		rl.sym = idx
+		return nsyms
+	}
+	if nsyms >= int32(len(syms)) {
+		return nsyms
+	}
+	bind := stbGlobal
+	if sidx, sok := m.syms.get(src, rl.nameOff, rl.nameLen); sok {
+		if m.symRecs[sidx].weak == 1 {
+			bind = stbWeak
+		}
+	}
+	syms[nsyms].info = (bind << 4) | sttNotype
+	syms[nsyms].shndx = 0
+	rl.sym = nsyms
+	symOf.set(src, rl.nameOff, rl.nameLen, nsyms)
+	return nsyms + 1
+}
+
+// ---- object ---------------------------------------------------------------
+
+func writeObject(path string, c *Ctx) (ok bool) {
+	m := c.mod
+	tt := c.tt
+	src := c.src
+
+	outs := []OutFn{:m.nFuncs}
+	nOut := int32(0)
+	for fi := int32(0); fi < m.nFuncs; fi++ {
+		if m.funcs[fi].hasBody == 0 {
+			continue
+		}
+		r := emitFunc(m, tt, src, fi)
+		if !r.ok {
+			name := irName(src, m.funcs[fi].nameOff, m.funcs[fi].nameLen)
+			os.Stderr.WriteString("mxc-llc: " | name | ":" | itoa32(r.line) | ": " | r.err | "\n")
+			return false
+		}
+		outs[nOut].fi = fi
+		outs[nOut].name = irName(src, m.funcs[fi].nameOff, m.funcs[fi].nameLen)
+		outs[nOut].code = r.code
+		outs[nOut].relocs = r.relocs
+		nOut++
+	}
+
+	gouts := []OutGlobal{:m.nGlobals}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		data, relocs, gok, gerr := globalData(m, tt, src, gi)
+		if !gok {
+			name := irName(src, m.globals[gi].nameOff, m.globals[gi].nameLen)
+			os.Stderr.WriteString("mxc-llc: global " | name | ": " | gerr | "\n")
+			return false
+		}
+		gouts[gi].data = data
+		gouts[gi].relocs = relocs
+		gouts[gi].size = tt.size(m.globals[gi].ty)
+	}
+
+	// Base sections: null, text per function, one per global.
+	secs := []Sec{:0}
+	secs = push(secs, Sec{})
+	for i := int32(0); i < nOut; i++ {
+		e := Sec{name: ".text." | outs[i].name, typ: shtProgbits, flags: shfAlloc | shfExecInstr, align: 16, data: outs[i].code, size: int64(len(outs[i].code))}
+		outs[i].textSec = int32(len(secs))
+		secs = push(secs, e)
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		g := m.globals[gi]
+		if g.kind == gkAlias {
+			continue
+		}
+		nm := irName(src, g.nameOff, g.nameLen)
+		var s Sec
+		s.align = uint64(tt.align(g.ty))
+		if s.align < 1 {
+			s.align = 1
+		}
+		s.size = int64(gouts[gi].size)
+		if g.sec == gsRodata {
+			s.name = ".rodata." | nm
+			s.typ = shtProgbits
+			s.flags = shfAlloc
+			s.data = gouts[gi].data
+		} else if g.sec == gsData {
+			s.name = ".data." | nm
+			s.typ = shtProgbits
+			s.flags = shfAlloc | shfWrite
+			s.data = gouts[gi].data
+		} else if g.sec == gsBss {
+			s.name = ".bss." | nm
+			s.typ = shtNobits
+			s.flags = shfAlloc | shfWrite
+		} else if g.sec == gsTbss {
+			s.name = ".tbss." | nm
+			s.typ = shtNobits
+			s.flags = shfAlloc | shfWrite | shfTls
+		} else {
+			s.name = ".tdata." | nm
+			s.typ = shtProgbits
+			s.flags = shfAlloc | shfWrite | shfTls
+			s.data = gouts[gi].data
+		}
+		if nm == "llvm.used" {
+			s.flags |= 0x200000 // SHF_GNU_RETAIN
+		}
+		gouts[gi].sec = int32(len(secs))
+		secs = push(secs, s)
+	}
+
+	// Symbols: null; locals (private globals) first; then global functions and
+	// global globals; then any undefined callee, in first-use order.
+	totalRelocs := int32(0)
+	for i := int32(0); i < nOut; i++ {
+		totalRelocs += int32(len(outs[i].relocs))
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		totalRelocs += int32(len(gouts[gi].relocs))
+	}
+	syms := []Sym{:nOut + m.nGlobals + totalRelocs + 64}
+	nsyms := int32(1)
+	symOf := SpanTab{}
+	symOf.init((nOut+m.nGlobals)*2 + 64)
+
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		g := m.globals[gi]
+		if g.local == 0 {
+			continue
+		}
+		syms[nsyms].info = (stbLocal << 4) | sttObject
+		if g.tls == 1 {
+			syms[nsyms].info = (stbLocal << 4) | sttTls
+		}
+		syms[nsyms].shndx = uint16(gouts[gi].sec)
+		syms[nsyms].size = uint64(gouts[gi].size)
+		if g.hidden == 1 {
+			syms[nsyms].other = stvHidden
+		}
+		gouts[gi].symIdx = nsyms
+		symOf.set(src, g.nameOff, g.nameLen, nsyms)
+		nsyms++
+	}
+	for i := int32(0); i < nOut; i++ {
+		if m.funcs[outs[i].fi].linkage != 1 {
+			continue
+		}
+		syms[nsyms].info = (stbLocal << 4) | sttFunc
+		syms[nsyms].shndx = uint16(outs[i].textSec)
+		syms[nsyms].size = uint64(len(outs[i].code))
+		if m.funcs[outs[i].fi].hidden == 1 {
+			syms[nsyms].other = stvHidden
+		}
+		outs[i].symIdx = nsyms
+		symOf.set(src, m.funcs[outs[i].fi].nameOff, m.funcs[outs[i].fi].nameLen, nsyms)
+		nsyms++
+	}
+	firstGlobal := nsyms
+	for i := int32(0); i < nOut; i++ {
+		if m.funcs[outs[i].fi].linkage == 1 {
+			continue
+		}
+		bind := stbGlobal
+		if m.funcs[outs[i].fi].linkage == 2 {
+			bind = stbWeak
+		}
+		syms[nsyms].info = (bind << 4) | sttFunc
+		syms[nsyms].shndx = uint16(outs[i].textSec)
+		syms[nsyms].size = uint64(len(outs[i].code))
+		if m.funcs[outs[i].fi].hidden == 1 {
+			syms[nsyms].other = stvHidden
+		}
+		outs[i].symIdx = nsyms
+		symOf.set(src, m.funcs[outs[i].fi].nameOff, m.funcs[outs[i].fi].nameLen, nsyms)
+		nsyms++
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		g := m.globals[gi]
+		if g.local == 1 {
+			continue
+		}
+		bind := stbGlobal
+		if g.weak == 1 {
+			bind = stbWeak
+		}
+		syms[nsyms].info = (bind << 4) | sttObject
+		if g.tls == 1 {
+			syms[nsyms].info = (bind << 4) | sttTls
+		}
+		syms[nsyms].shndx = uint16(gouts[gi].sec)
+		syms[nsyms].size = uint64(gouts[gi].size)
+		if g.hidden == 1 {
+			syms[nsyms].other = stvHidden
+		}
+		gouts[gi].symIdx = nsyms
+		symOf.set(src, g.nameOff, g.nameLen, nsyms)
+		nsyms++
+	}
+
+	// An alias symbol points at the target's section and size.
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		g := m.globals[gi]
+		if g.kind != gkAlias {
+			continue
+		}
+		if ts, tok := symOf.get(src, g.aliasOff, g.aliasLen); tok {
+			si := gouts[gi].symIdx
+			syms[si].shndx = syms[ts].shndx
+			syms[si].value = syms[ts].value
+			syms[si].size = syms[ts].size
+			syms[si].other = syms[ts].other
+		}
+	}
+
+	// Register every reloc against a symbol, adding undefined ones as needed.
+	// A reloc that names a libc entry has no span in the input text, so its
+	// name is interned in extras.
+	extras := []ExtraSym{:32}
+	nExtra := int32(0)
+	for i := int32(0); i < nOut; i++ {
+		for k := int32(0); k < int32(len(outs[i].relocs)); k++ {
+			var rl Reloc = outs[i].relocs[k]
+			if rl.name != "" {
+				found := int32(-1)
+				for j := int32(0); j < nExtra; j++ {
+					if extras[j].name == rl.name {
+						found = extras[j].sym
+						break
+					}
+				}
+				if found < 0 {
+					if nsyms < int32(len(syms)) {
+						syms[nsyms].info = (stbGlobal << 4) | sttNotype
+						syms[nsyms].shndx = 0
+						found = nsyms
+						extras[nExtra].name = rl.name
+						extras[nExtra].sym = nsyms
+						nExtra++
+						nsyms++
+					}
+				}
+				rl.sym = found
+				outs[i].relocs[k] = rl
+				continue
+			}
+			nsyms = resolveReloc(src, m, &symOf, syms, nsyms, &outs[i].relocs[k])
+		}
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		for k := int32(0); k < int32(len(gouts[gi].relocs)); k++ {
+			nsyms = resolveReloc(src, m, &symOf, syms, nsyms, &gouts[gi].relocs[k])
+		}
+	}
+
+	// String table: every symbol's name, once.
+	strtab := []byte{:1}
+	strtab[0] = 0
+	slen := int32(1)
+	for i := int32(0); i < nOut; i++ {
+		off := slen
+		for j := int32(0); j < int32(len(outs[i].name)); j++ {
+			strtab = push(strtab, outs[i].name[j])
+			slen++
+		}
+		strtab = push(strtab, 0)
+		slen++
+		syms[outs[i].symIdx].nameOff = uint32(off)
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		nm := irName(src, m.globals[gi].nameOff, m.globals[gi].nameLen)
+		off := slen
+		for j := int32(0); j < int32(len(nm)); j++ {
+			strtab = push(strtab, nm[j])
+			slen++
+		}
+		strtab = push(strtab, 0)
+		slen++
+		syms[gouts[gi].symIdx].nameOff = uint32(off)
+	}
+	// Undefined names: any symbol whose name offset is still zero and that has
+	// no section (shndx 0).
+	for i := int32(1); i < nsyms; i++ {
+		if syms[i].nameOff != 0 {
+			continue
+		}
+		// Find a reloc that named it. The reverse map is not kept, so scan.
+		var nm string
+		found := false
+		for k := int32(0); k < nOut && !found; k++ {
+			for j := int32(0); j < int32(len(outs[k].relocs)); j++ {
+				if outs[k].relocs[j].name != "" {
+					continue
+				}
+				if outs[k].relocs[j].sym == i {
+					nm = irName(src, outs[k].relocs[j].nameOff, outs[k].relocs[j].nameLen)
+					found = true
+					break
+				}
+			}
+		}
+		for k := int32(0); k < m.nGlobals && !found; k++ {
+			for j := int32(0); j < int32(len(gouts[k].relocs)); j++ {
+				if gouts[k].relocs[j].sym == i {
+					nm = irName(src, gouts[k].relocs[j].nameOff, gouts[k].relocs[j].nameLen)
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		off := slen
+		for j := int32(0); j < int32(len(nm)); j++ {
+			strtab = push(strtab, nm[j])
+			slen++
+		}
+		strtab = push(strtab, 0)
+		slen++
+		syms[i].nameOff = uint32(off)
+	}
+
+	for j := int32(0); j < nExtra; j++ {
+		off := slen
+		nm := extras[j].name
+		for k := int32(0); k < int32(len(nm)); k++ {
+			strtab = push(strtab, nm[k])
+			slen++
+		}
+		strtab = push(strtab, 0)
+		slen++
+		syms[extras[j].sym].nameOff = uint32(off)
+	}
+
+	symBytes := []byte{:nsyms * 24}
+	for i := int32(0); i < nsyms; i++ {
+		at := i * 24
+		putU32(symBytes, at, syms[i].nameOff)
+		symBytes[at+4] = syms[i].info
+		symBytes[at+5] = syms[i].other
+		putU16(symBytes, at+6, syms[i].shndx)
+		putU64(symBytes, at+8, syms[i].value)
+		putU64(symBytes, at+16, syms[i].size)
+	}
+
+	// Relocation sections, after the sections they describe exist.
+	jobs := []RelaJob{:nOut + m.nGlobals}
+	nJobs := int32(0)
+	for i := int32(0); i < nOut; i++ {
+		if int32(len(outs[i].relocs)) == 0 {
+			continue
+		}
+		jobs[nJobs] = RelaJob{sec: outs[i].textSec, relocs: outs[i].relocs}
+		nJobs++
+	}
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		if int32(len(gouts[gi].relocs)) == 0 {
+			continue
+		}
+		jobs[nJobs] = RelaJob{sec: gouts[gi].sec, relocs: gouts[gi].relocs}
+		nJobs++
+	}
+	relaSecs := []int32{:nJobs}
+	for j := int32(0); j < nJobs; j++ {
+		target := jobs[j].sec
+		nm := ".rela" | secs[target].name
+		e := Sec{name: nm, typ: shtRela, flags: shfInfoLink, align: 8, entsize: 24}
+		relaSecs[j] = int32(len(secs))
+		secs = push(secs, e)
+	}
+
+	// One COMDAT group per linkonce_odr global, so a duplicate definition in
+	// another object is discarded with its section rather than kept beside it.
+	groupSec := []int32{:m.nGlobals}
+	nGroup := int32(0)
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		if m.globals[gi].weak != 1 || m.globals[gi].kind == gkAlias {
+			continue
+		}
+		member := gouts[gi].sec
+		if member <= 0 {
+			continue
+		}
+		gb := []byte{:8}
+		putU32(gb, 0, 1) // GRP_COMDAT
+		putU32(gb, 4, uint32(member))
+		e := Sec{name: ".group." | secs[member].name[1:], typ: shtGroup, align: 4, entsize: 4, data: gb, size: 8}
+		groupSec[nGroup] = int32(len(secs))
+		nGroup++
+		secs = push(secs, e)
+	}
+
+	noteIdx := int32(len(secs))
+	secs = push(secs, Sec{name: ".note.GNU-stack", typ: shtProgbits, align: 1})
+	symIdx := int32(len(secs))
+	secs = push(secs, Sec{name: ".symtab", typ: shtSymtab, align: 8, entsize: 24, info: uint32(firstGlobal), data: symBytes, size: int64(len(symBytes))})
+	strIdx := int32(len(secs))
+	secs = push(secs, Sec{name: ".strtab", typ: shtStrtab, align: 1, data: strtab, size: int64(len(strtab))})
+	shstrIdx := int32(len(secs))
+	secs = push(secs, Sec{name: ".shstrtab", typ: shtStrtab, align: 1})
+	secs[symIdx].link = uint32(strIdx)
+	// Group sections name the symtab and the signature symbol.
+	gi2 := int32(0)
+	for gi := int32(0); gi < m.nGlobals; gi++ {
+		if m.globals[gi].weak != 1 || m.globals[gi].kind == gkAlias {
+			continue
+		}
+		if gouts[gi].sec <= 0 {
+			continue
+		}
+		if gi2 >= nGroup {
+			break
+		}
+		gs := groupSec[gi2]
+		secs[gs].link = uint32(symIdx)
+		secs[gs].info = uint32(gouts[gi].symIdx)
+		gi2++
+	}
+
+	// Relocation payloads.
+	for j := int32(0); j < nJobs; j++ {
+		rls := jobs[j].relocs
+		rb := []byte{:int32(len(rls)) * 24}
+		for k := int32(0); k < int32(len(rls)); k++ {
+			rl := rls[k]
+			at := k * 24
+			putU64(rb, at, uint64(rl.at))
+			putU64(rb, at+8, (uint64(uint32(rl.sym))<<32)|uint64(rl.typ))
+			putU64(rb, at+16, uint64(int64(rl.addend)))
+		}
+		si := relaSecs[j]
+		secs[si].data = rb
+		secs[si].size = int64(len(rb))
+		secs[si].link = uint32(symIdx)
+		secs[si].info = uint32(jobs[j].sec)
+	}
+
+	// Section name table, including .shstrtab's own name.
+	shstr := []byte{:1}
+	shstr[0] = 0
+	for si := int32(1); si < int32(len(secs)); si++ {
+		secs[si].nameOff = uint32(len(shstr))
+		for j := int32(0); j < int32(len(secs[si].name)); j++ {
+			shstr = push(shstr, secs[si].name[j])
+		}
+		shstr = push(shstr, 0)
+	}
+	secs[shstrIdx].data = shstr
+	secs[shstrIdx].size = int64(len(shstr))
+
+	nsec := int32(len(secs))
+	soff := int64(64)
+	for si := int32(1); si < nsec; si++ {
+		soff = alignTo(soff, int64(secs[si].align))
+		secs[si].off = soff
+		soff += secs[si].size
+	}
+	shoff := alignTo(soff, 8)
+	total := shoff + int64(nsec)*64
+
+	out := []byte{:int32(total)}
+	putU32(out, 0, 0x464c457f)
+	out[4] = 2
+	out[5] = 1
+	out[6] = 1
+	out[7] = 0
+	putU16(out, 16, 1)
+	putU16(out, 18, 62)
+	putU32(out, 20, 1)
+	putU64(out, 24, 0)
+	putU64(out, 32, 0)
+	putU64(out, 40, uint64(shoff))
+	putU32(out, 48, 0)
+	putU16(out, 52, 64)
+	putU16(out, 54, 0)
+	putU16(out, 56, 0)
+	putU16(out, 58, 64)
+	putU16(out, 60, uint16(nsec))
+	putU16(out, 62, uint16(shstrIdx))
+
+	for si := int32(1); si < nsec; si++ {
+		if secs[si].typ == shtNobits {
+			continue
+		}
+		base := int32(secs[si].off)
+		for j := int32(0); j < int32(secs[si].size); j++ {
+			out[base+j] = secs[si].data[j]
+		}
+	}
+	for si := int32(0); si < nsec; si++ {
+		at := int32(shoff) + si*64
+		putU32(out, at, secs[si].nameOff)
+		putU32(out, at+4, secs[si].typ)
+		putU64(out, at+8, secs[si].flags)
+		putU64(out, at+16, 0)
+		putU64(out, at+24, uint64(secs[si].off))
+		putU64(out, at+32, uint64(secs[si].size))
+		putU32(out, at+40, secs[si].link)
+		putU32(out, at+44, secs[si].info)
+		putU64(out, at+48, secs[si].align)
+		putU64(out, at+56, secs[si].entsize)
+	}
+
+	err := os.WriteFile(path, out, 0644)
+	if err != nil {
+		os.Stderr.WriteString("mxc-llc: " | path | ": " | err.Error() | "\n")
+		return false
+	}
+	return true
+}
+
+func itoa32(n int32) (s string) {
+	neg := false
+	if n < 0 {
+		neg = true
+		n = -n
+	}
+	if n == 0 {
+		return "0"
+	}
+	b := []byte{:12}
+	i := int32(12)
+	for n > 0 {
+		i--
+		b[i] = byte(n%10) + '0'
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return b[i:]
+}

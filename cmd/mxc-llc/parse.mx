@@ -1,0 +1,2258 @@
+package main
+
+import (
+	"math"
+	"strconv"
+)
+
+// The parser: LLVM IR text into the IR model in ir.mx, with the input contract
+// of §2 of docs/plan-amd64-backend.md enforced by name.
+//
+// Two passes over the module: the first sizes the tables and collects named
+// type definitions, the second parses. Inside a function, the body is scanned
+// once to bind SSA names and labels before it is parsed, because a phi may
+// name a value defined later (a loop back-edge).
+//
+// Every table is presized and written by index. Nothing grows in a callee
+// frame, because a Moxie frame arena dies at return and the tables must outlive
+// it.
+
+// Token kinds.
+kEOF   = int32(0)
+kNL    = int32(1)
+kWord  = int32(2)
+kLocal = int32(3)
+kGlobal = int32(4)
+kInt   = int32(5)
+kFloat = int32(6)
+kStr   = int32(7)
+kPunct = int32(8)
+
+type Tok struct {
+	kind int32
+	off  int32
+	len  int32
+	ch   byte
+	line int32
+}
+
+type Lexer struct {
+	src  []byte
+	n    int32
+	pos  int32
+	line int32
+}
+
+func (lx *Lexer) next() (t Tok) {
+	for lx.pos < lx.n {
+		c := lx.src[lx.pos]
+		if c == ' ' || c == '\t' || c == '\r' {
+			lx.pos++
+			continue
+		}
+		if c == ';' {
+			for lx.pos < lx.n && lx.src[lx.pos] != '\n' {
+				lx.pos++
+			}
+			continue
+		}
+		break
+	}
+	t.line = lx.line
+	if lx.pos >= lx.n {
+		t.kind = kEOF
+		return
+	}
+	ch0 := lx.src[lx.pos]
+	if ch0 == '\n' {
+		lx.pos++
+		lx.line++
+		t.kind = kNL
+		return
+	}
+	if ch0 == '%' || ch0 == '@' {
+		sigil := ch0
+		lx.pos++
+		if sigil == '%' {
+			t.kind = kLocal
+		} else {
+			t.kind = kGlobal
+		}
+		if lx.pos < lx.n && lx.src[lx.pos] == '"' {
+			lx.pos++
+			t.off = lx.pos
+			for lx.pos < lx.n && lx.src[lx.pos] != '"' {
+				if lx.src[lx.pos] == '\\' && lx.pos+1 < lx.n {
+					lx.pos += 2
+					continue
+				}
+				lx.pos++
+			}
+			t.len = lx.pos - t.off
+			if lx.pos < lx.n {
+				lx.pos++
+			}
+			return
+		}
+		t.off = lx.pos
+		for lx.pos < lx.n && isNameChar(lx.src[lx.pos]) {
+			lx.pos++
+		}
+		t.len = lx.pos - t.off
+		return
+	}
+	if isWordStart(ch0) {
+		t.kind = kWord
+		t.off = lx.pos
+		for lx.pos < lx.n && isWordChar(lx.src[lx.pos]) {
+			lx.pos++
+		}
+		t.len = lx.pos - t.off
+		return
+	}
+	if ch0 == '-' && lx.pos+1 < lx.n && isDigit(lx.src[lx.pos+1]) {
+		t.off = lx.pos
+		lx.pos++
+		t.kind = numberKind(lx, t.off)
+		t.len = lx.pos - t.off
+		return
+	}
+	if isDigit(ch0) {
+		t.off = lx.pos
+		t.kind = numberKind(lx, t.off)
+		t.len = lx.pos - t.off
+		return
+	}
+	if ch0 == '"' {
+		lx.pos++
+		t.kind = kStr
+		t.off = lx.pos
+		for lx.pos < lx.n && lx.src[lx.pos] != '"' {
+			if lx.src[lx.pos] == '\\' && lx.pos+1 < lx.n {
+				lx.pos += 2
+				continue
+			}
+			lx.pos++
+		}
+		t.len = lx.pos - t.off
+		if lx.pos < lx.n {
+			lx.pos++
+		}
+		return
+	}
+	t.kind = kPunct
+	t.ch = ch0
+	t.off = lx.pos
+	t.len = 1
+	lx.pos++
+	return
+}
+
+func numberKind(lx *Lexer, off int32) (kind int32) {
+	hex := false
+	p := off
+	if p < lx.n && lx.src[p] == '-' {
+		p++
+	}
+	if p+1 < lx.n && lx.src[p] == '0' && (lx.src[p+1] == 'x' || lx.src[p+1] == 'X') {
+		hex = true
+	}
+	prev := byte(0)
+	lx.pos = p
+	for lx.pos < lx.n {
+		c := lx.src[lx.pos]
+		if isDigit(c) || c == '.' || (hex && ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) || c == 'x' || c == 'X' ||
+			(hex && (c == 'p' || c == 'P')) {
+			prev = c
+			lx.pos++
+			continue
+		}
+		if hex && (c == '+' || c == '-') && (prev == 'p' || prev == 'P') {
+			prev = c
+			lx.pos++
+			continue
+		}
+		if !hex && (c == 'e' || c == 'E') {
+			prev = c
+			lx.pos++
+			continue
+		}
+		if !hex && (c == '+' || c == '-') && (prev == 'e' || prev == 'E') {
+			prev = c
+			lx.pos++
+			continue
+		}
+		break
+	}
+	if hex {
+		for i := off; i < lx.pos; i++ {
+			c := lx.src[i]
+			if c == '.' || c == 'p' || c == 'P' {
+				return kFloat
+			}
+		}
+		return kInt
+	}
+	for i := off; i < lx.pos; i++ {
+		c := lx.src[i]
+		if c == '.' || c == 'e' || c == 'E' {
+			return kFloat
+		}
+	}
+	return kInt
+}
+
+func isDigit(c byte) (ok bool) {
+	return c >= '0' && c <= '9'
+}
+
+func isWordStart(c byte) (ok bool) {
+	if c >= 'a' && c <= 'z' {
+		return true
+	}
+	if c >= 'A' && c <= 'Z' {
+		return true
+	}
+	return c == '_' || c == '.'
+}
+
+func isWordChar(c byte) (ok bool) {
+	if isWordStart(c) {
+		return true
+	}
+	if isDigit(c) {
+		return true
+	}
+	return c == '$' || c == '-' || c == '#'
+}
+
+func isNameChar(c byte) (ok bool) {
+	if isWordChar(c) {
+		return true
+	}
+	return c == ':' || c == '/'
+}
+
+func strHasSuffix(s, suf string) (ok bool) {
+	if len(suf) > len(s) {
+		return false
+	}
+	return s[len(s)-len(suf):] == suf
+}
+
+func strHasPrefix(s, pre string) (ok bool) {
+	if len(pre) > len(s) {
+		return false
+	}
+	return s[:len(pre)] == pre
+}
+
+func spanHasPrefix(src []byte, off, n int32, pre string) (ok bool) {
+	if int32(len(pre)) > n {
+		return false
+	}
+	for i := int32(0); i < int32(len(pre)); i++ {
+		if src[off+i] != pre[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func spanEq(src []byte, off, n int32, lit string) (ok bool) {
+	if n != int32(len(lit)) {
+		return false
+	}
+	for i := int32(0); i < n; i++ {
+		if src[off+i] != lit[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func spanText(src []byte, off, n int32) (s string) {
+	if n <= 0 {
+		return ""
+	}
+	return src[off : off+n]
+}
+
+func spanInt(src []byte, off, n int32) (v int64) {
+	if n <= 0 {
+		return 0
+	}
+	if n > 2 && src[off] == '0' && (src[off+1] == 'x' || src[off+1] == 'X') {
+		for i := off + 2; i < off+n; i++ {
+			c := src[i]
+			d := int64(0)
+			if c >= '0' && c <= '9' {
+				d = int64(c - '0')
+			} else if c >= 'a' && c <= 'f' {
+				d = int64(c-'a') + 10
+			} else if c >= 'A' && c <= 'F' {
+				d = int64(c-'A') + 10
+			} else {
+				break
+			}
+			v = v*16 + d
+		}
+		return v
+	}
+	for i := off; i < off+n; i++ {
+		c := src[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		v = v*10 + int64(c-'0')
+	}
+	return v
+}
+
+func spanIntSigned(src []byte, off, n int32) (v int64) {
+	if n > 0 && src[off] == '-' {
+		return -spanInt(src, off+1, n-1)
+	}
+	if n > 0 && src[off] == '+' {
+		return spanInt(src, off+1, n-1)
+	}
+	return spanInt(src, off, n)
+}
+
+func roundUp(v, a int32) (r int32) {
+	if a <= 1 {
+		return v
+	}
+	return (v + a - 1) / a * a
+}
+
+func punctStr(ch byte) (s string) {
+	if ch == '{' {
+		return "{"
+	}
+	if ch == '}' {
+		return "}"
+	}
+	if ch == '(' {
+		return "("
+	}
+	if ch == ')' {
+		return ")"
+	}
+	if ch == '[' {
+		return "["
+	}
+	if ch == ']' {
+		return "]"
+	}
+	if ch == ',' {
+		return ","
+	}
+	if ch == '=' {
+		return "="
+	}
+	if ch == ':' {
+		return ":"
+	}
+	if ch == '<' {
+		return "<"
+	}
+	return "?"
+}
+
+// Ctx is the module-wide state; its slices are processFile's.
+type Ctx struct {
+	src     []byte
+	tt      *TypeTab
+	mod     *Mod
+	vt      SpanTab // value/label names of the current function
+	codegen bool
+
+	funcs    int32
+	declares int32
+	globals  int32
+	blocks   int32
+	instrs   int32
+	allocas  int32
+	frame    int64
+	curFrame int64
+}
+
+type P struct {
+	lx      Lexer
+	tok     Tok
+	ok      bool
+	errMsg  string
+	line    int32
+	ctx     *Ctx
+	curFunc int32
+	curBlk  int32
+	openBlk int32
+}
+
+func (p *P) advance() {
+	p.tok = p.lx.next()
+}
+
+func (p *P) fail(msg string) {
+	if !p.ok {
+		return
+	}
+	p.ok = false
+	p.errMsg = msg
+	p.line = p.tok.line
+}
+
+func (p *P) atPunct(ch byte) (ok bool) {
+	return p.tok.kind == kPunct && p.tok.ch == ch
+}
+
+func (p *P) atWord(w string) (ok bool) {
+	return p.tok.kind == kWord && spanEq(p.lx.src, p.tok.off, p.tok.len, w)
+}
+
+func (p *P) tokText() (s string) {
+	if p.tok.kind == kPunct {
+		return punctStr(p.tok.ch)
+	}
+	if p.tok.kind == kNL {
+		return "end of line"
+	}
+	if p.tok.kind == kEOF {
+		return "end of file"
+	}
+	return spanText(p.lx.src, p.tok.off, p.tok.len)
+}
+
+func (p *P) expectPunct(ch byte) {
+	if !p.ok {
+		return
+	}
+	if !p.atPunct(ch) {
+		p.fail("expected '" | punctStr(ch) | "'")
+		return
+	}
+	p.advance()
+}
+
+func (p *P) expectWord(w string) {
+	if !p.ok {
+		return
+	}
+	if !p.atWord(w) {
+		p.fail("expected '" | w | "'")
+		return
+	}
+	p.advance()
+}
+
+func (p *P) skipLine() {
+	for p.ok && p.tok.kind != kNL && p.tok.kind != kEOF {
+		p.advance()
+	}
+}
+
+func (p *P) skipBalanced(open, clos byte) {
+	if !p.atPunct(open) {
+		p.fail("expected '" | punctStr(open) | "'")
+		return
+	}
+	depth := int32(0)
+	for p.ok {
+		if p.tok.kind == kEOF {
+			p.fail("unterminated bracket")
+			return
+		}
+		if p.tok.kind == kPunct {
+			if p.tok.ch == open {
+				depth++
+			} else if p.tok.ch == clos {
+				depth--
+				if depth == 0 {
+					p.advance()
+					return
+				}
+			}
+		}
+		p.advance()
+	}
+}
+
+func (p *P) isIntWord() (ok bool) {
+	if p.tok.kind != kWord || p.tok.len < 2 || p.tok.len > 4 {
+		return false
+	}
+	if p.lx.src[p.tok.off] != 'i' {
+		return false
+	}
+	for i := p.tok.off + 1; i < p.tok.off+p.tok.len; i++ {
+		if !isDigit(p.lx.src[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *P) isTypeStart() (ok bool) {
+	if p.tok.kind == kLocal {
+		return true
+	}
+	if p.tok.kind == kPunct && (p.tok.ch == '{' || p.tok.ch == '[' || p.tok.ch == '<') {
+		return true
+	}
+	if p.tok.kind != kWord {
+		return false
+	}
+	if p.atWord("void") || p.atWord("ptr") || p.atWord("float") || p.atWord("double") || p.atWord("label") {
+		return true
+	}
+	return p.isIntWord()
+}
+
+// parseType returns the type id of one written type.
+func (p *P) parseType() (id int32) {
+	if !p.ok {
+		return p.ctx.tt.voidID
+	}
+	if p.tok.kind == kLocal {
+		nid := p.typeNamed(p.tok.off, p.tok.len)
+		p.advance()
+		return nid
+	}
+	if p.atPunct('{') {
+		p.advance()
+		base := p.ctx.tt.fTop
+		if p.atPunct('}') {
+			p.advance()
+			id = p.ctx.tt.structFromStack(base)
+			p.ctx.tt.fTop = base
+			return id
+		}
+		for p.ok {
+			fid := p.parseType()
+			if !p.ok {
+				return p.ctx.tt.voidID
+			}
+			if p.ctx.tt.fTop >= int32(len(p.ctx.tt.fstack)) {
+				p.fail("type field table overflow")
+				return p.ctx.tt.voidID
+			}
+			p.ctx.tt.fstack[p.ctx.tt.fTop] = fid
+			p.ctx.tt.fTop++
+			if p.atPunct(',') {
+				p.advance()
+				continue
+			}
+			if p.atPunct('}') {
+				p.advance()
+				break
+			}
+			p.fail("expected ',' or '}' in struct type")
+			return p.ctx.tt.voidID
+		}
+		id = p.ctx.tt.structFromStack(base)
+		p.ctx.tt.fTop = base
+		return id
+	}
+	if p.atPunct('[') {
+		p.advance()
+		if p.tok.kind != kInt {
+			p.fail("array type needs an integer length")
+			return p.ctx.tt.voidID
+		}
+		n := int32(spanInt(p.lx.src, p.tok.off, p.tok.len))
+		p.advance()
+		p.expectWord("x")
+		elem := p.parseType()
+		p.expectPunct(']')
+		return p.ctx.tt.arrayType(n, elem)
+	}
+	if p.atPunct('<') {
+		p.fail("vector types are not supported")
+		return p.ctx.tt.voidID
+	}
+	if p.tok.kind != kWord {
+		p.fail("expected a type")
+		return p.ctx.tt.voidID
+	}
+	if p.atWord("void") {
+		p.advance()
+		return p.ctx.tt.voidID
+	}
+	if p.atWord("ptr") {
+		p.advance()
+		return p.ctx.tt.ptrID
+	}
+	if p.atWord("float") {
+		p.advance()
+		return p.ctx.tt.floatID
+	}
+	if p.atWord("double") {
+		p.advance()
+		return p.ctx.tt.doubleID
+	}
+	if p.atWord("label") {
+		p.fail("'label' is not a value type")
+		return p.ctx.tt.voidID
+	}
+	if p.isIntWord() {
+		bits := int32(0)
+		for i := p.tok.off + 1; i < p.tok.off+p.tok.len; i++ {
+			bits = bits*10 + int32(p.lx.src[i]-'0')
+		}
+		p.advance()
+		switch bits {
+		case 1:
+			return p.ctx.tt.i1ID
+		case 8:
+			return p.ctx.tt.i8ID
+		case 16:
+			return p.ctx.tt.i16ID
+		case 32:
+			return p.ctx.tt.i32ID
+		case 64:
+			return p.ctx.tt.i64ID
+		}
+		if bits == 128 {
+			p.fail("i128 is not in the supported subset")
+			return p.ctx.tt.voidID
+		}
+		p.fail("unsupported integer width")
+		return p.ctx.tt.voidID
+	}
+	p.fail("unsupported type '" | p.tokText() | "'")
+	return p.ctx.tt.voidID
+}
+
+// typeAt parses the type starting at off in a fresh sub-parser. A free
+// function, so the sub-parser is not a struct literal inside a mutating method.
+func typeAt(ctx *Ctx, src []byte, off int32, line int32) (id int32, errMsg string, ok bool) {
+	sp := P{ok: true, ctx: ctx}
+	sp.lx.src = src
+	sp.lx.n = int32(len(src))
+	sp.lx.pos = off
+	sp.lx.line = line
+	sp.advance()
+	id = sp.parseType()
+	return id, sp.errMsg, sp.ok
+}
+
+// typeNamed resolves %name through the definition table, which was filled in
+// pass one. The body is parsed on first use and remembered.
+func (p *P) typeNamed(off, n int32) (id int32) {
+	tt := p.ctx.tt
+	idx := int32(-1)
+	for i := int32(0); i < tt.nNamed; i++ {
+		if tt.nameLen[i] == n && spanEqSpan(p.lx.src, tt.nameOff[i], tt.nameLen[i], off, n) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		p.fail("undefined type %" | spanText(p.lx.src, off, n))
+		return tt.voidID
+	}
+	if tt.state[idx] == 2 {
+		return tt.bodyTy[idx]
+	}
+	if tt.state[idx] == 1 {
+		p.fail("recursive type by value: %" | spanText(p.lx.src, off, n))
+		return tt.voidID
+	}
+	tt.state[idx] = 1
+	bid, emsg, sok := typeAt(p.ctx, p.lx.src, tt.bodyOff[idx], p.lx.line)
+	if !sok {
+		tt.state[idx] = 0
+		p.fail("in type %" | spanText(p.lx.src, off, n) | ": " | emsg)
+		return tt.voidID
+	}
+	tt.bodyTy[idx] = bid
+	tt.state[idx] = 2
+	return bid
+}
+
+// ---- operands -------------------------------------------------------------
+
+func (p *P) makeOp(kind, ty int32) (o Operand) {
+	o.kind = kind
+	o.ty = ty
+	o.val = 0
+	o.fval = 0
+	o.aux = 0
+	return o
+}
+
+func (p *P) addOp(o Operand) {
+	m := p.ctx.mod
+	if m.nOps >= int32(len(m.ops)) {
+		p.fail("operand table overflow")
+		return
+	}
+	m.ops[m.nOps] = o
+	m.nOps++
+}
+
+// parseVal consumes one value operand of type ty and returns it. It does not
+// check that a register's type matches ty; the selector checks the type it
+// actually reads.
+func (p *P) floatBits(src []byte, off, n int32, ty int32) (bits int64, ok bool) {
+	return floatBitsOf(src, off, n, p.ctx.tt.kind(ty) == tkFloat)
+}
+
+// floatBits parses a decimal float literal into the bit pattern of the type.
+// floatBitsOf turns a literal into the bit pattern of a float or double.
+func floatBitsOf(src []byte, off, n int32, isFloat bool) (bits int64, ok bool) {
+	if off < 0 || n <= 0 {
+		return 0, false
+	}
+	t := src[off : off+n]
+	if len(t) > 2 && t[0] == '0' && (t[1] == 'x' || t[1] == 'X') {
+		// A hexadecimal float is a bit pattern: no fraction, no exponent.
+		for i := int32(2); i < n; i++ {
+			if t[i] == '.' || t[i] == 'p' || t[i] == 'P' {
+				return 0, false
+			}
+		}
+		return spanIntSigned(src, off, n), true
+	}
+	v, err := strconv.ParseFloat(t, 64)
+	if err != nil {
+		return 0, false
+	}
+	if isFloat {
+		return int64(math.Float32bits(float32(v))), true
+	}
+	return int64(math.Float64bits(v)), true
+}
+
+func (p *P) parseVal(ty int32) (o Operand) {
+	o = p.makeOp(okNone, ty)
+	if !p.ok {
+		return
+	}
+	switch p.tok.kind {
+	case kLocal:
+		vid, found := p.ctx.vt.get(p.lx.src, p.tok.off, p.tok.len)
+		if !found || vid < 0 {
+			p.fail("undefined value %" | p.tokText())
+			return
+		}
+		o.kind = okLocal
+		o.off = p.tok.off
+		o.len = p.tok.len
+		o.val = int64(vid)
+		p.advance()
+		return
+	case kGlobal:
+		o.kind = okGlobal
+		o.off = p.tok.off
+		o.len = p.tok.len
+		p.advance()
+		return
+	case kInt:
+		if ty == p.ctx.tt.floatID || ty == p.ctx.tt.doubleID {
+			// LLVM prints a hexadecimal float as its bit pattern.
+			o.kind = okFloat
+			o.val = spanIntSigned(p.lx.src, p.tok.off, p.tok.len)
+			p.advance()
+			return
+		}
+		o.kind = okInt
+		o.val = spanIntSigned(p.lx.src, p.tok.off, p.tok.len)
+		p.advance()
+		return
+	case kFloat:
+		bits, fok := p.floatBits(p.lx.src, p.tok.off, p.tok.len, ty)
+		if !fok {
+			p.fail("malformed floating point literal")
+			return
+		}
+		o.kind = okFloat
+		o.val = bits
+		p.advance()
+		return
+	case kWord:
+		if p.atWord("null") {
+			o.kind = okInt
+			o.val = 0
+			p.advance()
+			return
+		}
+		if p.atWord("undef") || p.atWord("poison") || p.atWord("zeroinitializer") {
+			o.kind = okInt
+			o.val = 0
+			p.advance()
+			return
+		}
+		if p.atWord("true") {
+			o.kind = okInt
+			o.val = 1
+			p.advance()
+			return
+		}
+		if p.atWord("false") {
+			o.kind = okInt
+			o.val = 0
+			p.advance()
+			return
+		}
+		// A constant expression: getelementptr (...), bitcast (...), and the
+		// rest. The span is kept so the selector can evaluate the ones whose
+		// value is a constant.
+		start := p.tok.off
+		w := p.tokText()
+		p.advance()
+		if p.atPunct('(') {
+			p.skipBalanced('(', ')')
+			o.kind = okExpr
+			o.off = start
+			o.len = p.lx.pos - start
+			return
+		}
+		p.fail("expected a value, found '" | w | "'")
+		return
+	case kPunct:
+		if p.tok.ch == '{' {
+			start := p.tok.off
+			p.skipBalanced('{', '}')
+			o.kind = okAgg
+			o.off = start
+			o.len = p.lx.pos - start
+			return
+		}
+		if p.tok.ch == '[' {
+			start := p.tok.off
+			p.skipBalanced('[', ']')
+			o.kind = okAgg
+			o.off = start
+			o.len = p.lx.pos - start
+			return
+		}
+	}
+	p.fail("expected a value, found " | p.tokText())
+	return
+}
+
+// parseLabelRef resolves a block name to its id.
+func (p *P) parseLabelRef() (bid int32) {
+	if p.tok.kind != kLocal {
+		p.fail("expected a label")
+		return -1
+	}
+	id, found := p.ctx.vt.get(p.lx.src, p.tok.off, p.tok.len)
+	if !found || id >= 0 {
+		p.fail("undefined label %" | p.tokText())
+		return -1
+	}
+	p.advance()
+	return -(id + 1)
+}
+
+func (p *P) parseCallee() (o Operand) {
+	o = p.makeOp(okNone, p.ctx.tt.voidID)
+	if p.tok.kind == kGlobal {
+		o.kind = okGlobal
+		o.off = p.tok.off
+		o.len = p.tok.len
+		p.advance()
+		return
+	}
+	if p.tok.kind == kLocal {
+		vid, found := p.ctx.vt.get(p.lx.src, p.tok.off, p.tok.len)
+		if !found || vid < 0 {
+			p.fail("undefined function value %" | p.tokText())
+			return
+		}
+		o.kind = okLocal
+		o.off = p.tok.off
+		o.len = p.tok.len
+		o.val = int64(vid)
+		p.advance()
+		return
+	}
+	p.fail("expected a callee")
+	return
+}
+
+// ---- instructions ---------------------------------------------------------
+
+func opcodeOf(name string) (op int32) {
+	if name == "alloca" {
+		return opAlloca
+	}
+	if name == "load" {
+		return opLoad
+	}
+	if name == "store" {
+		return opStore
+	}
+	if name == "getelementptr" {
+		return opGep
+	}
+	if name == "add" {
+		return opAdd
+	}
+	if name == "sub" {
+		return opSub
+	}
+	if name == "mul" {
+		return opMul
+	}
+	if name == "udiv" {
+		return opUDiv
+	}
+	if name == "sdiv" {
+		return opSDiv
+	}
+	if name == "urem" {
+		return opURem
+	}
+	if name == "srem" {
+		return opSRem
+	}
+	if name == "shl" {
+		return opShl
+	}
+	if name == "lshr" {
+		return opLshr
+	}
+	if name == "ashr" {
+		return opAshr
+	}
+	if name == "and" {
+		return opAnd
+	}
+	if name == "or" {
+		return opOr
+	}
+	if name == "xor" {
+		return opXor
+	}
+	if name == "icmp" {
+		return opIcmp
+	}
+	if name == "trunc" {
+		return opTrunc
+	}
+	if name == "zext" {
+		return opZext
+	}
+	if name == "sext" {
+		return opSext
+	}
+	if name == "bitcast" {
+		return opBitcast
+	}
+	if name == "ptrtoint" {
+		return opPtrToInt
+	}
+	if name == "inttoptr" {
+		return opIntToPtr
+	}
+	if name == "select" {
+		return opSelect
+	}
+	if name == "phi" {
+		return opPhi
+	}
+	if name == "br" {
+		return opBr
+	}
+	if name == "ret" {
+		return opRet
+	}
+	if name == "unreachable" {
+		return opUnreachable
+	}
+	if name == "call" {
+		return opCall
+	}
+	if name == "extractvalue" {
+		return opExtractVal
+	}
+	if name == "insertvalue" {
+		return opInsertVal
+	}
+	if name == "fadd" {
+		return opFAdd
+	}
+	if name == "fsub" {
+		return opFSub
+	}
+	if name == "fneg" {
+		return opFNeg
+	}
+	if name == "fmul" {
+		return opFMul
+	}
+	if name == "fdiv" {
+		return opFDiv
+	}
+	if name == "fcmp" {
+		return opFcmp
+	}
+	if name == "fptosi" {
+		return opFpToSi
+	}
+	if name == "fptoui" {
+		return opFpToUi
+	}
+	if name == "sitofp" {
+		return opSiToFp
+	}
+	if name == "uitofp" {
+		return opUiToFp
+	}
+	if name == "fpext" {
+		return opFpExt
+	}
+	if name == "fptrunc" {
+		return opFpTrunc
+	}
+	return opUnsupported
+}
+
+func (p *P) addInstr(op int32, line int32) (idx int32) {
+	m := p.ctx.mod
+	if m.nInstrs >= int32(len(m.instrs)) {
+		p.fail("instruction table overflow")
+		return -1
+	}
+	idx = m.nInstrs
+	m.instrs[idx] = Instr{op: op, ty: -1, res: -1, first: m.nOps, n: 0, line: line, pred: -1}
+	m.nInstrs++
+	p.ctx.instrs++
+	return idx
+}
+
+func (p *P) parseInstr() {
+	// The tail markers precede the call opcode.
+	if p.atWord("tail") || p.atWord("musttail") || p.atWord("notail") {
+		p.advance()
+	}
+	res := int32(-1)
+	if p.tok.kind == kLocal {
+		vid, found := p.ctx.vt.get(p.lx.src, p.tok.off, p.tok.len)
+		if !found || vid < 0 {
+			p.fail("undefined result register %" | p.tokText())
+			return
+		}
+		res = vid
+		p.advance()
+		p.expectPunct('=')
+	}
+	if !p.ok {
+		return
+	}
+	if p.tok.kind != kWord {
+		p.fail("expected an instruction opcode")
+		return
+	}
+	opOff := p.tok.off
+	opLen := p.tok.len
+	line := p.tok.line
+	op := opcodeOf(spanText(p.lx.src, opOff, opLen))
+	if op == opUnsupported {
+		p.fail("unsupported instruction: '" | spanText(p.lx.src, opOff, opLen) | "'")
+		return
+	}
+	p.advance()
+	idx := p.addInstr(op, line)
+	if !p.ok {
+		return
+	}
+	m := p.ctx.mod
+	m.instrs[idx].res = res
+	start := m.nOps
+
+	switch op {
+	case opAlloca:
+		objTy := p.parseType()
+		m.instrs[idx].ty = objTy
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = p.ctx.tt.ptrID
+		}
+		p.ctx.allocas++
+		dynamic := false
+		for p.ok && p.tok.kind != kNL && p.tok.kind != kEOF && !p.atPunct('}') {
+			if p.atPunct(',') {
+				p.advance()
+				if p.atWord("align") {
+					p.advance()
+					if p.tok.kind == kInt {
+						p.advance()
+					}
+					continue
+				}
+				if p.isTypeStart() {
+					p.parseType()
+				}
+				o := p.parseVal(p.ctx.tt.i64ID)
+				p.addOp(o)
+				dynamic = true
+				continue
+			}
+			if p.atWord("align") {
+				p.advance()
+				if p.tok.kind == kInt {
+					p.advance()
+				}
+				continue
+			}
+			p.advance()
+		}
+		if !dynamic {
+			p.ctx.curFrame += int64(p.ctx.tt.size(objTy))
+		}
+	case opLoad:
+		if p.atWord("volatile") {
+			p.advance()
+		}
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		if p.atPunct(',') {
+			p.advance()
+		}
+		p.parseType()
+		p.addOp(p.parseVal(p.ctx.tt.ptrID))
+	case opStore:
+		if p.atWord("volatile") {
+			p.advance()
+		}
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.parseType()
+		p.addOp(p.parseVal(p.ctx.tt.ptrID))
+	case opGep:
+		for p.ok && p.tok.kind == kWord && (p.atWord("inbounds") || p.atWord("nuw") || p.atWord("nusw") || p.atWord("nneg")) {
+			p.advance()
+		}
+		baseTy := p.parseType()
+		m.instrs[idx].ty = baseTy
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = p.ctx.tt.ptrID
+		}
+		if p.atPunct(',') {
+			p.advance()
+		}
+		p.parseType()
+		p.addOp(p.parseVal(p.ctx.tt.ptrID))
+		for p.ok && p.atPunct(',') {
+			p.advance()
+			if !p.isTypeStart() {
+				// An untyped index is legal; treat it as i64.
+				p.addOp(p.parseVal(p.ctx.tt.i64ID))
+				continue
+			}
+			ity := p.parseType()
+			p.addOp(p.parseVal(ity))
+		}
+	case opAdd, opSub, opMul, opUDiv, opSDiv, opURem, opSRem, opShl, opLshr, opAshr, opAnd, opOr, opXor:
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.addOp(p.parseVal(ty))
+	case opIcmp:
+		pred := p.parsePred()
+		m.instrs[idx].pred = pred
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = p.ctx.tt.i1ID
+		}
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.addOp(p.parseVal(ty))
+	case opTrunc, opZext, opSext, opBitcast, opPtrToInt, opIntToPtr:
+		fromTy := p.parseType()
+		v := p.parseVal(fromTy)
+		p.expectWord("to")
+		toTy := p.parseType()
+		m.instrs[idx].ty = toTy
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = toTy
+		}
+		p.addOp(v)
+	case opSelect:
+		cty := p.parseType()
+		_ = cty
+		p.addOp(p.parseVal(p.ctx.tt.i1ID))
+		p.expectPunct(',')
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.parseType()
+		p.addOp(p.parseVal(ty))
+	case opPhi:
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		for p.ok && p.atPunct('[') {
+			p.advance()
+			p.addOp(p.parseVal(ty))
+			p.expectPunct(',')
+			bid := p.parseLabelRef()
+			lo := p.makeOp(okLabel, p.ctx.tt.voidID)
+			lo.aux = bid
+			p.addOp(lo)
+			p.expectPunct(']')
+			if p.atPunct(',') {
+				p.advance()
+				continue
+			}
+			break
+		}
+	case opBr:
+		if p.atWord("label") {
+			p.advance()
+			bid := p.parseLabelRef()
+			lo := p.makeOp(okLabel, p.ctx.tt.voidID)
+			lo.aux = bid
+			p.addOp(lo)
+		} else {
+			ty := p.parseType()
+			p.addOp(p.parseVal(ty))
+			p.expectPunct(',')
+			p.expectWord("label")
+			bid := p.parseLabelRef()
+			o1 := p.makeOp(okLabel, p.ctx.tt.voidID)
+			o1.aux = bid
+			p.addOp(o1)
+			p.expectPunct(',')
+			p.expectWord("label")
+			bid2 := p.parseLabelRef()
+			o2 := p.makeOp(okLabel, p.ctx.tt.voidID)
+			o2.aux = bid2
+			p.addOp(o2)
+		}
+	case opRet:
+		if p.tok.kind != kNL && p.tok.kind != kEOF && !p.atPunct('}') {
+			if p.atWord("void") {
+				p.advance()
+			} else {
+				ty := p.parseType()
+				p.addOp(p.parseVal(ty))
+			}
+		}
+	case opUnreachable:
+		// no operands
+	case opCall:
+		retTy := p.parseType()
+		m.instrs[idx].ty = retTy
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = retTy
+		}
+		if p.atWord("asm") {
+			p.advance()
+			for p.ok && p.tok.kind == kWord && (p.atWord("sideeffect") || p.atWord("alignstack") || p.atWord("inteldialect") || p.atWord("unwind")) {
+				p.advance()
+			}
+			ao := p.makeOp(okExpr, p.ctx.tt.voidID)
+			if p.tok.kind == kStr {
+				ao.off = p.tok.off
+				ao.len = p.tok.len
+				p.advance()
+			}
+			if p.atPunct(',') {
+				p.advance()
+				if p.tok.kind == kStr {
+					p.advance()
+				}
+			}
+			p.addOp(ao)
+		} else {
+			p.addOp(p.parseCallee())
+		}
+		p.expectPunct('(')
+		if !p.atPunct(')') {
+			for p.ok {
+				aty := p.parseType()
+				p.addOp(p.parseVal(aty))
+				if p.atPunct(',') {
+					p.advance()
+					continue
+				}
+				break
+			}
+		}
+		p.expectPunct(')')
+	case opExtractVal:
+		aty := p.parseType()
+		m.instrs[idx].ty = aty
+		p.addOp(p.parseVal(aty))
+		resTy := aty
+		for p.ok && p.atPunct(',') {
+			p.advance()
+			if p.tok.kind != kInt {
+				p.fail("expected an aggregate index")
+				return
+			}
+			ix := int32(spanInt(p.lx.src, p.tok.off, p.tok.len))
+			io := p.makeOp(okInt, p.ctx.tt.i32ID)
+			io.val = int64(ix)
+			p.addOp(io)
+			resTy = p.indexType(resTy, ix)
+			p.advance()
+		}
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = resTy
+		}
+	case opInsertVal:
+		aty := p.parseType()
+		m.instrs[idx].ty = aty
+		p.addOp(p.parseVal(aty))
+		p.expectPunct(',')
+		ety := p.parseType()
+		p.addOp(p.parseVal(ety))
+		for p.ok && p.atPunct(',') {
+			p.advance()
+			if p.tok.kind != kInt {
+				p.fail("expected an aggregate index")
+				return
+			}
+			ix := int32(spanInt(p.lx.src, p.tok.off, p.tok.len))
+			io := p.makeOp(okInt, p.ctx.tt.i32ID)
+			io.val = int64(ix)
+			p.addOp(io)
+			p.advance()
+		}
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = aty
+		}
+	case opFNeg:
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		p.addOp(p.parseVal(ty))
+	case opFAdd, opFSub, opFMul, opFDiv:
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = ty
+		}
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.addOp(p.parseVal(ty))
+	case opFcmp:
+		pred := p.parseFcmpPred()
+		m.instrs[idx].pred = pred
+		ty := p.parseType()
+		m.instrs[idx].ty = ty
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = p.ctx.tt.i1ID
+		}
+		p.addOp(p.parseVal(ty))
+		p.expectPunct(',')
+		p.addOp(p.parseVal(ty))
+	case opFpToSi, opFpToUi, opSiToFp, opUiToFp, opFpExt, opFpTrunc:
+		fromTy := p.parseType()
+		v := p.parseVal(fromTy)
+		p.expectWord("to")
+		toTy := p.parseType()
+		m.instrs[idx].ty = toTy
+		if m.instrs[idx].res >= 0 {
+			m.vals[m.instrs[idx].res].ty = toTy
+		}
+		p.addOp(v)
+	}
+	m.instrs[idx].n = m.nOps - start
+	p.skipLine()
+}
+
+// indexType walks one aggregate index: a struct field or an array element.
+func (p *P) indexType(ty int32, idx int32) (next int32) {
+	k := p.ctx.tt.kind(ty)
+	if k == tkStruct {
+		return p.ctx.tt.fieldAt(ty, idx)
+	}
+	if k == tkArray {
+		return p.ctx.tt.recs[ty].elem
+	}
+	p.fail("aggregate index on a non-aggregate type")
+	return ty
+}
+
+func (p *P) parseFcmpPred() (pred int32) {
+	if p.tok.kind != kWord {
+		p.fail("expected a floating comparison predicate")
+		return fcmpFalse
+	}
+	w := p.tokText()
+	p.advance()
+	if w == "false" {
+		return fcmpFalse
+	}
+	if w == "oeq" {
+		return fcmpOeq
+	}
+	if w == "ogt" {
+		return fcmpOgt
+	}
+	if w == "oge" {
+		return fcmpOge
+	}
+	if w == "olt" {
+		return fcmpOlt
+	}
+	if w == "ole" {
+		return fcmpOle
+	}
+	if w == "one" {
+		return fcmpOne
+	}
+	if w == "ord" {
+		return fcmpOrd
+	}
+	if w == "uno" {
+		return fcmpUno
+	}
+	if w == "ueq" {
+		return fcmpUeq
+	}
+	if w == "ugt" {
+		return fcmpUgt
+	}
+	if w == "uge" {
+		return fcmpUge
+	}
+	if w == "ult" {
+		return fcmpUlt
+	}
+	if w == "ule" {
+		return fcmpUle
+	}
+	if w == "une" {
+		return fcmpUne
+	}
+	if w == "true" {
+		return fcmpTrue
+	}
+	p.fail("unsupported floating comparison predicate: '" | w | "'")
+	return fcmpFalse
+}
+
+func (p *P) parsePred() (pred int32) {
+	if p.tok.kind != kWord {
+		p.fail("expected a comparison predicate")
+		return icmpEq
+	}
+	w := p.tokText()
+	p.advance()
+	if w == "eq" {
+		return icmpEq
+	}
+	if w == "ne" {
+		return icmpNe
+	}
+	if w == "slt" {
+		return icmpSlt
+	}
+	if w == "sle" {
+		return icmpSle
+	}
+	if w == "sgt" {
+		return icmpSgt
+	}
+	if w == "sge" {
+		return icmpSge
+	}
+	if w == "ult" {
+		return icmpUlt
+	}
+	if w == "ule" {
+		return icmpUle
+	}
+	if w == "ugt" {
+		return icmpUgt
+	}
+	if w == "uge" {
+		return icmpUge
+	}
+	p.fail("unsupported comparison predicate: '" | w | "'")
+	return icmpEq
+}
+
+// ---- functions ------------------------------------------------------------
+
+func (p *P) addVal(off, n int32) (vid int32) {
+	m := p.ctx.mod
+	if m.nVals >= int32(len(m.vals)) {
+		p.fail("value table overflow")
+		return -1
+	}
+	vid = m.nVals
+	m.vals[vid] = Val{off: off, len: n, ty: -1, slot: 0, objSlot: 0, isArg: 0, argIndex: -1}
+	m.nVals++
+	return vid
+}
+
+func (p *P) addBlock(off, n int32) (bid int32) {
+	m := p.ctx.mod
+	if m.nBlocks >= int32(len(m.blocks)) {
+		p.fail("block table overflow")
+		return -1
+	}
+	bid = m.nBlocks
+	m.blocks[bid] = Block{off: off, len: n, first: -1, n: 0, id: bid, label: -1}
+	m.nBlocks++
+	p.ctx.blocks++
+	return bid
+}
+
+func (p *P) parseDefine() {
+	m := p.ctx.mod
+	p.ctx.funcs++
+	p.ctx.vt.clear()
+	if m.nFuncs >= int32(len(m.funcs)) {
+		p.fail("function table overflow")
+		return
+	}
+	fi := m.nFuncs
+	m.nFuncs++
+	m.funcs[fi] = Func{firstVal: -1, firstBlk: -1, firstIns: -1}
+	p.curFunc = fi
+	p.advance() // define
+	for p.ok && p.tok.kind == kWord && !p.isTypeStart() {
+		if !p.defineModifier() {
+			p.fail("unsupported word in define header: '" | p.tokText() | "'")
+			return
+		}
+		p.advance()
+	}
+	retTy := p.parseType()
+	if !p.ok {
+		return
+	}
+	m.funcs[fi].retTy = retTy
+	if p.tok.kind != kGlobal {
+		p.fail("expected a function symbol")
+		return
+	}
+	m.funcs[fi].nameOff = p.tok.off
+	m.funcs[fi].nameLen = p.tok.len
+	sidx := m.addSym(symFunc, fi, 0)
+	if sidx >= 0 {
+		m.syms.set(p.lx.src, p.tok.off, p.tok.len, sidx)
+	}
+	p.advance()
+	p.expectPunct('(')
+	m.funcs[fi].firstVal = m.nVals
+	argIndex := int32(0)
+	if !p.atPunct(')') {
+		for p.ok {
+			aty := p.parseType()
+			if !p.ok {
+				return
+			}
+			for p.ok && p.tok.kind == kWord && p.paramAttr() {
+				p.advance()
+				if p.atPunct('(') {
+					p.skipBalanced('(', ')')
+				}
+			}
+			vid := p.addVal(-1, 0)
+			if !p.ok {
+				return
+			}
+			if p.tok.kind == kLocal {
+				m.vals[vid].off = p.tok.off
+				m.vals[vid].len = p.tok.len
+				p.advance()
+			}
+			m.vals[vid].ty = aty
+			m.vals[vid].isArg = 1
+			m.vals[vid].argIndex = argIndex
+			argIndex++
+			if m.vals[vid].off >= 0 {
+				p.ctx.vt.set(p.lx.src, m.vals[vid].off, m.vals[vid].len, vid)
+			}
+			if p.atPunct(',') {
+				p.advance()
+				continue
+			}
+			p.expectPunct(')')
+			break
+		}
+	} else {
+		p.advance()
+	}
+	for p.ok && p.tok.kind != kEOF && p.tok.kind != kNL && !p.atPunct('{') {
+		p.advance()
+	}
+	if !p.atPunct('{') {
+		p.fail("expected '{' to open the function body")
+		return
+	}
+	p.advance()
+	m.funcs[fi].firstBlk = m.nBlocks
+	m.funcs[fi].firstIns = m.nInstrs
+	// Bind every value and label before parsing the body.
+	bodyStart := p.lx.pos
+	saveLine := p.lx.line
+	if !p.prescanBody(bodyStart) {
+		return
+	}
+	p.lx.pos = bodyStart
+	p.lx.line = saveLine
+	p.ctx.curFrame = 0
+	p.openBlk = -1
+	m.funcs[fi].hasBody = 1
+	for p.ok {
+		if p.tok.kind == kEOF {
+			p.fail("unterminated function body")
+			break
+		}
+		if p.tok.kind == kNL {
+			p.advance()
+			continue
+		}
+		if p.atPunct('}') {
+			p.closeBlock()
+			p.advance()
+			break
+		}
+		p.parseBodyLine()
+	}
+	m.funcs[fi].nVal = m.nVals - m.funcs[fi].firstVal
+	m.funcs[fi].nBlk = m.nBlocks - m.funcs[fi].firstBlk
+	m.funcs[fi].nIns = m.nInstrs - m.funcs[fi].firstIns
+	if p.ctx.curFrame > p.ctx.frame {
+		p.ctx.frame = p.ctx.curFrame
+	}
+}
+
+func (p *P) closeBlock() {
+	m := p.ctx.mod
+	if p.openBlk >= 0 {
+		m.blocks[p.openBlk].n = m.nInstrs - m.blocks[p.openBlk].first
+		p.openBlk = -1
+	}
+}
+
+// prescanBody binds value and label names for one function.
+func (p *P) prescanBody(start int32) (ok bool) {
+	sc := Lexer{src: p.lx.src, n: int32(len(p.lx.src)), pos: start, line: p.lx.line}
+	depth := int32(0)
+	lineStart := true
+	prev := sc.next()
+	lineStart = true
+	for {
+		if prev.kind == kEOF {
+			break
+		}
+		if prev.kind == kNL {
+			lineStart = true
+			prev = sc.next()
+			continue
+		}
+		cur := prev
+		prev = sc.next()
+		if cur.kind == kPunct {
+			if cur.ch == '{' {
+				depth++
+			} else if cur.ch == '}' {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+			lineStart = false
+			continue
+		}
+		if lineStart && cur.kind == kWord && prev.kind == kPunct && prev.ch == ':' {
+			bid := p.addBlock(cur.off, cur.len)
+			if !p.ok {
+				return false
+			}
+			p.ctx.vt.set(sc.src, cur.off, cur.len, -(bid + 1))
+			lineStart = false
+			continue
+		}
+		if lineStart && cur.kind == kLocal && prev.kind == kPunct && prev.ch == '=' {
+			if _, found := p.ctx.vt.get(sc.src, cur.off, cur.len); !found {
+				vid := p.addVal(cur.off, cur.len)
+				if !p.ok {
+					return false
+				}
+				p.ctx.vt.set(sc.src, cur.off, cur.len, vid)
+			}
+			lineStart = false
+			continue
+		}
+		lineStart = false
+	}
+	return true
+}
+
+func (p *P) parseBodyLine() {
+	if p.tok.kind == kWord {
+		savePos := p.lx.pos
+		saveTok := p.tok
+		saveLine := p.lx.line
+		p.advance()
+		isLabel := p.atPunct(':')
+		p.lx.pos = savePos
+		p.tok = saveTok
+		p.lx.line = saveLine
+		if isLabel {
+			off := p.tok.off
+			ln := p.tok.len
+			p.advance()
+			p.advance()
+			id, found := p.ctx.vt.get(p.lx.src, off, ln)
+			if !found || id >= 0 {
+				p.fail("undefined label")
+				return
+			}
+			p.closeBlock()
+			bid := -(id + 1)
+			p.ctx.mod.blocks[bid].first = p.ctx.mod.nInstrs
+			p.openBlk = bid
+			p.skipLine()
+			return
+		}
+	}
+	p.parseInstr()
+}
+
+func (p *P) defineModifier() (ok bool) {
+	// Linkage is recorded: an internal function is a local symbol, and a
+	// linkonce_odr one is weak, so two packages can define the same helper.
+	if p.atWord("private") || p.atWord("internal") {
+		if p.curFunc >= 0 && p.curFunc < p.ctx.mod.nFuncs {
+			p.ctx.mod.funcs[p.curFunc].linkage = 1
+		}
+		return true
+	}
+	if p.atWord("linkonce") || p.atWord("linkonce_odr") || p.atWord("weak") || p.atWord("weak_odr") || p.atWord("common") {
+		if p.curFunc >= 0 && p.curFunc < p.ctx.mod.nFuncs {
+			p.ctx.mod.funcs[p.curFunc].linkage = 2
+		}
+		return true
+	}
+	if p.atWord("hidden") {
+		if p.curFunc >= 0 && p.curFunc < p.ctx.mod.nFuncs {
+			p.ctx.mod.funcs[p.curFunc].hidden = 1
+		}
+		return true
+	}
+	mods := []string{
+		"protected", "default", "external",
+		"available_externally", "dso_local", "dso_preemptable",
+		"unnamed_addr", "local_unnamed_addr", "ccc", "fastcc", "coldcc",
+		"noundef", "zeroext", "signext", "noalias", "nonnull",
+	}
+	for i := int32(0); i < int32(len(mods)); i++ {
+		if p.atWord(mods[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *P) paramAttr() (ok bool) {
+	attrs := []string{
+		"noundef", "zeroext", "signext", "noalias", "nonnull", "readonly",
+		"writeonly", "readnone", "nocapture", "captures", "willreturn",
+		"nounwind", "nofree", "align", "dereferenceable", "byval", "sret",
+		"immarg", "inreg",
+	}
+	for i := int32(0); i < int32(len(attrs)); i++ {
+		if p.atWord(attrs[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *P) parseDeclare() {
+	m := p.ctx.mod
+	p.ctx.declares++
+	p.advance() // declare
+	weak := int32(0)
+	for p.ok && p.tok.kind != kEOF && p.tok.kind != kNL {
+		if p.tok.kind == kWord {
+			if p.atWord("extern_weak") {
+				weak = 1
+			}
+			if p.atWord("global") || p.atWord("constant") {
+				break
+			}
+			p.advance()
+			continue
+		}
+		if p.tok.kind == kGlobal {
+			sidx := m.addSym(symUndef, -1, weak)
+			if sidx >= 0 {
+				m.syms.set(p.lx.src, p.tok.off, p.tok.len, sidx)
+			}
+			break
+		}
+		p.advance()
+	}
+	p.skipLine()
+}
+
+func (p *P) parseTypeDef() {
+	off := p.tok.off
+	ln := p.tok.len
+	p.advance()
+	p.expectPunct('=')
+	if !p.atWord("type") {
+		p.fail("expected 'type' after a module-level %name")
+		return
+	}
+	p.advance()
+	bid := p.parseType()
+	if !p.ok {
+		return
+	}
+	tt := p.ctx.tt
+	for i := int32(0); i < tt.nNamed; i++ {
+		if tt.nameLen[i] == ln && spanEqSpan(p.lx.src, tt.nameOff[i], tt.nameLen[i], off, ln) {
+			tt.bodyTy[i] = bid
+			tt.state[i] = 2
+			break
+		}
+	}
+	p.skipLine()
+}
+
+func (p *P) parseTarget() {
+	p.advance() // target
+	if p.ok && p.atWord("triple") {
+		p.advance()
+		if p.atPunct('=') {
+			p.advance()
+		}
+		if p.ok && p.tok.kind == kStr {
+			if p.ctx.codegen && !spanEq(p.lx.src, p.tok.off, p.tok.len, "x86_64-unknown-linux-musleabihf") {
+				p.fail("unsupported target triple: '" | p.tokText() | "'")
+				return
+			}
+			p.advance()
+		}
+	}
+	p.skipLine()
+}
+
+func (p *P) parseGlobal() {
+	m := p.ctx.mod
+	p.ctx.globals++
+	if m.nGlobals >= int32(len(m.globals)) {
+		p.fail("global table overflow")
+		return
+	}
+	gi := m.nGlobals
+	m.nGlobals++
+	g := Global{}
+	g.nameOff = p.tok.off
+	g.nameLen = p.tok.len
+	g.ty = p.ctx.tt.voidID
+	g.kind = gkZero
+	g.sec = gsRodata
+	g.local = 0
+	g.hidden = 0
+	g.tls = 0
+	g.weak = 0
+	g.align = 1
+	g.initOff = -1
+	g.initLen = 0
+	p.advance() // @name
+	p.expectPunct('=')
+	constant := int32(0)
+	external := int32(0)
+	seen := int32(0)
+	for p.ok && seen < 16 {
+		if p.atWord("global") || p.atWord("constant") || p.atWord("alias") {
+			if p.atWord("constant") {
+				constant = 1
+			}
+			if p.atWord("alias") {
+				p.advance()
+				p.parseType() // the aliased type
+				p.expectPunct(',')
+				if p.tok.kind != kLocal && p.tok.kind != kWord {
+					p.fail("expected an alias target")
+					return
+				}
+				tgtTy := p.parseType()
+				_ = tgtTy
+				if p.tok.kind != kGlobal {
+					p.fail("alias target is not a global")
+					return
+				}
+				g.kind = gkAlias
+				g.aliasOff = p.tok.off
+				g.aliasLen = p.tok.len
+				g.sec = gsRodata
+				g.ty = p.ctx.tt.voidID
+				m.globals[gi] = g
+				sidx2 := m.addSym(symGlobal, gi, 0)
+				if sidx2 >= 0 {
+					m.syms.set(p.lx.src, g.nameOff, g.nameLen, sidx2)
+				}
+				p.skipLine()
+				return
+			}
+			p.advance()
+			break
+		}
+		if p.atWord("private") || p.atWord("internal") {
+			g.local = 1
+		}
+		if p.atWord("external") || p.atWord("available_externally") || p.atWord("extern_weak") {
+			external = 1
+		}
+		if p.atWord("appending") {
+			// Appending linkage merges across objects; weak is the ELF
+			// expression of "one of these copies is enough".
+			g.weak = 1
+		}
+		if p.atWord("hidden") {
+			g.hidden = 1
+		}
+		if p.atWord("linkonce_odr") || p.atWord("linkonce") || p.atWord("weak") || p.atWord("common") {
+			g.weak = 1
+		}
+		if p.atWord("thread_local") {
+			g.tls = 1
+			p.advance()
+			if p.atPunct('(') {
+				p.skipBalanced('(', ')')
+			}
+			seen++
+			continue
+		}
+		if p.tok.kind == kNL || p.tok.kind == kEOF {
+			break
+		}
+		p.advance()
+		seen++
+	}
+	if !p.ok {
+		return
+	}
+	ty := p.parseType()
+	if !p.ok {
+		return
+	}
+	g.ty = ty
+	g.align = p.ctx.tt.align(ty)
+	if external == 1 {
+		// A declaration, not a definition: the symbol is undefined here.
+		m.nGlobals--
+		usidx := m.addSym(symUndef, -1, g.weak)
+		if usidx >= 0 {
+			m.syms.set(p.lx.src, g.nameOff, g.nameLen, usidx)
+		}
+		p.skipLine()
+		return
+	}
+	sec := gsData
+	if constant == 1 {
+		sec = gsRodata
+	}
+	if g.tls == 1 {
+		sec = gsTdata
+	}
+	if p.atWord("zeroinitializer") {
+		g.kind = gkZero
+		if constant != 1 {
+			if g.tls == 1 {
+				sec = gsTbss
+			} else {
+				sec = gsBss
+			}
+		}
+		p.advance()
+	} else if p.atWord("c") || p.tok.kind == kStr {
+		if p.atWord("c") {
+			p.advance()
+		}
+		if p.tok.kind != kStr {
+			p.fail("expected a string literal initialiser")
+			return
+		}
+		g.kind = gkBytes
+		g.initOff = p.tok.off
+		g.initLen = p.tok.len
+		p.advance()
+	} else if p.atWord("null") || p.atWord("undef") || p.atWord("poison") {
+		g.kind = gkZero
+		p.advance()
+	} else {
+		g.kind = gkAgg
+		start := p.tok.off
+		lastEnd := start
+		for p.ok && p.tok.kind != kNL && p.tok.kind != kEOF {
+			if p.tok.kind == kPunct {
+				lastEnd = p.tok.off + 1
+			} else {
+				if p.tok.off >= 0 {
+					lastEnd = p.tok.off + p.tok.len
+				}
+			}
+			p.advance()
+		}
+		g.initOff = start
+		g.initLen = lastEnd - start
+	}
+	g.sec = sec
+	m.globals[gi] = g
+	sidx := m.addSym(symGlobal, gi, 0)
+	if sidx >= 0 {
+		m.syms.set(p.lx.src, g.nameOff, g.nameLen, sidx)
+	}
+	p.skipLine()
+}
+
+func (p *P) parseModule() {
+	p.advance()
+	for p.ok && p.tok.kind != kEOF {
+		if p.tok.kind == kNL {
+			p.advance()
+			continue
+		}
+		if p.atPunct('}') {
+			p.fail("unbalanced '}'")
+			return
+		}
+		if p.atWord("target") {
+			p.parseTarget()
+			continue
+		}
+		if p.atWord("define") {
+			p.parseDefine()
+			continue
+		}
+		if p.atWord("declare") {
+			p.parseDeclare()
+			continue
+		}
+		if p.atWord("attributes") || p.atWord("source_filename") || p.atWord("module") {
+			p.skipLine()
+			continue
+		}
+		if p.tok.kind == kLocal {
+			p.parseTypeDef()
+			continue
+		}
+		if p.tok.kind == kGlobal {
+			p.parseGlobal()
+			continue
+		}
+		p.fail("unsupported top-level construct: '" | p.tokText() | "'")
+	}
+	// Resolve every named type, so --check sees an unused malformed one.
+	for i := int32(0); i < p.ctx.tt.nNamed && p.ok; i++ {
+		if p.ctx.tt.state[i] == 0 {
+			bid, emsg, sok := typeAt(p.ctx, p.lx.src, p.ctx.tt.bodyOff[i], 1)
+			if !sok {
+				p.fail("in type %" | spanText(p.lx.src, p.ctx.tt.nameOff[i], p.ctx.tt.nameLen[i]) | ": " | emsg)
+				return
+			}
+			p.ctx.tt.bodyTy[i] = bid
+			p.ctx.tt.state[i] = 2
+		}
+	}
+}
+
+// ---- pass one -------------------------------------------------------------
+
+func countTypeDefs(src []byte, n int32) (count int32) {
+	pos := int32(0)
+	for pos < n {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && src[q] == '%' && typeDefAt(src, q, le) {
+			count++
+		}
+		pos = skipNL(src, n, le)
+	}
+	return count
+}
+
+func collectTypeDefs(src []byte, n int32, c *Ctx) {
+	pos := int32(0)
+	for pos < n && c.tt.nNamed < int32(len(c.tt.nameOff)) {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && src[q] == '%' && typeDefAt(src, q, le) {
+			nameStart := q + 1
+			nameEnd := nameStart
+			for nameEnd < le && isNameChar(src[nameEnd]) {
+				nameEnd++
+			}
+			c.tt.nameOff[c.tt.nNamed] = nameStart
+			c.tt.nameLen[c.tt.nNamed] = nameEnd - nameStart
+			c.tt.bodyOff[c.tt.nNamed] = typeBodyOffset(src, nameEnd, le)
+			c.tt.state[c.tt.nNamed] = 0
+			c.tt.bodyTy[c.tt.nNamed] = -1
+			c.tt.nNamed++
+		}
+		pos = skipNL(src, n, le)
+	}
+}
+
+func countDefines(src []byte, n int32) (count int32) {
+	pos := int32(0)
+	for pos < n {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && src[q] == 'd' && wordAt(src, q, le, "define") {
+			count++
+		}
+		pos = skipNL(src, n, le)
+	}
+	return count
+}
+
+// countInstrLines overcounts: every line that starts with a %register or with
+// an instruction word, including module-level type and global lines. The table
+// only needs to be big enough.
+func countInstrLines(src []byte, n int32) (count int32) {
+	pos := int32(0)
+	for pos < n {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && (src[q] == '%' || src[q] == 'r' || src[q] == 'b' || src[q] == 's' || src[q] == 'c' || src[q] == 'u' || src[q] == 'a' || src[q] == 'i' || src[q] == 'p' || src[q] == 'g' || src[q] == 'l') {
+			count++
+		}
+		pos = skipNL(src, n, le)
+	}
+	return
+}
+
+// countGlobals returns how many module-level `@name = ...` definitions there
+// are, so the global table can be presized.
+func countGlobals(src []byte, n int32) (count int32) {
+	pos := int32(0)
+	for pos < n {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && src[q] == '@' {
+			i := q + 1
+			if i < le && src[i] == '"' {
+				i++
+				for i < le && src[i] != '"' {
+					if src[i] == '\\' && i+1 < le {
+						i += 2
+						continue
+					}
+					i++
+				}
+				if i < le {
+					i++
+				}
+			}
+			for i < le && isNameChar(src[i]) {
+				i++
+			}
+			for i < le && (src[i] == ' ' || src[i] == '\t') {
+				i++
+			}
+			if i < le && src[i] == '=' {
+				count++
+			}
+		}
+		pos = skipNL(src, n, le)
+	}
+	return
+}
+
+func countLabels(src []byte, n int32) (count int32) {
+	pos := int32(0)
+	for pos < n {
+		le := lineEnd(src, n, pos)
+		q := skipBlank(src, pos, le)
+		if q < le && isWordStart(src[q]) {
+			i := q
+			for i < le && isWordChar(src[i]) {
+				i++
+			}
+			if i < le && src[i] == ':' {
+				count++
+			}
+		}
+		pos = skipNL(src, n, le)
+	}
+	return
+}
+
+func typeDefAt(src []byte, q, le int32) (ok bool) {
+	i := q + 1
+	for i < le && isNameChar(src[i]) {
+		i++
+	}
+	for i < le && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	if i >= le || src[i] != '=' {
+		return false
+	}
+	i++
+	for i < le && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	return wordAt(src, i, le, "type")
+}
+
+func typeBodyOffset(src []byte, i, le int32) (off int32) {
+	for i < le {
+		if src[i] == 't' && wordAt(src, i, le, "type") {
+			i += 4
+			for i < le && (src[i] == ' ' || src[i] == '\t') {
+				i++
+			}
+			return i
+		}
+		i++
+	}
+	return le
+}
+
+func wordAt(src []byte, i, le int32, w string) (ok bool) {
+	if i+int32(len(w)) > le {
+		return false
+	}
+	return spanEq(src, i, int32(len(w)), w)
+}
+
+func lineEnd(src []byte, n, pos int32) (e int32) {
+	for pos < n && src[pos] != '\n' {
+		pos++
+	}
+	return pos
+}
+
+func skipNL(src []byte, n, pos int32) (r int32) {
+	if pos < n && src[pos] == '\n' {
+		return pos + 1
+	}
+	return pos
+}
+
+func skipBlank(src []byte, pos, le int32) (r int32) {
+	for pos < le && (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r') {
+		pos++
+	}
+	return pos
+}

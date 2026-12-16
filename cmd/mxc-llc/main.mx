@@ -1,0 +1,165 @@
+package main
+
+import (
+	"os"
+	"moxielang.dev/pkg/mxutil"
+)
+
+// mxc-llc is the direct AMD64 backend: LLVM IR text in, ELF object out, no
+// clang, opt, llc or libLLVM in the path.
+//
+// CLI:
+//
+//	mxc-llc <in.ll> --check
+//	mxc-llc <in.ll> -o <out.o>
+//	mxc-llc --version
+//
+// --check parses and validates and prints the census. -o parses and emits an
+// object; the selector rejects by name anything it does not implement yet.
+//
+// Exit: 0 ok, 1 parse or emit error, 2 usage.
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+	args := os.Args
+	var in string
+	var out string
+	for i := int32(1); i < int32(len(args)); i++ {
+		a := args[i]
+		if a == "--check" || a == "-check" {
+			continue
+		}
+		if a == "-o" {
+			if i+1 >= int32(len(args)) {
+				fail("usage: mxc-llc <in.ll> [-o out.o] [--check]")
+			}
+			i++
+			out = args[i]
+			continue
+		}
+		if a == "--version" || a == "-version" {
+			os.Stdout.WriteString("mxc-llc m3\n")
+			return
+		}
+		// The driver's objCmd line: llc -O2 -filetype=obj -mtriple=<t>
+		// -relocation-model=static -function-sections -data-sections. The
+		// section flags are what this backend always emits, the relocation
+		// model is the one it always uses, and there is no optimizer stage.
+		if strHasPrefix(a, "-O") || a == "-function-sections" || a == "-data-sections" || a == "-filetype=obj" {
+			continue
+		}
+		if strHasPrefix(a, "-filetype=") {
+			fail("only -filetype=obj is supported, not '" | a[10:] | "'")
+		}
+		if strHasPrefix(a, "-mtriple=") {
+			if !strHasPrefix(a[9:], "x86_64") {
+				fail("only x86_64 is implemented, not '" | a[9:] | "'")
+			}
+			continue
+		}
+		if a == "-relocation-model=static" {
+			continue
+		}
+		if strHasPrefix(a, "-relocation-model=") {
+			fail("this backend emits static addressing only, not '" | a[18:] | "'")
+		}
+		if len(a) > 0 && a[0] == '-' {
+			fail("unknown flag " | a)
+		}
+		if in != "" {
+			fail("one input module at a time")
+		}
+		in = a
+	}
+	if in == "" {
+		fail("usage: mxc-llc <in.ll> [-o out.o] [--check]")
+	}
+	if strHasSuffix(in, ".bc") {
+		fail("bitcode input: convert first with 'llvm-dis " | in | " -o " | in[:len(in)-3] | ".ll'")
+	}
+	if !processFile(in, out) {
+		os.Exit(1)
+	}
+}
+
+func fail(msg string) {
+	os.Stderr.WriteString("mxc-llc: " | msg | "\n")
+	os.Exit(2)
+}
+
+// processFile owns the whole parse and emit. Its frame is the lifetime of every
+// table the parser writes: the slices are presized here from the first pass, so
+// no callee grows a backing array into an arena that dies before the table is
+// read.
+func processFile(path string, out string) (ok bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		os.Stderr.WriteString("mxc-llc: " | path | ": " | err.Error() | "\n")
+		return false
+	}
+	n := int32(len(data))
+	nt := countTypeDefs(data, n)
+	nd := countDefines(data, n)
+	nl := countLabels(data, n)
+	ng := countGlobals(data, n)
+	ni := countInstrLines(data, n)
+	if ni < 16 {
+		ni = 16
+	}
+
+	tt := &TypeTab{
+		src:     data,
+		recs:    []TypeRec{:4*ni + 64},
+		fields:  []int32{:8*ni + 64},
+		fstack:  []int32{:256},
+		nameOff: []int32{:nt},
+		nameLen: []int32{:nt},
+		bodyOff: []int32{:nt},
+		bodyTy:  []int32{:nt},
+		state:   []uint8{:nt},
+	}
+	tt.initScalars()
+
+	m := &Mod{
+		src:     data,
+		tt:      tt,
+		vals:    []Val{:ni + 32*nd + 64},
+		instrs:  []Instr{:ni + 16},
+		ops:     []Operand{:8*ni + 4096},
+		blocks:  []Block{:nl + nd + 16},
+		funcs:   []Func{:nd + 8},
+		globals: []Global{:ng + 8},
+		symRecs: []Sym2{:nd + ng + 128},
+	}
+	m.syms.init((nd + ng) * 2 + 128)
+
+	c := Ctx{src: data, tt: tt, mod: m, codegen: out != ""}
+	c.vt.init(ni + 32*nd + 64)
+	collectTypeDefs(data, n, &c)
+
+	p := P{ok: true, ctx: &c}
+	p.lx.src = data
+	p.lx.n = n
+	p.lx.line = 1
+	p.parseModule()
+	if !p.ok {
+		os.Stderr.WriteString("mxc-llc: " | path | ":" | itoa32(p.line) | ": " | p.errMsg | "\n")
+		return false
+	}
+	if out != "" {
+		return writeObject(out, &c)
+	}
+	line := path |
+		": funcs=" | mxutil.SimpleItoa(c.funcs) |
+		" declares=" | mxutil.SimpleItoa(c.declares) |
+		" globals=" | mxutil.SimpleItoa(c.globals) |
+		" blocks=" | mxutil.SimpleItoa(c.blocks) |
+		" instrs=" | mxutil.SimpleItoa(c.instrs) |
+		" allocas=" | mxutil.SimpleItoa(c.allocas) |
+		" frame=" | mxutil.SimpleItoa64(c.frame)
+	os.Stdout.WriteString(line | "\n")
+	return true
+}
