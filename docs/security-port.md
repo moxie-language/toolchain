@@ -126,17 +126,38 @@ returns. There is no alias to pin. The same commit also moves the
 `form-data` check and the `filepath.Base` call into the parse; that is a
 behaviour change, not the vulnerability, and it is not needed here.
 
+### CVE-2026-56860 / GO-2026-6218 - quadratic `resolvePath`
+
+Resolving a relative path full of `..` segments rebuilt the destination through
+`dst.String()` and `dst.WriteString()` per step, which is quadratic in time and
+allocation. Fixed in `src/net/url/url.mx` with upstream's shape (commit
+594b58aa): one presized buffer and an index cursor, with `..` backtracking by
+scanning back for the previous `/`. The cursor matters more here than upstream -
+a subslice is a COPY in Moxie, so upstream's `dst = dst[:i+1]` would allocate
+per backtrack and reintroduce the quadratic; the port keeps an explicit length
+and copies once, at the end. VERIFIED: `mxc-feat-a build -c ./src/net/url` exits
+0.
+
 ## Still open
+
+Four net/http advisories from the 2026-10-08 batch (go1.26.9 / go1.27.2) were
+found by the last pass of this trawl and are NOT patched:
 
 | advisory | package | what is left |
 |---|---|---|
-| CVE-2026-56860 | `net/url` | `resolvePath` resolves `..` segments with string conversions per step, which is quadratic on a path full of them. Upstream rewrote it as an index-based backtracking pass over one byte buffer. The tree still has the string-building version (`url.mx:1065`). Denial of service only. |
+| CVE-2026-78659 | `net/http` (h2 server) | HTTP/2 server memory exhaustion from Trailer headers. Related to, but not the same as, the deduplication cost fixed above. |
+| CVE-2026-78660 | `net/http` (h2 transport) | The HTTP/2 transport accepts malformed framing-related headers. |
+| CVE-2026-78667 | `net/http` | No limit on the size of parsed `Range` headers. |
+| CVE-2026-94439 | `net/http` (HTTP/1 server) | Connection desynchronization after a 2xx CONNECT response. |
 
 ## Coverage
 
 Every advisory named by the Go release history for the six months to
-2026-12-16 has now been fetched and checked against this tree, except `os`
-(beyond `os.Root`, which does not exist here) and `syscall`, whose advisories in
-this window are the `go`-command and `pack`-tool fixes rather than library code.
-That is the one place where this ledger is a claim about a search rather than
-about a file: `syscall` was not examined line by line.
+2026-12-16 has been fetched and checked against this tree, with two caveats
+stated rather than implied:
+
+- `os`: every advisory in this window is an `os.Root` escape (CVE-2026-39822,
+  CVE-2026-56857, the `ReadDir`/`Readdir` TOCTOU). There is no `os.Root` here,
+  so the package is N/A as a whole rather than one advisory at a time.
+- `syscall`: the advisories in this window are `go`-command and `pack`-tool
+  fixes rather than library code. This package was not examined line by line.
