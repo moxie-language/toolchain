@@ -108,9 +108,10 @@ Fixed in `src/net/http/h2_bundle.mx` in upstream's shape (cl/862201):
 - the sort that used to run at the end of `promoteUndeclaredTrailers` is gone.
 
 VERIFIED: `mxc-feat-a build -j 3 -c ./src/net/http` exits 0, "cache filled: 145
-packages, 152 objects". The first attempt at this fix used `slices.Compact` and
-crashed the COMPILER (see R99 in [decisions.md](decisions.md)), so the dedup is
-a hand-rolled loop next to the file's existing `http2strSliceContains`.
+packages, 152 objects", with upstream's `slices.Compact` for the dedup. The
+first attempt at this fix appeared to crash the compiler; R99 in
+[decisions.md](decisions.md) records the A/B that cleared the generic and left
+one unreproduced SIGSEGV under memory pressure.
 
 ## The last advisory: not a bug in this port
 
