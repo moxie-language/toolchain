@@ -4,6 +4,8 @@
 
 package coverage
 
+import "encoding/binary"
+
 // Types and constants related to the output files written
 // by code coverage tooling. When a coverage-instrumented binary
 // is run, it emits two output files: a meta-data output file, and
@@ -63,18 +65,23 @@ MetaFilePref = "covmeta"
 MetaFileVersion uint32 = 1
 
 // MetaFileHeader stores file header information for a meta-data file.
+// The header fields are decoded from the file by offset, so Magic and
+// MetaFileHash are slices of the block that was read. The trailing padding is
+// part of the FORMAT, not of the struct: MetaFileHeaderSize states it, and a
+// `_ [6]byte` field cannot (a fixed array is not a type here).
 type MetaFileHeader struct {
-	Magic        [4]byte
+	Magic        []byte
 	Version      uint32
 	TotalLength  uint64
 	Entries      uint64
-	MetaFileHash [16]byte
+	MetaFileHash []byte
 	StrTabOffset uint32
 	StrTabLength uint32
 	CMode        CounterMode
 	CGranularity CounterGranularity
-	_            [6]byte // padding
 }
+
+MetaFileHeaderSize = 4 + 4 + 8 + 8 + 16 + 4 + 4 + 1 + 1 + 6
 
 // MetaSymbolHeader stores header information for a single
 // meta-data blob, e.g. the coverage meta-data payload
@@ -84,14 +91,122 @@ type MetaSymbolHeader struct {
 	PkgName    uint32 // string table index
 	PkgPath    uint32 // string table index
 	ModulePath uint32 // string table index
-	MetaHash   [16]byte
-	_          byte    // currently unused
-	_          [3]byte // padding
+	MetaHash   []byte
 	NumFiles   uint32
 	NumFuncs   uint32
 }
 
 CovMetaHeaderSize = 16 + 4 + 4 + 4 + 4 + 4 + 4 + 4 // keep in sync with above
+
+// putBytesAt writes src into dst at off. A sub-slice is a COPY here, so
+// copy(dst[off:], src) would write into the copy and lose the bytes.
+func putBytesAt(dst []byte, off int32, src []byte) {
+	for i := int32(0); i < int32(len(src)); i++ {
+		dst[off+i] = src[i]
+	}
+}
+
+// The headers below are the file FORMAT, and they are encoded field by field
+// into a flat buffer. They used to be written as raw memory (binary.Write over
+// unsafe.TypeOf), which needs a fixed in-memory layout - and a fixed layout is
+// what the padding arrays were for. Every field goes through the At forms of
+// the byte order, because a sub-slice argument would be a copy.
+func EncodeMetaFileHeader(b []byte, h *MetaFileHeader) {
+	le := binary.LittleEndian()
+	putBytesAt(b, 0, h.Magic)
+	le.PutUint32At(b, 4, h.Version)
+	le.PutUint64At(b, 8, h.TotalLength)
+	le.PutUint64At(b, 16, h.Entries)
+	putBytesAt(b, 24, h.MetaFileHash)
+	le.PutUint32At(b, 40, h.StrTabOffset)
+	le.PutUint32At(b, 44, h.StrTabLength)
+	b[48] = byte(h.CMode)
+	b[49] = byte(h.CGranularity)
+	for i := int32(50); i < MetaFileHeaderSize; i++ {
+		b[i] = 0
+	}
+}
+
+func DecodeMetaFileHeader(b []byte, h *MetaFileHeader) {
+	le := binary.LittleEndian()
+	h.Magic = b[0:4]
+	h.Version = le.Uint32At(b, 4)
+	h.TotalLength = le.Uint64At(b, 8)
+	h.Entries = le.Uint64At(b, 16)
+	h.MetaFileHash = b[24:40]
+	h.StrTabOffset = le.Uint32At(b, 40)
+	h.StrTabLength = le.Uint32At(b, 44)
+	h.CMode = CounterMode(b[48])
+	h.CGranularity = CounterGranularity(b[49])
+}
+
+func EncodeMetaSymbolHeader(b []byte, h *MetaSymbolHeader) {
+	le := binary.LittleEndian()
+	le.PutUint32At(b, 0, h.Length)
+	le.PutUint32At(b, 4, h.PkgName)
+	le.PutUint32At(b, 8, h.PkgPath)
+	le.PutUint32At(b, 12, h.ModulePath)
+	putBytesAt(b, 16, h.MetaHash)
+	b[32] = 0
+	b[33] = 0
+	b[34] = 0
+	b[35] = 0
+	le.PutUint32At(b, 36, h.NumFiles)
+	le.PutUint32At(b, 40, h.NumFuncs)
+}
+
+func DecodeMetaSymbolHeader(b []byte, h *MetaSymbolHeader) {
+	le := binary.LittleEndian()
+	h.Length = le.Uint32At(b, 0)
+	h.PkgName = le.Uint32At(b, 4)
+	h.PkgPath = le.Uint32At(b, 8)
+	h.ModulePath = le.Uint32At(b, 12)
+	h.MetaHash = b[16:32]
+	h.NumFiles = le.Uint32At(b, 36)
+	h.NumFuncs = le.Uint32At(b, 40)
+}
+
+func EncodeCounterFileHeader(b []byte, h *CounterFileHeader) {
+	le := binary.LittleEndian()
+	putBytesAt(b, 0, h.Magic)
+	le.PutUint32At(b, 4, h.Version)
+	putBytesAt(b, 8, h.MetaHash)
+	b[24] = byte(h.CFlavor)
+	if h.BigEndian {
+		b[25] = 1
+	} else {
+		b[25] = 0
+	}
+	for i := int32(26); i < CounterFileHeaderSize; i++ {
+		b[i] = 0
+	}
+}
+
+func DecodeCounterFileHeader(b []byte, h *CounterFileHeader) {
+	le := binary.LittleEndian()
+	h.Magic = b[0:4]
+	h.Version = le.Uint32At(b, 4)
+	h.MetaHash = b[8:24]
+	h.CFlavor = CounterFlavor(b[24])
+	h.BigEndian = b[25] != 0
+}
+
+func EncodeCounterFileFooter(b []byte, h *CounterFileFooter) {
+	le := binary.LittleEndian()
+	putBytesAt(b, 0, h.Magic)
+	for i := int32(4); i < 8; i++ {
+		b[i] = 0
+	}
+	le.PutUint32At(b, 8, h.NumSegments)
+	for i := int32(12); i < CounterFileFooterSize; i++ {
+		b[i] = 0
+	}
+}
+
+func DecodeCounterFileFooter(b []byte, h *CounterFileFooter) {
+	h.Magic = b[0:4]
+	h.NumSegments = binary.LittleEndian().Uint32At(b, 8)
+}
 
 // As an example, consider the following Go package:
 //
@@ -287,13 +402,14 @@ CounterFileVersion uint32 = 1
 
 // CounterFileHeader stores files header information for a counter-data file.
 type CounterFileHeader struct {
-	Magic     [4]byte
+	Magic     []byte
 	Version   uint32
-	MetaHash  [16]byte
+	MetaHash  []byte
 	CFlavor   CounterFlavor
 	BigEndian bool
-	_         [6]byte // padding
 }
+
+CounterFileHeaderSize = 4 + 4 + 16 + 1 + 1 + 6
 
 // CounterSegmentHeader encapsulates information about a specific
 // segment in a counter data file, which at the moment contains
@@ -321,11 +437,11 @@ type CounterSegmentHeader struct {
 // CounterFileFooter appears at the tail end of a counter data file,
 // and stores the number of segments it contains.
 type CounterFileFooter struct {
-	Magic       [4]byte
-	_           [4]byte // padding
+	Magic       []byte
 	NumSegments uint32
-	_           [4]byte // padding
 }
+
+CounterFileFooterSize = 4 + 4 + 4 + 4
 
 // CounterFilePref is the file prefix used when emitting coverage data
 // output files. CounterFileTemplate describes the format of the file

@@ -13,7 +13,6 @@ import (
 	"internal/coverage/stringtab"
 	"io"
 	"os"
-	"unsafe"
 )
 
 // This package contains APIs and helpers for writing out a meta-data
@@ -40,7 +39,7 @@ func NewCoverageMetaFileWriter(mfname []byte, w io.Writer) (r *CoverageMetaFileW
 }
 
 func (m *CoverageMetaFileWriter) Write(finalHash [16]byte, blobs [][]byte, mode coverage.CounterMode, granularity coverage.CounterGranularity) (derr error) {
-	mhsz := uint64(unsafe.Sizeof(coverage.MetaFileHeader{}))
+	mhsz := uint64(coverage.MetaFileHeaderSize)
 	stSize := m.stab.Size()
 	stOffset := mhsz + uint64(16*len(blobs))
 	preambleLength := stOffset + uint64(stSize)
@@ -58,18 +57,20 @@ func (m *CoverageMetaFileWriter) Write(finalHash [16]byte, blobs [][]byte, mode 
 
 	// Emit header
 	mh := coverage.MetaFileHeader{
+		Magic:        coverage.CovMetaMagic(),
 		Version:      coverage.MetaFileVersion,
 		TotalLength:  tlen,
 		Entries:      uint64(len(blobs)),
-		MetaFileHash: finalHash,
+		MetaFileHash: finalHash[:],
 		StrTabOffset: uint32(stOffset),
 		StrTabLength: stSize,
 		CMode:        mode,
 		CGranularity: granularity,
 	}
-	copy(mh.Magic[:], coverage.CovMetaMagic())
 	var err error
-	if err = binary.Write(m.w, binary.LittleEndian(), unsafe.TypeOf(mh), unsafe.Pointer(&mh)); err != nil {
+	mhb := []byte{:coverage.MetaFileHeaderSize}
+	coverage.EncodeMetaFileHeader(mhb, &mh)
+	if _, err = m.w.Write(mhb); err != nil {
 		return fmt.Errorf("error writing %s: %v", m.mfname, err)
 	}
 
