@@ -4,6 +4,8 @@
 
 package xcoff
 
+import "encoding/binary"
+
 // File Header.
 type FileHeader32 struct {
 	Fmagic   uint16 // Target machine
@@ -44,7 +46,7 @@ F_LOADONLY  = 0x4000
 
 // Section Header.
 type SectionHeader32 struct {
-	Sname    [8]byte // Section name
+	Sname    []byte // Section name
 	Spaddr   uint32  // Physical address
 	Svaddr   uint32  // Virtual address
 	Ssize    uint32  // Section size
@@ -57,7 +59,7 @@ type SectionHeader32 struct {
 }
 
 type SectionHeader64 struct {
-	Sname    [8]byte // Section name
+	Sname    []byte // Section name
 	Spaddr   uint64  // Physical address
 	Svaddr   uint64  // Virtual address
 	Ssize    uint64  // Section size
@@ -68,6 +70,65 @@ type SectionHeader64 struct {
 	Snlnno   uint32  // Number of line number entries
 	Sflags   uint32  // Flags to define the section type
 	Spad     uint32  // Needs to be 72 bytes long
+}
+
+// The headers below are read as one flat field block and decoded by offset. The
+// name field is a slice of that block; the rest are big-endian scalars. A fixed
+// [8]byte array was a leftover Go layout device - a slice carries its own
+// length, and the compiler rejects the array.
+SHDR32_HSZ = 8 + 6*4 + 2 + 2 + 4
+SHDR64_HSZ = 8 + 6*8 + 4 + 4 + 4 + 4
+SYMENT32_HSZ = 8 + 4 + 2 + 2 + 1 + 1
+LDYMSYM32_HSZ = 8 + 4 + 2 + 1 + 1 + 4 + 4
+
+func decodeSectionHeader32(b []byte, sh *SectionHeader32) {
+	be := binary.BigEndian()
+	sh.Sname = b[0:8]
+	sh.Spaddr = be.Uint32(b[8:12])
+	sh.Svaddr = be.Uint32(b[12:16])
+	sh.Ssize = be.Uint32(b[16:20])
+	sh.Sscnptr = be.Uint32(b[20:24])
+	sh.Srelptr = be.Uint32(b[24:28])
+	sh.Slnnoptr = be.Uint32(b[28:32])
+	sh.Snreloc = be.Uint16(b[32:34])
+	sh.Snlnno = be.Uint16(b[34:36])
+	sh.Sflags = be.Uint32(b[36:40])
+}
+
+func decodeSectionHeader64(b []byte, sh *SectionHeader64) {
+	be := binary.BigEndian()
+	sh.Sname = b[0:8]
+	sh.Spaddr = be.Uint64(b[8:16])
+	sh.Svaddr = be.Uint64(b[16:24])
+	sh.Ssize = be.Uint64(b[24:32])
+	sh.Sscnptr = be.Uint64(b[32:40])
+	sh.Srelptr = be.Uint64(b[40:48])
+	sh.Slnnoptr = be.Uint64(b[48:56])
+	sh.Snreloc = be.Uint32(b[56:60])
+	sh.Snlnno = be.Uint32(b[60:64])
+	sh.Sflags = be.Uint32(b[64:68])
+	sh.Spad = be.Uint32(b[68:72])
+}
+
+func decodeSymEnt32(b []byte, se *SymEnt32) {
+	be := binary.BigEndian()
+	se.Nname = b[0:8]
+	se.Nvalue = be.Uint32(b[8:12])
+	se.Nscnum = be.Uint16(b[12:14])
+	se.Ntype = be.Uint16(b[14:16])
+	se.Nsclass = b[16]
+	se.Nnumaux = b[17]
+}
+
+func decodeLoaderSymbol32(b []byte, l *LoaderSymbol32) {
+	be := binary.BigEndian()
+	l.Lname = b[0:8]
+	l.Lvalue = be.Uint32(b[8:12])
+	l.Lscnum = be.Uint16(b[12:14])
+	l.Lsmtype = b[14]
+	l.Lsmclas = b[15]
+	l.Lifile = be.Uint32(b[16:20])
+	l.Lparm = be.Uint32(b[20:24])
 }
 
 // Flags defining the section type.
@@ -97,7 +158,7 @@ SSUBTYP_DWMAC   = 0xB0000 // DWARF macros section
 
 // Symbol Table Entry.
 type SymEnt32 struct {
-	Nname   [8]byte // Symbol name
+	Nname   []byte // Symbol name
 	Nvalue  uint32  // Symbol value
 	Nscnum  uint16  // Section number of symbol
 	Ntype   uint16  // Basic and derived type specification
@@ -273,7 +334,7 @@ LDHDRSZ_64 = 56
 
 // Loader Symbol.
 type LoaderSymbol32 struct {
-	Lname   [8]byte // Symbol name or byte offset into string table
+	Lname   []byte // Symbol name or byte offset into string table
 	Lvalue  uint32  // Address field
 	Lscnum  uint16  // Section number containing symbol
 	Lsmtype uint8   // Symbol type, export, import flags

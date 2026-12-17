@@ -238,11 +238,13 @@ func NewFile(r io.ReaderAt) (out *File, rerr error) {
 		s := &Section{}
 		switch f.TargetMachine {
 		case U802TOCMAGIC:
-			shdr := &SectionHeader32{}
-			if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(*shdr), unsafe.Pointer(shdr)); err != nil {
+			shdrb := []byte{:SHDR32_HSZ}
+			if _, err := io.ReadFull(sr, shdrb); err != nil {
 				return nil, err
 			}
-			s.Name = cstring(shdr.Sname[:])
+			shdr := &SectionHeader32{}
+			decodeSectionHeader32(shdrb, shdr)
+			s.Name = cstring(shdr.Sname)
 			s.VirtualAddress = uint64(shdr.Svaddr)
 			s.Size = uint64(shdr.Ssize)
 			scnptr = uint64(shdr.Sscnptr)
@@ -250,11 +252,13 @@ func NewFile(r io.ReaderAt) (out *File, rerr error) {
 			s.Relptr = uint64(shdr.Srelptr)
 			s.Nreloc = uint32(shdr.Snreloc)
 		case U64_TOCMAGIC:
-			shdr := &SectionHeader64{}
-			if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(*shdr), unsafe.Pointer(shdr)); err != nil {
+			shdrb := []byte{:SHDR64_HSZ}
+			if _, err := io.ReadFull(sr, shdrb); err != nil {
 				return nil, err
 			}
-			s.Name = cstring(shdr.Sname[:])
+			shdr := &SectionHeader64{}
+			decodeSectionHeader64(shdrb, shdr)
+			s.Name = cstring(shdr.Sname)
 			s.VirtualAddress = shdr.Svaddr
 			s.Size = shdr.Ssize
 			scnptr = shdr.Sscnptr
@@ -285,10 +289,12 @@ func NewFile(r io.ReaderAt) (out *File, rerr error) {
 		sym := &Symbol{}
 		switch f.TargetMachine {
 		case U802TOCMAGIC:
-			se := &SymEnt32{}
-			if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(*se), unsafe.Pointer(se)); err != nil {
+			seb := []byte{:SYMENT32_HSZ}
+			if _, err := io.ReadFull(sr, seb); err != nil {
 				return nil, err
 			}
+			se := &SymEnt32{}
+			decodeSymEnt32(seb, se)
 			numaux = int32(se.Nnumaux)
 			sym.SectionNumber = int32(se.Nscnum)
 			sym.StorageClass = int32(se.Nsclass)
@@ -667,18 +673,20 @@ func (f *File) ImportedSymbols() (out []ImportedSymbol, rerr error) {
 func readImportedSymbol(s *Section, machine uint16, st []byte) (name []byte, ifile uint32, ok bool, rerr error) {
 	switch machine {
 	case U802TOCMAGIC:
-		ldsym := &LoaderSymbol32{}
-		if err := binary.Read(s.sr, binary.BigEndian(), unsafe.TypeOf(*ldsym), unsafe.Pointer(ldsym)); err != nil {
+		ldsymb := []byte{:LDYMSYM32_HSZ}
+		if _, err := io.ReadFull(s.sr, ldsymb); err != nil {
 			return nil, 0, false, err
 		}
+		ldsym := &LoaderSymbol32{}
+		decodeLoaderSymbol32(ldsymb, ldsym)
 		if ldsym.Lsmtype&0x40 == 0 {
 			return nil, 0, false, nil // Imported symbols only
 		}
-		zeroes := binary.BigEndian().Uint32(ldsym.Lname[:4])
+		zeroes := binary.BigEndian().Uint32(ldsym.Lname[0:4])
 		if zeroes != 0 {
-			name = cstring(ldsym.Lname[:])
+			name = cstring(ldsym.Lname)
 		} else {
-			offset := binary.BigEndian().Uint32(ldsym.Lname[4:])
+			offset := binary.BigEndian().Uint32(ldsym.Lname[4:8])
 			name, ok = getString(st, offset)
 			if !ok {
 				return nil, 0, false, nil
