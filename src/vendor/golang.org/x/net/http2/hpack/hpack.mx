@@ -20,7 +20,7 @@ type DecodingError struct {
 	Err error
 }
 
-func (de DecodingError) Error() string {
+func (de DecodingError) Error() (out string) {
 	return fmt.Sprintf("decoding error: %v", de.Err)
 }
 
@@ -30,7 +30,7 @@ func (de DecodingError) String() string { return de.Error() }
 // entry before the static table or after the end of the dynamic table.
 type InvalidIndexError int32
 
-func (e InvalidIndexError) Error() string {
+func (e InvalidIndexError) Error() (out string) {
 	return fmt.Sprintf("invalid indexed representation index %d", int32(e))
 }
 
@@ -50,11 +50,11 @@ type HeaderField struct {
 // That is, it reports whether it starts with a colon.
 // It is not otherwise guaranteed to be a valid pseudo header field,
 // though.
-func (hf HeaderField) IsPseudo() bool {
+func (hf HeaderField) IsPseudo() (out bool) {
 	return len(hf.Name) != 0 && hf.Name[0] == ':'
 }
 
-func (hf HeaderField) String() string {
+func (hf HeaderField) String() (out string) {
 	var suffix string
 	if hf.Sensitive {
 		suffix = " (sensitive)"
@@ -63,7 +63,7 @@ func (hf HeaderField) String() string {
 }
 
 // Size returns the size of an entry per RFC 7541 section 4.1.
-func (hf HeaderField) Size() uint32 {
+func (hf HeaderField) Size() (out uint32) {
 	// https://httpwg.org/specs/rfc7541.html#rfc.section.4.1
 	// "The size of the dynamic table is the sum of the size of
 	// its entries. The size of an entry is the sum of its name's
@@ -127,7 +127,7 @@ func (c *fieldCollector) EmitField(f HeaderField) {
 // NewDecoder returns a new decoder with the provided maximum dynamic
 // table size. The sink will be called for each valid field
 // parsed, in the same goroutine as calls to Write, before Write returns.
-func NewDecoder(maxDynamicTableSize uint32, sink FieldSink) *Decoder {
+func NewDecoder(maxDynamicTableSize uint32, sink FieldSink) (out *Decoder) {
 	d := &Decoder{
 		emit:        sink,
 		emitEnabled: true,
@@ -214,7 +214,7 @@ func (dt *dynamicTable) evict() {
 	dt.table.evictOldest(n)
 }
 
-func (d *Decoder) maxTableIndex() int32 {
+func (d *Decoder) maxTableIndex() (out int32) {
 	// This should never overflow. RFC 7540 Section 6.5.2 limits the size of
 	// the dynamic table to 2^32 bytes, where each entry will occupy more than
 	// one byte. Further, the staticTable has a fixed, small length.
@@ -263,7 +263,7 @@ func (d *Decoder) DecodeFull(p []byte) (rf []HeaderField, rerr error) {
 // Close declares that the decoding is complete and resets the Decoder
 // to be reused again for a new header block. If there is any remaining
 // data in the decoder's buffer, Close returns an error.
-func (d *Decoder) Close() error {
+func (d *Decoder) Close() (out error) {
 	if d.saveBuf.Len() > 0 {
 		d.saveBuf.Reset()
 		return DecodingError{errors.New("truncated headers")}
@@ -332,7 +332,7 @@ func (v indexType) sensitive() bool { return v == indexedNever }
 // any other error is fatal.
 // consumes d.buf iff it returns nil.
 // precondition: must be called with len(d.buf) > 0
-func (d *Decoder) parseHeaderFieldRepr() error {
+func (d *Decoder) parseHeaderFieldRepr() (out error) {
 	b := d.buf[0]
 	switch {
 	case b&128 != 0:
@@ -366,7 +366,7 @@ func (d *Decoder) parseHeaderFieldRepr() error {
 }
 
 // (same invariants and behavior as parseHeaderFieldRepr)
-func (d *Decoder) parseFieldIndexed() error {
+func (d *Decoder) parseFieldIndexed() (out error) {
 	buf := d.buf
 	idx, buf, err := readVarInt(7, buf)
 	if err != nil {
@@ -381,7 +381,7 @@ func (d *Decoder) parseFieldIndexed() error {
 }
 
 // (same invariants and behavior as parseHeaderFieldRepr)
-func (d *Decoder) parseFieldLiteral(n uint8, it indexType) error {
+func (d *Decoder) parseFieldLiteral(n uint8, it indexType) (out error) {
 	buf := d.buf
 	nameIdx, buf, err := readVarInt(n, buf)
 	if err != nil {
@@ -427,7 +427,7 @@ func (d *Decoder) parseFieldLiteral(n uint8, it indexType) error {
 	return d.callEmit(hf)
 }
 
-func (d *Decoder) callEmit(hf HeaderField) error {
+func (d *Decoder) callEmit(hf HeaderField) (out error) {
 	if d.maxStrLen != 0 {
 		if len(hf.Name) > d.maxStrLen || len(hf.Value) > d.maxStrLen {
 			return ErrStringLength
@@ -440,7 +440,7 @@ func (d *Decoder) callEmit(hf HeaderField) error {
 }
 
 // (same invariants and behavior as parseHeaderFieldRepr)
-func (d *Decoder) parseDynamicTableSizeUpdate() error {
+func (d *Decoder) parseDynamicTableSizeUpdate() (out error) {
 	// RFC 7541, sec 4.2: This dynamic table size update MUST occur at the
 	// beginning of the first header block following the change to the dynamic table size.
 	if !d.firstField && d.dynTab.size > 0 {
