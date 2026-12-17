@@ -24,6 +24,17 @@ type StrTab struct {
 
 // strHash is FNV-1a over the bytes of s.
 func strHash(s string) (h uint32) {
+	// GUARD, case 3: a table key whose header names a length no identifier
+	// can have is a corrupt or dangling string, and the loop below would fault
+	// on it at an address the runtime cannot attribute (R99: SIGSEGV at the
+	// FNV read, net/http's type pass). Naming the value is the diagnostic; the
+	// fix follows the producer. The pointer cannot be read here - legacy
+	// refuses `&s[0]` on a string parameter - so a dangling key with a sane
+	// length still faults, and will name itself by the table's grow log.
+	if len(s) > (1 << 24) {
+		println("strHash: corrupt string header len=", len(s))
+		panic("strHash: corrupt string header")
+	}
 	h = 2166136261
 	for i := 0; i < len(s); i++ {
 		h = h ^ uint32(s[i])
