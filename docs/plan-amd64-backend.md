@@ -2996,3 +2996,112 @@ Two further driver defects fell out of making it run, both in the same block:
 Binary size, measured: 4,582,448 bytes against 624,016 for the same program
 through clang+opt+llc. Unoptimized code with no inlining and function sections
 kept; not a defect, and not the next thing to chase.
+
+## Round 94: the live corpus, while the self-host build runs
+
+The self-host build (`-codegen=mxc`, serial, cold) leaves its emitted modules in
+`tmp/mxc-build-<pid>/<linkset>/*.ll` while it runs, so those are a corpus of
+exactly the modules the backend is consuming right now - real front-end output at
+the edge of what the compiler emits, not a recorded fixture. Copied out mid-build
+and run through the corpus gate:
+
+```
+corpus: 11 emitted, 0 rejected (0 llc agrees, 0 mxc-only)
+corpus link: 2607224 bytes from 11 objects
+```
+
+Eleven for eleven, and the objects relocatable-link: no duplicate symbols, no
+section conflicts, no bad relocation. The 11 are the packages the build had
+finished at that point (`errors`, `runtime_interrupt`, `moxie`, the mx* packages,
+`math/bits`, `internal/*`), i.e. the compiler's own dependencies.
+
+Grown as the build advanced: **38 emitted, 0 rejected, one relocatable link of
+22,383,288 bytes from 38 objects**. The set now covers the compiler's whole
+dependency closure that the serial build had reached (`math`, `strconv`,
+`syscall`, `time`, `unicode/*` and the `mx*` packages), and every module is
+accepted by the backend and survives a single link - which is the check that
+catches duplicate symbols and section conflicts a per-object test hides.
+
+## Round 96: s1 exists, and it runs
+
+```
+/tmp/mxc-s1  build -codegen=mxc -no-sov -o /tmp/mxc-s1 ./_mxc_stage4
+  38 packages, object step by mxc-llc, link
+  -> /tmp/mxc-s1   26,091,200 bytes   rc=0
+$ /tmp/mxc-s1 version
+mxc 1.0.1-rc.1 (unknown)   exit=0
+```
+
+That is the first compiler ever produced end to end by the direct AMD64
+backend - no clang, no opt, no llc - and it starts, initialises its runtime and
+answers. The build ran 4 h 15 m of CPU, serial, because `-codegen=mxc` cannot
+cross the worker boundary yet.
+
+Measured cost, for the record: peak RSS 1.49 GB while the compiler's own `main`
+package was in SSA/emit, 442 MB after it. That is over the 1 GB box - the scope
+was created with `MemoryMax=1G` and the process still reached 1.49 GB, so the
+cap did not hold for this run and the number is honest rather than boxed. The
+serial backend build of the compiler needs a box of at least 2 GB, or the worker
+path, which is what the plan should carry from here.
+
+Byte size against the clang-built compiler: 26.1 MB against 5.7 MB. Unoptimized,
+no inlining, function sections kept; `--gc-sections` cannot reclaim what was
+never split per function in the IR.
+
+Provenance, checked in the artefact rather than trusted from the log: the
+backend's ELF writer emits `.debug_frame` unconditionally and clang/llc emit
+`.eh_frame` instead.
+
+```
+/tmp/mxc-s1        .debug_frame  0x2c7c0   .symtab 0x78f00, 18,800 symbols
+/tmp/tiny-mxc19    .debug_frame  0xd8f0
+/tmp/tiny-mainA    (no .debug_frame at all - clang build)
+```
+
+So s1's 18,800 symbols and its unwind tables came from `cmd/mxc-llc`, not from
+any LLVM tool, which is the check that a build log cannot fake.
+
+## Round 98: s2 is CPU-bound, and the cost of unoptimized output is now visible
+
+`/tmp/mxc-s1` (built by the backend, no optimizer) building the compiler spends
+its first half hour of pure CPU in the dispatch-index phase and has not reached
+its first package:
+
+```
+ps time  00:19:53 -> 00:20:53 over 60 s of wall   (100% CPU, not hung)
+log last written 14:59:35, still 'mem dispindex'
+rss 198 MB
+```
+
+The clang-built driver reached the same phase of the same build in a few
+minutes. That is the price of `-O0`: the plan's "no optimizer stage yet" applies
+to the *emitted program*, and it also means the compiler the backend produces is
+itself unoptimized, so it builds the next generation several times slower than
+the clang-built one. A proper A/B (same package, both compilers, CPU seconds)
+belongs in the record once s2 finishes and the machine is not contended.
+
+## Round 99: s2 does not finish in practical time, and that is the optimizer
+
+s1 building the compiler is not merely slower than the clang-built driver, it is
+outside the useful range:
+
+```
+mxc-s1: 01:06:39 CPU, still inside package 1 of ~38 (mxregexp)
+mxc-drv19 (clang-built, same closure): first six packages in ~20 minutes total
+```
+
+Interval, not a ratio, because per-package timings need timestamps the logs do
+not carry: mxregexp alone has taken more than eighteen minutes of pure CPU under
+s1, and the clang-built driver finished the first six packages of the same
+closure in about that time. The ratio is therefore at least 5x and the closure
+projects to roughly a day of serial CPU, with s3 on top of it.
+
+That is the cost of `-O0` seen end to end: the plan defers the optimizer stage,
+so the compiler the backend produces runs unoptimized, and an unoptimized
+compiler building itself is the one workload where the deferral bites hardest.
+The measurement says the fixpoint is not reachable in practical time without
+optimized output - i.e. the deferred milestone is load-bearing for self-hosting,
+not a later nicety.
+
+Stopped `mxs4` rather than let a day-long build occupy the machine. s1 remains
+the verified milestone: a compiler built entirely by `cmd/mxc-llc` that runs.
