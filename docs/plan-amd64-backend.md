@@ -3105,3 +3105,37 @@ not a later nicety.
 
 Stopped `mxs4` rather than let a day-long build occupy the machine. s1 remains
 the verified milestone: a compiler built entirely by `cmd/mxc-llc` that runs.
+
+## Round 100: where the 5-30x actually lives, measured on one function
+
+Same source, same ABI, two binaries:
+
+```
+errors.(*errorString).Error
+  /tmp/mxc-s1   (backend-built)   0x920 bytes   2336
+  /tmp/mxc-drv19 (clang+opt)      0x180 bytes    384     -> 6.1x
+
+runtime.stringEqual
+  /tmp/mxc-s1                    0x5f0 bytes   1520   247 instructions
+  /tmp/mxc-drv19                 0x220 bytes    544   162 instructions  -> 1.5x instructions
+```
+
+and inside s1's `stringEqual`, **114 of 252 instructions touch `%rbp`** (45%): every
+parameter and temporary is stored to a slot and reloaded for each use, and an
+address-of-local is materialised into another slot before the store that uses it:
+
+```
+leaq -0x8(%rbp), %rax ; movq %rax, -0x50(%rbp) ; ... ; movq -0x50(%rbp), %rax ; movq %rcx, (%rax)
+```
+
+So the slowdown is not one thing. It is 1.5x instructions for ordinary code, 45%
+of them stack traffic instead of registers, no inlining of the runtime helpers,
+and - the 6x number - the return protocol paid per method: a getter that returns a
+field compiles to 2336 bytes where the optimized build needs 384, because the
+codec slow path is emitted in full and nothing folds it.
+
+That is the shape the first optimization has to attack, and it is why the plan's
+deferred milestone is load-bearing: a register-resident local policy, not
+materialising an alloca's address for a single use, and choosing the stable-return
+fast path at compile time for pointer-only results instead of calling the runtime
+predicate would each cut a different share of it.
