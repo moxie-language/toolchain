@@ -11,7 +11,6 @@ import (
 	"os"
 	"strconv"
 	"bytes"
-	"unsafe"
 )
 
 
@@ -24,27 +23,19 @@ AIAMAGBIG = "<bigaf>\n"
 FL_HSZ_BIG = 0x80
 AR_HSZ_BIG = 0x70
 
-type bigarFileHeader struct {
-	Flmagic    [SAIAMAG]byte // Archive magic string
-	Flmemoff   [20]byte      // Member table offset
-	Flgstoff   [20]byte      // 32-bits global symtab offset
-	Flgst64off [20]byte      // 64-bits global symtab offset
-	Flfstmoff  [20]byte      // First member offset
-	Fllstmoff  [20]byte      // Last member offset
-	Flfreeoff  [20]byte      // First member on free list offset
-}
-
-type bigarMemberHeader struct {
-	Arsize   [20]byte // File member size
-	Arnxtmem [20]byte // Next member pointer
-	Arprvmem [20]byte // Previous member pointer
-	Ardate   [12]byte // File member date
-	Aruid    [12]byte // File member uid
-	Argid    [12]byte // File member gid
-	Armode   [12]byte // File member mode (octal)
-	Arnamlen [4]byte  // File member name length
-	// _ar_nam is removed because it's easier to get name without it.
-}
+// The AIX big archive headers are flat decimal fields, and this port reads them
+// as such: the file header is 8 bytes of magic then six 20-byte fields, and the
+// member header is three 20-byte fields, four 12-byte fields and a 4-byte name
+// length. They were structs of fixed arrays filled by a layout read; an array is
+// a leftover Go layout device (a slice carries its own length), so the header is
+// one flat read and each field is a slice of it.
+AR_FILE_HSZ = 8 + 6*20 // magic plus the six 20-byte file-header fields
+AR_FLFSTMOFF_OFF = 8 + 20 + 20 + 20 // after magic, memoff, gstoff, gst64off
+AR_FLLSTMOFF_OFF = AR_FLFSTMOFF_OFF + 20
+AR_ARSIZE_OFF = 0
+AR_ARNXTMEM_OFF = 20
+AR_ARNAMLEN_OFF = 20 + 20 + 20 + 12 + 12 + 12 + 12 // after size, nxtmem, prvmem, date, uid, gid, mode
+AR_ARNAMLEN_LEN = 4
 
 // Archive represents an open AIX big archive.
 type Archive struct {
@@ -107,30 +98,30 @@ func NewArchive(r io.ReaderAt) (out *Archive, rerr error) {
 	sr := io.NewSectionReader(r, 0, 1<<63-1)
 
 	// Read File Header
-	var magic [SAIAMAG]byte
-	if _, err := sr.ReadAt(magic[:], 0); err != nil {
+	var magic = []byte{:SAIAMAG}
+	if _, err := sr.ReadAt(magic, 0); err != nil {
 		return nil, err
 	}
 
 	arch := &Archive{}
-	switch []byte(magic[:]) {
+	switch magic {
 	case AIAMAGBIG:
-		arch.magic = []byte(magic[:])
+		arch.magic = magic
 	case AIAMAG:
 		return nil, fmt.Errorf("small AIX archive not supported")
 	default:
 		return nil, fmt.Errorf("unrecognised archive magic: 0x%x", binary.BigEndian().Uint32(magic[:4]))
 	}
 
-	var fhdr bigarFileHeader
+	fhdr := []byte{:AR_FILE_HSZ}
 	if _, err := sr.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
-	if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(fhdr), unsafe.Pointer(&fhdr)); err != nil {
+	if _, err := io.ReadFull(sr, fhdr); err != nil {
 		return nil, err
 	}
 
-	off, derr := parseDecimalBytes(fhdr.Flfstmoff[:])
+	off, derr := parseDecimalBytes(fhdr[AR_FLFSTMOFF_OFF : AR_FLFSTMOFF_OFF+20])
 	if derr != nil {
 		return nil, fmt.Errorf("error parsing offset of first member in archive header(%q); %v", fhdr, derr)
 	}
@@ -140,7 +131,7 @@ func NewArchive(r io.ReaderAt) (out *Archive, rerr error) {
 		return arch, nil
 	}
 
-	lastoff, derr := parseDecimalBytes(fhdr.Fllstmoff[:])
+	lastoff, derr := parseDecimalBytes(fhdr[AR_FLLSTMOFF_OFF : AR_FLLSTMOFF_OFF+20])
 	if derr != nil {
 		return nil, fmt.Errorf("error parsing offset of first member in archive header(%q); %v", fhdr, derr)
 	}
@@ -155,22 +146,22 @@ func NewArchive(r io.ReaderAt) (out *Archive, rerr error) {
 			return nil, err
 		}
 
-		var mhdr bigarMemberHeader
-		if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(mhdr), unsafe.Pointer(&mhdr)); err != nil {
+		mhdr := []byte{:AR_HSZ_BIG}
+		if _, err := io.ReadFull(sr, mhdr); err != nil {
 			return nil, err
 		}
 
 		member := &Member{}
 		arch.Members = push(arch.Members, member)
 
-		size, merr := parseDecimalBytes(mhdr.Arsize[:])
+		size, merr := parseDecimalBytes(mhdr[AR_ARSIZE_OFF : AR_ARSIZE_OFF+20])
 		if merr != nil {
 			return nil, fmt.Errorf("error parsing size in member header(%q); %v", mhdr, merr)
 		}
 		member.Size = uint64(size)
 
 		// Read name
-		namlen, merr := parseDecimalBytes(mhdr.Arnamlen[:])
+		namlen, merr := parseDecimalBytes(mhdr[AR_ARNAMLEN_OFF : AR_ARNAMLEN_OFF+AR_ARNAMLEN_LEN])
 		if merr != nil {
 			return nil, fmt.Errorf("error parsing name length in member header(%q); %v", mhdr, merr)
 		}
@@ -189,11 +180,11 @@ func NewArchive(r io.ReaderAt) (out *Archive, rerr error) {
 		}
 
 		// Read AIAFMAG string
-		var fmag [2]byte
-		if err := binary.Read(sr, binary.BigEndian(), unsafe.TypeOf(fmag), unsafe.Pointer(&fmag)); err != nil {
+		fmag := []byte{:2}
+		if _, err := io.ReadFull(sr, fmag); err != nil {
 			return nil, err
 		}
-		if []byte(fmag[:]) != AIAFMAG {
+		if fmag != AIAFMAG {
 			return nil, fmt.Errorf("AIAFMAG not found after member header")
 		}
 
@@ -203,7 +194,7 @@ func NewArchive(r io.ReaderAt) (out *Archive, rerr error) {
 		if off == lastoff {
 			break
 		}
-		off, merr = parseDecimalBytes(mhdr.Arnxtmem[:])
+		off, merr = parseDecimalBytes(mhdr[AR_ARNXTMEM_OFF : AR_ARNXTMEM_OFF+20])
 		if merr != nil {
 			return nil, fmt.Errorf("error parsing offset of first member in archive header(%q); %v", fhdr, merr)
 		}
