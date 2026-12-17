@@ -3139,3 +3139,34 @@ deferred milestone is load-bearing: a register-resident local policy, not
 materialising an alloca's address for a single use, and choosing the stable-return
 fast path at compile time for pointer-only results instead of calling the runtime
 predicate would each cut a different share of it.
+
+## Round 101: paused - the backend switch is disabled
+
+`-codegen=mxc` is now rejected with
+
+```
+mxc: -codegen=mxc is disabled: the direct amd64 backend is paused
+```
+
+in both flag parsers (`main()` and `cmdTest`). `-codegen=llvm` and the default
+path are unchanged. This is a pause, not a rollback: everything the work
+established stays in the tree and in git -
+
+- `cmd/mxc-llc` and its tests (m3 15, m4 40, m5 45, rt 3, corpus 124/124, and
+  the live corpus 38/38);
+- every driver fix from rounds 91-99 in `_mxc_stage4/main.mx`: the object step
+  reads the streamed IR instead of the empty in-memory copy, the cache is filled
+  for text modules and `opt` is not run on them, `objTool`/`objToolLlvm` split,
+  `.ll` cache extension;
+- `scripts/selfhost-amd64.sh` (the s1/s2/s3 chain and its equality gate) and the
+  s1 binary at `/tmp/mxc-s1`.
+
+Re-enabling is deleting the two `if cg == "mxc"` fatal branches. The rest of the
+driver path is untouched and still compiles; `mxc-llc` is still built and tested
+by `tests/objfmt` without the switch.
+
+Why it is paused: s1 exists and runs, but an unoptimized compiler building
+itself takes a day per generation (round 99), and the measurement behind that is
+in rounds 99-100 - 6.1x code size for a getter, 45% of instructions spent on
+stack traffic, no inlining. The next milestone is the first optimization, whose
+design is the open question; nothing further in the plan can land until then.
