@@ -26,7 +26,7 @@ import (
 // chSendRing and chRecvRing resolve a channel's direction for THIS domain.
 // The parent sends on the parent->child ring and receives on the other; a spawn
 // target does the reverse. One shared object, role-based direction.
-func chSendRing(ch *channel) uintptr {
+func chSendRing(ch *channel) (out uintptr) {
 	if ch.dirFixed {
 		return ch.ringA
 	}
@@ -36,7 +36,7 @@ func chSendRing(ch *channel) uintptr {
 	return ch.ringA
 }
 
-func chRecvRing(ch *channel) uintptr {
+func chRecvRing(ch *channel) (out uintptr) {
 	if ch.dirFixed {
 		return ch.ringB
 	}
@@ -65,7 +65,7 @@ func channelDropRings(ch *channel) {
 
 // A spawn-bound channel always has both rings bound; the compiler
 // and chan.mx dispatch on the shared class to route off the in-runtime queue.
-func channelIsPipeBound(ch *channel) bool {
+func channelIsPipeBound(ch *channel) (out bool) {
 	return ch != nil && ch.class == chanClassShared
 }
 
@@ -177,7 +177,7 @@ func MarkParentPipeChannel(ch *channel, chanID uint16) {
 // In the parent the peer cannot be observed this way (a channel does not know
 // which domain owns it); the parent's liveness test is the breaker it holds,
 // and a parent that must not block uses a non-blocking poll.
-func peerAlive(ch *channel) bool {
+func peerAlive(ch *channel) (out bool) {
 	if childSpawnTarget && DomainClosed != nil {
 		return !ringIsClosed(DomainClosed.ringA) && !DomainClosed.closed
 	}
@@ -189,7 +189,7 @@ func peerAlive(ch *channel) bool {
 
 // breakerFallback is the native answer to a nil breaker: the target was called
 // instead of spawned, so no domain and no breaker exist. Fail loud.
-func breakerFallback() *channel {
+func breakerFallback() (out *channel) {
 	runtimePanic("spawn target called directly: closed breaker is nil; spawn it instead of calling it")
 	return nil
 }
@@ -204,7 +204,7 @@ func breakerFallback() *channel {
 // rechecks liveness after each return, so a crashed peer surfaces as a
 // failed send rather than a hang. Returns false on close or peer death.
 // Fail-loud on frames that can never fit the ring.
-func PipeChanSend(ch *channel, encoded []byte) bool {
+func PipeChanSend(ch *channel, encoded []byte) (out bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return false
 	}
@@ -273,7 +273,7 @@ func pipeBudgetPanic(ch *channel, actual uintptr) {
 // bounded wait elapses; the loop rechecks both ring state and peer
 // liveness on every return, so a dead peer is reported, never waited
 // on forever. Returns (encoded_bytes, ok). ok=false means closed/dead.
-func PipeChanRecv(ch *channel) ([]byte, bool) {
+func PipeChanRecv(ch *channel) (out []byte, res bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return nil, false
 	}
@@ -342,7 +342,7 @@ func PipeChanCloseSignal(ch *channel) {
 // reproduce bytes that were already there. An element that holds references
 // stays on the codec path - its pointers point into the sender's arena, and the
 // relocation the codec performs is the point.
-func PipeChanSendRaw(ch *channel, ptr unsafe.Pointer, size int32) bool {
+func PipeChanSendRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return false
 	}
@@ -362,7 +362,7 @@ func PipeChanSendRaw(ch *channel, ptr unsafe.Pointer, size int32) bool {
 // is a compiler bug, and it is reported as one: returning false here would
 // present it as an ordinary close and the receiver would loop or exit on a
 // channel that is perfectly alive.
-func PipeChanRecvRaw(ch *channel, ptr unsafe.Pointer, size int32) bool {
+func PipeChanRecvRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return false
 	}
@@ -415,7 +415,7 @@ func SharedBuffer(n int32) (b []byte) {
 // channel keeps the in-runtime queue path, where no encoding is needed.
 
 // PipeChanSendStructural encodes one value structurally onto the send ring.
-func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) bool {
+func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
 	chanDbgSendStruct++
 	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
 		chanDbgSendEarly++
@@ -434,7 +434,7 @@ func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) bool
 // PipeChanRecvStructural drains one frame and decodes it into value, which is
 // the receiver's own T-sized slot. A slice element therefore arrives with a
 // fresh backing in the receiver's current arena.
-func PipeChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer) bool {
+func PipeChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
 	chanDbgRecvStruct++
 	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
 		chanDbgRecvEarly++
@@ -483,7 +483,7 @@ func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 }
 
 // ChanRecvStructural is ChanRecvDual's structural counterpart.
-func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) bool {
+func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) (out bool) {
 	if ch != nil && ch.class == chanClassShared {
 		return PipeChanRecvStructural(ch, td, value)
 	}
@@ -511,7 +511,7 @@ func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 //
 // It must not block: the cooperative event loop would deadlock, since the peer
 // that would unblock it is the one this loop has to keep servicing.
-func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType) bool {
+func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType) (out bool) {
 	frame, ok := codecFrameEncode(c, td, value, ch.elementSize)
 	if !ok {
 		return false
@@ -627,7 +627,7 @@ func ChanSendDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelO
 }
 
 // ChanRecvDual is the recv counterpart of ChanSendDual.
-func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) bool {
+func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) (out bool) {
 	if ch != nil && ch.class == chanClassShared {
 		return PipeChanRecvCodec(ch, c)
 	}
@@ -638,7 +638,7 @@ func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelO
 // sends on spawn-bound channels. Encodes c via Codec.EncodeTo into a
 // PipeWriter, then writes the bytes to the send ring. Returns false on
 // EncodeTo error or ring write failure.
-func PipeChanSendCodec(ch *channel, c moxie.Codec) bool {
+func PipeChanSendCodec(ch *channel, c moxie.Codec) (out bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return false
 	}
@@ -655,7 +655,7 @@ func PipeChanSendCodec(ch *channel, c moxie.Codec) bool {
 //
 // Returns ok (true on successful receive+decode, false on closed/decode
 // error).
-func PipeChanRecvCodec(ch *channel, c moxie.Codec) bool {
+func PipeChanRecvCodec(ch *channel, c moxie.Codec) (out bool) {
 	if ch == nil || ch.class != chanClassShared {
 		return false
 	}
@@ -681,7 +681,7 @@ func PipeChildReady() {
 // PipeWaitChildReady blocks until the child sets the shared ready flag
 // (i.e. its channels are marked and it is running), or the child dies
 // first. Uses non-blocking yield + waitpid for the liveness check.
-func PipeWaitChildReady() bool {
+func PipeWaitChildReady() (out bool) {
 	if spawnCtlPtr == 0 {
 		return false
 	}
@@ -703,7 +703,7 @@ func PipeWaitChildReady() bool {
 // event loop should poll this and exit cleanly when it returns true,
 // rather than blocking forever on a recv that will never come.
 //
-func ChildPipeClosed() bool {
+func ChildPipeClosed() (out bool) {
 	// A domain thread cannot be orphaned: its parent is the same process. The
 	// process ending ends the thread with it.
 	return false

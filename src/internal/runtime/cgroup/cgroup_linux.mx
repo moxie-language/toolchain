@@ -83,7 +83,7 @@ type CPU struct {
 	periodFD int32
 }
 
-func (c CPU) Close() {
+func (c *CPU) Close() {
 	switch c.version {
 	case V1:
 		syscall.Close(c.quotaFD)
@@ -106,7 +106,7 @@ func checkBufferSize(s []byte, size int32) {
 // ErrNoCgroup if the process is not in a CPU cgroup.
 //
 // scratch must have length ScratchSize.
-func OpenCPU(scratch []byte) (CPU, error) {
+func OpenCPU(scratch []byte) (out CPU, res error) {
 	initCgroup()
 	checkBufferSize(scratch, ScratchSize)
 
@@ -171,7 +171,7 @@ func OpenCPU(scratch []byte) (CPU, error) {
 
 // Returns average CPU throughput limit from the cgroup, or ok false if there
 // is no limit.
-func ReadCPULimit(c CPU) (float64, bool, error) {
+func ReadCPULimit(c CPU) (out float64, res bool, ret error) {
 	initCgroup()
 	switch c.version {
 	case 1:
@@ -201,7 +201,7 @@ func ReadCPULimit(c CPU) (float64, bool, error) {
 }
 
 // Returns the value from the quota/period file.
-func readV1Number(fd int32) (int64, error) {
+func readV1Number(fd int32) (out int64, res error) {
 	// The format of the file is "<value>\n" where the value is in
 	// int64 microseconds and, if quota, may be -1 to indicate no limit.
 	//
@@ -223,7 +223,7 @@ func readV1Number(fd int32) (int64, error) {
 	return parseV1Number(buf)
 }
 
-func parseV1Number(buf []byte) (int64, error) {
+func parseV1Number(buf []byte) (out int64, res error) {
 	// Ignore trailing newline.
 	i := bytealg.IndexByte(buf, '\n')
 	if i < 0 {
@@ -240,7 +240,7 @@ func parseV1Number(buf []byte) (int64, error) {
 }
 
 // Returns CPU throughput limit, or ok false if there is no limit.
-func readV2Limit(fd int32) (float64, bool, error) {
+func readV2Limit(fd int32) (out float64, res bool, ret error) {
 	// The format of the file is "<quota> <period>\n" where quota and
 	// period are microseconds and quota may be "max" to indicate no limit.
 	//
@@ -271,7 +271,7 @@ func readV2Limit(fd int32) (float64, bool, error) {
 	return parseV2Limit(buf)
 }
 
-func parseV2Limit(buf []byte) (float64, bool, error) {
+func parseV2Limit(buf []byte) (out float64, res bool, ret error) {
 	i := bytealg.IndexByte(buf, ' ')
 	if i < 0 {
 		return 0, false, errMalformedFile
@@ -312,7 +312,7 @@ func parseV2Limit(buf []byte) (float64, bool, error) {
 // Returns the number of bytes written to out and the cgroup version (1 or 2).
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPU(out []byte, scratch []byte) (int32, Version, error) {
+func FindCPU(out []byte, scratch []byte) (out int32, res Version, ret error) {
 	initCgroup()
 	checkBufferSize(out, PathSize)
 	checkBufferSize(scratch, ParseSize)
@@ -355,7 +355,7 @@ func FindCPU(out []byte, scratch []byte) (int32, Version, error) {
 // Returns the number of bytes written to out and the cgroup version (1 or 2).
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPURelativePath(out []byte, scratch []byte) (int32, Version, error) {
+func FindCPURelativePath(out []byte, scratch []byte) (out int32, res Version, ret error) {
 	initCgroup()
 	path := []byte("/proc/self/cgroup\x00")
 	fd, errno := syscall.Open(&path[0], syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
@@ -381,7 +381,7 @@ func FindCPURelativePath(out []byte, scratch []byte) (int32, Version, error) {
 // mount and writes it to out.
 //
 // Returns the number of bytes written and the cgroup version (1 or 2).
-func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (int32, Version, error) {
+func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (out int32, res Version, ret error) {
 	// The format of each line is
 	//
 	//   hierarchy-ID:controller-list:cgroup-path
@@ -497,7 +497,7 @@ func containsCPU(b []byte) (out bool) {
 // Returns the number of bytes written to out.
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPUMountPoint(out []byte, scratch []byte) (int32, error) {
+func FindCPUMountPoint(out []byte, scratch []byte) (out int32, res error) {
 	initCgroup()
 	checkBufferSize(out, PathSize)
 	checkBufferSize(scratch, ParseSize)
@@ -522,7 +522,7 @@ func FindCPUMountPoint(out []byte, scratch []byte) (int32, error) {
 
 // Returns the mount point for the cpu cgroup controller (v1 or v2) from
 // /proc/self/mountinfo.
-func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (int32, error) {
+func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (out int32, res error) {
 	// The format of each line is:
 	//
 	// 36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root rw,errors=continue
@@ -678,7 +678,7 @@ errInvalidEscape = stringError("invalid path escape sequence")
 // Returns the number of bytes written to out.
 //
 // Also see escapePath in cgroup_linux_test.go.
-func unescapePath(out []byte, in []byte) (int32, error) {
+func unescapePath(out []byte, in []byte) (out int32, res error) {
 	// Not strictly necessary, but simplifies the implementation and will
 	// always hold in users.
 	if len(out) < len(in) {

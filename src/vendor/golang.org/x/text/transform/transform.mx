@@ -84,7 +84,7 @@ type SpanningTransformer interface {
 type NopResetter struct{}
 
 // Reset implements the Reset method of the Transformer interface.
-func (NopResetter) Reset() {}
+func (x *NopResetter) Reset() {}
 
 // Reader wraps another io.Reader by transforming the bytes read.
 type Reader struct {
@@ -122,7 +122,7 @@ func NewReader(r io.Reader, t Transformer) (out *Reader) {
 }
 
 // Read implements the io.Reader interface.
-func (r *Reader) Read(p []byte) (int32, error) {
+func (r *Reader) Read(p []byte) (out int32, res error) {
 	n, err := 0, error(nil)
 	for {
 		// Copy out any transformed bytes and return the final error if we are done.
@@ -296,7 +296,7 @@ func (w *Writer) Close() (out error) {
 
 type nop struct{ NopResetter }
 
-func (nop) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
+func (x *nop) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
 	n := copy(dst, src)
 	if n < len(src) {
 		err = ErrShortDst
@@ -304,22 +304,22 @@ func (nop) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) 
 	return n, n, err
 }
 
-func (nop) Span(src []byte, atEOF bool) (n int32, err error) {
+func (x *nop) Span(src []byte, atEOF bool) (n int32, err error) {
 	return len(src), nil
 }
 
 type discard struct{ NopResetter }
 
-func (discard) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
+func (x *discard) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
 	return 0, len(src), nil
 }
 
 // Discard is a Transformer for which all Transform calls succeed
 // by consuming all bytes and writing nothing.
-func Discard() Transformer { return discard{} }
+func Discard() (out Transformer) { return discard{} }
 
 // Nop is a SpanningTransformer that copies src to dst.
-func Nop() SpanningTransformer { return nop{} }
+func Nop() (out SpanningTransformer) { return nop{} }
 
 // chain is a sequence of links. A chain with N Transformers has N+1 links and
 // N+1 buffers. Of those N+1 buffers, the first and last are the src and dst
@@ -498,10 +498,10 @@ func RemoveFunc(f func(r rune) bool) (out Transformer) {
 
 type removeF func(r rune) bool
 
-func (removeF) Reset() {}
+func (x *removeF) Reset() {}
 
 // Transform implements the Transformer interface.
-func (t removeF) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
+func (t *removeF) Transform(dst, src []byte, atEOF bool) (nDst, nSrc int32, err error) {
 	for r, sz := rune(0), 0; len(src) > 0; src = src[sz:] {
 
 		if r = rune(src[0]); r < rune(utf8.RuneSelf) {

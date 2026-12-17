@@ -162,7 +162,7 @@ func (q *chanQueue) push(node *channelOp) {
 // waiting (for example, when they're part of a select operation) will be
 // skipped.
 // This function must be called with interrupts disabled.
-func (q *chanQueue) pop(chanOp uint32) *channelOp {
+func (q *chanQueue) pop(chanOp uint32) (out *channelOp) {
 	var popped *channelOp
 	var newDataValue uint32
 	var swapped bool
@@ -359,7 +359,7 @@ func codecFrameDecode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uin
 	return true
 }
 
-func chanMake(elementSize uintptr, bufSize uintptr, frameBudget uintptr, notePtr unsafe.Pointer, noteLen uintptr) *channel {
+func chanMake(elementSize uintptr, bufSize uintptr, frameBudget uintptr, notePtr unsafe.Pointer, noteLen uintptr) (out *channel) {
 	// A channel is a mailbox with at least one slot. A Moxie domain has one
 	// thread, so an unbuffered channel has no possible listener and its first
 	// send could never complete. The literal rewrite makes `chan T{}` one slot
@@ -384,7 +384,7 @@ func chanMake(elementSize uintptr, bufSize uintptr, frameBudget uintptr, notePtr
 
 // Return the number of entries in this chan, called from the len builtin.
 // A nil chan is defined as having length 0.
-func chanLen(c *channel) int32 {
+func chanLen(c *channel) (out int32) {
 	if c == nil {
 		return 0
 	}
@@ -393,7 +393,7 @@ func chanLen(c *channel) int32 {
 
 // Return the capacity of this chan, called from the cap builtin.
 // A nil chan is defined as having capacity 0.
-func chanCap(c *channel) int32 {
+func chanCap(c *channel) (out int32) {
 	if c == nil {
 		return 0
 	}
@@ -435,7 +435,7 @@ func (ch *channel) bufferPop(value unsafe.Pointer) {
 // Try to proceed with this send operation without blocking, and return whether
 // the send succeeded. Interrupts must be disabled and the lock must be held
 // when calling this function.
-func (ch *channel) trySend(value unsafe.Pointer) bool {
+func (ch *channel) trySend(value unsafe.Pointer) (out bool) {
 	// To make sure we send values in the correct order, we can only send
 	// directly to a receiver when there are no values in the buffer.
 
@@ -563,7 +563,7 @@ func (ch *channel) tryRecv(value unsafe.Pointer) (received, ok bool) {
 	return false, false
 }
 
-func chanRecv(ch *channel, value unsafe.Pointer, op *channelOp) bool {
+func chanRecv(ch *channel, value unsafe.Pointer, op *channelOp) (out bool) {
 	if ch == nil {
 		// A nil channel blocks forever. Do not schedule this goroutine again.
 		deadlock()
@@ -625,7 +625,7 @@ DomainClosed *channel
 
 // ClosedBreakerChan is the domain's breaker, bound to a spawn target's `closed`
 // result in the function prologue.
-func ClosedBreakerChan() *channel { return DomainClosed }
+func ClosedBreakerChan() (out *channel) { return DomainClosed }
 
 // shutdownChan is the domain's termination channel. The predeclared word `shutdown`
 // names it, so it must outlive every frame that selects on it: it is created on
@@ -682,7 +682,7 @@ func RequestShutdown() {
 // AssertBreaker binds a spawn target's closed result and fails loud when the
 // function was called directly instead of spawned: a nil breaker disables the
 // closed arm of the select and the loop then runs forever with no symptom.
-func AssertBreaker(ch *channel) *channel {
+func AssertBreaker(ch *channel) (out *channel) {
 	if ch == nil {
 		return breakerFallback()
 	}
@@ -784,7 +784,7 @@ sovSelectTrimPages = int32(64)
 
 // chanSelect implements blocking or non-blocking select operations.
 // The 'ops' slice must be set if (and only if) this is a blocking select.
-func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelOp) (uint32, bool) {
+func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelOp) (out uint32, res bool) {
 	mask := interrupt.Disable()
 
 	// Compaction is drained at every select, BEFORE the arms are examined, so
@@ -982,7 +982,7 @@ func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelO
 //
 // Single-threaded scheduler: the CAS always wins. The CAS is kept for
 // correctness if/when this is ported to a multi-thread scheduler.
-func pipeSelectRecheck(t *task.Task, states []chanSelectState, recvbuf unsafe.Pointer) bool {
+func pipeSelectRecheck(t *task.Task, states []chanSelectState, recvbuf unsafe.Pointer) (out bool) {
 	for i, state := range states {
 		if state.ch == nil || state.ch.class != chanClassShared {
 			continue

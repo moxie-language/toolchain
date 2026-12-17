@@ -20,11 +20,11 @@ codecTagStableSlice uint64 = 0x08 // stable string/[]byte: raw target-word heade
 // It is three target words, not three 64-bit words: on wasm32 the header is
 // 12 bytes, and encoding or decoding 24 would run past both the local and the
 // allocation the decode side makes from typ.Size().
-func codecStrHdr() uintptr { return unsafe.Sizeof(_string{}) }
+func codecStrHdr() (out uintptr) { return unsafe.Sizeof(_string{}) }
 
 // codecPtrSize is the target's word size. Tables of raw pointers inside the
 // codec are laid out in target words.
-func codecPtrSize() uintptr { return unsafe.Sizeof(uintptr(0)) }
+func codecPtrSize() (out uintptr) { return unsafe.Sizeof(uintptr(0)) }
 
 // codecDataFloor is the lowest address a real object can occupy on this target.
 // It is a property of the TARGET, not a constant, and the constant was wrong on
@@ -36,7 +36,7 @@ func codecPtrSize() uintptr { return unsafe.Sizeof(uintptr(0)) }
 // program trapped in package init, which is why the wasm half of phase 5 had
 // been skipped rather than failing. Native keeps the first page: mmap_min_addr
 // is never below it.
-func codecDataFloor() uintptr {
+func codecDataFloor() (out uintptr) {
 	if codecPtrSize() < 8 {
 		return 1024
 	}
@@ -51,7 +51,7 @@ func codecDataFloor() uintptr {
 // routinely ~0x10000, and treating that as invalid made the encoder write
 // codecTagNil for every pointer-to-pointer it was handed: fmt's newPrinter
 // returned a valid *pp that the caller received as nil.
-func codecBadPtrFloor() uintptr {
+func codecBadPtrFloor() (out uintptr) {
 	if codecPtrSize() < 8 {
 		return codecDataFloor()
 	}
@@ -1106,14 +1106,14 @@ func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 // pointee, entrySize >= pointeeSize. The decoder's table stays one word per
 // entry (it only needs the address), and the pair index is the back-reference
 // index, so the two tables stay position-aligned.
-func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) int32 {
+func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	for i := int32(0); i < ss.count; i++ {
 		if ss.ptrs[i*2] == p && uintptr(ss.ptrs[i*2+1]) >= sz { return i }
 	}
 	return -1
 }
 
-func codecSeenAdd(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) int32 {
+func codecSeenAdd(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	if ss.count >= codecSeenCap { return -1 }
 	if len(ss.ptrs)+2 > cap(ss.ptrs) {
 		ss.ptrs = codecSeenGrow(ss.ptrs, 2)
@@ -1160,7 +1160,7 @@ func codecDecodeSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 	return r
 }
 
-func codecDecodeSeenAdd(ds *codecDecodeSeen, p unsafe.Pointer) int32 {
+func codecDecodeSeenAdd(ds *codecDecodeSeen, p unsafe.Pointer) (out int32) {
 	if ds.count >= codecSeenCap { return -1 }
 	if len(ds.ptrs)+1 > cap(ds.ptrs) {
 		ds.ptrs = codecDecodeSeenGrow(ds.ptrs, 1)
@@ -1171,12 +1171,12 @@ func codecDecodeSeenAdd(ds *codecDecodeSeen, p unsafe.Pointer) int32 {
 	return n
 }
 
-func codecDecodeSeenLookup(ds *codecDecodeSeen, idx int32) unsafe.Pointer {
+func codecDecodeSeenLookup(ds *codecDecodeSeen, idx int32) (out unsafe.Pointer) {
 	if idx >= ds.count { return nil }
 	return ds.ptrs[idx]
 }
 
-func isBasicKind(k Kind) bool {
+func isBasicKind(k Kind) (out bool) {
 	return k == Bool || k == Int || k == Int8 || k == Int16 || k == Int32 || k == Int64 ||
 		k == Uint || k == Uint8 || k == Uint16 || k == Uint32 || k == Uint64 || k == Uintptr ||
 		k == Float32 || k == Float64 || k == KindUnsafePointer || k == KindChan || k == KindFunc
@@ -1619,7 +1619,7 @@ func codecDecodeInto(cb *CodecBuf, ds *codecDecodeSeen, dst unsafe.Pointer, typ 
 	memcpy(dst, dec, typ.Size())
 }
 
-func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) unsafe.Pointer {
+func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsafe.Pointer) {
 	k := typ.Kind()
 	if isBasicKind(k) {
 		sz := typ.Size()
