@@ -256,7 +256,6 @@ type buildState struct {
 	// codegen selects the IR-to-object unit: "" or "llvm" is llc, "mxc" is
 	// this tree's own backend (cmd/mxc-llc). It is a driver choice, so it
 	// changes nothing the compiler emits.
-	codegen         string
 	selfHash        string
 	selfBinary      string
 	buildID         string
@@ -378,6 +377,7 @@ type buildState struct {
 	// scratchDirs are the build scratch directories this run created; cleanup
 	// removes them unless -work keeps them.
 	scratchDirs []string
+	codegen string
 }
 
 bst *buildState
@@ -5411,7 +5411,7 @@ func mxhParseIfaceMethods(d string, start, end int32) (methods []*types.IfaceMet
 			if eqIdx > seg {
 				mname := string(d[seg:eqIdx])
 				msig := parseSignatureDesc(string(d[eqIdx+1 : i]))
-				push(methods, types.NewTCIfaceMethod(mname, msig))
+				growMethods(&methods, types.NewTCIfaceMethod(mname, msig))
 			}
 			seg = i + 1
 		}
@@ -9679,10 +9679,16 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		}
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
 		if bst.codegen == "mxc" {
-			// The backend reads the emitted IR itself: no clang, no opt, and the
-			// object step's input is the text under a .ll name.
-			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
-			writeFile(bcFile, []byte(ir), 0644)
+			// The backend reads the emitted IR itself: no clang, no opt. The
+			// module was STREAMED to llFile above and `ir` is empty in that
+			// path, so naming a fresh file and writing `ir` into it produced a
+			// zero-byte .ll for every package, hence a 640-byte object for
+			// every package, hence a link that failed at the first undefined
+			// symbol. The object step's input is the file the emitter wrote.
+			bcFile = llFile
+			if len(ir) > 0 {
+				writeFile(bcFile, []byte(ir), 0644)
+			}
 		} else {
 			// Defer clang call - collect for parallel execution after all IR emitted.
 			growStrLists(&deferredClang, []string{clang, "--target=" | triple, "-emit-llvm", "-c", "-Wno-everything", "-Xclang", "-disable-O0-optnone", llFile, "-o", bcFile})
@@ -9732,12 +9738,15 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 		if !runPool(deferredClang, nproc) {
 			fatal("object compile failed")
 		}
-		// Cache the .bc files
-		for _, pkg := range pkgs {
-			cacheCompiledBc(cacheBase, tmpdir, pkg.path, pkgHash(pkg), pkg.version)
-		}
-		memLine("  cached-bc")
 	}
+	// Cache every package's module. This ran only when a clang batch existed,
+	// which is the same condition as "the build is not the backend's" - so a
+	// -codegen=mxc build that compiled no C file filled nothing and the next
+	// build was cold again.
+	for _, pkg := range pkgs {
+		cacheCompiledBc(cacheBase, tmpdir, pkg.path, pkgHash(pkg), pkg.version)
+	}
+	memLine("  cached-bc")
 	return []string(bcs), hasRT
 }
 
@@ -9747,11 +9756,24 @@ func buildPkgsSerial(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string, f
 // package's bitcode (megabytes each) stayed live in the caller's arena until
 // the whole build returned.
 func cacheCompiledBc(cacheBase, tmpdir, pkgPath, hash, version string) {
+	// The backend reads the streamed IR text and never runs the optimizer, so
+	// the file is the one the emitter wrote, at the streaming path, and it must
+	// NOT be optimized: opt would rewrite the text into bitcode in place and
+	// the backend then rejects the module with "unsupported top-level construct
+	// 'BC'". Naming .bc here made every -codegen=mxc build cold as well - the
+	// file was never found, so the cache was never filled and the next build
+	// recompiled the whole closure.
+	text := bst != nil && bst.codegen == "mxc"
 	bcFile := mxutil.JoinPath(tmpdir, safeName(pkgPath) | ".bc")
+	if text {
+		bcFile = stableLlPath(tmpdir, pkgPath)
+	}
 	if !mxutil.FileExists(bcFile) {
 		return
 	}
-	optBc(bcFile)
+	if !text {
+		optBc(bcFile)
+	}
 	mkdirAll(mxutil.JoinPath(cacheBase, safeName(pkgPath)), 0755)
 	data, rok := mxutil.ReadFile(bcFile)
 	if rok {

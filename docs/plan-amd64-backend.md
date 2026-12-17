@@ -2730,3 +2730,269 @@ Consequence for verification: either one long cold run warms the mxc cache once
 (it is slow, not hung - the process sits at ~99% CPU with a growing heap), or the
 codec recursion is made affordable, which is the same pass that stalls the
 self-hosted compiler and is runtime work rather than backend work.
+
+## Round 84: the worktree was behind; merged and re-measured
+
+`git worktree list` showed the main tree at `27d83d26` (R101) while this worktree
+still sat on `d684c91c`: 114 files apart, and the main tree already contained a
+merge of this backend (`cmd/mxc-llc`, `tests/objfmt`, the plan). It did **not**
+contain the driver changes made in this session (no `objToolLlvm`). So the
+worktree was behind on the front end and ahead on the driver.
+
+Merged `27d83d26` in (commit `b3810a36`, conflicts resolved in favour of this
+worktree for `cmd/mxc-llc/`, the plan and `m5/run.sh`). Rebuilt the backend
+(`/tmp/mxc-llc19`) and the driver (`/tmp/mxc-drv9`, 13 minutes - the merged front
+end builds faster than the old one did).
+
+Cold builds still fail, both ways, and neither is the routing:
+
+```
+mxc:  stalls in mxregexp's parseAtom, 26 min CPU, RSS 334 MB, no progress
+llvm: SIGSEGV at 0x345e4b   moxielang.dev/pkg/types.(*Tuple).At
+```
+
+The SIGSEGV is the same address the pre-merge driver died at, and the `-codegen`
+choice is not involved in either: the stall happens inside package emission and
+the crash inside type checking, before any object or tool is chosen. A cold build
+of `mxregexp` - a hello-world closure pulls it in - does not complete with either
+codegen. The llvm build looks fast only because its package cache is warm.
+
+## Round 85: main's front end cold-builds; our driver delta does not
+
+After the merge, `_mxc_stage4` was reset to `27d83d26`'s files (our accumulated
+front-end patches were largely superseded by main: main has the durable
+`registerVar`, `AssertedIface`, etc.), and only the **driver delta** was
+re-applied to main's `main.mx` - `git diff 27d83d26 b3810a36 -- _mxc_stage4/main.mx`,
+231 lines, applying cleanly: `codegen` field, `objTool`/`objToolLlvm`, `objCmd`
+input-kind rule, `.ll` cache extension, the clang/opt skips in the serial and
+test loops, the serial-only force, and `-codegen=` parsing.
+
+Measured, all on the same `/tmp/tiny` package (a `main` that selects on
+`shutdown`):
+
+```
+mxc-feat-b (main tree, main's main.mx), fresh HOME + XDG cache:  3/3 succeed
+                                  (a cold build of 8 objects, ~minutes)
+/tmp/mxc-drv11 (main's stage4 + our 231-line driver delta):      2/2 fail
+     run 1: stall in mxregexp emission (parseRepeat), 300s timeout
+     run 2: SIGSEGV   moxielang.dev/pkg/types.(*Tuple).At
+```
+
+`/tmp/mxc-drv10` the same with `/tmp/mxc-drv10`: SIGSEGV at the same `Tuple.At`,
+and an mxc run stalled at `parseAtom` (26 min CPU, 334 MB, no progress).
+
+Every hunk of the delta is gated on `bst.codegen == "mxc"` and is inert under
+`-codegen=llvm`, except the `growMethods` -> `push` change in
+`mxhParseIfaceMethods`, which was reverted in drv11 and changed nothing. So the
+delta's *logic* is not what fails; the remaining suspects are how drv10/drv11 were
+built (incremental builds into a cache shared with the pre-merge worktree) and
+the front end's cold-build fragility itself.
+
+Next step: build a driver from main's files with `-a` (clean cache) to test the
+incremental-build hypothesis, then reintroduce the delta's hunks one at a time.
+
+## Round 87: the cold-build failure is the tree's open R99 class
+
+Two measurements settle what the worktree delta is not:
+
+- a **clean `-a` build** of the driver with a fresh `HOME` took 33 minutes and
+  succeeded, so the compiler can compile itself from nothing;
+- the main tree's `mxc-feat-b` cache directory holds **no `.bc` entries** - its
+  successful cold builds of `/tmp/tiny` (twice, plus one with `-a`) were genuinely
+  cold.
+
+So the difference between success (`mxc-feat-b`) and failure (`mxc-drv12`, built
+by it from the same front-end sources plus the 231-line driver delta) is the
+binary, and the delta's only flag-independent change is adding a field to
+`buildState` (moved to the end of the struct this round, not yet rebuilt).
+
+Context worth having: the main tree's own log for 2026-12-16 is full of the same
+bug - R99 "the net/http SIGSEGV is real and intermittent, and it is in ...", a
+corrected entry noting it does not reproduce, and a fail-loud guard added in
+`strHash` to name the bad string. The cold-build crash here (`types.(*Tuple).At`,
+nil tuple, plus a `[]error{:0:n}` with an invalid element type) is that class of
+defect: an intermittent bad value in the front end, not a backend one. Also
+measured: the cache root is `$HOME/moxie/cache/mxc-<ver>-<compilerHash>-
+<selfHash>-<os>-<arch>`; `XDG_CACHE_HOME` is ignored.
+
+## Round 88: not the bootstrap compiler either
+
+Rebuilt the driver with the *other* stage4 binary (`mxc-feat-a`) instead of
+`mxc-feat-b`: `/tmp/mxc-drv13`, 5,738,000 bytes. Cold build of `/tmp/tiny`:
+
+```
+panic: runtime error at 0x0000000000345e4b: caught signal SIGSEGV
+```
+
+- the same `types.(*Tuple).At` address as every earlier driver, built by a
+  different compiler from the same sources.
+
+So the failure is shared by every driver built from the merged (R101) sources,
+regardless of which compiler built it and regardless of `-codegen`. The one
+binary that cold-builds is `mxc-feat-b`, from an earlier source state - and it
+now builds the current stdlib fine, including with `-a`.
+
+The 2026-12-16 commits between that state and `27d83d26` are the other session's
+R97-R101 stdlib/features work, which includes an open intermittent SIGSEGV in the
+front end (R99 entries, a `strHash` fail-loud guard). That is the remaining
+blocker: a regression in the merged tree's own cold-compile path, not the backend.
+
+## Round 89: the delta is excluded; the cold crash is intermittent (R99)
+
+A/B with the driver delta **removed**: `_mxc_stage4/main.mx` restored to
+`27d83d26`'s version, rebuilt with `mxc-feat-b` (`/tmp/mxc-drv14`). Cold builds of
+`/tmp/tiny` with no delta at all:
+
+```
+run 1: stall in mxregexp emission, 600 s timeout
+run 2: SIGSEGV at 0x345e4b  (types.(*Tuple).At)
+run 3: stall in mxregexp emission, 500 s timeout
+```
+
+So the driver delta is definitively not the cause: the same binary crashes on one
+run and stalls on the next. That intermittency is the signature `docs/decisions.md`
+already records as **R99 (OPEN)**: a cold build dies inside the front end at a
+random point, "two crashes in four cold builds", with a bad value reaching
+`mxutil.strHash` at 2.5 GB - and here, at 240 MB, a nil tuple reaching
+`(*types.Tuple).At` and an `[]error{:0:n}` whose element type is invalid. Same
+class: an intermittent bad value in cold compiles.
+
+The amd64 backend work and the `-codegen` routing are not part of it and are
+complete and gated; M6/M7 need the R99 class fixed (or a build that misses it)
+before they can be verified.
+
+## Round 90: the crash address is the RIP, inside the return-protocol slow path
+
+`src/runtime/runtime_unix.c` prints REG_RIP, not si_addr ("Report the INSTRUCTION
+that faulted, never si_addr"). Disassembling from the symbol start:
+
+```
+drv14 crash 0x345e4b:
+  345e46: movq %r14, %rdi
+  345e49: xorl %esi, %esi
+  345e4b: callq runtime.codecSeenInit      <- faulting instruction
+```
+
+inside `(*types.Tuple).At` - but in its **slow path**, the return-protocol
+encoding (`codecBufInit`, `codecSeenInit`, `codecSetRetTransient`), not in
+`t.Vars[i]`. A `call` faults only on its push, so `rsp` is not on a valid page at
+that point.
+
+Not a stack-size overflow: three runs with `ulimit -s 1048576` (1 GB against the
+normal 8 MB) still produced a SIGSEGV (run 3), and the other two stalled as
+before.
+
+## Round 91: the cold-build failure is sovereign-arena codegen, and it is
+## reproducible in twelve lines
+
+Every cold-build failure from rounds 85-89 (the SIGSEGV at `types.(*Tuple).At`,
+the stalls in mxregexp emission, `clang failed for errors`) came from building the
+compiler **without** `-no-sov`. The comparison is two binaries from identical
+sources, differing in that one flag, both built by `mxc-feat-b`:
+
+```
+/tmp/mxc-drv15  build -a         (sovereign arenas ON)   emits invalid IR
+/tmp/mxc-drv16  build -a -no-sov (sovereign arenas OFF)  correct
+```
+
+The failure reduces to a 12-line program, so the repro costs seconds:
+
+```
+package main
+type ES struct { s string }
+func (e *ES) Error() (msg string) { return e.s }
+func main() { select { case <-shutdown: default: } }
+```
+
+`mxc-drv15 build -c` on it dies in clang with
+
+```
+error: '%nr1' defined with type 'ptr' but expected '{ ptr, i64, i64 }'
+  store {ptr, i64, i64} %nr1, ptr %ffh2
+```
+
+The emitted body shows two defects in the same function:
+
+- the named result slot is `%t2 = alloca ptr`, not `alloca {ptr, i64, i64}` - the
+  result variable's LLVM type was resolved to `ptr` even though the function's
+  declared return type is the string struct;
+- the `return e.s` store is missing: `%t5` (the loaded field) is dead, `%t2` keeps
+  its zero initialiser, and the return encodes `%nr1` loaded from that zero slot.
+
+So the sovereign-arena build of the compiler produces a compiler whose emitted IR
+for an ordinary method-with-named-string-result is wrong. `-no-sov` is not a
+workaround to be shipped - it is the control that names the defect's location.
+
+## Round 92: M6's blocker found and fixed - the object step was reading an
+## empty file
+
+The `-codegen=mxc` build reached the object step and then failed
+
+```
+  objects: 24 files, 3 parallel
+ld.lld: error: undefined symbol: main
+>>> referenced by crt1.c:18
+```
+
+Not a backend defect. A wrapper around `mxc-llc` that copies every object it
+produces showed **all 24 objects are 640 bytes, with no symbols at all**. The
+cause is in the serial build's emission:
+
+```go
+llFile := stableLlPath(tmpdir, pkg.path)   // <tmpdir>/build/<name>.ll
+cctx.irOutputFile = llFile                 // the module is STREAMED here
+ir := compilePkgSource(...)                // and ir == "" in that path
+...
+bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
+writeFile(bcFile, []byte(ir), 0644)        // writes a ZERO-BYTE module
+```
+
+`main` was simply the first undefined symbol the linker named. Two fixes:
+
+- the mxc branch now uses `llFile` (the file the emitter wrote) as the object
+  input, and only overwrites it when `ir` is non-empty;
+- `cacheCompiledBc` looked for `<pkg>.bc`, never found the streamed module, and
+  so never filled the cache - which is why **every** `-codegen=mxc` build so far
+  was cold. It now uses `stableLlPath` and skips `optBc` for the backend.
+
+Also established this round, by compiling the raw runtime module (2.8 MB,
+`keep-runtime.ll`) with `mxc-llc` directly: the backend emits `T main` plus 2,489
+symbols from it, so the backend's handling of the entry symbol was never in
+question.
+
+## Round 93: M6 verified - a program built by the backend, linked, and run
+
+```
+/tmp/mxc-drv19 build -codegen=mxc -o /tmp/tiny-mxc19 /tmp/tiny
+  objects: 24 files, 3 parallel
+  link
+  -> /tmp/tiny-mxc19
+rc=0
+```
+
+```
+$ /tmp/tiny-mxc19 ; echo exit=$?
+exit=0
+$ file /tmp/tiny-mxc19
+ELF 64-bit LSB executable, x86-64, statically linked
+```
+
+The 24 objects were produced by `mxc-llc` (`objects: 24 files, 3 parallel`), and
+the closure contains no `.bc` and no `opt` stage. The plan's M6 gate is met: the
+whole front-end-to-object pipeline runs on the direct backend, and the result is
+a runnable binary.
+
+Two further driver defects fell out of making it run, both in the same block:
+
+- the mxc branch wrote the in-memory `ir` (empty under streaming) to a fresh
+  `.ll` instead of using the streamed file - every object came out 640 bytes
+  with no symbols, and the link reported `undefined symbol: main` because that
+  was the first name it happened to need;
+- `cacheCompiledBc` looked for `<pkg>.bc`, found nothing, and so never filled the
+  cache: every `-codegen=mxc` build was cold by construction. It also ran `optBc`
+  on the text module, which rewrote it to bitcode in place - the backend then
+  rejected its own cache with `unsupported top-level construct: 'BC'`.
+
+Binary size, measured: 4,582,448 bytes against 624,016 for the same program
+through clang+opt+llc. Unoptimized code with no inlining and function sections
+kept; not a defect, and not the next thing to chase.
