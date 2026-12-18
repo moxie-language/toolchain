@@ -1174,6 +1174,18 @@ func isUserPackageByPath(path string) bool {
 	if strings.HasPrefix(path, "golang.org/x/") {
 		return false
 	}
+	// This tree's own packages are the standard library and the toolchain, not
+	// user code. The dot test is a proxy for "not ours" and it fails on the
+	// module path: moxielang.dev/src/net/http has dots, so every stdlib package
+	// was treated as user code whenever it was reached by module path rather
+	// than by a relative one - the same package exempt or enforced depending on
+	// the build root.
+	if strings.HasPrefix(path, "moxielang.dev/src/") || strings.HasPrefix(path, "moxielang.dev/pkg/") {
+		return false
+	}
+	if strings.HasPrefix(path, "src/") || strings.HasPrefix(path, "pkg/") {
+		return false
+	}
 	return strings.Contains(path, ".")
 }
 
