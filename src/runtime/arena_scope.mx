@@ -22,6 +22,7 @@ import (
 // what it measures.
 
 arenaScopeMax = int32(64)
+fineAllocMax = int32(193)
 
 // Scopes the runtime itself names. Everything else is the shell's: leaving 0
 // unnamed is deliberate, so that an allocation nobody accounted for is visible
@@ -36,7 +37,10 @@ type arenaScopeRec struct {
 	arenas int32
 }
 
-arenaScopes [64]arenaScopeRec
+// Carved from the domain block in initDomain (see alloc.mx): the counters must
+// exist from the first allocation, and a slice is the type; the block is the
+// storage.
+arenaScopes []arenaScopeRec
 arenaScopeCurrent int32
 
 // --- allocation-size histogram (phase 0b) ---
@@ -111,10 +115,10 @@ func AllocHistogram() (counts []uint64, bytes []uint64) {
 // cannot separate 32 from 63, and a compiler-emit probe found the entire
 // per-fragment cost (region.md 0.3j) inside one such bin, so the exact size is
 // what identifies the site.
-fineAllocCount [193]uint32
+fineAllocCount []uint32
 
 func recordFineAlloc(size uintptr) {
-	if size >= 1 && size <= 192 {
+	if size >= 1 && size <= 192 && int32(size) < int32(len(fineAllocCount)) {
 		fineAllocCount[size]++
 	}
 }
@@ -264,7 +268,7 @@ func ArenaDomainExitCheck() {
 // returns the previous one so a caller can restore it.
 func SetArenaScope(id int32) (prev int32) {
 	prev = arenaScopeCurrent
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(arenaScopes)) {
 		arenaScopeCurrent = id
 	}
 	return prev
@@ -280,10 +284,10 @@ func ArenaScope() (id int32) {
 // A region is the unit an arena grows by. One that is added and never unmapped
 // costs its whole mapping whether or not its bytes are reported as "used", which
 // is why the byte counters can look clean while RSS climbs.
-regionAddCount [64]uint64
-regionAddBytes [64]uint64
-regionFreeCount [64]uint64
-regionFreeBytes [64]uint64
+regionAddCount []uint64
+regionAddBytes []uint64
+regionFreeCount []uint64
+regionFreeBytes []uint64
 sysMapCount uint64
 sysMapBytes uint64
 sysUnmapCount uint64
@@ -291,7 +295,7 @@ sysUnmapBytes uint64
 
 // RecordRegionAdd charges one region acquisition to a scope.
 func RecordRegionAdd(id int32, bytes uintptr) {
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(regionAddCount)) {
 		regionAddCount[id]++
 		regionAddBytes[id] += uint64(bytes)
 	}
@@ -299,7 +303,7 @@ func RecordRegionAdd(id int32, bytes uintptr) {
 
 // RecordRegionFree charges region releases to a scope.
 func RecordRegionFree(id int32, count uintptr, bytes uintptr) {
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(regionFreeCount)) {
 		regionFreeCount[id] += uint64(count)
 		regionFreeBytes[id] += uint64(bytes)
 	}
@@ -387,13 +391,13 @@ func RecordSovRegionFree(count uintptr, bytes uintptr) {
 }
 
 func arenaScopeAlloc(id int32, size uintptr) {
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(arenaScopes)) {
 		arenaScopes[id].alloc += uint64(size)
 	}
 }
 
 func arenaScopeFreed(id int32, size uintptr) {
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(arenaScopes)) {
 		arenaScopes[id].freed += uint64(size)
 		arenaScopes[id].resets++
 	}
@@ -425,7 +429,7 @@ type rootSizeRec struct {
 	bytes uint64
 }
 
-rootSizes [24]rootSizeRec
+rootSizes []rootSizeRec
 rootSizeN int32
 
 // RecordRootSize records one direct allocation into the root arena.
@@ -443,7 +447,7 @@ func RecordRootSize(size uintptr) {
 			return
 		}
 	}
-	if rootSizeN < rootSizeMax {
+	if rootSizeN < int32(len(rootSizes)) {
 		rootSizes[rootSizeN].size = size
 		rootSizes[rootSizeN].count = 1
 		rootSizes[rootSizeN].bytes = uint64(size)
@@ -470,7 +474,7 @@ type bigAllocRec struct {
 	count uint64
 }
 
-bigAllocs [24]bigAllocRec
+bigAllocs []bigAllocRec
 bigAllocN int32
 bigAllocOverflow uint64
 
@@ -488,7 +492,7 @@ func RecordBigAlloc(size uintptr, scope int32) {
 			return
 		}
 	}
-	if bigAllocN < bigAllocMax {
+	if bigAllocN < int32(len(bigAllocs)) {
 		bigAllocs[bigAllocN].size = size
 		bigAllocs[bigAllocN].scope = scope
 		bigAllocs[bigAllocN].count = 1
@@ -534,14 +538,14 @@ func arenaTraceWanted() (on bool) {
 }
 
 func arenaScopeArena(id int32) {
-	if id >= 0 && id < arenaScopeMax {
+	if id >= 0 && id < int32(len(arenaScopes)) {
 		arenaScopes[id].arenas++
 	}
 }
 
 // resetArenaScopeStats clears the counters so a measurement can start from zero.
 func ResetArenaScopeStats() {
-	for i := int32(0); i < arenaScopeMax; i++ {
+	for i := int32(0); i < int32(len(arenaScopes)); i++ {
 		arenaScopes[i].alloc = 0
 		arenaScopes[i].freed = 0
 		arenaScopes[i].resets = 0
