@@ -40,15 +40,25 @@ func firstArrayType(files []*ast.File) (pos token.Pos, ok bool) {
 	return token.NoPos, false
 }
 
-// userImportPath mirrors restrict.go's isUserPackage for a package known only
-// by its import path: main packages are user code, stdlib paths (no dot) and
-// the vendored golang.org/x tree are not.
+// userImportPath mirrors restrict.go's isUserPackageByPath for a package known
+// only by its import path. It is a second copy of that predicate, and the copy
+// drifted: it still stripped a vendor/ prefix and exempted golang.org/x after
+// the tree moved to src/x/ (R128), and it lacked the src/ exemption (R117), so
+// legacy rejected stdlib packages for declaring array types while stage4
+// accepted them. Keep the two in step; the rules below are the ones stage4
+// applies.
 func userImportPath(path string) bool {
 	if path == "main" || path == "command-line-arguments" {
 		return true
 	}
-	path = strings.TrimPrefix(path, "vendor/")
-	if strings.HasPrefix(path, "golang.org/x/") {
+	// This tree's own packages are the standard library and the toolchain, not
+	// user code. The module path contains dots, so the dot test alone made every
+	// stdlib package user code when it was reached by module path rather than by
+	// a relative one.
+	if strings.HasPrefix(path, "moxielang.dev/src/") || strings.HasPrefix(path, "moxielang.dev/pkg/") {
+		return false
+	}
+	if strings.HasPrefix(path, "src/") || strings.HasPrefix(path, "pkg/") {
 		return false
 	}
 	return strings.Contains(path, ".")

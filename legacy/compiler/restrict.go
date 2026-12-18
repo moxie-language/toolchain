@@ -45,11 +45,10 @@ func (b *builder) isUserPackage(pkg *ssa.Package) bool {
 	if path == "main" || path == "command-line-arguments" {
 		return true
 	}
-	// The former src/vendor/golang.org/x/... tree now lives at src/x/... under
-	// this module, so the vendor-prefix strip and the golang.org/x exemption are
-	// gone with it: those packages are this tree's own and the src/ rule below
-	// covers them.
-	return strings.Contains(path, ".")
+	// One rule set, not two: the by-path predicate below carries the src/ and
+	// pkg/ exemptions that keep this tree's own packages out of the user rules.
+	// This copy had drifted and was still classifying them as user code.
+	return isUserPackageByPath(path)
 }
 
 // isInitFunc returns true if fn is an init function (package init, synthetic
@@ -1165,9 +1164,6 @@ func isUserPackageByPath(path string) bool {
 		// Note: this only works when path is "main" - the real path info
 		// is provided by the caller via pkg.ImportPath for compiler packages.
 		return true
-	}
-	if strings.HasPrefix(path, "golang.org/x/") {
-		return false
 	}
 	// This tree's own packages are the standard library and the toolchain, not
 	// user code. The dot test is a proxy for "not ours" and it fails on the
