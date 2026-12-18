@@ -485,6 +485,13 @@ func initDomain(capacity uintptr) {
 	dr.fnTop = 0
 	dr.domTop = 0
 	domainRoot = dr // write TLS slot once
+	// The switch ring is about 1.4 MB, too large for the header block, so it
+	// comes from the root arena now that one exists. Nothing can be mid-switch
+	// here, so the first allocation cannot re-enter curEvNote.
+	curSwOld = rawSliceUptr(uintptr(ArenaAlloc(&dr.root, uintptr(curSwMax)*8)), curSwMax)
+	curSwNew = rawSliceUptr(uintptr(ArenaAlloc(&dr.root, uintptr(curSwMax)*8)), curSwMax)
+	curSwDep = rawSliceI32(uintptr(ArenaAlloc(&dr.root, uintptr(curSwMax)*4)), curSwMax)
+	curSwKnd = rawSliceU8(uintptr(ArenaAlloc(&dr.root, uintptr(curSwMax))), curSwMax)
 }
 
 // domainHeaderSize returns the aligned offset at which carved domain
@@ -653,10 +660,15 @@ func CurrentArena() (a *Arena) {
 // everything after it allocates into the wrong one; this ring makes that visible
 // at the check that first notices it. Debug instrumentation, compiled in and
 // known-cheap (three stores per switch).
-curSwOld [65536]uintptr
-curSwNew [65536]uintptr
-curSwDep [65536]int32
-curSwKnd [65536]uint8
+// curSwMax entries, carved from the root arena at the end of initDomain: about
+// 1.4 MB does not belong in the header block, and the ring must not allocate
+// lazily because curEvNote is called from the switch it records. Before that
+// point the tables are empty and curEvNote drops the event.
+curSwMax = int32(65536)
+curSwOld []uintptr
+curSwNew []uintptr
+curSwDep []int32
+curSwKnd []uint8
 curSwN int32
 
 // arena stack events, for the debug ring: who changed the shape of the fn stack
@@ -669,10 +681,10 @@ evPush  uint8 = 5 // FnArenaPush: function frame pushed
 evPop   uint8 = 6 // FnArenaPop: function frame popped
 
 func curEvNote(kind uint8, old, new *Arena) {
-	if domainRoot == nil {
+	if domainRoot == nil || len(curSwOld) == 0 {
 		return
 	}
-	i := curSwN & 65535
+	i := curSwN & (curSwMax - 1)
 	curSwKnd[i] = kind
 	curSwOld[i] = uintptr(unsafe.Pointer(old))
 	curSwNew[i] = uintptr(unsafe.Pointer(new))
@@ -698,7 +710,10 @@ func CurSwitchCount() (n int32) {
 }
 
 func CurSwitchAt(k int32) (old, cur uintptr, depth int32, kind uint8) {
-	i := k & 65535
+	if len(curSwOld) == 0 {
+		return
+	}
+	i := k & (curSwMax - 1)
 	return curSwOld[i], curSwNew[i], curSwDep[i], curSwKnd[i]
 }
 
@@ -1497,7 +1512,8 @@ sovMaxZeroRuns int32 = 4
 // see a valid pointer to zeroed bytes - a nil slice, an empty string - rather
 // than the recycled contents of that address.
 func sovZeroRuns(g *sovGroup, lo, hi uintptr) {
-	var runs [4][2]uintptr
+	// Flat pairs rather than a [4][2]uintptr: lo at 2n, hi at 2n+1.
+	runs := []uintptr{:sovMaxZeroRuns * 2}
 	n := int32(0)
 	add := func(a, b uintptr) {
 		if a < lo {
@@ -1510,8 +1526,8 @@ func sovZeroRuns(g *sovGroup, lo, hi uintptr) {
 			return
 		}
 		if n < sovMaxZeroRuns {
-			runs[n][0] = a
-			runs[n][1] = b
+			runs[2*n] = a
+			runs[2*n+1] = b
 			n++
 		}
 	}
@@ -1534,8 +1550,8 @@ func sovZeroRuns(g *sovGroup, lo, hi uintptr) {
 		}
 	}
 	for i := int32(0); i < n; i++ {
-		a := runs[i][0]
-		b := runs[i][1]
+		a := runs[2*i]
+		b := runs[2*i+1]
 		memzero(unsafe.Pointer(a), b-a)
 	}
 }
@@ -4742,7 +4758,7 @@ func SovDomainReport(tag string) {
 	// is named in one line instead of guessed at from a debugger.
 	printstring(" bins=")
 	if sovTopGroupCache != nil && !sovTopGroupCache.released {
-		var cnt [8]int32
+		cnt := []int32{:8}
 		recs := sovTopGroupCache.recs
 		for i := int32(0); i < int32(len(recs)); i++ {
 			r := recs[i]
@@ -4779,8 +4795,8 @@ func SovDomainReport(tag string) {
 	// largest live records, so a histogram bucket becomes a named allocation.
 	printstring(" big=")
 	if sovTopGroupCache != nil && !sovTopGroupCache.released {
-		var top [4]uintptr
-		var tds [4]*RawType
+		top := []uintptr{:4}
+		tds := []*RawType{:4}
 		recs := sovTopGroupCache.recs
 		for i := int32(0); i < int32(len(recs)); i++ {
 			r := recs[i]
@@ -5623,6 +5639,16 @@ func assertLen(n int32, maxLen int32) {
 
 func rawSliceScope(base uintptr, n int32) (s []arenaScopeRec) {
 	s = unsafe.Slice((*arenaScopeRec)(unsafe.Pointer(base)), n)
+	return
+}
+
+func rawSliceI32(base uintptr, n int32) (s []int32) {
+	s = unsafe.Slice((*int32)(unsafe.Pointer(base)), n)
+	return
+}
+
+func rawSliceU8(base uintptr, n int32) (s []uint8) {
+	s = unsafe.Slice((*uint8)(unsafe.Pointer(base)), n)
 	return
 }
 
