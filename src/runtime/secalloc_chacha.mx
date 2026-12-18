@@ -18,8 +18,13 @@ package runtime
 secChachaKeySize   = 32
 secChachaNonceSize int32 = 8
 
-func _secChachaSigma() (out [4]uint32) {
-	return [4]uint32{0x61707865, 0x3320646e, 0x79622d32, 0x6b206574}
+func _secChachaSigma() (out []uint32) {
+	out = []uint32{:4}
+	out[0] = 0x61707865
+	out[1] = 0x3320646e
+	out[2] = 0x79622d32
+	out[3] = 0x6b206574
+	return
 }
 
 func secChachaXORKeyStream(dst, src, nonce, key []byte, rounds int32) {
@@ -36,29 +41,33 @@ func secChachaXORKeyStream(dst, src, nonce, key []byte, rounds int32) {
 		runtimePanic("secalloc: chacha dst too small")
 	}
 
-	var state [64]byte
-	var block [64]byte
+	state := []byte{:64}
+	block := []byte{:64}
 
 	sigma := _secChachaSigma()
-	secPutUint32LE(state[0:], sigma[0])
-	secPutUint32LE(state[4:], sigma[1])
-	secPutUint32LE(state[8:], sigma[2])
-	secPutUint32LE(state[12:], sigma[3])
-	copy(state[16:48], key)
-	copy(state[56:64], nonce)
+	secPutUint32LEAt(state, 0, sigma[0])
+	secPutUint32LEAt(state, 4, sigma[1])
+	secPutUint32LEAt(state, 8, sigma[2])
+	secPutUint32LEAt(state, 12, sigma[3])
+	for i := int32(0); i < 32; i++ {
+		state[16+i] = key[i]
+	}
+	for i := int32(0); i < 8; i++ {
+		state[56+i] = nonce[i]
+	}
 
 	// The walk keeps offsets: a sub-slice of dst is a copy, so advancing with
 	// dst = dst[64:] would XOR every block after the first into a throwaway.
 	pos := int32(0)
 	for int32(len(src))-pos >= 64 {
-		secChachaBlock(&block, &state, rounds)
+		secChachaBlock(block, state, rounds)
 		for i := int32(0); i < 64; i++ {
 			dst[pos+i] = src[pos+i] ^ block[i]
 		}
 		pos += 64
 	}
 	if n := int32(len(src)) - pos; n > 0 {
-		secChachaBlock(&block, &state, rounds)
+		secChachaBlock(block, state, rounds)
 		for i := int32(0); i < n; i++ {
 			dst[pos+i] = src[pos+i] ^ block[i]
 		}
@@ -67,7 +76,7 @@ func secChachaXORKeyStream(dst, src, nonce, key []byte, rounds int32) {
 
 // secChachaBlock runs the ChaCha core on state, writes 64 bytes of
 // keystream to dst, and increments the 64-bit counter at state[48:56].
-func secChachaBlock(dst *[64]byte, state *[64]byte, rounds int32) {
+func secChachaBlock(dst, state []byte, rounds int32) {
 	v00 := secLoadUint32LE(state[0:])
 	v01 := secLoadUint32LE(state[4:])
 	v02 := secLoadUint32LE(state[8:])
@@ -215,37 +224,39 @@ func secChachaBlock(dst *[64]byte, state *[64]byte, rounds int32) {
 
 	// Increment 64-bit counter at state[48:56].
 	s12++
-	secPutUint32LE(state[48:], s12)
+	secPutUint32LEAt(state, 48, s12)
 	if s12 == 0 {
 		s13++
-		secPutUint32LE(state[52:], s13)
+		secPutUint32LEAt(state, 52, s13)
 	}
 
-	secPutUint32LE(dst[0:], v00)
-	secPutUint32LE(dst[4:], v01)
-	secPutUint32LE(dst[8:], v02)
-	secPutUint32LE(dst[12:], v03)
-	secPutUint32LE(dst[16:], v04)
-	secPutUint32LE(dst[20:], v05)
-	secPutUint32LE(dst[24:], v06)
-	secPutUint32LE(dst[28:], v07)
-	secPutUint32LE(dst[32:], v08)
-	secPutUint32LE(dst[36:], v09)
-	secPutUint32LE(dst[40:], v10)
-	secPutUint32LE(dst[44:], v11)
-	secPutUint32LE(dst[48:], v12)
-	secPutUint32LE(dst[52:], v13)
-	secPutUint32LE(dst[56:], v14)
-	secPutUint32LE(dst[60:], v15)
+	secPutUint32LEAt(dst, 0, v00)
+	secPutUint32LEAt(dst, 4, v01)
+	secPutUint32LEAt(dst, 8, v02)
+	secPutUint32LEAt(dst, 12, v03)
+	secPutUint32LEAt(dst, 16, v04)
+	secPutUint32LEAt(dst, 20, v05)
+	secPutUint32LEAt(dst, 24, v06)
+	secPutUint32LEAt(dst, 28, v07)
+	secPutUint32LEAt(dst, 32, v08)
+	secPutUint32LEAt(dst, 36, v09)
+	secPutUint32LEAt(dst, 40, v10)
+	secPutUint32LEAt(dst, 44, v11)
+	secPutUint32LEAt(dst, 48, v12)
+	secPutUint32LEAt(dst, 52, v13)
+	secPutUint32LEAt(dst, 56, v14)
+	secPutUint32LEAt(dst, 60, v15)
 }
 
 func secLoadUint32LE(b []byte) (out uint32) {
 	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
 }
 
-func secPutUint32LE(b []byte, v uint32) {
-	b[0] = byte(v)
-	b[1] = byte(v >> 8)
-	b[2] = byte(v >> 16)
-	b[3] = byte(v >> 24)
+// secPutUint32LEAt writes v little-endian at off. It takes the parent and an
+// offset because a subslice is a copy: state[4:] would be a throwaway.
+func secPutUint32LEAt(b []byte, off int32, v uint32) {
+	b[off] = byte(v)
+	b[off+1] = byte(v >> 8)
+	b[off+2] = byte(v >> 16)
+	b[off+3] = byte(v >> 24)
 }
