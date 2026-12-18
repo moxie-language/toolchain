@@ -66,3 +66,30 @@ three ways that a slice changes:
    through the parameter slice, which is the caller's buffer.
 
 The XOR walk already keeps offsets (`pos`), so it needs no change.
+
+## spawn tables - the design, not yet applied
+
+Three package-scope tables are `[16]*channel`: `spawnChanSet` (the parent's
+handles), `spawnChanCopy` (the child's) and `handoffChans`. They are written by
+index during one spawn call and read by the child, so they must outlive the
+call, which is why they are package state rather than locals.
+
+They take the same treatment as the accounting tables (R130): a pointer-slice
+carve helper beside `rawSliceScope`/`rawSliceU32` in `alloc.mx`, called from
+`initDomain` with the region pointer `p` it already threads through:
+
+    func rawSliceChanPtr(p uintptr, n int32) (s []*channel) {
+        s = unsafe.Slice((**channel)(unsafe.Pointer(p)), n)
+        return
+    }
+
+plus three carves (`spawnChanSet = rawSliceChanPtr(p, 16)`, and the same for the
+other two) and the field declarations changed to `[]*channel`. The region is
+fresh mmap, so the pointers start nil, which is what the array initialiser gave.
+
+The two REMAINING sites in `spawn.mx` - `rings [16][2]uintptr` and
+`chans [16]*channel` inside the spawn argument block - are not the same change:
+that struct is the spawn ABI, it crosses to the child as a value, and its slice
+fields would alias the parent's root arena exactly as a channel handle does.
+That is consistent with the model but it is a spawn-boundary decision, so it
+waits for a round that can verify it against `tests/features/spawn`.
