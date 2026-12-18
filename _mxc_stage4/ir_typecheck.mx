@@ -877,6 +877,87 @@ func injectedImportScope(pkgScope *types.Scope) (sc *types.Scope) {
 	return sc
 }
 
+
+// hexDigitsText is the alphabet for hexByteText.
+hexDigitsText = "0123456789abcdef"
+
+// hexByteText renders one byte as 0xNN for a generated literal.
+func hexByteText(b byte) (s []byte) {
+	s = []byte{:4}
+	s[0] = '0'
+	s[1] = 'x'
+	s[2] = hexDigitsText[b>>4]
+	s[3] = hexDigitsText[b&0xf]
+	return
+}
+
+// expandEmbeds implements //:embed for stage4. legacy's loader resolves the
+// directive into an LLVM global; stage4 rewrites the source instead, appending
+// ONE init - a library may have only one - that assigns each embedded variable
+// from its file's bytes. The AST route reuses the whole existing pipeline
+// instead of adding a global and a slice initializer to the emitter, and it
+// costs only the literal materialisation the hand-written source paid before.
+func expandEmbeds(src []byte, pkgDir string) (out []byte) {
+	out = src
+	var body []byte
+	n := int32(0)
+	i := int32(0)
+	for i < int32(len(src)) {
+		j := i
+		for j < int32(len(src)) && src[j] != '\n' {
+			j++
+		}
+		line := mxutil.TrimSpace(src[i:j])
+		if mxutil.HasPrefix(line, "//:embed ") {
+			pat := mxutil.TrimSpace(line[9:])
+			k := j + 1
+			for k < int32(len(src)) {
+				m := k
+				for m < int32(len(src)) && src[m] != '\n' {
+					m++
+				}
+				decl := mxutil.TrimSpace(src[k:m])
+				if len(decl) == 0 || mxutil.HasPrefix(decl, "//") {
+					k = m + 1
+					continue
+				}
+				name := decl
+				for x := int32(0); x < int32(len(decl)); x++ {
+					c := decl[x]
+					if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || x > 0 && c >= '0' && c <= '9' {
+						continue
+					}
+					name = decl[:x]
+					break
+				}
+				if len(name) > 0 {
+					if data, ok := mxutil.ReadFile(mxutil.JoinPath(pkgDir, pat)); ok {
+						body = push(body, name...)
+						body = push(body, " = []byte{"...)
+						for b := int32(0); b < int32(len(data)); b++ {
+							if b > 0 {
+								body = push(body, ","...)
+							}
+							body = push(body, hexByteText(data[b])...)
+						}
+						body = push(body, "}\n"...)
+						n++
+					}
+				}
+				break
+			}
+		}
+		i = j + 1
+	}
+	if n == 0 {
+		return out
+	}
+	out = push(out, "\nfunc init() {\n"...)
+	out = push(out, body...)
+	out = push(out, "}\n"...)
+	return
+}
+
 func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) (tcOK bool) {
 
 	shortName := name
@@ -886,6 +967,7 @@ func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) 
 			break
 		}
 	}
+	src = expandEmbeds(src, pkgDir)
 	src = stripUnusedConsts(src)
 	// The termination word goes first: shutdown becomes __shutdown(), and the
 	// literal rewrites below parse that output as their input.
