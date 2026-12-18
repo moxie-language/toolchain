@@ -42,7 +42,7 @@ secNoiseSize uintptr = 4096
 // fault. Filled once by secureInit() via ChaCha12 keystream. Lives in
 // .bss until then, which would produce a zero-wipe - still secure, just
 // less entropy. The noise buffer is shared by every arena.
-secNoise [4096]byte
+secNoise []byte
 
 // secInited is set once secureInit() has generated the noise buffer and
 // configured the C signal handler side.
@@ -81,7 +81,13 @@ func SetSecureLockdownFd(fd int32) {
 // call" semantics (buffer starts clean) and "rekey" semantics
 // (buffer holds stale noise).
 func secureGenerateNoise() {
-	var seed [32]byte
+	if secNoise == nil {
+		// The noise buffer is a slice carved on the first call, not an array
+		// type: it is read as one extent by the C handler and written only
+		// here, so nothing indexes it as a fixed layout.
+		secNoise = []byte{:4096}
+	}
+	seed := []byte{:32}
 	for i := 0; i < 4; i++ {
 		n, ok := hardwareRand()
 		if !ok {
@@ -99,8 +105,8 @@ func secureGenerateNoise() {
 	for i := range secNoise {
 		secNoise[i] = 0
 	}
-	var nonce [8]byte
-	secChachaXORKeyStream(secNoise[:], secNoise[:], nonce[:], seed[:], 12)
+	nonce := []byte{:8}
+	secChachaXORKeyStream(secNoise, secNoise, nonce, seed, 12)
 }
 
 // secureInit generates the noise buffer and hands it to the C signal
