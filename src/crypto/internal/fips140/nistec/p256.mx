@@ -420,10 +420,10 @@ func (s *p256OrdElement) SetBytes(x []byte) (ret0 *p256OrdElement, ret1 error) {
 	// Ensure s is in the range [0, ord(G)-1]. Since 2 * ord(G) > 2²⁵⁶, we can
 	// just conditionally subtract ord(G), keeping the result if it doesn't
 	// underflow.
-	t0, b := bits.Sub64(s[0], 0xf3b9cac2fc632551, 0)
-	t1, b := bits.Sub64(s[1], 0xbce6faada7179e84, b)
-	t2, b := bits.Sub64(s[2], 0xffffffffffffffff, b)
-	t3, b := bits.Sub64(s[3], 0xffffffff00000000, b)
+	t0, b := bits.Sub64((*s)[0], 0xf3b9cac2fc632551, 0)
+	t1, b := bits.Sub64((*s)[1], 0xbce6faada7179e84, b)
+	t2, b := bits.Sub64((*s)[2], 0xffffffffffffffff, b)
+	t3, b := bits.Sub64((*s)[3], 0xffffffff00000000, b)
 	tMask := b - 1 // zero if subtraction underflowed
 	(*s)[0] ^= (t0 ^ (*s)[0]) & tMask
 	(*s)[1] ^= (t1 ^ (*s)[1]) & tMask
@@ -458,11 +458,11 @@ func (s *p256OrdElement) Rsh(n int32) (ret0 uint64) {
 // p256Table is a table of the first 16 multiples of a point. Points are stored
 // at an index offset of -1 so [8]P is at index 7, P is at 0, and [16]P is at 15.
 // [0]P is the point at infinity and it's not stored.
-type p256Table [16]P256Point
+type p256Table []P256Point
 
 // Select selects the n-th multiple of the table base point into p. It works in
 // constant time. n must be in [0, 16]. If n is 0, p is set to the identity point.
-func (table *p256Table) Select(p *P256Point, n uint8) {
+func (table p256Table) Select(p *P256Point, n uint8) {
 	if n > 16 {
 		panic("nistec: internal error: p256Table called with out-of-bounds value")
 	}
@@ -474,12 +474,12 @@ func (table *p256Table) Select(p *P256Point, n uint8) {
 }
 
 // Compute populates the table to the first 16 multiples of q.
-func (table *p256Table) Compute(q *P256Point) (ret0 *p256Table) {
-	(*table)[0].Set(q)
+func (table p256Table) Compute(q *P256Point) (ret0 p256Table) {
+	table[0].Set(q)
 	for i := 1; i < 16; i += 2 {
-		(*table)[i].Double(&table[i/2])
+		table[i].Double(&table[i/2])
 		if i+1 < 16 {
-			(*table)[i+1].Add(&table[i], q)
+			table[i+1].Add(&table[i], q)
 		}
 	}
 	return table
@@ -513,7 +513,8 @@ func (p *P256Point) ScalarMult(q *P256Point, scalar []byte) (ret0 *P256Point, re
 
 	// Neither Select nor Add have exceptions for the point at infinity /
 	// selector zero, so we don't need to check for it here or in the loop.
-	table := (&p256Table{}).Compute(q)
+	table := p256Table{:16}
+	table.Compute(q)
 	table.Select(p, sel)
 
 	t := NewP256Point()
@@ -531,7 +532,7 @@ func (p *P256Point) ScalarMult(q *P256Point, scalar []byte) (ret0 *P256Point, re
 		} else {
 			// Booth encoding considers a virtual zero bit at index -1,
 			// so we shift left the least significant limb.
-			wvalue := (s[0] << 1) & 0b111111
+			wvalue := ((*s)[0] << 1) & 0b111111
 			sel, sign = boothW5(wvalue)
 		}
 
@@ -564,8 +565,8 @@ func (table *p256AffineTable) Select(p *p256AffinePoint, n uint8) {
 	}
 	for i := uint8(1); i <= 32; i++ {
 		cond := subtle.ConstantTimeByteEq(i, n)
-		p.x.Select(&table[i-1].x, &p.x, cond)
-		p.y.Select(&table[i-1].y, &p.y, cond)
+		p.x.Select(&(*table)[i-1].x, &p.x, cond)
+		p.y.Select(&(*table)[i-1].y, &p.y, cond)
 	}
 }
 
