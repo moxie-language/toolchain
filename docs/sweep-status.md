@@ -39,3 +39,21 @@ compilers, not a stdlib edit.
 - `math/sin.mx` (4): `_sin[0]*zz` is an index times a variable; the scanner's
   `[N]` followed by `*name` pattern matches it. Excluded by inspection, not by
   the scanner.
+
+## secalloc_chacha - the exact transformation
+
+`state [64]byte` and `block [64]byte` are the only arrays, but they are used in
+three ways that a slice changes:
+
+1. `secPutUint32LE(state[8:], sigma[2])` - a WRITE through a subslice. On a slice
+   that is a copy, so the helper needs an offset form (`secPutUint32LEAt(buf,
+   off, v)`) and every call site passes the parent plus the offset.
+2. `copy(state[16:48], key)` and `copy(state[56:64], nonce)` - `copy` into a
+   subslice is refused by the compiler. Both become explicit element loops
+   through the parent.
+3. `secChachaBlock(&block, &state, rounds)` - takes pointers to arrays. It
+   becomes `secChachaBlock(block, state []byte, rounds int32)`; the body's
+   `state[N:]` reads are fine (read-only copies), and its writes to `dst[i]` go
+   through the parameter slice, which is the caller's buffer.
+
+The XOR walk already keeps offsets (`pos`), so it needs no change.
