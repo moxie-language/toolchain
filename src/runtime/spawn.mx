@@ -92,11 +92,11 @@ type spawnHandoff struct {
 	nChans  int32
 	childID uintptr // this domain's id in the process-wide sequence
 	seqPtr  uintptr // the shared counter, so this domain can spawn too
-	rings   [16][2]uintptr
+	rings   []uintptr
 	// chans are the child's own channel handles (the root-arena copies). The
 	// child drops each handle's ring references when its domain ends, which is
 	// what lets the parent's close be the last reference.
-	chans   [16]*channel
+	chans   []*channel
 }
 
 // spawnDomain starts one domain THREAD running fn(args).
@@ -167,6 +167,10 @@ func spawnDomain(fn uintptr, argp unsafe.Pointer, nChans int32) {
 	save := CurrentArena()
 	SetCurrentArena(trueRootArena())
 	h := (*spawnHandoff)(alloc(unsafe.Sizeof(spawnHandoff{}), nil, nil))
+	// The two handle tables are slices over the root arena: the child reads the
+	// header from this same block, so the storage must outlive the call.
+	h.rings = []uintptr{:spawnChanMax * 2}
+	h.chans = []*channel{:spawnChanMax}
 	SetCurrentArena(save)
 	// The child's domain id is taken BEFORE the handoff: the parent's channel
 	// markers run as soon as spawnDomain returns and record it, and the child
@@ -180,8 +184,8 @@ func spawnDomain(fn uintptr, argp unsafe.Pointer, nChans int32) {
 	h.ctl = spawnCtlPtr
 	h.nChans = spawnRingCount
 	for i := int32(0); i < 16; i++ {
-		h.rings[i][0] = spawnRingSet[i][0]
-		h.rings[i][1] = spawnRingSet[i][1]
+		h.rings[i*2] = spawnRingSet[i][0]
+		h.rings[i*2+1] = spawnRingSet[i][1]
 		h.chans[i] = handoffChans[i]
 		handoffChans[i] = nil
 	}
@@ -207,8 +211,8 @@ func moxie_runtime_thread_entry(arg unsafe.Pointer) {
 	spawnCtlPtr = h.ctl
 	spawnRingCount = h.nChans
 	for i := int32(0); i < 16; i++ {
-		spawnRingSet[i][0] = h.rings[i][0]
-		spawnRingSet[i][1] = h.rings[i][1]
+		spawnRingSet[i][0] = h.rings[i*2]
+		spawnRingSet[i][1] = h.rings[i*2+1]
 	}
 	InitCShared()
 	spawnCall(h.fn, h.argp)
