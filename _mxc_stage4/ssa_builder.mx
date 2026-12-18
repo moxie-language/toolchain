@@ -4020,7 +4020,17 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			// itself, not a materialised copy of the array. Without this the
 			// store went into a temporary and the write was lost - measured as
 			// every P-256 scalar reading back as zero limbs (R136).
-			baseAddr = fb.buildExpr(op.X)
+			//
+			// ONLY for a pointer to an array. A pointer to a slice - `vals
+			// *[][]T` with `(*vals)[slot] = cur`, which the compiler's own
+			// mergeAllocs uses - indexes a slice VALUE, and routing it through
+			// the address path miscompiled the compiler into a binary whose
+			// Stringer dispatch was wrong (R145).
+			if pv := fb.buildExpr(op.X); !ssaIsNil(pv) {
+				if p := types.AsPointer(pv.SSAType()); p != nil && p.Base != nil && types.AsArray(types.SafeUnderlying(p.Base)) != nil {
+					baseAddr = pv
+				}
+			}
 		}
 		if !ssaIsNil(baseAddr) {
 			if types.AsArray(types.SafeUnderlying((base).SSAType())) != nil {
