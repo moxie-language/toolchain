@@ -4015,6 +4015,12 @@ func (fb *ssaFuncBuilder) buildStore(lhs syntax.Expr, val SSAValue) {
 			}
 		} else if sel, ok11 := syntax.AsSelectorExpr(lv.X); ok11 {
 			baseAddr = fb.buildSelectorAddr(sel)
+		} else if op, ok12 := syntax.AsOperation(unparenExpr(lv.X)); ok12 && op.Y.IsNil() && op.Op == token.Mul {
+			// (*a)[i] = v with a *T, T [N]E: the base address is the pointer
+			// itself, not a materialised copy of the array. Without this the
+			// store went into a temporary and the write was lost - measured as
+			// every P-256 scalar reading back as zero limbs (R136).
+			baseAddr = fb.buildExpr(op.X)
 		}
 		if !ssaIsNil(baseAddr) {
 			if types.AsArray(types.SafeUnderlying((base).SSAType())) != nil {
@@ -13275,4 +13281,17 @@ func resolveInterfaceFromAST(e *syntax.InterfaceType) (t *types.TCInterface) {
 	iface := types.NewTCInterface(methods, nil)
 	iface.Complete()
 	return iface
+}
+
+// unparenExpr strips redundant parentheses, so a deref written as (*a) is
+// recognised the same as *a.
+func unparenExpr(e syntax.Expr) (inner syntax.Expr) {
+	inner = e
+	for {
+		p, ok := syntax.AsParenExpr(inner)
+		if !ok {
+			return inner
+		}
+		inner = p.X
+	}
 }
