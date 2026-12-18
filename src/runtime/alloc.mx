@@ -466,6 +466,14 @@ func initDomain(capacity uintptr) {
 	p += uintptr(rootSizeMax) * unsafe.Sizeof(rootSizeRec{})
 	bigAllocs = rawSliceBigAlloc(p, bigAllocMax)
 	p += uintptr(bigAllocMax) * unsafe.Sizeof(bigAllocRec{})
+	// spawn tables: fixed-capacity handle sets, written by index during one
+	// spawn call and read by the child, so they outlive the call.
+	spawnChanSet = rawSliceChanPtr(p, spawnChanMax)
+	p += uintptr(spawnChanMax) * 8
+	spawnChanCopy = rawSliceChanPtr(p, spawnChanMax)
+	p += uintptr(spawnChanMax) * 8
+	handoffChans = rawSliceChanPtr(p, spawnChanMax)
+	p += uintptr(spawnChanMax) * 8
 	// root arena region registry
 	dr.root.regions = rawSliceRegion(p, arenaRootRegions)
 	p += uintptr(arenaRootRegions) * unsafe.Sizeof(ArenaRegion{})
@@ -5636,6 +5644,14 @@ func assertLen(n int32, maxLen int32) {
 //
 // These build slices over carved (already-mmap'd, never-freed) memory.
 // They are only used by initDomain and ArenaNew, which own the layout.
+
+// rawSliceChanPtr carves a fixed-capacity table of channel handles. The region
+// is fresh mmap, so every entry starts nil, which is what the array initialiser
+// used to give.
+func rawSliceChanPtr(base uintptr, n int32) (s []*channel) {
+	s = unsafe.Slice((**channel)(unsafe.Pointer(base)), n)
+	return
+}
 
 func rawSliceScope(base uintptr, n int32) (s []arenaScopeRec) {
 	s = unsafe.Slice((*arenaScopeRec)(unsafe.Pointer(base)), n)
