@@ -86,9 +86,21 @@ func (sig *Signature) Serialize() (buf []byte) {
 	// 32-byte big-endian encoding.  Note that the extra leading zero byte is
 	// used to ensure it is canonical per DER and will be stripped if needed
 	// below.
-	var rBuf, sBuf [33]byte
-	sig.r.PutBytesUnchecked(rBuf[1:33])
-	sigS.PutBytesUnchecked(sBuf[1:33])
+	// The leading zero byte is what makes a high-bit value canonical per DER.
+	// The 32 encoded bytes are written into a buffer of their own and then
+	// shifted in: PutBytesUnchecked writes through its argument, and a
+	// subslice of a slice is a copy, so rBuf[1:33] would have swallowed the
+	// write.
+	rBuf := []byte{:33}
+	sBuf := []byte{:33}
+	tmpR := []byte{:32}
+	tmpS := []byte{:32}
+	sig.r.PutBytesUnchecked(tmpR)
+	sigS.PutBytesUnchecked(tmpS)
+	for i := int32(0); i < 32; i++ {
+		rBuf[i+1] = tmpR[i]
+		sBuf[i+1] = tmpS[i]
+	}
 	// Ensure the encoded bytes for the R and S components are canonical per DER
 	// by trimming all leading zero bytes so long as the next byte does not have
 	// the high bit set and it's not the final byte.
