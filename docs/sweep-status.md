@@ -25,15 +25,24 @@ semantics matter (a copy must not alias) the slice form is wrong (R118).
 emitters construct that argument. Changing the type is a codegen change in both
 compilers, not a stdlib edit.
 
+## Layout - the array IS the struct
+- `runtime/ringbuf.mx` (4): `padProducer [120]byte`, `padConsumer [120]byte`,
+  `padShared [108]byte` are cache-line padding, and `spawnRingSet [16][2]uintptr`
+  is fixed storage beside them. A slice is 24 bytes; the padding is 120 because
+  that is the number of bytes the cache line needs. Converting these changes the
+  struct layout, which is the entire purpose of the field.
+- `runtime/hashmap.mx` (3): `tophash [8]uint8` and `_pad [8]uint8` place a bucket
+  at 48 bytes. Same reason.
+
 ## Real rewrites
 - `runtime/secalloc_chacha.mx` (6): buffers used as `state[4:]` WRITE targets; on
   a slice that subslice is a copy, so every call site needs the parent plus an
   offset (R119's rule).
-- `runtime/spawn.mx` (5), `runtime/runtime_wasm.mx` (5), `runtime/ringbuf.mx` (4),
-  `runtime/hashmap.mx` (3), `runtime/print.mx` (3), `runtime/secalloc.mx` (3):
-  runtime tables and buffers; the accounting tables took the `initDomain` carve
-  (R130) and the switch ring took the root arena (R132), so each needs the same
-  question answered rather than the same mechanism applied.
+- `runtime/spawn.mx` (5), `runtime/runtime_wasm.mx` (5):
+  runtime tables; the accounting tables took the `initDomain` carve (R130) and
+  the switch ring took the root arena (R132), so each needs the same question
+  answered rather than the same mechanism applied. `print.mx` and `secalloc.mx`
+  are done (R153, R154).
 
 ## Not array types at all
 - `math/sin.mx` (4): `_sin[0]*zz` is an index times a variable; the scanner's
