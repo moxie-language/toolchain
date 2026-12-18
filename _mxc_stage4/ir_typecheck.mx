@@ -952,10 +952,47 @@ func expandEmbeds(src []byte, pkgDir string) (out []byte) {
 	if n == 0 {
 		return out
 	}
+	// A library may have only one init, so when the package already has one the
+	// assignments go at its top instead of into a second function.
+	if at := findInitBody(src); at >= 0 {
+		// A subslice is a copy here, so the three spans are written through the
+		// parent rather than with copy into a subslice.
+		res := []byte{:len(src) + len(body)}
+		for a := int32(0); a < at; a++ {
+			res[a] = src[a]
+		}
+		for b := int32(0); b < int32(len(body)); b++ {
+			res[at+b] = body[b]
+		}
+		for c := at; c < int32(len(src)); c++ {
+			res[c+int32(len(body))] = src[c]
+		}
+		return res
+	}
 	out = push(out, "\nfunc init() {\n"...)
 	out = push(out, body...)
 	out = push(out, "}\n"...)
 	return
+}
+
+// findInitBody returns the offset just past the opening brace of the package's
+// init function, or -1 when there is none.
+func findInitBody(src []byte) (at int32) {
+	at = -1
+	needle := []byte("func init() {")
+	for i := int32(0); i+int32(len(needle)) <= int32(len(src)); i++ {
+		hit := true
+		for j := int32(0); j < int32(len(needle)); j++ {
+			if src[i+j] != needle[j] {
+				hit = false
+				break
+			}
+		}
+		if hit {
+			return i + int32(len(needle))
+		}
+	}
+	return -1
 }
 
 func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) (tcOK bool) {
