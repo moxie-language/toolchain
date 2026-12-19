@@ -26,6 +26,13 @@ instantiation's substitution.
 A missing file: `src/crypto/ecdh/nist.mx` exists; the `nist.mx` in the error is
 that file, not `crypto/internal/fips140/ecdh/`.
 
+**Could not be narrowed further in this environment.** The discriminator - build
+the package without `test` and see whether the failure is in its code or only in
+its `_test.mx` files - was attempted both ways and neither reached the type
+checker: in parallel the scope is killed at 1 GB, and with `-j 1` the build sat
+on `mxutil` for fifty minutes with no progress line. The failure is therefore
+known from `test` builds only.
+
 **Not the cause.** `ssa_builder.mx:3251` (`instantiatedUnder`) returns `t`
 unchanged for a named type with no type params of its own, and
 `substTypeIn`'s named branch (`ssa_builder.mx:12150`) also returns `t` when
