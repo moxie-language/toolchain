@@ -157,8 +157,15 @@ CONVERSION and therefore constant, while `yes = choice(1)` is a CALL and is not 
 both are `CallExpr` in the AST. Deciding needs the type information that
 `go/types` has and the parser does not, which makes this a design choice:
 
-- a parser heuristic (no composite literal, and a call only when it names a
-  type) that duplicates type knowledge in the wrong layer - **note that
+- ~~a parser heuristic~~ - **tried and reverted (R224).** Making a top-level
+  typeless declaration a `ConstDecl` when its initialiser is syntactically
+  constant fixed the five-line repro (legacy then printed `t: 32`), and broke the
+  bootstrap in two places: a conversion such as `uint64(DirentNameOff)` is not a
+  constant expression, and `bytealg.mx:15` declares `MaxLen` as a typed variable
+  that another declaration then referenced from a const position - `MaxLen
+  (variable of type int32) is not constant`. The parser cannot tell a name that
+  is a constant from a name that is a variable, so no syntactic rule is correct.
+  The change is reverted and the tree rebuilt. - **note that
   `legacy/syntax` has its own AST and it does not use the `go/ast` node names**:
   `nodes.go` has no `UnaryExpr`, `BinaryExpr` or `StarExpr`, so a helper written
   against `go/ast` will not compile there. Read `nodes.go`'s expression types
