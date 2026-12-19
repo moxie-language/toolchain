@@ -87,6 +87,34 @@ legacy side; one implementation of the read, two spellings of the directive.
 
 **Verified.** Legacy now gets past `p256_table.mx` and reaches
 `bigmod/nat.mx`, which is the next divergence rather than the same one.
+## 4. Legacy loses untyped-constant-ness at package level
+
+**Symptom, four times over.** Legacy rejects stdlib files that stage4 accepts, and
+every instance is a package-level declaration with no type:
+
+| file | declaration | legacy error |
+| --- | --- | --- |
+| `sha1.mx:22` | `BlockSize = 64` | (accepted, but the same class) |
+| `sha1.mx:110` | `d.len % chunk`, `chunk = 64` | `mismatched types uint64 and int` |
+| `nistec/p224.mx:17` | `p224ElementLength = 28` | `invalid array length` |
+| `bigmod/nat.mx:14` | `_W = bits.UintSize` | `t += _W (mismatched types uint32 and int)` |
+
+**Cause.** In Go these are untyped constants: `_W = bits.UintSize` inherits
+`bits.UintSize`'s untyped-constant nature, so `t += _W` and `n % _W` are legal
+against a `uint32` operand. Legacy treats the declaration as a typed variable of
+type `int`, which is why every one of these sites is a mismatch and why the same
+`int` appears in each message.
+
+**Where to fix.** In legacy's package-level declaration handling: when the
+initializer is a constant expression, the declaration must stay an untyped
+constant rather than becoming an `int` variable. That single change closes all
+four sites and any others like them, and it is the reason `sha1`'s `chunk` had to
+be typed by hand (R210) while the rest still fail.
+
+**Do not** fix this by typing 45 sites in `nat.mx` or converting each arithmetic
+expression: the divergence is upstream of the source, and stage4 already agrees
+with Go.
+
 
 ## What is verified on the committed tree
 
