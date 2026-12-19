@@ -72,27 +72,21 @@ signature, not in the aggregate rendering.
   `__builtin_return_address` for reasons that have nothing to do with the
   wasm build.
 
-## 3. `//:embed` exists in stage4 only
+## 3. `//:embed` - fixed in legacy (R214)
 
-**Symptom.** `legacy/moxie build ./src/crypto/ec/schnorr` fails at
+**Was.** `legacy/moxie build ./src/crypto/ec/schnorr` failed at
+`p256_table.mx:15:4: //go:embed only allowed in Go files that import "embed"`,
+because `//:embed` was implemented in stage4 alone (R141/R142).
 
-    p256_table.mx:15:4: //go:embed only allowed in Go files that import "embed"
+**Fix.** Legacy already had embed support (`extractEmbedLines` and
+`createEmbedGlobal` in `legacy/loader`), gated on Go's rule that the file import
+`embed`. Moxie has no such package, so the gate did not apply: the loader now
+rewrites `//:embed ` to `//go:embed ` as it reads each source file, and the
+`import "embed"` requirement is gone. No byte-literal expansion is needed on the
+legacy side; one implementation of the read, two spellings of the directive.
 
-**Cause.** `//:embed` was implemented in stage4 alone (R141/R142, `expandEmbeds`
-in `_mxc_stage4/ir_typecheck.mx`). The legacy Go compiler has no equivalent, so
-the two compilers disagree about a file in the stdlib - a Wood Law violation,
-and one this session introduced rather than inherited.
-
-**Fix.** Port `expandEmbeds` to `legacy/compiler/`: read the named file relative
-to the package directory, hex-expand it into a byte-literal assignment, and
-insert that into the package's existing `func init()` before type checking.
-Stage4's version is the reference; it rewrites source spans rather than emitting
-LLVM globals, so the port is a Go rewrite of the same source transform, not a
-codegen change.
-
-**Blocks.** Legacy cannot build anything whose closure reaches `p256_table.mx`,
-which includes `crypto/ec/schnorr`, `crypto/bip32` and `crypto/bip39`.
-
+**Verified.** Legacy now gets past `p256_table.mx` and reaches
+`bigmod/nat.mx`, which is the next divergence rather than the same one.
 
 ## What is verified on the committed tree
 

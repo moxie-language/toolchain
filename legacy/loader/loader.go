@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"bytes"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -609,7 +610,9 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 			continue
 		}
 		paths = append(paths, file)
-		datas = append(datas, data)
+		// Moxie spells the directive //:embed and has no embed package, so it is
+		// rewritten to the spelling this loader already implements.
+		datas = append(datas, bytes.ReplaceAll(data, []byte("//:embed "), []byte("//go:embed ")))
 	}
 
 	refs := make(map[string]bool)
@@ -659,12 +662,6 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 		// //go:embed lines are only valid if the given file itself imports the
 		// embed package. It is not valid if it is only imported in a separate
 		// Go file.
-		hasEmbed := false
-		for _, importSpec := range file.Imports {
-			if importSpec.Path.Value == `"embed"` {
-				hasEmbed = true
-			}
-		}
 
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
@@ -696,16 +693,6 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 					var allPatterns []string
 					for _, comment := range doc.List {
 						if comment.Text != "//go:embed" && !strings.HasPrefix(comment.Text, "//go:embed ") {
-							continue
-						}
-						if !hasEmbed {
-							addError(types.Error{
-								Fset: p.program.fset,
-								Pos:  comment.Pos() + 2,
-								Msg:  "//go:embed only allowed in Go files that import \"embed\"",
-							})
-							// Continue, because otherwise we might run into
-							// issues below.
 							continue
 						}
 						patterns, err := p.parseGoEmbed(comment.Text[len("//go:embed"):], comment.Slash)
