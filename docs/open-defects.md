@@ -105,11 +105,17 @@ against a `uint32` operand. Legacy treats the declaration as a typed variable of
 type `int`, which is why every one of these sites is a mismatch and why the same
 `int` appears in each message.
 
-**Where to fix.** In legacy's package-level declaration handling: when the
-initializer is a constant expression, the declaration must stay an untyped
-constant rather than becoming an `int` variable. That single change closes all
-four sites and any others like them, and it is the reason `sha1`'s `chunk` had to
-be typed by hand (R210) while the rest still fail.
+**Where to fix.** The declaration is parsed and typed by the patched GOROOT that
+`legacy/build.sh` assembles in `/tmp/moxie-goroot`: `build/patch-gotypes.go`
+rewrites `go/types` (it is what enables string=[]byte unification), and that is
+where a typeless package declaration becomes an `int`. The change is to keep it
+an untyped constant when its initializer is a constant expression, which closes
+all four sites at once. Note the chain in the source: `bits.mx:17` declares
+`uintSize = 32` and `bits.mx:20` declares `UintSize = uintSize`, both typeless, so
+the untyped-ness is lost at the first of them, not at the use site.
+
+The GOROOT patch is cached and keyed on `build/patch-gotypes.go`'s hash, so
+editing that file invalidates the cache and the next `build.sh` rebuilds it.
 
 **Do not** fix this by typing 45 sites in `nat.mx` or converting each arithmetic
 expression: the divergence is upstream of the source, and stage4 already agrees
