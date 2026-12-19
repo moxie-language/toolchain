@@ -18,7 +18,21 @@ These are pointer-to-array casts over fixed-size field elements or over
 `//:embed` data. Converting them means `unsafe.Slice`, and where the value
 semantics matter (a copy must not alias) the slice form is wrong (R118).
 
-## The coverage packages - NOT ABI-blocked after all
+## The coverage subtree is dead, and is not converted
+- `internal/coverage/cfile/emit.mx` (8), `coverage/rtcov/rtcov.mx` (3),
+  `coverage/encodemeta/encode.mx` (2), `coverage/encodecounter/encode.mx` (2).
+
+Recorded at R146 as blocked on an ABI change that does not exist (R164). The
+further finding is that nothing reaches this subtree at all: no file outside
+`src/internal/coverage/` imports `cfile`, `encodemeta` or `encodecounter`, no
+compiler mentions `rtcov`, `AddMeta` is called only by `initAddMeta` and back,
+and there are no test files in the subtree.
+
+Converting dead code to slices is polishing what does not run - the same reason
+`p256.mx`'s generator table was left alone (R144). The 15 sites are classified
+dead; deleting the subtree is a product decision, not a sweep step.
+
+## The old note, superseded
 - `internal/coverage/cfile/emit.mx` (8), `coverage/rtcov/rtcov.mx` (3),
   `coverage/encodemeta/encode.mx` (2), `coverage/encodecounter/encode.mx` (2).
 
