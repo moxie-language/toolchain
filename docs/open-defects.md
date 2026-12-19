@@ -142,6 +142,27 @@ in the `p.gotAssign()` branch that follows the name list, for top-level
 declarations only (a `Group == nil` check), because Moxie forbids a const inside
 a function.
 
+**The fix is not a one-line branch change, and this is the measurement that says
+so.** A sample of the 1254 typeless declarations contains initialisers that are
+NOT constant expressions and must stay variables:
+
+    _supportedVersionsListTable = []uint16{ ... }   // composite literal
+    _cipherSuitesPreferenceOrderTable = []uint16{ ... }
+    defaultCurvePreferencesTable = []CurveID{ ... }
+    yes = choice(1)                                  // call
+
+So the parser cannot decide by syntax alone in the general case, and the two
+spellings that look alike are not alike: `uintSize = int32(32 << ...)` is a
+CONVERSION and therefore constant, while `yes = choice(1)` is a CALL and is not -
+both are `CallExpr` in the AST. Deciding needs the type information that
+`go/types` has and the parser does not, which makes this a design choice:
+
+- a parser heuristic (no `CompositeLit`, and `CallExpr` only when `Fun` names a
+  type) that duplicates type knowledge in the wrong layer, or
+- parse as a var, and let the loader re-emit the declaration as a const once
+  `go/types` has proved the initialiser constant - which is the correct place,
+  and more work.
+
 **The risk, measured.** `grep -rhE '^[A-Za-z_][A-Za-z0-9_]* = ' src/ --include=*.mx`
 finds **1254** such declarations. Most are constant expressions
 (`hwcap_ASIMDRDM = 1 << 12`, `uintSize = int32(32 << (^uint32(0) >> 63))`), but any
