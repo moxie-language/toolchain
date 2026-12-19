@@ -157,8 +157,12 @@ CONVERSION and therefore constant, while `yes = choice(1)` is a CALL and is not 
 both are `CallExpr` in the AST. Deciding needs the type information that
 `go/types` has and the parser does not, which makes this a design choice:
 
-- a parser heuristic (no `CompositeLit`, and `CallExpr` only when `Fun` names a
-  type) that duplicates type knowledge in the wrong layer, or
+- a parser heuristic (no composite literal, and a call only when it names a
+  type) that duplicates type knowledge in the wrong layer - **note that
+  `legacy/syntax` has its own AST and it does not use the `go/ast` node names**:
+  `nodes.go` has no `UnaryExpr`, `BinaryExpr` or `StarExpr`, so a helper written
+  against `go/ast` will not compile there. Read `nodes.go`'s expression types
+  first; the one I wrote from memory did not build and was reverted; or
 - parse as a var, and let the loader re-emit the declaration as a const once
   `go/types` has proved the initialiser constant - which is the correct place,
   and more work.
