@@ -18,12 +18,20 @@ These are pointer-to-array casts over fixed-size field elements or over
 `//:embed` data. Converting them means `unsafe.Slice`, and where the value
 semantics matter (a copy must not alias) the slice form is wrong (R118).
 
-## Blocked on an ABI change
+## The coverage packages - NOT ABI-blocked after all
 - `internal/coverage/cfile/emit.mx` (8), `coverage/rtcov/rtcov.mx` (3),
   `coverage/encodemeta/encode.mx` (2), `coverage/encodecounter/encode.mx` (2).
-`rtcov.AddMeta` takes a `[16]byte` hash in its parameter list, so both compilers'
-emitters construct that argument. Changing the type is a codegen change in both
-compilers, not a stdlib edit.
+
+This class was recorded as blocked because `rtcov.AddMeta` takes a `[16]byte`
+hash in its parameter list, on the assumption that both compilers' emitters
+construct that argument. **They do not.** `AddMeta` is called only by
+`initAddMeta` and `initAddMeta` only by `AddMeta`: the pair is dead code, and no
+compiler emits a call to either. Nothing in `_mxc_stage4/` mentions `rtcov` at
+all.
+
+So these 15 sites are ordinary conversions - a hash parameter is a byte sequence
+and takes `[]byte` like any other - and they need no codegen change. They were
+deferred on a constraint that does not exist.
 
 ## Layout - the array IS the struct
 - `runtime/ringbuf.mx` (4): `padProducer [120]byte`, `padConsumer [120]byte`,
