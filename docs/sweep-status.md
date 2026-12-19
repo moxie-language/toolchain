@@ -44,6 +44,17 @@ compilers, not a stdlib edit.
   answered rather than the same mechanism applied. `print.mx` and `secalloc.mx`
   are done (R153, R154).
 
+## Traps found by reading, not by counting
+- `internal/trace/tracev1.mx`'s `extraArr [3]Event` is the backing for an
+  `extra []Event` view. The array exists so the slice can point into it; a slice
+  field makes the view a copy.
+- `edwards25519/tables.mx`'s `points [8]projCached` and
+  `[8]affineCached`/`[64]affineCached` must have a usable ZERO VALUE
+  (`var table projLookupTable` in `scalarmult.mx:92`), which a nil slice field
+  is not.
+- `ringbuf.mx`'s `[120]byte`/`[108]byte` and `hashmap.mx`'s `[8]uint8` are
+  cache-line and bucket padding; the size IS the purpose.
+
 ## Not array types at all
 - `math/sin.mx` (4): `_sin[0]*zz` is an index times a variable; the scanner's
   `[N]` followed by `*name` pattern matches it. Excluded by inspection, not by
