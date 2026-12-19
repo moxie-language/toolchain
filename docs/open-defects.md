@@ -99,6 +99,23 @@ every instance is a package-level declaration with no type:
 | `nistec/p224.mx:17` | `p224ElementLength = 28` | `invalid array length` |
 | `bigmod/nat.mx:14` | `_W = bits.UintSize` | `t += _W (mismatched types uint32 and int)` |
 
+**Minimal repro (five lines, legacy only so far).**
+
+    package main
+
+    _W = 32
+
+    func main() {
+    	var t uint32
+    	t += _W
+    	println("t:", int64(t))
+    }
+
+`legacy/moxie build` reports `main.mx:7:2: invalid operation: t += _W (mismatched
+types uint32 and int)`. Stage4's behaviour on the same file was not captured: the
+boxed build of it ended in the codec's large-block failure (R206) before reaching
+the type checker, so the divergence is confirmed on the legacy side only.
+
 **Cause.** In Go these are untyped constants: `_W = bits.UintSize` inherits
 `bits.UintSize`'s untyped-constant nature, so `t += _W` and `n % _W` are legal
 against a `uint32` operand. Legacy treats the declaration as a typed variable of
