@@ -134,6 +134,21 @@ the untyped-ness is lost at the first of them, not at the use site.
 The GOROOT patch is cached and keyed on `build/patch-gotypes.go`'s hash, so
 editing that file invalidates the cache and the next `build.sh` rebuilds it.
 
+**The exact site.** `legacy/syntax/parser.go:770` (`func (p *Parser) varDecl`). It
+builds a `VarDecl` for both spellings - `Name Type = expr` and `Name = expr` -
+and the typeless one is the bug: Moxie has no type-less variable, so a package
+declaration without a type is a constant. The change is to build a `ConstDecl`
+in the `p.gotAssign()` branch that follows the name list, for top-level
+declarations only (a `Group == nil` check), because Moxie forbids a const inside
+a function.
+
+**The risk, measured.** `grep -rhE '^[A-Za-z_][A-Za-z0-9_]* = ' src/ --include=*.mx`
+finds **1254** such declarations. Most are constant expressions
+(`hwcap_ASIMDRDM = 1 << 12`, `uintSize = int32(32 << (^uint32(0) >> 63))`), but any
+one of them that is a call, a slice literal or a channel would stop compiling as
+a const. That is why the change needs a full `-a` bootstrap plus the package
+tests to validate, not a spot check.
+
 The AST rewrite pass that runs before type checking is `legacy/mxtext/rewrite.go`
 (3912 lines). It handles `*ast.ValueSpec` at lines 941 and 1195 and has a
 `token.CONST` path at 1223, so the decision point is in there: a typeless
