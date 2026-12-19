@@ -117,6 +117,13 @@ the untyped-ness is lost at the first of them, not at the use site.
 The GOROOT patch is cached and keyed on `build/patch-gotypes.go`'s hash, so
 editing that file invalidates the cache and the next `build.sh` rebuilds it.
 
+The AST rewrite pass that runs before type checking is `legacy/mxtext/rewrite.go`
+(3912 lines). It handles `*ast.ValueSpec` at lines 941 and 1195 and has a
+`token.CONST` path at 1223, so the decision point is in there: a typeless
+package-level `Name = expr` should become a const when `expr` is constant, and
+currently does not. Read those three sites before anything else - the file is too
+large to audit whole.
+
 **Do not** fix this by typing 45 sites in `nat.mx` or converting each arithmetic
 expression: the divergence is upstream of the source, and stage4 already agrees
 with Go.
