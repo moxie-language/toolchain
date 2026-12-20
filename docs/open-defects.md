@@ -411,6 +411,31 @@ protocol should keep it by reference and rekey), or the group must travel with t
 copy. Everything observed is downstream of that choice, and `-no-sov` hides it
 because without a sovereign arena there is no group keyed by an address to lose.
 
+**Refinement: the return protocol is not at fault, recycling is.** `codecSovDataLive`
+(`codec.mx:361`) returns **false unconditionally** - its body is two guards and
+`return false`, with a comment saying a returned pointer into a receiver group used
+to become a stable alias and that "until holders are tracked, copy the value
+instead". So sovereign data IS copied across a return, and the copy is faithful.
+Which means the bytes in the sovereign arena were already overwritten **before** the
+copy was taken.
+
+Compaction does not run (measured), so the writer is **group recycling**: the data
+arena is released when its receiver dies, and an `IfaceMethod` allocated in
+`irEmitter`'s sovereign arena and stored in a `TCInterface` that outlives the
+emitter is exactly the shape that then reads reused memory.
+
+**That is an authoring violation of the model, not a runtime bug.** The model's own
+rule is that a mutating method's direct allocations persist for the life of the
+receiver, and that scratch or escaping state belongs in a free function with its own
+frame. `ir_descriptors.mx` builds `IfaceMethod`s inside a method of `irEmitter` and
+files them in long-lived interface type data. The restriction rule does not catch
+that shape, which is why it survives to runtime.
+
+**So the fix is in the compiler's own code first**: build the method list in a free
+function (or into the root arena) so the objects do not live in a receiver's
+sovereign arena at all, and only then ask whether the restriction should catch the
+shape statically.
+
 **Instrument discipline for the next attempt:** an instrument in the allocator must
 not allocate. A `println` inside `arenaBump` re-enters `arenaBump` through
 `printstring`; that cost a build and produced a backtrace that looked like a new
