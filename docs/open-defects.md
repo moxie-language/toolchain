@@ -99,7 +99,30 @@ happens inside the same expression it was instrumenting: `println(...,
 ifaceT.Method(i))` calls the method that dies.
 
 **Next instrument, and it is the one that names the instance:** validate inside
-`TCInterface.Method` itself - `m := t.AllMethods[i]; if uintptr(unsafe.Pointer(m))&7 != 0 { print len, cap, i, m }` - before returning. That prints the slice header of the interface that holds text, and the caller's stack tells you which package's type data it came from.
+`TCInterface.Method` itself before returning. **Done, and it changes the reading
+again:**
+
+    Method: text elem i= 0  n= 2  cap= 2  m= 0x000077dd56cd88b4
+
+fired **236 times**. Three facts follow:
+
+- the **header is sound**: `n=2`, `cap=2` - the slice is not corrupt, so the earlier
+  "header corruption" hypothesis is dead;
+- the element is an **unaligned heap address** (`...b4`, 4-aligned, in the `0x77dd`
+  heap range), not text and not a pointer to an `IfaceMethod`;
+- it happens constantly, not once, so `AllMethods[0]` is written wrongly for every
+  interface whose methods are built this way.
+
+**`AllMethods` is filled by `types.NewTCIfaceMethod`, which returns
+`(&IfaceMethod{})`.** An `IfaceMethod` is a string and a pointer, 24 bytes, so a
+correct allocation is 8-aligned; `...b4` is not. Either the arena returns an
+under-aligned address for this size, or the pointer is into string data. Note that
+`(&T{})` is exactly the pattern **legacy rejects outright** (R213), which is the
+strongest hint in the whole hunt that the pattern is not merely unusual here.
+
+**The next measurement is one line in the allocator, not another instrument:**
+print the returned address and size in the allocation path for a 24-byte object,
+and compare its alignment with the 8 the type requires.
 
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
