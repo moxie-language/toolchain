@@ -375,6 +375,38 @@ followed by `XMethods []*IfaceMethod`. If the compiler lays out the slice at off
 4 instead of 8, every field after it is four bytes early, which is exactly the
 `base + 4` seen in the instrument below.
 
+**It is a sovereign-arena defect, and `-no-sov` is why nobody sees it.** A compiler
+built with `legacy/moxie build -a -no-sov ./_mxc_stage4` runs the repro correctly
+(`a 7 len 2`); the same tree built with plain `-a` segfaults on it.
+`scripts/feature_pair.sh` builds both pair binaries with `-a -no-sov`, so the
+sovereign path is exercised by nothing in either suite, and R96's sovereign-on
+build that worked on 2026-12-15 does not work now.
+
+**Established by measurement on the sovereign path:**
+
+- compaction does not run before the crash (`codecSovereignCompact` instrumented,
+  zero calls), so the model's "never move a group under a live frame" guarantee is
+  not what fails;
+- the arena cursor could be left at four mod sixteen by the region-repack
+  (`da.regions[].off = top[r] - base[r]`), which is now fixed with `align`; the
+  crash survives that fix, so the misalignment was real but not the cause;
+- the crash is the return path of `TCInterface.Method`, whose result slot holds
+  text instead of a pointer, and the type is
+  `reflect/types.type:pointer:named:moxielang.dev/pkg/types.IfaceMethod`.
+
+**Where that leaves it.** With sovereign arenas on, a free function called from
+inside a mutating method allocates into that method's receiver sovereign arena.
+`types.NewTCIfaceMethod` runs inside a method of `irEmitter` (a self-mutating type)
+and builds its object with `(&IfaceMethod{})`, so the object's lifetime is the
+emitter's sovereign arena while the `TCInterface` holding it may belong to a
+different arena or outlive it. That lifetime mismatch is the leading hypothesis and
+it is untested.
+
+**Instrument discipline for the next attempt:** an instrument in the allocator must
+not allocate. A `println` inside `arenaBump` re-enters `arenaBump` through
+`printstring`; that cost a build and produced a backtrace that looked like a new
+fault.
+
 **Current state, read this before the narrative below.** The fault is an element
 address computed as **base + 4** where it must be **base + 8i**: `t.AllMethods[i]`
 hands back `0x...b4`, an address four bytes into an object, and the caller then
