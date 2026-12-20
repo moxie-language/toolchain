@@ -431,10 +431,31 @@ frame. `ir_descriptors.mx` builds `IfaceMethod`s inside a method of `irEmitter` 
 files them in long-lived interface type data. The restriction rule does not catch
 that shape, which is why it survives to runtime.
 
-**So the fix is in the compiler's own code first**: build the method list in a free
-function (or into the root arena) so the objects do not live in a receiver's
-sovereign arena at all, and only then ask whether the restriction should catch the
-shape statically.
+**The fix cannot be a hoist, and this is the model's real gap.** Hoisting the
+allocation into a free function does not help: the helper's return is relocated into
+the CALLER's arena, which is the sovereign one, and a free function's own frame dies
+at its return. **A mutating method has no way to allocate data that outlives the
+call** - there is no `RootAlloc`/`PersistentAlloc` entry point in the runtime (grep
+finds none), and the authoring rule "push the heavy work into a helper" only covers
+scratch, not state the method must keep.
+
+**Two ways out, and the choice is a design decision:**
+
+1. **Add the escape hatch.** A runtime entry point that allocates in the root arena
+   (`PersistentAlloc(size, td)` or equivalent) and is callable from Moxie code. A
+   method that must build long-lived data uses it; everything else keeps the current
+   rule. This is the smaller change and it matches the model's existing root-arena
+   lifetime for package-level state.
+2. **Make the restriction reject the shape.** Teach `restrict.go` that a value
+   allocated in a mutating method and stored into a receiver field that outlives the
+   call - or returned through a pointer that is filed in long-lived type data - is
+   the same violation as a per-iteration literal. This is the larger change and it
+   would flag a lot of the compiler's own code at once, which is why R96 left the
+   analogous hole open.
+
+Either way the compiler's `ir_descriptors.mx` has to change, because it currently
+files `IfaceMethod`s built inside a method of `irEmitter` into interface type data
+that outlives the emitter.
 
 **Instrument discipline for the next attempt:** an instrument in the allocator must
 not allocate. A `println` inside `arenaBump` re-enters `arenaBump` through
