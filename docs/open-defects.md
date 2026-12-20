@@ -587,6 +587,26 @@ place left that has not been measured.
 
 ## What is verified on the committed tree
 
+**Builds, from cold, by both compilers:** `legacy/moxie build -a ./_mxc_stage4` and
+`mxc-feat-b build -a ./_mxc_stage4` both return 0, the first through the modified
+loader (R214/R218) and the second through the array conversions (R210/R212/R222).
+
+**Tests:** features 85/0 and restrictions 79/0 on the pair, plus secp256k1 4/4,
+math/big 4/4, bytealg 1/1, blake2x 6/6, argon2 3/3 and chacha20poly1305 4/4.
+`x/crypto/siphash` has no test files. The four packages that fail to build
+(`bip39`, `x509`, `schnorr`, `bip32`) fail on defect 4.
+
+**Sovereign arenas:** a `-no-sov` build compiles and runs; a sovereign-on build
+starts and dies on any compilation (defect 5). The pair is built with `-no-sov`,
+so neither suite exercises the sovereign path.
+
+**Two defects found and fixed while hunting defect 5:** the R167 guard that skipped
+every member whose name exceeded 64 bytes, silently dropping every generic
+instantiation from emission (R228), and the unconditional `TBLADDR` diagnostic that
+wrote fifteen lines of addresses to stderr on every run (R240).
+
+## What is verified on the committed tree (earlier list)
+
 - features 85/0, restrictions 79/0
 - `crypto/secp256k1` 4/4, `math/big` 4/4, `internal/bytealg` 1/1,
   `x/crypto/blake2b` 6/6, `x/crypto/argon2` 3/3,
