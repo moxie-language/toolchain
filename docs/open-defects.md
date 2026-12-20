@@ -231,10 +231,33 @@ already present in `t.AllMethods[i]`. The writers of that slice are:
   `methods` is grown by `growIfaceMethods(&methods, types.NewTCIfaceMethod(...))`
   in the loop above it.
 
-The second is the untested one. Read `growIfaceMethods` and
-`types.NewTCIfaceMethod` first: a slice of pointers grown through a pointer
-parameter is exactly where a byte copy can overwrite eight bytes of a pointer with
-eight bytes of a string.
+The second is the untested one. Both are read now, and neither stores a string
+into a pointer slot:
+
+    func growIfaceMethods(out *[]*types.IfaceMethod, v *types.IfaceMethod) {
+        s := *out; n := int32(len(s))
+        if n < cap(s) { s = resize(s, n+1); s[n] = v; *out = s; return }
+        ...
+
+    func NewTCIfaceMethod(name string, sig *Signature) (i *IfaceMethod) {
+        i = (&IfaceMethod{}); i.Name = name; i.Sig = sig; return i
+    }
+
+**The leading hypothesis is now the return protocol, not the writer.**
+`NewTCIfaceMethod` builds its object with `(&IfaceMethod{})` and returns the
+pointer. The return protocol is supposed to relocate that into the caller's arena;
+`codecRetStable` is the fast path that instead returns a pointer AS-IS when it
+believes the pointee is stable, and `retPointeeDies` is the check that is supposed
+to catch the case where it is not. The backtrace is exactly that path -
+`codecRetStable` -> `codecRetStableInner` -> `retPointeeDies` - and it crashed
+inside `retPointeeDies` while reading `p`, which means the pointer in the return
+slot was already garbage before the check could judge it.
+
+So the question to answer next is not "who writes `AllMethods`" but "why does
+`codecRetStable` treat a pointer to a callee-frame object as stable". Note also
+that `(&T{})` is the pattern legacy rejects outright (R213): a pointer to a
+composite literal is exactly the shape whose lifetime the protocol has to get
+right.
 
 
 ## What is verified on the committed tree
