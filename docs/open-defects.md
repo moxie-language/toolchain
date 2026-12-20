@@ -72,6 +72,16 @@ rendering is not trustworthy here (the same frame shows `tp=<optimized out>`).
 call, then run the case and look for the call whose first word is text. That
 answers "which call site passes what" without depending on debug info.
 
+**Tried, and the filter was wrong.** The instrument printed when the first word
+exceeded 2^40 and its low byte was printable; an aligned heap pointer such as
+`0x000077465ec50850` has low byte `0x50` (`P`), so it matched **1,923,049 times**
+and told us nothing. Reverted.
+
+**The filter must test alignment, not one byte:** text is unaligned and has several
+consecutive printable bytes, while every real pointer here is 8-aligned. The
+condition to use is `uintptr(p)&7 != 0 && fourPrintableBytes(p)`. That is the next
+instrument, and it is one build away.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
