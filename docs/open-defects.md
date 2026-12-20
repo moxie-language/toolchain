@@ -394,13 +394,22 @@ build that worked on 2026-12-15 does not work now.
   text instead of a pointer, and the type is
   `reflect/types.type:pointer:named:moxielang.dev/pkg/types.IfaceMethod`.
 
-**Where that leaves it.** With sovereign arenas on, a free function called from
-inside a mutating method allocates into that method's receiver sovereign arena.
-`types.NewTCIfaceMethod` runs inside a method of `irEmitter` (a self-mutating type)
-and builds its object with `(&IfaceMethod{})`, so the object's lifetime is the
-emitter's sovereign arena while the `TCInterface` holding it may belong to a
-different arena or outlive it. That lifetime mismatch is the leading hypothesis and
-it is untested.
+**The leading hypothesis, and it is a gap in the model rather than a bug in the
+codec.** A sovereign arena is keyed by the receiver's ADDRESS (`domainRoot.
+sovereignRoot`). `sovRekeyRelocated` exists to move that key when the receiver is
+relocated - and it has **exactly one caller**, in the sovereign compaction path
+(`alloc.mx:3940`). The **return protocol never calls it**: when a self-mutating
+value is deep-copied into the caller's arena at a return, the copy has a new
+address, the group stays keyed by the old one, and any slice or pointer the copy
+holds still points into the original's sovereign data. If the original then dies,
+that data is reclaimable and the copy reads whatever is written there next - text,
+in the case measured.
+
+So the question the next session should answer first is a design one: **may a
+self-mutating value cross a return by copy at all?** Either it must not (the
+protocol should keep it by reference and rekey), or the group must travel with the
+copy. Everything observed is downstream of that choice, and `-no-sov` hides it
+because without a sovereign arena there is no group keyed by an address to lose.
 
 **Instrument discipline for the next attempt:** an instrument in the allocator must
 not allocate. A `println` inside `arenaBump` re-enters `arenaBump` through
