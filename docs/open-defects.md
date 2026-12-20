@@ -193,6 +193,50 @@ expression: the divergence is upstream of the source, and stage4 already agrees
 with Go.
 
 
+## 5. Compiler segfault: text bytes in a pointer slot (`arrays/substitute_compare`)
+
+**Symptom.** The features suite regressed: `arrays/substitute_compare` and
+`arrays/reject_decl` fail, the first with SIGSEGV (139) in compiler B.
+
+**Backtrace, which is the whole value of this section.**
+
+    #0 runtime.retPointeeDies (p=0x6e7d727470202c7b, tp=2190952)
+    #2 runtime.codecRetStableInner
+    #3 runtime.codecRetStable
+    #4 (*types.TCInterface).Method
+    #5 main.collectIfaceMethodInfo
+    #6 (*main.irEmitter).emitIfaceAssertOK
+    #7 (*main.irEmitter).emitTypeAssert
+
+`0x6e7d727470202c7b` is ASCII: `n}rtp ,{`. A field that must hold a pointer holds
+eight bytes of text, and the return protocol dereferences it.
+
+**How to reproduce the backtrace** (one command, and it is faster than any
+bisect):
+
+    scripts/moxbox.sh gdb -batch -ex run -ex bt --args \
+        /tmp/mxc-fixed build -o /tmp/sub ./tests/features/arrays/substitute_compare
+
+**Eliminated by measurement.** The three stdlib edits of this session (`sha1`,
+`nistec`, `bigmod/nat.mx`) reverted together; the R167 guard restored; a cold
+cache (`-a`); the environment (a pre-change binary passes the case twice on the
+same machine); `t.AllMethods = t.AllMethods | t.XMethods` replaced with `push`.
+All still segfault.
+
+**Where to look next.** The garbage is *used* at `TCInterface.Method` and is
+already present in `t.AllMethods[i]`. The writers of that slice are:
+
+- `pkg/types/tc_types.mx:671` - `t.AllMethods | t.XMethods` (eliminated above);
+- `_mxc_stage4/ir_descriptors.mx:1095` - `ifc.AllMethods = methods`, where
+  `methods` is grown by `growIfaceMethods(&methods, types.NewTCIfaceMethod(...))`
+  in the loop above it.
+
+The second is the untested one. Read `growIfaceMethods` and
+`types.NewTCIfaceMethod` first: a slice of pointers grown through a pointer
+parameter is exactly where a byte copy can overwrite eight bytes of a pointer with
+eight bytes of a string.
+
+
 ## What is verified on the committed tree
 
 - features 85/0, restrictions 79/0
