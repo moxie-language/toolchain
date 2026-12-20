@@ -591,8 +591,11 @@ place left that has not been measured.
 `mxc-feat-b build -a ./_mxc_stage4` both return 0, the first through the modified
 loader (R214/R218) and the second through the array conversions (R210/R212/R222).
 
-**Tests:** features 85/0 and restrictions 79/0 on the pair, plus secp256k1 4/4,
-math/big 4/4, bytealg 1/1, blake2x 6/6, argon2 3/3 and chacha20poly1305 4/4.
+**Tests, measured on the committed tree at R268/R269:** features **85 passed, 0
+failed** (`tests/features/run.sh`, rc=0) and the restrictions pair **79 passed, 0
+failed** (`scripts/restrictions_pair.sh`, rc=0). Plus secp256k1 4/4, math/big 4/4,
+bytealg 1/1, blake2b 6/6, argon2 3/3 and chacha20poly1305 4/4 from the package
+sweep; `x/crypto/siphash` has no test files.
 `x/crypto/siphash` has no test files. The four packages that fail to build
 (`bip39`, `x509`, `schnorr`, `bip32`) fail on defect 4.
 
