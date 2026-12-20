@@ -79,8 +79,7 @@ func (t *gtTab) find(name string) (i int32) {
 
 type irEmitter struct {
 	members    []SSAMember // the package's members, built once by emitIR
-	segs       []string // accumulated segments; joined in flush()
-	segBytes   int32    // diagnostic: total text bytes pushed into segs
+	segBytes   int32    // diagnostic: total text bytes appended to the buffer
 	buf        []byte   // assembled output (only during flush/return)
 	outFile    *os.File // streaming output; nil = accumulate in buf
 	operandBuf []SSAValue // scratch buffer for instrOperands
@@ -259,7 +258,6 @@ func (e *irEmitter) init(pkg *SSAPackage, triple string, srcLen int32) {
 	if len(triple) >= 4 && triple[:4] == "wasm" {
 		ptrBits = 32
 	}
-	e.segs = []string{:0:1024}
 	e.triple = triple
 	e.ptrBits = ptrBits
 	e.pkg = pkg
@@ -306,7 +304,7 @@ func (e *irEmitter) w(s string) {
 	if e.deferCheckpointOn && !e.noCheckpoint && e.deferFrame != "" && (mxutil.HasPrefix(s, "  call ") || (len(s) >= 8 && mxutil.HasPrefix(s, "  %") && segHasCall(s))) {
 		e.emitCallCheckpoint()
 	}
-	growStrings(&e.segs, s)
+	e.appendText(s)
 	e.segBytes += int32(len(s))
 	// The segment-count profile that used to run here (AllocHistogram plus 576
 	// FineAllocAt calls every 8192 segments) was diagnostic, not code: it ran
@@ -374,26 +372,36 @@ func (e *irEmitter) emitCallCheckpoint() {
 }
 
 // assembleSegs joins all segments into e.buf in one allocation.
-// After this, e.segs is reset and e.buf holds the assembled output.
-func (e *irEmitter) assembleSegs() {
-	n := int32(0)
-	for _, s := range e.segs {
-		n += len(s)
-	}
-	e.buf = []byte{:n}
-	off := int32(0)
-	for _, s := range e.segs {
-		for j := int32(0); j < len(s); j++ {
-			e.buf[off+j] = s[j]
+// The buffer holds the assembled output directly; there is no segment list.
+// appendText appends s to the emission buffer, growing it by doubling. The
+// buffer IS the output: there is no segment list to assemble. That list made
+// every emitted fragment its own arena allocation and grew a []string by
+// doubling on top of the buffer's own doubling - 106 million allocations for
+// one package (math/big) and 313MB of compile-arena capacity holding 8MB.
+func (e *irEmitter) appendText(s string) {
+	n := len(e.buf)
+	need := n + len(s)
+	if need > cap(e.buf) {
+		nc := cap(e.buf) * 2
+		if nc < need {
+			nc = need
 		}
-		off += len(s)
+		if nc < 4096 {
+			nc = 4096
+		}
+		nb := []byte{:nc}
+		mxutil.CopyRange(nb, 0, e.buf, 0, n)
+		e.buf = resize(nb, n)
 	}
-	e.segs = resize(e.segs, 0)
+	b := resize(e.buf, need)
+	for j := int32(0); j < len(s); j++ {
+		b[n+j] = s[j]
+	}
+	e.buf = b
 }
 
 // flush assembles segments, writes to output file, resets.
 func (e *irEmitter) flush() {
-	e.assembleSegs()
 	if e.outFile != nil && len(e.buf) > 0 {
 		n, werr := e.outFile.Write(e.buf)
 		if werr != nil || n != len(e.buf) {
@@ -427,7 +435,6 @@ func (e *irEmitter) flush() {
 
 // flushDedup assembles segments, deduplicates declare lines, writes to file.
 func (e *irEmitter) flushDedup() {
-	e.assembleSegs()
 	if e.outFile == nil || len(e.buf) == 0 {
 		e.buf = nil
 		return
@@ -505,21 +512,12 @@ func (e *irEmitter) flushDedup() {
 // to _entry top, stores result as single segment. Segments before start
 // are left intact (parent function already processed).
 func (e *irEmitter) hoistAllocaText(start int32) {
-	// Assemble only segments from start to end.
-	n := int32(0)
-	for i := start; i < int32(len(e.segs)); i++ {
-		n += len(e.segs[i])
-	}
-	body := []byte{:n}
-	off := int32(0)
-	for i := start; i < int32(len(e.segs)); i++ {
-		s := e.segs[i]
-		for j := int32(0); j < len(s); j++ {
-			body[off+j] = s[j]
-		}
-		off += len(s)
-	}
-	e.segs = resize(e.segs, start)
+	// The body is everything after start, which is a byte offset into the
+	// emission buffer.
+	blen := int32(len(e.buf))
+	body := []byte{:blen - start}
+	mxutil.CopyRange(body, 0, e.buf, start, blen-start)
+	e.buf = resize(e.buf, start)
 	marker := "bb.entry:\n"
 	mlen := int32(len(marker))
 	insert := int32(-1)
@@ -537,11 +535,11 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		}
 	}
 	if insert < 0 {
-		growStrings(&e.segs, string(body))
+		e.appendText(string(body))
 		return
 	}
 	// Pass 1: count alloca bytes vs rest bytes.
-	blen := int32(len(body))
+	blen = int32(len(body))
 	allocaBytes := int32(0)
 	moved := false
 	ls := insert
@@ -569,7 +567,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		ls = le
 	}
 	if !moved {
-		growStrings(&e.segs, string(body))
+		e.appendText(string(body))
 		return
 	}
 	// Pass 2: build output - prefix, then allocas, then rest.
@@ -614,7 +612,7 @@ func (e *irEmitter) hoistAllocaText(start int32) {
 		}
 		ls = le
 	}
-	growStrings(&e.segs, string(out))
+	e.appendText(string(out))
 }
 
 func (e *irEmitter) regName(v SSAValue) (s string) {
@@ -991,7 +989,6 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	emitFunctionOf(e, fn)
 	emitAnonFuncsOf(e, fn)
 	e.flush()
-	e.segs = nil
 	e.segBytes = 0
 	e.buf = nil
 	e.operandBuf = nil
@@ -1746,7 +1743,7 @@ func emitIR(e *irEmitter) (s string) {
 	// text order changed; the IR does not: llvm-as accepts a global that a
 	// function names before its definition, and the cached object for a
 	// package is produced from this same text every time.
-	e.segs = []string{:0:256}
+	e.buf = nil
 	for _, member := range e.members {
 		if m := (*SSAGlobal)(memberGlobal(member)); m != nil {
 		if m.name != "_" {
@@ -1757,7 +1754,7 @@ func emitIR(e *irEmitter) (s string) {
 	e.flush()
 	mxutil.WriteStr(2, "    M3 globals done rss="|mxutil.SimpleItoa(int32(rssKB()/1024))|"MB\n")
 	// Fresh segs for trailing declarations.
-	e.segs = []string{:0:256}
+	e.buf = nil
 	// Merge pending declares/globals.
 	e.mergeAccumulators()
 	e.emitLibMain()
@@ -1867,7 +1864,6 @@ func emitIR(e *irEmitter) (s string) {
 		runtime.SovereignRegRestore()
 		return ""
 	}
-	e.assembleSegs()
 	if len(e.accOut) > 0 {
 		need := len(e.accOut) + len(e.buf)
 		full := []byte{:need}
@@ -2615,7 +2611,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 		e.w(" noinline optnone")
 	}
 	e.w(" {\n")
-	fnBodyStart := int32(len(e.segs)) // segment index where this function's body starts
+	fnBodyStart := int32(len(e.buf)) // byte offset where this function's body starts
 	if cctx.blkDiagOn {
 		cctx.blkDiagT0 = runtime.NowNano()
 		for zk := int32(0); zk < int32(len(cctx.instrNano)); zk++ {
