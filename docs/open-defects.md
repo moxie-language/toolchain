@@ -124,6 +124,25 @@ strongest hint in the whole hunt that the pattern is not merely unusual here.
 print the returned address and size in the allocation path for a 24-byte object,
 and compare its alignment with the 8 the type requires.
 
+**The allocator is not the source.** `align` on this target is
+`(ptr + 15) &^ 15` - sixteen-byte alignment - and `arenaAllocRaw` bumps by the
+aligned size, so every arena object starts 16-aligned and the cursor stays that
+way. An address ending in `b4` **cannot be an arena allocation at all**.
+
+**That leaves one arithmetic shape:** `0x...b4` is what you get from a correct base
+plus an offset of 4 - either a four-byte stride where eight is required, or a
+struct field offset applied to a pointer that is already the object. `AllMethods` is
+`[]*IfaceMethod`, so the stride must be 8; a stride of 4 would put element `i` at
+`base + 4i` and land inside the previous element's first field - which is a string
+pointer, i.e. a heap address, i.e. exactly what was printed.
+
+**So the next question is narrow and answerable by reading:** where does the
+compiler compute the element stride for `[]*IfaceMethod`, and is it using the
+element size or the pointee size? `IfaceMethod` is 24 bytes; a `*IfaceMethod` is 8.
+A stride taken from the wrong one gives 24 (not 4), so the 4 is more likely a field
+offset - check `t.AllMethods[i]` lowering and any code that indexes with an
+`unsafe.Add` on this slice.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
