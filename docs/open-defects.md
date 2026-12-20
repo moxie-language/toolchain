@@ -30,6 +30,23 @@ it is recorded in `docs/decisions.md` under those rounds.
 of them (the `arrays` segfault, the `x509`/`bip39` failures, the member-name
 reports) are plausibly this one.
 
+**It is deterministic.** The instrumented runs printed the same pointers on every
+attempt (`0x721d87b76e70`, `0x721d7f940774`, `0x7fffde6f4058` recur exactly), and
+the crash is at the same frame every time. A race would vary; this does not. So the
+fault is a lifetime or aliasing error, not a scheduling one.
+
+**That narrows the mechanism to one shape**, which is the one the language rules
+warn about: a callee stores a pointer or slice into its own frame arena, the return
+protocol does not relocate it (or relocates it wrongly), `FnArenaPopFree` releases
+the frame, and the next allocation in that region is a string. The garbage is then
+whatever was written there - which is why the "pointer" reads as ASCII and the
+"symbol name" reads as bytes.
+
+**The instrument that would confirm it** is a check in `FnArenaPopFree` or in the
+return path that reports any surviving pointer whose address lies inside the frame
+being freed. The runtime already has the frame's bounds at that moment; nothing
+else in the compiler does.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
