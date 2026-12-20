@@ -338,6 +338,17 @@ with Go.
 
 ## 5. Compiler segfault: text bytes in a pointer slot (`arrays/substitute_compare`)
 
+**Current state, read this before the narrative below.** The fault is an element
+address computed as **base + 4** where it must be **base + 8i**: `t.AllMethods[i]`
+hands back `0x...b4`, an address four bytes into an object, and the caller then
+reads a string pointer where it expects an `IfaceMethod`. Eliminated by
+measurement: the slice header (`n=2 cap=2` is sound), both writers of `AllMethods`,
+the arena allocator (16-byte aligned, so `b4` is not an allocation), the stability
+decision and its call site, the three-stdlib-edit hypothesis, the R167 guard, the
+cache and the environment. What remains is the lowering of `t.AllMethods[i]` or an
+`unsafe.Add` on that slice. The narrative below is the order the evidence arrived
+in; where it contradicts the paragraph above, the paragraph above wins.
+
 **Symptom.** The features suite regressed: `arrays/substitute_compare` and
 `arrays/reject_decl` fail, the first with SIGSEGV (139) in compiler B.
 
