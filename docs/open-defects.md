@@ -82,6 +82,25 @@ consecutive printable bytes, while every real pointer here is 8-aligned. The
 condition to use is `uintptr(p)&7 != 0 && fourPrintableBytes(p)`. That is the next
 instrument, and it is one build away.
 
+**Captured, once.** With the alignment filter the instrument fired exactly one time
+before the crash:
+
+    codecRetStable: text word 0x6e7d727470202c7b at 0x0000709a03064710 typ 0x0000000000216f80
+
+and the type descriptor resolves, in the compiler binary's symbol table, to
+
+    0000000000216f80 r reflect/types.type:pointer:named:moxielang.dev/pkg/types.IfaceMethod
+
+So the returning function is one that yields `*types.IfaceMethod` - `TCInterface.Method`
+or `TCInterface.ExplicitMethod`, which have the same signature and both index a
+slice - and its return slot, at an arena address, holds `n}rtp ,{` instead of a
+pointer. The instrument prints nothing for the failing iteration because the crash
+happens inside the same expression it was instrumenting: `println(...,
+ifaceT.Method(i))` calls the method that dies.
+
+**Next instrument, and it is the one that names the instance:** validate inside
+`TCInterface.Method` itself - `m := t.AllMethods[i]; if uintptr(unsafe.Pointer(m))&7 != 0 { print len, cap, i, m }` - before returning. That prints the slice header of the interface that holds text, and the caller's stack tells you which package's type data it came from.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
