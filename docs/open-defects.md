@@ -136,12 +136,19 @@ struct field offset applied to a pointer that is already the object. `AllMethods
 `base + 4i` and land inside the previous element's first field - which is a string
 pointer, i.e. a heap address, i.e. exactly what was printed.
 
-**So the next question is narrow and answerable by reading:** where does the
-compiler compute the element stride for `[]*IfaceMethod`, and is it using the
-element size or the pointee size? `IfaceMethod` is 24 bytes; a `*IfaceMethod` is 8.
-A stride taken from the wrong one gives 24 (not 4), so the 4 is more likely a field
-offset - check `t.AllMethods[i]` lowering and any code that indexes with an
-`unsafe.Add` on this slice.
+**And the offset is in the HEADER, not in the index.** The instrument printed
+`i=0` with `m=0x...b4`; for `i=0` the element address is the slice's data pointer
+with nothing added. So the slice's **data pointer itself** is four bytes into an
+object, while `len` and `cap` are correct (2 and 2). A correct header with a
+mis-aligned data pointer is what you get when the header is READ from the wrong
+offset in a struct - i.e. when `t` (the `*TCInterface`) is itself at the wrong
+address, or `AllMethods`' field offset is off by four.
+
+**So the question is now about `t`, not about indexing:** who produced the
+`*TCInterface` whose `AllMethods` reads four bytes early? The callers are
+`collectIfaceMethodInfo` (from `emitIfaceAssertOK`) and the embedded recursion
+through `types.AsTCInterface(types.SafeUnderlying(...))`. An `unsafe.Pointer`
+conversion or a field offset applied twice would produce exactly this.
 
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
