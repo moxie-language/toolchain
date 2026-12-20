@@ -1,5 +1,35 @@
 # Open defects after the array sweep
 
+## 0. The compiler corrupts strings, and it did before this session
+
+**Read this first. It is the root cause of the test failures below, and it is not
+a regression from the array sweep.**
+
+**Evidence.** A worktree at `3831f833` - the commit the last passing feature
+binary was built from - fails its own build with
+
+    src/time/sys_unix.mx:28: linker could not find symbol <garbage bytes>
+
+and the same commit built a working binary hours earlier. The same fault shows up
+as `retPointeeDies(p=0x6e7d727470202c7b)`, where the "pointer" is the ASCII text
+`n}rtp ,{` (R232), and as the `//:embed` false positive that started R196-R197.
+
+**What this means for the other defects.** Anything that reports a symbol, a
+member name or a pointer holding text is this fault, not a separate bug. Six
+candidates were eliminated by build-and-test before this was understood (R229-R243),
+and none of them was the cause: the variable is not the source, it is the run.
+
+**Where to look.** The corruption is in the compiler's string handling - the
+symbol table, the member tables and the return codec all read names that were
+written correctly earlier in the same process. Rounds 166-197 tried five
+instruments (member keys, string constants at push and at write, `strstale`,
+`strHash`) and all came back negative; that negative result is itself the clue, and
+it is recorded in `docs/decisions.md` under those rounds.
+
+**Do not** treat the four defects below as independent until this is fixed: three
+of them (the `arrays` segfault, the `x509`/`bip39` failures, the member-name
+reports) are plausibly this one.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
