@@ -272,10 +272,18 @@ without any element ever having been written wrongly. That is a header corruptio
 not an element corruption, and it would explain why reading both writers found
 nothing wrong with them.
 
-**Next measurement, one build:** instrument `collectIfaceMethodInfo` to print
-`len(ifaceT.AllMethods)`, the header's data pointer, and `ifaceT.Method(i)` for
-each i, then run the case under gdb. The printed data pointer tells you immediately
-whether the header or the elements are wrong.
+**Measured.** `collectIfaceMethodInfo`'s first loop was instrumented to print
+`i`, `len(ifaceT.AllMethods)` and `ifaceT.Method(i)` before using either. It fires
+**53 times, and every printed element is a valid pointer** (`0x721d7f940774`,
+`0x721d87b76e70`, `n` of 1 or 2). The instrumented path is not where the text comes
+from.
+
+**So the corrupt value arrives on a call the first loop does not cover:** the
+`else` branch (`ExplicitMethod` over `XMethods`, and the embedded recursion through
+`types.AsTCInterface(types.SafeUnderlying(ifaceT.EmbeddedType(i)))`), or a
+different interface type entirely. The next instrument goes there, at the top of
+`collectIfaceMethodInfo` (printing `depth`, `NumMethods`, `NumExplicitMethods`,
+`NumEmbeddeds`) so the crashing entry is identified by which branch it takes.
 
 
 ## What is verified on the committed tree
