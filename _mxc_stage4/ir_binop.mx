@@ -1430,12 +1430,21 @@ func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt, 
 		return
 	}
 	et := e.llvmType(ar.Elem)
-	isZeroL := lv == "0" || lv == "zeroinitializer"
-	isZeroR := rv == "0" || rv == "zeroinitializer"
-	if isZeroL || isZeroR {
-		e.emitValueCompare(reg, op, ar.Elem, et, lv, rv, true)
-		return
+	// "null" is the spelling e.operand uses for a nil aggregate, and a nil
+	// aggregate is the zero value. zeroinitializer is the spelling LLVM accepts
+	// as an extractvalue operand, so it is substituted here and the element loop
+	// below runs: `extractvalue [32 x i8] null, 0` is not valid IR.
+	if lv == "null" {
+		lv = "zeroinitializer"
 	}
+	if rv == "null" {
+		rv = "zeroinitializer"
+	}
+	// No zero shortcut here: comparing an ARRAY against zero has to compare
+	// every element, and the shortcut compared the aggregate as if it were one
+	// element (`icmp eq i8 %t5, zeroinitializer` where %t5 is [32 x i8]). A nil
+	// operand was already rewritten to zeroinitializer above, which the element
+	// loop extracts from legally.
 	var lastCmp string
 	for i := 0; i < n; i++ {
 		lfr := e.nextReg2("ae")
@@ -1464,6 +1473,16 @@ func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt, lv, rv stri
 	if n == 0 {
 		e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
 		return
+	}
+	// "null" is the spelling e.operand uses for a nil aggregate, and a nil
+	// aggregate is the zero value. zeroinitializer is the spelling LLVM accepts
+	// as an extractvalue operand, so it is substituted here and the element loop
+	// below runs: `extractvalue [32 x i8] null, 0` is not valid IR.
+	if lv == "null" {
+		lv = "zeroinitializer"
+	}
+	if rv == "null" {
+		rv = "zeroinitializer"
 	}
 	isZeroL := lv == "0" || lv == "zeroinitializer"
 	isZeroR := rv == "0" || rv == "zeroinitializer"
