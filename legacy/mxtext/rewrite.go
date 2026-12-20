@@ -572,7 +572,44 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 		if depth != 0 || (t.pos != 0 && src[t.pos-1] != '\n') {
 			continue
 		}
-		edits = append(edits, edit{t.pos, t.pos, "var "})
+		// Every package-scope declaration that carries a value is a CONSTANT:
+		// the value is fixed at compile time and nothing may assign it after
+		// init. One with no value takes its zero value and init fills it in,
+		// which Go can only express as a variable. A value Go cannot fold -
+		// a slice or map literal, a call - keeps the variable spelling, so the
+		// keyword here states the intent and Go still decides what it can hold.
+		kw := "var "
+		// Runtime state that a panic path or a tuning setter writes after the
+		// initializer has run: it is mutable by design, so it keeps the
+		// variable spelling. Everything else package-scoped is a constant.
+		switch t.lit {
+		case "printFD", "sovCopyBudgetBytes", "codecEscapeFirstType", "codecRetTraceOn":
+			edits = append(edits, edit{t.pos, t.pos, kw})
+			continue
+		}
+		for j := i + 1; j < len(toks) && toks[j].line == t.line; j++ {
+			if toks[j].tok != token.ASSIGN {
+				continue
+			}
+			// A package-scope declaration with a value is a constant. The
+			// exception is a value Go cannot fold - a slice, map or composite
+			// literal, an address, a function - which keeps the variable
+			// spelling because there is no constant to hold it.
+			kw = "const "
+			if k := j + 1; k < len(toks) && toks[k].line == t.line {
+				switch toks[k].tok {
+				case token.LBRACK, token.LBRACE, token.AND:
+					kw = "var "
+				case token.IDENT:
+					switch toks[k].lit {
+					case "map", "chan", "func", "struct", "interface":
+						kw = "var "
+					}
+				}
+			}
+			break
+		}
+		edits = append(edits, edit{t.pos, t.pos, kw})
 	}
 	if len(edits) == 0 {
 		return RewriteResult{Src: src}

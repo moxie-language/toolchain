@@ -256,12 +256,29 @@ func (p *Parser) appendGroup(list []Decl, kind int32) (ds []Decl) {
 // names, which is the thing a keyword was hiding.
 func (p *Parser) bindingDecl(list []Decl) (ds []Decl) {
 	d := p.varDecl(nil)
-	if v, ok := AsVarDecl(d); ok {
-		if len(v.NameList) > 1 {
-			p.errorAt(v.NameList[1].Pos(), "a binding declares one name")
-		}
+	v, ok := AsVarDecl(d)
+	if !ok {
+		return pushDecl(list, d)
 	}
-	return pushDecl(list, d)
+	if len(v.NameList) > 1 {
+		p.errorAt(v.NameList[1].Pos(), "a binding declares one name")
+	}
+	// A binding with a value is a CONSTANT: the value is fixed at compile time
+	// and nothing may assign it after init. One with no value takes its zero
+	// value and init fills it in, which is a variable. Keeping the constant
+	// untyped is what lets one binding serve several integer widths - the same
+	// declaration used as uint32 and as int32 is the case that found this.
+	if v.Values == nil {
+		return pushDecl(list, d)
+	}
+	c := (*ConstDecl)(p.nodeAlloc(unsafe.Sizeof(ConstDecl{})))
+	c.pos = v.pos
+	c.Group = v.Group
+	c.Pragma = v.Pragma
+	c.NameList = v.NameList
+	c.Type = v.Type
+	c.Values = v.Values
+	return pushDecl(list, declOf(unsafe.Pointer(c), DeclConst))
 }
 
 // enumGroup parses a positional constant block; the caller has consumed the word
