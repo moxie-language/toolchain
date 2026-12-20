@@ -239,6 +239,26 @@ legacy side; one implementation of the read, two spellings of the directive.
 `bigmod/nat.mx`, which is the next divergence rather than the same one.
 ## 4. Legacy loses untyped-constant-ness at package level
 
+**The entry point, traced to one line.** `src/math/bits/bits.mx:17` declares
+`uintSize = 32` with no keyword and no type; `UintSize = uintSize` (line 20) and
+`_W = bits.UintSize` (`bigmod/nat.mx:14`) follow it. All three are untyped
+constants in Go. The loader classifies every keywordless package-level `Name =
+value` as a VARIABLE, so each takes Go's default type for an untyped constant -
+`int` - and Moxie has no `int`. From there `_W` is used as `t += _W` (uint32) and
+`int32(n % _W)` in the same file, so no single explicit type can satisfy both; the
+declaration has to stay untyped, which means it has to be a constant.
+
+`const` does not exist in Moxie source - no file under `src/` uses the keyword - so
+the loader is the only place that can decide, and the rule it needs is: a
+keywordless package-level declaration whose value is a CONSTANT EXPRESSION is a
+constant, not a variable. R224 tried a syntactic version of this and broke the
+bootstrap on `uint64(DirentNameOff)` (a conversion of a variable, not a constant)
+and on `bytealg.mx:15 MaxLen (variable of type int32) is not constant`. The
+classification must ask go/types whether the expression has a constant value, not
+guess from its shape.
+
+**Original report follows.l
+
 **Symptom, four times over.** Legacy rejects stdlib files that stage4 accepts, and
 every instance is a package-level declaration with no type:
 
