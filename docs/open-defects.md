@@ -47,6 +47,22 @@ return path that reports any surviving pointer whose address lies inside the fra
 being freed. The runtime already has the frame's bounds at that moment; nothing
 else in the compiler does.
 
+**Three runtime reads, and the stability logic itself is correct.** `FnArenaPush`
+stores the new arena at `fnStack[fnTop]` *after* incrementing, so
+`codecIsStableArenaAddr`'s `fnStack[fnTop]` really is the current frame - no
+off-by-one. `codecRetStable` sets `codecRetTransient = true` around the emission
+and restores it, so the "top frame is transient" branch does run at a return. The
+mechanism is therefore not a missing case in the stability decision.
+
+**What the backtrace says instead.** Frame #3 is
+`codecRetStable(ptr=0x216e68 <reflect/types.type:basic:bytes>, ...)`. That `ptr`
+is a **type descriptor in the data segment**, not a return slot on the stack -
+`Method`'s result slot should be at `0x7fff...`. So the fast path was handed a
+static type object where it expected the address of a value, and it dereferenced
+whatever followed it. That is the emitter's call site, not the runtime's decision,
+and it is where the next session should read: the `codecRetStable` call generated
+around a pointer return.
+
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
 and where the next session should start.
