@@ -54,14 +54,23 @@ off-by-one. `codecRetStable` sets `codecRetTransient = true` around the emission
 and restores it, so the "top frame is transient" branch does run at a return. The
 mechanism is therefore not a missing case in the stability decision.
 
-**What the backtrace says instead.** Frame #3 is
-`codecRetStable(ptr=0x216e68 <reflect/types.type:basic:bytes>, ...)`. That `ptr`
-is a **type descriptor in the data segment**, not a return slot on the stack -
-`Method`'s result slot should be at `0x7fff...`. So the fast path was handed a
-static type object where it expected the address of a value, and it dereferenced
-whatever followed it. That is the emitter's call site, not the runtime's decision,
-and it is where the next session should read: the `codecRetStable` call generated
-around a pointer return.
+**The emitter's fast path is correct by inspection, so the backtrace reading above
+was over-confident.** `ir_deepcopy.mx:1155-1166` generates, for a single result
+that needs a codec:
+
+    %ffh = alloca <elt>
+    store <elt> <val>, ptr %ffh
+    %ffr = call i1 @runtime.codecRetStable(ptr %ffh, ptr <type descriptor>)
+
+The first argument is a stack `alloca`, exactly as the runtime expects; the type
+descriptor is the second. So `codecRetStable(ptr=0x216e68 <reflect/types.type:...>)`
+in the gdb output cannot be this call site's first argument, and gdb's argument
+rendering is not trustworthy here (the same frame shows `tp=<optimized out>`).
+
+**The next step is a reliable capture, not another reading of gdb:** instrument
+`codecRetStable` itself to print `ptr`, `typ` and the first word at `ptr` on every
+call, then run the case and look for the call whose first word is text. That
+answers "which call site passes what" without depending on debug info.
 
 Two compiler defects remain. Both have a file, a line and a mechanism; neither
 has a fix. This page is the handoff: it says what is known, what was ruled out,
