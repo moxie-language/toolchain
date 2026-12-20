@@ -295,12 +295,16 @@ should be passed through untouched. If `codecIsStableAddr` ever judges it unstab
 the protocol deep-copies it - and the copy of an `IfaceMethod` (a string `Name` and
 a `*Signature`) is what would arrive as text.
 
-So the question is now precise: **why does the return protocol sometimes decide
-that a receiver-owned pointer is unstable and copy it?** The next instrument goes
-inside `retPointeeDies`/`codecIsStableAddr`, printing the address it was given and
-the verdict, or - cheaper - the call site is changed to bind `m := ifaceT.Method(i)`
-once per iteration, which removes two of the three calls and shows whether the
-crash follows the extra calls.
+**The three-calls hypothesis is eliminated.** Binding `m := ifaceT.Method(i)` once
+per iteration and rebuilding still segfaults with 139 - and gets further first (94
+instrument lines against 53), so the extra calls were not the trigger. The change
+is reverted; it was a probe, not a fix.
+
+So the question is now precise and unanswered: **why does the return protocol
+decide that a receiver-owned pointer is unstable and copy it?** The next instrument
+goes inside `retPointeeDies` and `codecIsStableAddr`, printing the address and the
+verdict for every pointer return, and the case run under gdb. That is the only
+place left that has not been measured.
 
 
 ## What is verified on the committed tree
