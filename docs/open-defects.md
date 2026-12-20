@@ -278,12 +278,29 @@ nothing wrong with them.
 `0x721d87b76e70`, `n` of 1 or 2). The instrumented path is not where the text comes
 from.
 
-**So the corrupt value arrives on a call the first loop does not cover:** the
-`else` branch (`ExplicitMethod` over `XMethods`, and the embedded recursion through
-`types.AsTCInterface(types.SafeUnderlying(ifaceT.EmbeddedType(i)))`), or a
-different interface type entirely. The next instrument goes there, at the top of
-`collectIfaceMethodInfo` (printing `depth`, `NumMethods`, `NumExplicitMethods`,
-`NumEmbeddeds`) so the crashing entry is identified by which branch it takes.
+**Second instrument, and it corrects the first reading.** Entry and `else`-branch
+prints show every entry taking the FIRST loop (`nm=2 ne=2 nb=0`, depth 0) with
+valid pointers, so the corrupt value is not from the else branch either.
+
+**The real observation is that `Method(i)` is called more than once per iteration:**
+the instrumented line evaluates it, and then `names.add(ifaceT.Method(i).Name)` and
+`growSignatures(&sigList, ifaceT.Method(i).Sig)` evaluate it twice more. Each call
+re-runs the return protocol, so the printed call can succeed while a later one on
+the same iteration returns text.
+
+**That fits the stack exactly.** The crash is in the return ENCODING of `Method`
+(#3 `codecRetStable` -> #2 -> #0), not in a loop body: `Method` returns
+`t.AllMethods[i]`, a pointer into the receiver's own data, which is stable and
+should be passed through untouched. If `codecIsStableAddr` ever judges it unstable,
+the protocol deep-copies it - and the copy of an `IfaceMethod` (a string `Name` and
+a `*Signature`) is what would arrive as text.
+
+So the question is now precise: **why does the return protocol sometimes decide
+that a receiver-owned pointer is unstable and copy it?** The next instrument goes
+inside `retPointeeDies`/`codecIsStableAddr`, printing the address it was given and
+the verdict, or - cheaper - the call site is changed to bind `m := ifaceT.Method(i)`
+once per iteration, which removes two of the three calls and shows whether the
+crash follows the extra calls.
 
 
 ## What is verified on the committed tree
