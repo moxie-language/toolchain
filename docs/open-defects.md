@@ -345,6 +345,36 @@ with Go.
 
 ## 5. Compiler segfault: text bytes in a pointer slot (`arrays/substitute_compare`)
 
+**Minimal repro (fifteen lines, and it hangs or crashes the compiler).**
+
+    package main
+
+    import "unsafe"
+
+    type T struct {
+        A int32
+        B []byte
+    }
+
+    func main() {
+        select {
+        case <-shutdown:
+            return
+        default:
+        }
+        println("sizeof", int64(unsafe.Sizeof(T{})))
+    }
+
+`mxc-feat-b build` on this hangs in SSA (`parseAtom`, 320 MB rss, ten minutes
+without progress); the same program with `unsafe.Offsetof(v.B)` added instead
+segfaults at 139. **A struct whose first field is four bytes and whose second is a
+slice is enough** - no generics, no interfaces, no crypto.
+
+**That is the shape of `TCInterface`:** `TypeTag typeapi.TypeTag` (an `int32`)
+followed by `XMethods []*IfaceMethod`. If the compiler lays out the slice at offset
+4 instead of 8, every field after it is four bytes early, which is exactly the
+`base + 4` seen in the instrument below.
+
 **Current state, read this before the narrative below.** The fault is an element
 address computed as **base + 4** where it must be **base + 8i**: `t.AllMethods[i]`
 hands back `0x...b4`, an address four bytes into an object, and the caller then
