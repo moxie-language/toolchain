@@ -259,6 +259,24 @@ that `(&T{})` is the pattern legacy rejects outright (R213): a pointer to a
 composite literal is exactly the shape whose lifetime the protocol has to get
 right.
 
+**Refinement after reading `retPointeeDies`.** Its first act for a pointer type is
+`q := *(*unsafe.Pointer)(p)`, so the crash means `p` itself was already text - and
+the caller, `codecRetStableInner(ptr=0x7fffde00b710, tp=2191232)`, obtained it from
+the return slot it was handed. In other words the value that `TCInterface.Method`
+returned is text, not a pointer.
+
+That shifts the suspect once more, from the pointee to the **slice header**:
+`Method(i)` is `t.AllMethods[i]`, and if the header's data pointer points into
+string data rather than at the element array, indexing yields eight bytes of text
+without any element ever having been written wrongly. That is a header corruption,
+not an element corruption, and it would explain why reading both writers found
+nothing wrong with them.
+
+**Next measurement, one build:** instrument `collectIfaceMethodInfo` to print
+`len(ifaceT.AllMethods)`, the header's data pointer, and `ifaceT.Method(i)` for
+each i, then run the case under gdb. The printed data pointer tells you immediately
+whether the header or the elements are wrong.
+
 
 ## What is verified on the committed tree
 
