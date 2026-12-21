@@ -378,7 +378,66 @@ func scanLinkdataPragmas(src []byte) {
 	}
 }
 
-func scanLinknameMap(src []byte) (result []strPair) {
+// qualifyLinkTarget mirrors the legacy compiler's rule: an upstream-style bare
+// target (net.newUnixFile) is qualified with this module's path, because here a
+// package's own symbols are module-qualified, so a bare target names nothing.
+func strFindSub(s, sub string) (at int32) {
+	slen := len(s)
+	sublen := len(sub)
+	if sublen == 0 || sublen > slen {
+		return -1
+	}
+	for i := int32(0); i+sublen <= slen; i++ {
+		ok := true
+		for k := int32(0); k < sublen; k++ {
+			if s[i+k] != sub[k] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return i
+		}
+	}
+	return -1
+}
+
+func qualifyLinkTarget(pkgPath, target string) (out string) {
+	dot := -1
+	for i := len(target) - 1; i >= 0; i-- {
+		if target[i] == '.' {
+			dot = i
+			break
+		}
+	}
+	if dot < 0 {
+		return target
+	}
+	pkg := target[:dot]
+	nm := target[dot+1:]
+	if pkg == "llvm" {
+		return target
+	}
+	for i := 0; i < len(pkg); i++ {
+		if pkg[i] == '/' {
+			return target
+		}
+	}
+	root := ""
+	srcAt := strFindSub(pkgPath, "/src/")
+	pkgAt := strFindSub(pkgPath, "/pkg/")
+	if srcAt >= 0 {
+		root = pkgPath[:srcAt]
+	} else if pkgAt >= 0 {
+		root = pkgPath[:pkgAt]
+	}
+	if root == "" {
+		return target
+	}
+	return root | "/src/" | pkg | "." | nm
+}
+
+func scanLinknameMap(src []byte, pkgPath string) (result []strPair) {
 	result = strPairList{}
 	prefix := []byte("//:linkname ")
 	slen := int32(len(src))
@@ -403,7 +462,7 @@ func scanLinknameMap(src []byte) (result []strPair) {
 					localName := string(src[rs:sp])
 					ts2 := srcTrimStart(src, sp+1, re)
 					if ts2 < re {
-						targetName := string(src[ts2:re])
+						targetName := qualifyLinkTarget(pkgPath, string(src[ts2:re]))
 						growStrPairs(&result, strPair{key: localName, val: targetName})
 					}
 				}
