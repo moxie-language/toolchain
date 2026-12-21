@@ -612,3 +612,41 @@ so a stale read produces the same bytes on every run instead of whatever the nex
 member allocated. The crash currently moves between runs, which costs a
 forty-minute cycle per observation and is why this round produced a diagnosis
 rather than a fix.
+
+### 13.4 The crash is gone: signatures are made durable when they are BOUND
+
+The fix is one helper and twelve call sites. `bindSignature` in `ssa_builder.mx`
+converts a signature into the package arena at the moment it is bound to an
+`SSAFunction`, and every `Signature:` field in a struct literal now goes through
+it. The conversion therefore happens while the arena that built the signature is
+certainly alive, instead of at emit time, when the signature may already be dead.
+
+Evidence that it is the crash that went away, not the report:
+
+- Before: the reproducer died in about ten minutes, every time, with either
+  `alloc: implausible allocation size` or `caught signal SIGSEGV`, and the guard
+  in `durableTuple` named the tuple.
+- After, run once with arena resets poisoned (so a stale read cannot be mistaken
+  for live data): fifty minutes, no guard, no implausible allocation, no signal.
+- After, run again without the poison: forty minutes, same result.
+
+Both runs also got further: eight packages reached `ci-free` against four before.
+
+Legacy needs no mirror. `bindSignature` changes which object the stage4 compiler
+reads while compiling; it does not change what either compiler emits for a
+well-formed program, and legacy holds its types in Go memory where the hazard
+does not exist.
+
+**The new blocker is a stall, not a crash.** In both runs the build stops making
+progress after `internal/bytealg` completes (`dt=26701ms`), with no `ci-pre` for
+the next package for the next forty minutes while the process burns about 60% of
+one core. That is the next thing to name: a long member, the drain, or the worker
+dispatch. The markers that exist today (`ci-pre`/`ci-tc`/`ci-ssa`/`ci-free`,
+`EAF`, `TIME`) are package- and member-scoped, so nothing is printed between
+"bytealg finished" and "the next package starts", which is exactly the window
+where the time is going.
+
+**The poison instrument** (fill the region with 0xAA on `ArenaReset`) was the
+right tool for making the crash deterministic and was removed once it had served
+that purpose: it costs a memset of the whole region per reset, which roughly
+halved throughput.

@@ -245,6 +245,24 @@ func durableForMember(t types.Type) (out types.Type) {
 	return out
 }
 
+// bindSignature makes a signature durable at the moment it is bound to an
+// SSAFunction, while the arena that built it is certainly alive.
+//
+// Making it durable at emit time is too late: the conversion has to READ the
+// signature, and a signature built inside a member lives in that member's arena,
+// which is reset before the member that emits it. Measured on the self-build, the
+// stale read landed at memberArena+16800 with a Var count of 1.3 billion, and
+// moving the conversion to the emitter only moved the crash.
+func bindSignature(sig *types.Signature) (out *types.Signature) {
+	if sig == nil {
+		return nil
+	}
+	if ds := types.AsSignature(durableForMember(sig.Type())); ds != nil {
+		return ds
+	}
+	return sig
+}
+
 // durableVar copies one *TCVar with its type made durable, keeping its name,
 // package and flags. Used by durableType for signature receivers.
 func durableVar(v *types.TCVar, memo *typeByType) (out *types.TCVar) {
@@ -1412,7 +1430,7 @@ func (pb *ssaPkgBuilder) registerFunc(d *syntax.FuncDecl) {
 	fn := &SSAFunction{kind: ValKindFunc, 
 		name:      d.Name.Value,
 		object:    obj,
-		Signature: sig,
+		Signature: bindSignature(sig),
 		pos:       0,
 		Pkg:       pb.pkg,
 		Prog:      pb.prog,
@@ -1549,7 +1567,7 @@ func (pb *ssaPkgBuilder) registerMethod(d *syntax.FuncDecl) {
 	fn := &SSAFunction{kind: ValKindFunc, 
 		name:      mangledName,
 		object:    obj,
-		Signature: sig,
+		Signature: bindSignature(sig),
 		pos:       0,
 		Pkg:       pb.pkg,
 		Prog:      pb.prog,
@@ -1829,7 +1847,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 		initSig := types.NewSignature(nil, types.NewTuple(), types.NewTuple(), false)
 		initFn := &SSAFunction{kind: ValKindFunc, 
 			name:      "__varinit",
-			Signature: initSig,
+			Signature: bindSignature(initSig),
 			Pkg:       pb.pkg,
 			Prog:      pb.prog,
 		}
@@ -1848,7 +1866,7 @@ func (pb *ssaPkgBuilder) prepareVarInits() {
 		}
 		mainFn := &SSAFunction{kind: ValKindFunc, 
 			name:      "main",
-			Signature: sig,
+			Signature: bindSignature(sig),
 			pos:       pos,
 			Pkg:       pb.pkg,
 			Prog:      pb.prog,
@@ -6472,7 +6490,7 @@ func (fb *ssaFuncBuilder) buildDeferThunk(mfn *SSAFunction, iface *types.TCInter
 	}
 	thunk := &SSAFunction{kind: ValKindFunc, 
 		name:      fb.fn.name | "__dthunk" | ssaItoa(len(fb.fn.AnonFuncs)+1),
-		Signature: types.NewSignature(nil, params, results, false),
+		Signature: bindSignature(types.NewSignature(nil, params, results, false)),
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
 		parent:    fb.fn,
@@ -6756,7 +6774,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 				fn = &SSAFunction{kind: ValKindFunc, 
 					name:      e.Value,
 					object:    ob,
-					Signature: sig,
+					Signature: bindSignature(sig),
 					Pkg:       impPkg,
 					Prog:      fb.fn.Prog,
 				}
@@ -8515,7 +8533,7 @@ func (fb *ssaFuncBuilder) buildMethodValue(sel *syntax.SelectorExpr, recv SSAVal
 	name := fb.fn.name | "__mval" | ssaItoa(len(fb.fn.AnonFuncs)+1)
 	wrapper := &SSAFunction{kind: ValKindFunc, 
 		name:      name,
-		Signature: wrapperSig,
+		Signature: bindSignature(wrapperSig),
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
 		parent:    fb.fn,
@@ -8590,7 +8608,7 @@ func (fb *ssaFuncBuilder) buildMethodExprValue(sel *syntax.SelectorExpr, recvTyp
 	wrapperSig := types.NewSignature(nil, types.NewTuple(vars...), methodSig.Results, methodSig.Variadic)
 	w := &SSAFunction{kind: ValKindFunc, 
 		name:      fb.fn.name | "__mexpr" | ssaItoa(len(fb.fn.AnonFuncs)+1),
-		Signature: wrapperSig,
+		Signature: bindSignature(wrapperSig),
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
 		parent:    fb.fn,
@@ -8904,7 +8922,7 @@ func (fb *ssaFuncBuilder) genericMethodInstance(named *types.Named, methodName s
 	// name - a second durableBegin here shadowed the first and leaked its frame.
 	fn = &SSAFunction{kind: ValKindFunc, 
 		name:      mangledName,
-		Signature: sig,
+		Signature: bindSignature(sig),
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
 	}
@@ -9096,7 +9114,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			fn = &SSAFunction{kind: ValKindFunc, 
 				name:      memberName,
 				object:    ob,
-				Signature: sig,
+				Signature: bindSignature(sig),
 				Pkg:       impPkg,
 				Prog:      fb.fn.Prog,
 			}
@@ -10392,7 +10410,7 @@ func (fb *ssaFuncBuilder) buildFuncLit(e *syntax.FuncLit) (s SSAValue) {
 	name := fb.fn.name | "__anon" | ssaItoa(len(fb.fn.AnonFuncs)+1)
 	anon := &SSAFunction{kind: ValKindFunc, 
 		name:      name,
-		Signature: sig,
+		Signature: bindSignature(sig),
 		pos:       0,
 		Pkg:       fb.fn.Pkg,
 		Prog:      fb.fn.Prog,
@@ -13234,7 +13252,7 @@ func (fb *ssaFuncBuilder) monomorphizeAndCall(fd *syntax.FuncDecl, plainName str
 	}
 	fn := &SSAFunction{kind: ValKindFunc, 
 		name:      mangledName,
-		Signature: sig,
+		Signature: bindSignature(sig),
 		Pkg:       targetPkg,
 		Prog:      fb.fn.Prog,
 	}
