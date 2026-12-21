@@ -8,11 +8,9 @@ import (
 	"crypto/internal/fips140/nistec/fiat"
 	"crypto/internal/fips140/subtle"
 	"crypto/internal/fips140deps/byteorder"
-	"crypto/internal/fips140deps/cpu"
 	"errors"
 	"math/bits"
 
-	"unsafe"
 )
 
 // P256Point is a P-256 point. The zero value is NOT valid.
@@ -553,43 +551,6 @@ func (p *P256Point) Negate(cond int32) (ret0 *P256Point) {
 	return p
 }
 
-// p256AffineTable is a table of the first 32 multiples of a point. Points are
-// stored at an index offset of -1 like in p256Table, and [0]P is not stored.
-type p256AffineTable [32]p256AffinePoint
-
-// Select selects the n-th multiple of the table base point into p. It works in
-// constant time. n can be in [0, 32], but (unlike p256Table.Select) if n is 0,
-// p is set to an undefined value.
-func (table *p256AffineTable) Select(p *p256AffinePoint, n uint8) {
-	if n > 32 {
-		panic("nistec: internal error: p256AffineTable.Select called with out-of-bounds value")
-	}
-	for i := uint8(1); i <= 32; i++ {
-		cond := subtle.ConstantTimeByteEq(i, n)
-		p.x.Select(&(*table)[i-1].x, &p.x, cond)
-		p.y.Select(&(*table)[i-1].y, &p.y, cond)
-	}
-}
-
-// _p256GeneratorTables returns a series of precomputed multiples of G, the canonical
-// generator. The first p256AffineTable contains multiples of G. The second one
-// multiples of [2⁶]G, the third one of [2¹²]G, and so on, where each successive
-// table is the previous table doubled six times. Six is the width of the
-// sliding window used in ScalarBaseMult, and having each table already
-// pre-doubled lets us avoid the doublings between windows entirely. This table
-// aliases into p256PrecomputedEmbed.
-func _p256GeneratorTables() (ret0 *[43]p256AffineTable) {
-	p256EnsureTable()
-	ptr := unsafe.Pointer(&p256PrecomputedEmbed)
-	if cpu.BigEndian {
-		var newTable [43 * 32 * 2 * 4]uint64
-		for i, x := range (*[43 * 32 * 2 * 4][8]byte)(ptr) {
-			newTable[i] = byteorder.LEUint64At(x[:], 0)
-		}
-		ptr = unsafe.Pointer(&newTable)
-	}
-	return (*[43]p256AffineTable)(ptr)
-}
 
 func boothW6(in uint64) (ret0 uint8, ret1 int32) {
 	s := ^((in >> 6) - 1)
