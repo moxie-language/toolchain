@@ -26,6 +26,7 @@ package mxtext
 //    a | b (where both are []byte) → __moxie_concat(a, b)
 
 import (
+	"strconv"
 	"bytes"
 	"fmt"
 	"go/ast"
@@ -403,6 +404,22 @@ func RewriteShutdown(src []byte, fset *token.FileSet) RewriteResult {
 // 1a. Declaration forms and enum blocks (text-level, before parsing)
 // ---------------------------------------------------------------------------
 
+
+// enumIotaEdits replaces every iota inside the enum block opened at toks[lparen]
+// with that member's POSITION as a literal.
+//
+// iota is required in the source (R1) but must not reach Go as iota: a const
+// group that carries it depends on go/types agreeing that the group IS a const
+// declaration, and when it does not the whole block is reported as
+// `cannot use iota outside constant declaration` - measured on the tracev2 enum,
+// where the error survived a correct `const ( ... )` rewrite and an AST dump that
+// showed the block was well formed. A literal position is the same value Go's
+// iota would have produced, and it cannot be misread.
+// isIdentByte reports whether c can appear in a Go identifier.
+func isIdentByte(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
 // RewriteDeclForms makes the package-scope binding form and the enum block
 // readable by the bootstrap parser.
 //
@@ -543,6 +560,137 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 		pos, end int
 		text     string
 	}
+	// enumIotaEdits replaces every iota inside the enum block opened at
+	// toks[lparen] with that member's POSITION as a literal. iota is required in
+	// the source (R1) but must not reach Go as iota: a const group carrying it
+	// depends on go/types agreeing the group IS a const declaration, and when it
+	// does not the whole block is reported as "cannot use iota outside constant
+	// declaration" - measured on the tracev2 enum, where the error survived a
+	// correct const rewrite and a well-formed AST. The literal position is the
+	// same value Go's iota would have produced.
+	// substIota replaces the word iota in an expression with idx.
+	substIota := func(raw string, idx int) string {
+		out := ""
+		for i := 0; i < len(raw); {
+			j := strings.Index(raw[i:], "iota")
+			if j < 0 {
+				out += raw[i:]
+				break
+			}
+			j += i
+			before := byte(' ')
+			if j > 0 {
+				before = raw[j-1]
+			}
+			after := byte(' ')
+			if j+4 < len(raw) {
+				after = raw[j+4]
+			}
+			if isIdentByte(before) || isIdentByte(after) {
+				out += raw[i : j+4]
+				i = j + 4
+				continue
+			}
+			out += raw[i:j] + strconv.Itoa(idx)
+			i = j + 4
+		}
+		return out
+	}
+
+	enumIotaEdits := func(lparen int) (edits []edit) {
+		// Phase A: spec boundaries. A spec runs from the first token at bracket
+		// depth 1 after the opening paren or a semicolon, to the next semicolon
+		// at depth 1 (the scanner inserts those at line ends) or the closing
+		// paren.
+		type span struct{ s, e int }
+		var specs []span
+		depth := 0
+		open := -1
+		for k := lparen; k < len(toks); k++ {
+			t := toks[k]
+			if t.tok == token.COMMENT {
+				continue
+			}
+			switch t.tok {
+			case token.LPAREN:
+				depth++
+				continue
+			case token.RPAREN:
+				depth--
+				if depth == 0 {
+					if open >= 0 {
+						specs = append(specs, span{open, k})
+					}
+					k = len(toks)
+				}
+				continue
+			case token.SEMICOLON:
+				if depth == 1 && open >= 0 {
+					specs = append(specs, span{open, k})
+					open = -1
+				}
+				continue
+			}
+			if depth == 1 && open < 0 && t.tok == token.IDENT {
+				open = k
+			}
+		}
+		// Phase B: emit.
+		lastType := ""
+		lastRaw := ""
+		for idx, sp := range specs {
+			assign := -1
+			for k := sp.s; k < sp.e; k++ {
+				if toks[k].tok == token.ASSIGN {
+					assign = k
+					break
+				}
+			}
+			lastCode := -1
+			for k := sp.e - 1; k >= sp.s; k-- {
+				if toks[k].tok != token.COMMENT {
+					lastCode = k
+					break
+				}
+			}
+			if assign >= 0 {
+				for k := assign + 1; k < sp.e; k++ {
+					if toks[k].tok == token.IDENT && toks[k].lit == "iota" {
+						edits = append(edits, edit{toks[k].pos, toks[k].end, strconv.Itoa(idx)})
+					}
+				}
+				if lastCode > assign {
+					exprStart := toks[assign].end
+					exprEnd := toks[lastCode].end
+					lastRaw = strings.TrimSpace(string(src[exprStart:exprEnd]))
+				}
+				typeEnd := toks[assign].pos
+				specType := strings.TrimSpace(string(src[toks[sp.s].end:typeEnd]))
+				if specType != "" {
+					lastType = specType
+				}
+				continue
+			}
+			if lastCode < sp.s {
+				continue
+			}
+			val := strconv.Itoa(idx)
+			if lastRaw != "" {
+				val = substIota(lastRaw, idx)
+			}
+			t := strings.TrimSpace(string(src[toks[sp.s].end:toks[lastCode].end]))
+			if t == "" {
+				t = lastType
+			}
+			if t != "" {
+				lastType = t
+				val = t + "(" + val + ")"
+			}
+			edits = append(edits, edit{toks[lastCode].end, toks[lastCode].end, " = " + val})
+		}
+		return
+	}
+
 	var edits []edit
 
 	depth = 0
@@ -561,6 +709,7 @@ func RewriteDeclForms(src []byte, fset *token.FileSet) RewriteResult {
 		if t.lit == "enum" {
 			if n := nextCode(i + 1); n >= 0 && toks[n].tok == token.LPAREN {
 				edits = append(edits, edit{t.pos, t.end, "const"})
+				edits = append(edits, enumIotaEdits(n)...)
 			}
 			continue
 		}
