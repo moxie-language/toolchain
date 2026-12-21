@@ -316,6 +316,18 @@ compiler builds itself and `s2 == s3`.
 
 ## 9. Order and gates
 
+**Status 2026-12-21: G0 is blocked by a red self-build.** The tree at HEAD does
+not bootstrap itself: a cold `-a` build dies at 48-60s in package `errors`,
+deterministically, and the fault is R44's family (a type object read after the
+arena that owned it was released). [decisions.md](decisions.md) R44 carries the
+stack, the `CheckPtr` evidence and the eliminated hypotheses. Every gate below
+ends in `s2 == s3`, so the first task is that defect, not the measurement.
+
+The defect is also evidence for this plan's central invariant. §3 assumes a
+member reads package declarations that are already package-lifetime; the crash
+says a type named in a body is still allocated in the per-member arena, which is
+the one assumption the whole decomposition rests on.
+
 **G0 - measure, no code.** Add a timestamp field to `memLine` (one function) and
 run one cold self-build with `MOXIE_TIME_DIAG=1`. The four existing `ci-*` call
 sites then give the split without any new instrumentation:
