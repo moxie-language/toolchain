@@ -6,18 +6,8 @@ printf format indices (`%[1]s`), and matches whose element-type word is a
 prose connective. This is the list the expurgation works against;
 regenerate it rather than trusting a count in prose.
 
-30 declarations in 10 files.
+26 declarations in 8 files.
 
-
-## src/x/text/unicode/bidi/core.mx
-
-- line 277: `[maxDepth + 1]level` - `embeddingLevelStack [maxDepth + 1]level`
-- line 278: `[maxDepth + 1]Class` - `overrideStatusStack [maxDepth + 1]Class`
-- line 279: `[maxDepth + 1]bool` - `isolateStatusStack  [maxDepth + 1]bool`
-
-## src/x/net/dns/dnsmessage/message.mx
-
-- line 1251: `[headerLen]byte` - `var hb [headerLen]byte`
 
 ## src/syscall/js/js.mx
 
