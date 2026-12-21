@@ -580,3 +580,35 @@ clone path), while the builder and its arena are alive, not at emit time.
 Next instrument, if the crash is chased further: print `fn.name` and whether the
 function is a clone at the top of `emitBuiltMember`, so the two call sites can be
 told apart; then bind-time conversion at whichever one it is.
+
+### 13.3 The call site, and a sweep that does not hold
+
+Tagging the two `emitBuiltMember` call sites and printing the member name put the
+failure on the declared-member path: `site=1`, member `init` of package
+`errors`, with a live member arena (`ma=132270543339520`, tuple at
+`ma+17552`). So the stale object is read while emitting a package's `init`.
+
+A sweep that converted every declared member's signature into the package arena
+before the first emit was written twice and reverted both times. The first
+version iterated `e.pkg.Members.n`, which is not the table's length
+(`memberByStr.len()` is `idx.Len()`, and the entries live in `vals`); the second
+iterated `vals` and still crashed, in a context with `cctx.memberArena == nil`
+and a tuple 808KB above the package arena. Neither removed the fault, and both
+were reverted rather than left in the compiler: an unproven change to how types
+are made durable is worse than none.
+
+What the two attempts do establish is that the fault is not one stale signature
+in one place. Making types durable at emit time is a losing shape: every
+conversion has to read the object being converted, so any site that reads a type
+after its arena was reset crashes there, and moving the conversion just moves the
+crash. The durable boundary has to be at BINDING time - where a signature or a
+type is first attached to a long-lived object (the ten `Signature:` construction
+sites in `ssa_builder.mx` and the clone path), while the builder and its arena
+are certainly alive.
+
+The instrument that would make this deterministic, and that the next round should
+build first: fill a member arena's reused region with a fixed pattern on reset,
+so a stale read produces the same bytes on every run instead of whatever the next
+member allocated. The crash currently moves between runs, which costs a
+forty-minute cycle per observation and is why this round produced a diagnosis
+rather than a fix.
