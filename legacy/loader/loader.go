@@ -754,7 +754,8 @@ func hasEmbedDirective(cg *ast.CommentGroup) bool {
 		return false
 	}
 	for _, c := range cg.List {
-		if c.Text == "//go:embed" || strings.HasPrefix(c.Text, "//go:embed ") {
+		if c.Text == "//go:embed" || strings.HasPrefix(c.Text, "//go:embed ") ||
+			c.Text == "//:embed" || strings.HasPrefix(c.Text, "//:embed ") {
 			return true
 		}
 	}
@@ -792,14 +793,6 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 			if importSpec.Path.Value == `"embed"` {
 				hasEmbed = true
 			}
-		}
-		// A Moxie source states the directive as //:embed and this loader binds
-		// the data itself, so there is no package to import and no import to
-		// name - the "must import embed" rule is the Go toolchain's, and the
-		// pragma rewrite has already turned the directive into //go:embed by the
-		// time it is read here.
-		if !hasEmbed && strings.HasSuffix(p.program.fset.Position(file.Pos()).Filename, ".mx") {
-			hasEmbed = true
 		}
 
 		for _, decl := range file.Decls {
@@ -857,10 +850,12 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 					// Look for //go:embed comments.
 					var allPatterns []string
 					for _, comment := range doc.List {
-						if comment.Text != "//go:embed" && !strings.HasPrefix(comment.Text, "//go:embed ") {
+						isGoEmbed := comment.Text == "//go:embed" || strings.HasPrefix(comment.Text, "//go:embed ")
+						isMoxEmbed := comment.Text == "//:embed" || strings.HasPrefix(comment.Text, "//:embed ")
+						if !isGoEmbed && !isMoxEmbed {
 							continue
 						}
-						if !hasEmbed {
+						if isGoEmbed && !hasEmbed {
 							addError(types.Error{
 								Fset: p.program.fset,
 								Pos:  comment.Pos() + 2,
@@ -870,7 +865,11 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 							// issues below.
 							continue
 						}
-						patterns, err := p.parseGoEmbed(comment.Text[len("//go:embed"):], comment.Slash)
+						directive := "//go:embed"
+						if isMoxEmbed {
+							directive = "//:embed"
+						}
+						patterns, err := p.parseGoEmbed(comment.Text[len(directive):], comment.Slash)
 						if err != nil {
 							addError(err)
 							continue

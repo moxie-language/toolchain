@@ -172,10 +172,14 @@ func rewriteMoxiePragmas(data []byte) []byte {
 			rest = nil
 		}
 		trimmed := bytes.TrimLeft(line, " \t")
-		// Rewrite //:<word> to //go:<word> but NOT //:build (already handled)
-		// and NOT //: (bare, no word following).
+		// Rewrite //:<word> to //go:<word> but NOT //:build (already handled),
+		// NOT //:embed (embed is Moxie's own directive: the loader binds the
+		// data, there is no package to import, and Go's parser rejects
+		// //go:embed outside a .go file), and NOT //: (bare, no word following).
 		if len(trimmed) > 3 && trimmed[0] == '/' && trimmed[1] == '/' && trimmed[2] == ':' &&
-			trimmed[3] >= 'a' && trimmed[3] <= 'z' && !bytes.HasPrefix(trimmed, []byte("//:build ")) {
+			trimmed[3] >= 'a' && trimmed[3] <= 'z' &&
+			!bytes.HasPrefix(trimmed, []byte("//:build ")) &&
+			!bytes.HasPrefix(trimmed, []byte("//:embed")) {
 			idx := bytes.Index(line, []byte("//:"))
 			out.Write(line[:idx])
 			out.WriteString("//go:")
