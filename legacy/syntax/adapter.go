@@ -43,6 +43,12 @@ func (a *Adapter) pragmaToDoc(p Pragma) *ast.CommentGroup {
 type Adapter struct {
 	fset *token.FileSet
 	file *token.File
+	// bindings maps a package binding's name to its initialiser, for this file.
+	// A binding is a VARIABLE, immutable outside init(), so go/types will not
+	// accept it where a constant is required (an array length, a keyed literal
+	// index). The VALUE is substituted there instead - the binding stays a
+	// variable - which is what stage4 already does in evalBindingConst.
+	bindings map[string]Expr
 }
 
 // Convert parses src using the bootstrap parser and returns a go/ast.File
@@ -112,6 +118,19 @@ func (a *Adapter) convertFile(f *File) *ast.File {
 
 	var imports []*ast.ImportSpec
 	groupMap := map[*Group]*ast.GenDecl{}
+	a.bindings = map[string]Expr{}
+	for _, d := range f.DeclList {
+		switch dd := d.(type) {
+		case *VarDecl:
+			if dd.Values != nil && len(dd.NameList) == 1 {
+				a.bindings[dd.NameList[0].Value] = dd.Values
+			}
+		case *ConstDecl:
+			if dd.Values != nil && len(dd.NameList) == 1 {
+				a.bindings[dd.NameList[0].Value] = dd.Values
+			}
+		}
+	}
 
 	for _, d := range f.DeclList {
 		g := declGroup(d)
@@ -174,6 +193,33 @@ func declGroup(d Decl) *Group {
 		return d.Group
 	}
 	return nil
+}
+
+// substConstIn rewrites the NAMES of package bindings inside an expression that
+// is used where go/types requires a constant, replacing each with its
+// initialiser. It rewrites in place and only descends into the node kinds a
+// constant expression can be built from.
+func (a *Adapter) substConstIn(e Expr, depth int) Expr {
+	if e == nil || a.bindings == nil || depth > 8 {
+		return e
+	}
+	switch x := e.(type) {
+	case *Name:
+		if v, found := a.bindings[x.Value]; found && v != nil {
+			return a.substConstIn(v, depth+1)
+		}
+		return e
+	case *ParenExpr:
+		x.X = a.substConstIn(x.X, depth+1)
+		return x
+	case *Operation:
+		x.X = a.substConstIn(x.X, depth+1)
+		if x.Y != nil {
+			x.Y = a.substConstIn(x.Y, depth+1)
+		}
+		return x
+	}
+	return e
 }
 
 func declToken(d Decl) token.Token {
@@ -345,7 +391,7 @@ func (a *Adapter) expr(e Expr) ast.Expr {
 		return cl
 	case *KeyValueExpr:
 		return &ast.KeyValueExpr{
-			Key:   a.expr(e.Key),
+			Key:   a.expr(a.substConstIn(e.Key, 0)),
 			Colon: a.pos(e.Pos()),
 			Value: a.expr(e.Value),
 		}
@@ -426,7 +472,7 @@ func (a *Adapter) expr(e Expr) ast.Expr {
 		}
 		return &ast.ArrayType{
 			Lbrack: a.pos(e.Pos()),
-			Len:    a.expr(e.Len),
+			Len:    a.expr(a.substConstIn(e.Len, 0)),
 			Elt:    a.expr(e.Elem),
 		}
 	case *SliceType:
