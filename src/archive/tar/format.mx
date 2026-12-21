@@ -162,23 +162,23 @@ func blockPadding(offset int64) (n int64) {
 }
 
 func _zeroBlock() (out []byte) {
-	var b block
+	b := block{:blockSize}
 	return b[:]
 }
 
-type block [blockSize]byte
+type block []byte
 
 // Convert block to any number of formats.
-func (b *block) toV7() (v7 *headerV7)          { return (*headerV7)(b) }
-func (b *block) toGNU() (gnu *headerGNU)       { return (*headerGNU)(b) }
-func (b *block) toSTAR() (star *headerSTAR)    { return (*headerSTAR)(b) }
-func (b *block) toUSTAR() (ustar *headerUSTAR) { return (*headerUSTAR)(b) }
-func (b *block) toSparse() (s []byte)          { return b[:] }
+func (b block) toV7() (v7 headerV7)          { return headerV7(b) }
+func (b block) toGNU() (gnu headerGNU)       { return headerGNU(b) }
+func (b block) toSTAR() (star headerSTAR)    { return headerSTAR(b) }
+func (b block) toUSTAR() (ustar headerUSTAR) { return headerUSTAR(b) }
+func (b block) toSparse() (s []byte)          { return b }
 
 // getFormat checks that the block is a valid tar header based on the checksum.
 // It then attempts to guess the specific format based on magic values.
 // If the checksum fails, then FormatUnknown is returned.
-func (b *block) getFormat() (format Format) {
+func (b block) getFormat() (format Format) {
 	// Verify checksum.
 	var p parser
 	value := p.parseOctal(b.toV7().chksum())
@@ -211,15 +211,15 @@ func (b *block) setFormat(format Format) {
 	case format.has(formatV7):
 		// Do nothing.
 	case format.has(FormatGNU):
-		copy(b.toGNU().magic(), magicGNU)
-		copy(b.toGNU().version(), versionGNU)
+		copy((*b).toGNU().magic(), magicGNU)
+		copy((*b).toGNU().version(), versionGNU)
 	case format.has(formatSTAR):
-		copy(b.toSTAR().magic(), magicUSTAR)
-		copy(b.toSTAR().version(), versionUSTAR)
-		copy(b.toSTAR().trailer(), trailerSTAR)
+		copy((*b).toSTAR().magic(), magicUSTAR)
+		copy((*b).toSTAR().version(), versionUSTAR)
+		copy((*b).toSTAR().trailer(), trailerSTAR)
 	case format.has(FormatUSTAR | FormatPAX):
-		copy(b.toUSTAR().magic(), magicUSTAR)
-		copy(b.toUSTAR().version(), versionUSTAR)
+		copy((*b).toUSTAR().magic(), magicUSTAR)
+		copy((*b).toUSTAR().version(), versionUSTAR)
 	default:
 		panic("invalid format")
 	}
@@ -227,8 +227,8 @@ func (b *block) setFormat(format Format) {
 	// Update checksum.
 	// This field is special in that it is terminated by a NULL then space.
 	var f formatter
-	field := b.toV7().chksum()
-	chksum, _ := b.computeChecksum() // Possible values are 256..128776
+	field := (*b).toV7().chksum()
+	chksum, _ := (*b).computeChecksum() // Possible values are 256..128776
 	f.formatOctal(unsafe.Slice(&field[0], 7), chksum) // Never fails since 128776 < 262143
 	field[7] = ' '
 }
@@ -237,9 +237,9 @@ func (b *block) setFormat(format Format) {
 // POSIX specifies a sum of the unsigned byte values, but the Sun tar used
 // signed byte values.
 // We compute and return both.
-func (b *block) computeChecksum() (unsigned, signed int64) {
+func (b block) computeChecksum() (unsigned, signed int64) {
 	for i := int32(0); i < blockSize; i++ {
-		c := (*b)[i]
+		c := b[i]
 		if 148 <= i && i < 156 {
 			c = ' ' // Treat the checksum field itself as all spaces.
 		}
@@ -251,59 +251,61 @@ func (b *block) computeChecksum() (unsigned, signed int64) {
 
 // reset clears the block with all zeros.
 func (b *block) reset() {
-	*b = block{}
+	for i := range *b {
+		(*b)[i] = 0
+	}
 }
 
-type headerV7 [blockSize]byte
+type headerV7 []byte
 
-func (h *headerV7) name() (b []byte)     { return unsafe.Slice(&h[000], 100) }
-func (h *headerV7) mode() (b []byte)     { return unsafe.Slice(&h[100], 8) }
-func (h *headerV7) uid() (b []byte)      { return unsafe.Slice(&h[108], 8) }
-func (h *headerV7) gid() (b []byte)      { return unsafe.Slice(&h[116], 8) }
-func (h *headerV7) size() (b []byte)     { return unsafe.Slice(&h[124], 12) }
-func (h *headerV7) modTime() (b []byte)  { return unsafe.Slice(&h[136], 12) }
-func (h *headerV7) chksum() (b []byte)   { return unsafe.Slice(&h[148], 8) }
-func (h *headerV7) typeFlag() (b []byte) { return unsafe.Slice(&h[156], 1) }
-func (h *headerV7) linkName() (b []byte) { return unsafe.Slice(&h[157], 100) }
+func (h headerV7) name() (b []byte)     { return unsafe.Slice(&h[000], 100) }
+func (h headerV7) mode() (b []byte)     { return unsafe.Slice(&h[100], 8) }
+func (h headerV7) uid() (b []byte)      { return unsafe.Slice(&h[108], 8) }
+func (h headerV7) gid() (b []byte)      { return unsafe.Slice(&h[116], 8) }
+func (h headerV7) size() (b []byte)     { return unsafe.Slice(&h[124], 12) }
+func (h headerV7) modTime() (b []byte)  { return unsafe.Slice(&h[136], 12) }
+func (h headerV7) chksum() (b []byte)   { return unsafe.Slice(&h[148], 8) }
+func (h headerV7) typeFlag() (b []byte) { return unsafe.Slice(&h[156], 1) }
+func (h headerV7) linkName() (b []byte) { return unsafe.Slice(&h[157], 100) }
 
-type headerGNU [blockSize]byte
+type headerGNU []byte
 
-func (h *headerGNU) v7() (v7 *headerV7)          { return (*headerV7)(h) }
-func (h *headerGNU) magic() (b []byte)           { return unsafe.Slice(&h[257], 6) }
-func (h *headerGNU) version() (b []byte)         { return unsafe.Slice(&h[263], 2) }
-func (h *headerGNU) userName() (b []byte)        { return unsafe.Slice(&h[265], 32) }
-func (h *headerGNU) groupName() (b []byte)       { return unsafe.Slice(&h[297], 32) }
-func (h *headerGNU) devMajor() (b []byte)        { return unsafe.Slice(&h[329], 8) }
-func (h *headerGNU) devMinor() (b []byte)        { return unsafe.Slice(&h[337], 8) }
-func (h *headerGNU) accessTime() (b []byte)      { return unsafe.Slice(&h[345], 12) }
-func (h *headerGNU) changeTime() (b []byte)      { return unsafe.Slice(&h[357], 12) }
-func (h *headerGNU) sparse() (s []byte)          { return h[386:][:24*4+1] }
-func (h *headerGNU) realSize() (b []byte)        { return unsafe.Slice(&h[483], 12) }
+func (h headerGNU) v7() (v7 headerV7)          { return headerV7(h) }
+func (h headerGNU) magic() (b []byte)           { return unsafe.Slice(&h[257], 6) }
+func (h headerGNU) version() (b []byte)         { return unsafe.Slice(&h[263], 2) }
+func (h headerGNU) userName() (b []byte)        { return unsafe.Slice(&h[265], 32) }
+func (h headerGNU) groupName() (b []byte)       { return unsafe.Slice(&h[297], 32) }
+func (h headerGNU) devMajor() (b []byte)        { return unsafe.Slice(&h[329], 8) }
+func (h headerGNU) devMinor() (b []byte)        { return unsafe.Slice(&h[337], 8) }
+func (h headerGNU) accessTime() (b []byte)      { return unsafe.Slice(&h[345], 12) }
+func (h headerGNU) changeTime() (b []byte)      { return unsafe.Slice(&h[357], 12) }
+func (h headerGNU) sparse() (s []byte)          { return h[386:][:24*4+1] }
+func (h headerGNU) realSize() (b []byte)        { return unsafe.Slice(&h[483], 12) }
 
-type headerSTAR [blockSize]byte
+type headerSTAR []byte
 
-func (h *headerSTAR) v7() (v7 *headerV7)         { return (*headerV7)(h) }
-func (h *headerSTAR) magic() (b []byte)          { return unsafe.Slice(&h[257], 6) }
-func (h *headerSTAR) version() (b []byte)        { return unsafe.Slice(&h[263], 2) }
-func (h *headerSTAR) userName() (b []byte)       { return unsafe.Slice(&h[265], 32) }
-func (h *headerSTAR) groupName() (b []byte)      { return unsafe.Slice(&h[297], 32) }
-func (h *headerSTAR) devMajor() (b []byte)       { return unsafe.Slice(&h[329], 8) }
-func (h *headerSTAR) devMinor() (b []byte)       { return unsafe.Slice(&h[337], 8) }
-func (h *headerSTAR) prefix() (b []byte)         { return unsafe.Slice(&h[345], 131) }
-func (h *headerSTAR) accessTime() (b []byte)     { return unsafe.Slice(&h[476], 12) }
-func (h *headerSTAR) changeTime() (b []byte)     { return unsafe.Slice(&h[488], 12) }
-func (h *headerSTAR) trailer() (b []byte)        { return unsafe.Slice(&h[508], 4) }
+func (h headerSTAR) v7() (v7 headerV7)         { return headerV7(h) }
+func (h headerSTAR) magic() (b []byte)          { return unsafe.Slice(&h[257], 6) }
+func (h headerSTAR) version() (b []byte)        { return unsafe.Slice(&h[263], 2) }
+func (h headerSTAR) userName() (b []byte)       { return unsafe.Slice(&h[265], 32) }
+func (h headerSTAR) groupName() (b []byte)      { return unsafe.Slice(&h[297], 32) }
+func (h headerSTAR) devMajor() (b []byte)       { return unsafe.Slice(&h[329], 8) }
+func (h headerSTAR) devMinor() (b []byte)       { return unsafe.Slice(&h[337], 8) }
+func (h headerSTAR) prefix() (b []byte)         { return unsafe.Slice(&h[345], 131) }
+func (h headerSTAR) accessTime() (b []byte)     { return unsafe.Slice(&h[476], 12) }
+func (h headerSTAR) changeTime() (b []byte)     { return unsafe.Slice(&h[488], 12) }
+func (h headerSTAR) trailer() (b []byte)        { return unsafe.Slice(&h[508], 4) }
 
-type headerUSTAR [blockSize]byte
+type headerUSTAR []byte
 
-func (h *headerUSTAR) v7() (v7 *headerV7)        { return (*headerV7)(h) }
-func (h *headerUSTAR) magic() (b []byte)         { return unsafe.Slice(&h[257], 6) }
-func (h *headerUSTAR) version() (b []byte)       { return unsafe.Slice(&h[263], 2) }
-func (h *headerUSTAR) userName() (b []byte)      { return unsafe.Slice(&h[265], 32) }
-func (h *headerUSTAR) groupName() (b []byte)     { return unsafe.Slice(&h[297], 32) }
-func (h *headerUSTAR) devMajor() (b []byte)      { return unsafe.Slice(&h[329], 8) }
-func (h *headerUSTAR) devMinor() (b []byte)      { return unsafe.Slice(&h[337], 8) }
-func (h *headerUSTAR) prefix() (b []byte)        { return unsafe.Slice(&h[345], 155) }
+func (h headerUSTAR) v7() (v7 headerV7)        { return headerV7(h) }
+func (h headerUSTAR) magic() (b []byte)         { return unsafe.Slice(&h[257], 6) }
+func (h headerUSTAR) version() (b []byte)       { return unsafe.Slice(&h[263], 2) }
+func (h headerUSTAR) userName() (b []byte)      { return unsafe.Slice(&h[265], 32) }
+func (h headerUSTAR) groupName() (b []byte)     { return unsafe.Slice(&h[297], 32) }
+func (h headerUSTAR) devMajor() (b []byte)      { return unsafe.Slice(&h[329], 8) }
+func (h headerUSTAR) devMinor() (b []byte)      { return unsafe.Slice(&h[337], 8) }
+func (h headerUSTAR) prefix() (b []byte)        { return unsafe.Slice(&h[345], 155) }
 
 // The raw sparse-map region of a GNU header and its 24-byte entries are plain
 // []byte. Moxie rejects a named slice type, so the former type's methods became
