@@ -439,36 +439,22 @@ adding `legacy/mxtogo/` and `docs/plan-moxie-to-go.md`), and `scripts/moxbox.sh`
 stops the shared `mxbuild` scope, so builds here need `MXBOX_UNIT=mxbuild-lead`.
 
 
-## 12. The blocker as it now stands: node lifetime, not type handling
+## 12. The blocker as it now stands: a nil type in the first body emitted, not a lifetime fault
 
-Thirty rounds of diagnosis end at one fact, measured: an SSA node of a body being
-emitted is in **no live arena** (`runtime.CheckPtr` panics; the node's type word
-reads zero). The body's own arena is unchanged between build and emit, so the
-arena was not freed and replaced - it was RESET in place while the SSA still
-pointed into it.
+An earlier draft of this section claimed the SSA nodes were in dead memory. That
+claim is WITHDRAWN: it rested on `runtime.CheckPtr`, which panics
+`pointer is in no live arena` on the very first node of the very first body - a
+body that is certainly alive - so it does not recognise a manually-entered
+per-member arena and can never distinguish a lost node from a live one.
 
-That single fact explains the whole family seen since round 4: the interface
-method table holding a string header, the named-result slot reading
-`*<unresolved>`, the empty comma-ok tuple, the `void` type, the constant with no
-type in `errors.Is`, and the pool of `llvmType(nil)` sites that moved each time
-one was fixed. Chasing each as a type defect was chasing the wrong layer.
+What is measured instead: a value reaches `llvmType` with a nil type in the
+FIRST member whose body is emitted from the runtime package (`(*Task)`), before
+`errors` is reached at all, and the same family of nulls appeared earlier in
+`errors` when the tree was in a different state. The instrument that locates it
+is the fail-loud message in `llvmType`, which reports the function, the emitter
+site, the instruction kind, the register index, the signature and the last IR
+fragments written. With that, the next step is one site at a time again - but
+with an instrument that does not lie.
 
-**The fix this implies** is a lifetime change, not a type change: SSA nodes must
-live in an arena whose lifetime is the PACKAGE's emit, while per-member scratch
-keeps the per-member arena. Two shapes are open:
-
-1. a dedicated node arena, entered around every SSA node allocation (the builder
-   already has one choke point for emission, `fb.emit`, but nodes are built
-   before it with `&SSAAlloc{}`-style literals, so this needs either a node
-   constructor per kind or an arena switch inside the builder's allocator);
-2. build the body in the package arena and keep only the emit scratch per
-   member, accepting the growth the per-member arena was introduced to bound.
-
-Option 1 is the one that preserves the memory discipline the rest of this plan
-depends on. It is a design change with a measurable cost, so it should be built
-with the arena accounting in hand (`LiveArenaCensus`, the EAF lines) rather than
-guessed at, and it must land in one piece: a half-converted allocator would
-leave nodes in both lifetimes and make the failure rarer instead of gone.
-
-Nothing in this document is executable until that lands: every gate below needs a
-self-build, and the self-build is what the dead node kills.
+Also: `/tmp` is a 7.6 GB tmpfs. A full one gives SIGBUS in the linker, which
+reads as a compiler crash. Clean the build artifacts before a bootstrap.
