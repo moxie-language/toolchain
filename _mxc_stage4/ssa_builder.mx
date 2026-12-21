@@ -202,6 +202,35 @@ func durableIfaceMethod(m *types.IfaceMethod, memo *typeByType, force bool) (out
 	return types.NewTCIfaceMethod(nm, sig)
 }
 
+// ssaSetType is the mirror of ssaTypeOf: it rewrites the type a node carries.
+// ssaTypeOf has a short special case list and falls through to the register
+// header every instruction embeds, so the mirror is short too.
+func ssaSetType(v SSAValue, t types.Type) {
+	switch ssaKind(v) {
+	case ValKindConst:
+		(*SSAConst)(v.p).typ = t
+		return
+	case ValKindBuiltin:
+		return
+	case ValKindParam:
+		(*SSAParameter)(v.p).typ = t
+		return
+	case ValKindGlobal:
+		(*SSAGlobal)(v.p).typ = t
+		return
+	case ValKindFreeVar:
+		(*SSAFreeVar)(v.p).typ = t
+		return
+	case ValKindFunc:
+		// A function's type is its signature, which is package state already.
+		return
+	}
+	if v.p == nil {
+		return
+	}
+	(*ssaRegister)(v.p).typ = t
+}
+
 // durableForMember copies a type that must outlive a member into the PACKAGE
 // arena. Free function, so the allocation lands in the arena durableBegin
 // pushed and not in a receiver's group.
@@ -2442,6 +2471,16 @@ func (fb *ssaFuncBuilder) emit(instr SSAInstruction) {
 		return
 	}
 	setInstrBlock(instr, fb.currentBlock)
+	// A type an instruction carries is read by LATER instructions during the
+	// build (an IndexAddr takes its element type from the slice operand) and by
+	// the emitter after it. A type this builder's methods create lands in the
+	// builder's sovereign group, so it is copied into the package arena HERE, at
+	// the one place every instruction passes through, rather than at each
+	// creation site. durableForMember returns immediately for a type that is
+	// already package-lifetime.
+	if v := ssaMake(instr.ptr); v.SSAType() != nil {
+		ssaSetType(v, durableForMember(v.SSAType()))
+	}
 	growInstrs(&fb.currentBlock.Instrs, instr)
 }
 
