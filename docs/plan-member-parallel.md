@@ -544,3 +544,39 @@ emit-time walk. The walk runs per instruction, so a type that is reachable only
 through a signature - a call's parameter or result tuple, a receiver - is not
 covered by it, and that is where the next instrument belongs: record the arena a
 signature's tuples are created in, and print it when the guard fires.
+
+### 13.2 The corrupt tuple is read from `emitBuiltMember`, and the read is the problem
+
+The full chain, from the guard's raw stack decoded with `addr2line`:
+
+    emitAllFunctions -> emitBuiltMember -> durableForMember
+        -> durableTypeForced -> durableTypeInner -> durableTuple -> alloc
+
+`emitBuiltMember` opens with
+`types.AsSignature(durableForMember(fn.Signature.Type()))`, whose own comment says
+this is "the last point before it is read". That is the mistake: converting a
+type has to READ it, so if the source is already stale the conversion is the
+crash, not the repair.
+
+Two runs put the object in different places, and the difference is informative:
+
+- Inside a member build the tuple sat at `memberArena + 16800`, in the live
+  member arena, with a `Vars` length of 1.3 billion. The member arenas are reset
+  between members, so a signature that lives in one is stale by the member that
+  reads it, and the address is reused by whatever that member allocated first.
+- After adding a sweep that converted every declared member's signature before
+  the first reset, the crash moved to a context where `cctx.memberArena` is nil
+  (`ma=0`), with the tuple 816KB ABOVE the package arena. So the surviving case
+  is not a declared member's signature; it is one bound while no member arena is
+  installed, which points at the clone path (`emitBuiltMember(e, bf)` at the
+  second call site) or at a signature built by the declaration pass.
+
+The sweep was reverted: it did not remove the crash, and an unproven compiler
+change is worse than none. What it did establish is the shape of the real fix -
+a signature must be made durable at the point it is BOUND to an `SSAFunction`
+(there are ten `Signature:` construction sites in `ssa_builder.mx` plus the
+clone path), while the builder and its arena are alive, not at emit time.
+
+Next instrument, if the crash is chased further: print `fn.name` and whether the
+function is a clone at the top of `emitBuiltMember`, so the two call sites can be
+told apart; then bind-time conversion at whichever one it is.
