@@ -323,6 +323,15 @@ arena that owned it was released). [decisions.md](decisions.md) R44 carries the
 stack, the `CheckPtr` evidence and the eliminated hypotheses. Every gate below
 ends in `s2 == s3`, so the first task is that defect, not the measurement.
 
+**A second, operational defect found while running those builds:** the compiler
+does not stop on SIGTERM. A `timeout 90`/`120`/`240` around the compiler leaves
+the process running for another five to ten minutes: the dispatch loop parks in
+`cRingRecvNonblock` plus `cUsleep` and never polls the shutdown flag, and a
+worker only polls at `SovCheckpoint` between members. Killing a build needs
+`timeout -s KILL` (or SIGKILL by hand), which is the opposite of what the
+emitter's checkpoint comment claims. Every gate below bounds a run, so this has
+to be fixed before the measurements are cheap.
+
 The defect is also evidence for this plan's central invariant. §3 assumes a
 member reads package declarations that are already package-lifetime; the crash
 says a type named in a body is still allocated in the per-member arena, which is
