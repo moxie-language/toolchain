@@ -479,8 +479,23 @@ func (c *compilerContext) parsePragmas(info *functionInfo, f *ssa.Function) {
 //
 // The list of allowed types is based on this proposal:
 // https://github.com/golang/go/issues/59149
+// isWasmExemptPackage reports whether a package is one whose wasmimport
+// signatures are allowed beyond the relaxed set: the runtime, syscall and the
+// JS bindings all hand pointers, slices and multi-value results straight to the
+// host. The comparison is by suffix because this tree's packages carry the
+// module prefix (moxielang.dev/src/syscall/js), so an equality test against the
+// upstream spelling never matches.
+func isWasmExemptPackage(path string) bool {
+	for _, suffix := range []string{"/runtime", "/syscall", "/syscall/js", "/crypto/internal/sysrand"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *compilerContext) checkWasmImportExport(f *ssa.Function, pragma string) {
-	if c.pkg.Path() == "runtime" || c.pkg.Path() == "syscall/js" || c.pkg.Path() == "syscall" || c.pkg.Path() == "crypto/internal/sysrand" {
+	if isWasmExemptPackage(c.pkg.Path()) {
 		// The runtime is a special case. Allow all kinds of parameters
 		// (importantly, including pointers).
 		return
@@ -490,14 +505,14 @@ func (c *compilerContext) checkWasmImportExport(f *ssa.Function, pragma string) 
 	} else if f.Signature.Results().Len() == 1 {
 		result := f.Signature.Results().At(0)
 		if !c.isValidWasmType(result.Type(), siteResult) {
-			c.addError(result.Pos(), fmt.Sprintf("%s: unsupported result type %s", pragma, result.Type().String()))
+			c.addError(result.Pos(), fmt.Sprintf("%s: unsupported result type %s in package %q", pragma, result.Type().String(), c.pkg.Path()))
 		}
 	}
 	for _, param := range f.Params {
 		// Check whether the type is allowed.
 		// Only a very limited number of types can be mapped to WebAssembly.
 		if !c.isValidWasmType(param.Type(), siteParam) {
-			c.addError(param.Pos(), fmt.Sprintf("%s: unsupported parameter type %s", pragma, param.Type().String()))
+			c.addError(param.Pos(), fmt.Sprintf("%s: unsupported parameter type %s in package %q", pragma, param.Type().String(), c.pkg.Path()))
 		}
 	}
 }
