@@ -6085,9 +6085,32 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 			}
 		} else {
 			v := fb.buildExpr(s.Results)
-			if !ssaIsNil(v) {
+			// `return nil` in a function whose single result is an interface or a
+			// pointer: the literal has no type of its own, and the return carried
+			// it untyped, so the epilogue rendered the result as void
+			// (`llvmType(nil)` in errors.Join). The declared result type is the
+			// type the literal means, the same way the multi-value branch below
+			// types a nil element from the signature.
+			if ssaIsNil(v) && fb.fn.Signature != nil && fb.fn.Signature.Results != nil && fb.fn.Signature.Results.Len() == 1 {
+				if rv0 := fb.fn.Signature.Results.At(0); rv0 != nil && rv0.Typ != nil {
+					vals.add(ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: rv0.Typ, val: nil}))))
+				}
+			} else if !ssaIsNil(v) {
 				if (v).SSAType() == nil {
-					vals.add(v)
+					// A value with no type of its own - a nil literal returned from a
+					// function whose single result is an interface or a pointer -
+					// adopts the DECLARED result type. Left untyped, the return
+					// carried a typeless value and the epilogue emitted void
+					// (llvmType(nil) in errors.Join).
+					if fb.fn.Signature != nil && fb.fn.Signature.Results != nil && fb.fn.Signature.Results.Len() == 1 {
+						if rv0 := fb.fn.Signature.Results.At(0); rv0 != nil && rv0.Typ != nil {
+							vals.add(ssaMake(unsafe.Pointer((&SSAConst{kind: ValKindConst, typ: rv0.Typ, val: nil}))))
+						} else {
+							vals.add(v)
+						}
+					} else {
+						vals.add(v)
+					}
 				} else if tup := types.AsTuple((v).SSAType()); tup != nil && (tup.Len() > 1) {
 					{
 						var zzq26 *SSAExtract
