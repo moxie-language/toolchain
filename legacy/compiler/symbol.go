@@ -486,8 +486,8 @@ func (c *compilerContext) parsePragmas(info *functionInfo, f *ssa.Function) {
 // module prefix (moxielang.dev/src/syscall/js), so an equality test against the
 // upstream spelling never matches.
 func isWasmExemptPackage(path string) bool {
-	for _, suffix := range []string{"/runtime", "/syscall", "/syscall/js", "/crypto/internal/sysrand"} {
-		if strings.HasSuffix(path, suffix) {
+	for _, name := range []string{"runtime", "syscall", "syscall/js", "crypto/internal/sysrand"} {
+		if path == name || strings.HasSuffix(path, "/"+name) {
 			return true
 		}
 	}
