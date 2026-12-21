@@ -437,3 +437,38 @@ NOT change the outcome, so compaction is not what eats these objects; that route
 is closed. Note also that a second workstream is active in this tree (it is
 adding `legacy/mxtogo/` and `docs/plan-moxie-to-go.md`), and `scripts/moxbox.sh`
 stops the shared `mxbuild` scope, so builds here need `MXBOX_UNIT=mxbuild-lead`.
+
+
+## 12. The blocker as it now stands: node lifetime, not type handling
+
+Thirty rounds of diagnosis end at one fact, measured: an SSA node of a body being
+emitted is in **no live arena** (`runtime.CheckPtr` panics; the node's type word
+reads zero). The body's own arena is unchanged between build and emit, so the
+arena was not freed and replaced - it was RESET in place while the SSA still
+pointed into it.
+
+That single fact explains the whole family seen since round 4: the interface
+method table holding a string header, the named-result slot reading
+`*<unresolved>`, the empty comma-ok tuple, the `void` type, the constant with no
+type in `errors.Is`, and the pool of `llvmType(nil)` sites that moved each time
+one was fixed. Chasing each as a type defect was chasing the wrong layer.
+
+**The fix this implies** is a lifetime change, not a type change: SSA nodes must
+live in an arena whose lifetime is the PACKAGE's emit, while per-member scratch
+keeps the per-member arena. Two shapes are open:
+
+1. a dedicated node arena, entered around every SSA node allocation (the builder
+   already has one choke point for emission, `fb.emit`, but nodes are built
+   before it with `&SSAAlloc{}`-style literals, so this needs either a node
+   constructor per kind or an arena switch inside the builder's allocator);
+2. build the body in the package arena and keep only the emit scratch per
+   member, accepting the growth the per-member arena was introduced to bound.
+
+Option 1 is the one that preserves the memory discipline the rest of this plan
+depends on. It is a design change with a measurable cost, so it should be built
+with the arena accounting in hand (`LiveArenaCensus`, the EAF lines) rather than
+guessed at, and it must land in one piece: a half-converted allocator would
+leave nodes in both lifetimes and make the failure rarer instead of gone.
+
+Nothing in this document is executable until that lands: every gate below needs a
+self-build, and the self-build is what the dead node kills.
