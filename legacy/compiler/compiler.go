@@ -191,8 +191,6 @@ type builder struct {
 	tarjanIndex       uint
 	phis              []phiNode
 	deferPtr          llvm.Value
-	deferFrame        llvm.Value
-	landingpad        llvm.BasicBlock
 	difunc            llvm.Metadata
 	dilocals          map[*types.Var]llvm.Metadata
 	initInlinedAt     llvm.Metadata            // fake inlinedAt position
@@ -1648,9 +1646,12 @@ func (b *builder) createFunctionStart(intrinsic bool) {
 		}
 	}
 
+
 	if b.fn.Recover != nil {
-		// This function has deferred function calls. Set some things up for
-		// them.
+		// This function contains deferred calls. The block named Recover is the
+		// one control reaches after the defers have run; it is bookkeeping for
+		// defer, NOT an exception landing pad. Moxie has no recover, so nothing
+		// ever arrives here from a panic.
 		b.deferInitFunc()
 	}
 
@@ -1959,11 +1960,6 @@ func (b *builder) createFunction() {
 		b.CreateBr(b.afterDefersBlock[i])
 	}
 
-	if b.hasDeferFrame() {
-		// Create the landing pad block, where execution continues after a
-		// panic.
-		b.createLandingPad()
-	}
 
 	// Resolve phi nodes
 	for _, phi := range b.phis {
@@ -2129,9 +2125,6 @@ func (b *builder) createInstruction(instr ssa.Instruction) {
 		}
 		b.CreateUnreachable()
 	case *ssa.Return:
-		if b.hasDeferFrame() {
-			b.createRuntimeCall("destroyDeferFrame", []llvm.Value{b.deferFrame}, "")
-		}
 		if !b.initArenaSave.IsNil() {
 			// Hand the caller's arena back before the return encode: the
 			// initialiser ran with the root as its allocation target, and the
@@ -2747,11 +2740,9 @@ func (b *builder) createFunctionCall(instr *ssa.CallCommon, callInstr *ssa.Call)
 		case strings.HasPrefix(name, "syscall.rawSyscallNoError") || strings.HasPrefix(name, "golang.org/x/sys/unix.RawSyscallNoError"):
 			return b.createRawSyscallNoError(instr)
 		case name == "runtime.supportsRecover":
-			supportsRecover := uint64(0)
-			if b.supportsRecover() {
-				supportsRecover = 1
-			}
-			return llvm.ConstInt(b.ctx.Int1Type(), supportsRecover, false), nil
+			// Moxie has no recover: a panic is fatal, so there is never a
+			// frame to unwind to. The runtime asks once and takes this answer.
+			return llvm.ConstInt(b.ctx.Int1Type(), 0, false), nil
 		case name == "runtime.panicStrategy":
 			panicStrategy := map[string]uint64{
 				"print": moxie.PanicStrategyPrint,
