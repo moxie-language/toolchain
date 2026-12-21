@@ -667,6 +667,28 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 // Only an integer literal value is substituted, so a struct-literal field key
 // that happens to share a name is not rewritten; if it did, the type checker
 // reports an unknown field rather than the code silently changing meaning.
+// substBindingInLen rewrites every package binding whose value is an integer
+// literal, inside an array length expression. An array length must be constant,
+// so a name that resolves to a literal binding stands for that literal; whole
+// expressions like k*n need the rewrite inside the tree, not only when the
+// length is the bare name.
+func substBindingInLen(e ast.Expr, vals map[string]*ast.BasicLit) ast.Expr {
+	switch v := e.(type) {
+	case *ast.Ident:
+		if lit, found := vals[v.Name]; found {
+			return &ast.BasicLit{ValuePos: v.Pos(), Kind: token.INT, Value: lit.Value}
+		}
+	case *ast.BinaryExpr:
+		v.X = substBindingInLen(v.X, vals)
+		v.Y = substBindingInLen(v.Y, vals)
+	case *ast.ParenExpr:
+		v.X = substBindingInLen(v.X, vals)
+	case *ast.UnaryExpr:
+		v.X = substBindingInLen(v.X, vals)
+	}
+	return e
+}
+
 func resolveBindingKeys(files []*ast.File) {
 	vals := map[string]*ast.BasicLit{}
 	for _, f := range files {
@@ -691,6 +713,13 @@ func resolveBindingKeys(files []*ast.File) {
 	}
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
+			// An array length must be a constant, and a package binding whose
+			// value is an integer literal is that constant. The binding is a var
+			// in the language, so the compiler cannot type-check the name; it
+			// substitutes the value it was initialised with.
+			if at, ok := n.(*ast.ArrayType); ok && at.Len != nil {
+				at.Len = substBindingInLen(at.Len, vals)
+			}
 			cl, ok := n.(*ast.CompositeLit)
 			if !ok {
 				return true
