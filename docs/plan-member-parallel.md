@@ -402,3 +402,38 @@ therefore the step that raises the ceiling on worker count.
 - **Instruction- or block-level parallelism.** Not sound: one register
   namespace, phi nodes across blocks, one set of named results.
 - **Wasm.** No threads, no fork; that target keeps the serial path.
+
+## 11. Bootstrap status: what blocks G0, and the one fix that unblocks it
+
+Rounds 5-9 established three facts that decide how G0 gets measured.
+
+1. **The tree has a working stage4 bootstrap.** `mxc-feat-b` (a stage4-built
+   compiler from Dec 20, in the tree root) compiles the current source to
+   completion: rc=0, 47 objects, 23m51s, no signals. Its output built a fixture
+   without a SIGSEGV, so the source is within the language's capabilities.
+2. **R44's crash belongs to the compiler LEGACY builds**, not to the tree. The
+   same source, built by a stage4 compiler, does not crash on `errors`.
+3. **R49 belongs to both**, so it is the first blocker: clang rejects
+   `errors.ll` whichever compiler built it.
+
+R49 is a CLASS defect. A type constructed inside a builder method lands in that
+builder's sovereign group and does not survive to emit, so the emitter reads a
+nil, empty or void type. Three sites are fixed, each on clang's own diagnostic
+as the evidence: the alloc's pointer in `emitAlloc`, the make-slice type in
+`emitMake`, and the comma-ok tuple in both assert nodes. The chain continues at
+`errors.ll:1945: void type only allowed for function results`.
+
+**The fix that ends the chain is one pass, not the next site.** `SSAValue` has a
+uniform `SSAType()` (`ssaTypeOf(v)`, dispatched by kind) but no matching setter.
+Writing `ssaSetType(v, t)` as the mirror of `ssaTypeOf` and walking every
+instruction of every block right after a body is built, rewriting each
+instruction's type through `durableForMember`, makes every type reachable from
+the body package-lifetime in one place. That is the step to take before
+measuring anything: with it `errors` compiles, the self-build runs, and G0's
+number becomes measurable.
+
+An escape lease on the builder's group (`SovEscapeLease`) was tested and does
+NOT change the outcome, so compaction is not what eats these objects; that route
+is closed. Note also that a second workstream is active in this tree (it is
+adding `legacy/mxtogo/` and `docs/plan-moxie-to-go.md`), and `scripts/moxbox.sh`
+stops the shared `mxbuild` scope, so builds here need `MXBOX_UNIT=mxbuild-lead`.
