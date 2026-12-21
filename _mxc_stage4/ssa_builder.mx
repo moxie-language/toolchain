@@ -76,39 +76,46 @@ func typeDurable(t types.Type) (ok bool) {
 // they are - a copy of a Named would be a second authority for one name, which
 // is region.md 0.3x all over again.
 func durableType(t types.Type, memo *typeByType) (out types.Type) {
+	return durableTypeInner(t, memo, false)
+}
+
+// durableTypeForced is durableType without the "already durable" early return: a
+// type object allocated inside a self-mutating method lives in that RECEIVER'S
+// sovereign data arena, whose lifetime is the receiver's, not the arena the
+// ledger reports, so typeDurable can answer "durable" for an object that dies
+// with the next member reset.
+func durableTypeForced(t types.Type, memo *typeByType) (out types.Type) {
+	return durableTypeInner(t, memo, true)
+}
+
+func durableTypeInner(t types.Type, memo *typeByType, force bool) (out types.Type) {
 	if t == nil {
 		return nil
 	}
 	if v, hit := memo.get(t); hit {
 		return v
 	}
-	if typeDurable(t) {
+	if !force && typeDurable(t) {
 		memo.set(t, t)
 		return t
 	}
 	var r types.Type
 	if u := types.AsPointer(t); u != nil {
-		r = types.NewPointer(durableType(u.Base, memo)).Type()
+		r = types.NewPointer(durableTypeInner(u.Base, memo, force)).Type()
 	}
 	if u := types.AsSlice(t); u != nil {
-		r = types.NewSlice(durableType(u.Elem, memo)).Type()
+		r = types.NewSlice(durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsArray(t); u != nil {
-		r = types.NewArray(durableType(u.Elem, memo), u.Len).Type()
+		r = types.NewArray(durableTypeInner(u.Elem, memo, force), u.Len).Type()
 	}
 	if u := types.AsTCMap(t); u != nil {
-		r = types.NewTCMap(durableType(u.Key, memo), durableType(u.Elem, memo)).Type()
+		r = types.NewTCMap(durableTypeInner(u.Key, memo, force), durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsTCChan(t); u != nil {
-		r = types.NewTCChan(u.Dir, durableType(u.Elem, memo)).Type()
+		r = types.NewTCChan(u.Dir, durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsSignature(t); u != nil {
-		// A signature is anonymous structure, but it was left out of the copy
-		// below; a method signature stored as package state (an interface
-		// impl's extSig) can carry Named parameter types whose home arena has
-		// been released, and that is the 0.3aa/0.3ac crash. Copy the signature
-		// and its tuples; Named members stay by identity (see the note above),
-		// which the sameRecvType/Identical change no longer depends on.
 		r = types.NewSignature(durableVar(u.Recv, memo), durableTuple(u.Params, memo), durableTuple(u.Results, memo), u.Variadic).Type()
 		if sig := types.AsSignature(r); sig != nil {
 			sig.TargetDeclared = u.TargetDeclared
@@ -117,15 +124,96 @@ func durableType(t types.Type, memo *typeByType) (out types.Type) {
 	if u := types.AsTuple(t); u != nil {
 		r = durableTuple(u, memo).Type()
 	}
-	// Named/Basic/TypeParam are identities. A Struct or Interface built in a
-	// per-member arena is not a generic type argument this compiler infers,
-	// so it is left alone: copying it would invent a second structural
-	// authority, and the call sites compare structurally.
+	// An ANONYMOUS interface is copied whole: XMethods/AllMethods, the method
+	// names' BYTES (a string header points into the arena it was made in), and
+	// the signatures behind them. A NAMED interface is an identity and is left
+	// alone. This is the type an assertion names, and the emitter reads it long
+	// after the arena the body built it in has been reset.
+	if r == nil {
+		if n := types.AsNamed(t); n != nil {
+			// A Named whose Underlying is an interface: copy the underlying and
+			// re-wrap, so the identity survives and the structure is durable.
+			u := types.AsTCInterface(types.SafeUnderlying(t))
+			if u != nil && types.SafeUnderlying(t) != t {
+				cp := durableIface(t, u, memo, force)
+				if cp != nil {
+					r = cp
+				}
+			}
+		} else if u := types.AsTCInterface(t); u != nil {
+			if cp := durableIfaceType(t, u, memo, force); cp != nil {
+				r = cp
+			}
+		}
+	}
 	if r == nil {
 		return t
 	}
 	memo.set(t, r)
 	return r
+}
+
+// durableIfaceType copies an anonymous interface into the arena that is current
+// (the package arena, because every caller is inside durableBegin).
+func durableIfaceType(orig types.Type, u *types.TCInterface, memo *typeByType, force bool) (out types.Type) {
+	if u == nil {
+		return nil
+	}
+	xm := []*types.IfaceMethod{:len(u.XMethods)}
+	for i := int32(0); i < int32(len(u.XMethods)); i++ {
+		xm[i] = durableIfaceMethod(u.XMethods[i], memo, force)
+	}
+	em := []types.Type{:len(u.Embeds)}
+	for i := int32(0); i < int32(len(u.Embeds)); i++ {
+		em[i] = durableTypeInner(u.Embeds[i], memo, force)
+	}
+	ni := types.NewTCInterface(xm, em)
+	am := []*types.IfaceMethod{:len(u.AllMethods)}
+	for i := int32(0); i < int32(len(u.AllMethods)); i++ {
+		am[i] = durableIfaceMethod(u.AllMethods[i], memo, force)
+	}
+	ni.AllMethods = am
+	ni.Completed = u.Completed
+	return ni.Type()
+}
+
+// durableIface copies the interface under a NAMED type and returns the durable
+// underlying; the caller keeps the Named identity, which is what type
+// comparisons use.
+func durableIface(orig types.Type, u *types.TCInterface, memo *typeByType, force bool) (out types.Type) {
+	return durableIfaceType(orig, u, memo, force)
+}
+
+// durableIfaceMethod copies one interface method, INCLUDING its name bytes.
+func durableIfaceMethod(m *types.IfaceMethod, memo *typeByType, force bool) (out *types.IfaceMethod) {
+	if m == nil {
+		return nil
+	}
+	nm := ""
+	if len(m.Name) > 0 {
+		nm = m.Name[0:len(m.Name)]
+	}
+	sig := (*types.Signature)(nil)
+	if m.Sig != nil {
+		if st := types.AsSignature(durableTypeInner(m.Sig.Type(), memo, force)); st != nil {
+			sig = st
+		}
+	}
+	return types.NewTCIfaceMethod(nm, sig)
+}
+
+// durableForMember copies a type that must outlive a member into the PACKAGE
+// arena. Free function, so the allocation lands in the arena durableBegin
+// pushed and not in a receiver's group.
+func durableForMember(t types.Type) (out types.Type) {
+	if t == nil || cctx == nil || cctx.compileArena == nil {
+		return t
+	}
+	save := durableBegin()
+	var memo typeByType
+	out = durableTypeForced(t, &memo)
+	durableEnd(save)
+	return out
 }
 
 // durableVar copies one *TCVar with its type made durable, keeping its name,
@@ -2895,7 +2983,7 @@ func (fb *ssaFuncBuilder) buildAssign(s *syntax.AssignStmt) {
 	if lhsIsList && len(lhsList.ElemList) == 2 {
 		if ae, ok := syntax.AsAssertExpr(s.Rhs); ok {
 			x := fb.buildExpr(ae.X)
-			assertedType := fb.resolveType(ae.Type)
+			assertedType := durableForMember(fb.resolveType(ae.Type))
 			if !ssaIsNil(x) && assertedType != nil {
 				ta := &SSATypeAssert{X: x, AssertedType: assertedType, CommaOk: true}
 				ssaTag(unsafe.Pointer(ta), instrTypeAssert)
@@ -4159,7 +4247,7 @@ func (fb *ssaFuncBuilder) buildShortVarDecl(s *syntax.AssignStmt) {
 	if len(names) == 2 {
 		if ae, ok := syntax.AsAssertExpr(s.Rhs); ok {
 			x := fb.buildExpr(ae.X)
-			assertedType := fb.resolveType(ae.Type)
+			assertedType := durableForMember(fb.resolveType(ae.Type))
 			if !fb.checkAssertOperand(x) {
 				return
 			}
@@ -5451,7 +5539,7 @@ func (fb *ssaFuncBuilder) buildTypeSwitch(s *syntax.SwitchStmt, tsg *syntax.Type
 					}
 					continue
 				}
-				assertedType := fb.resolveType(ce)
+				assertedType := durableForMember(fb.resolveType(ce))
 				if assertedType == nil {
 					assertedType = types.Typ[types.Invalid].Type()
 				}
@@ -9473,7 +9561,7 @@ func (fb *ssaFuncBuilder) checkAssertOperand(x SSAValue) (ok bool) {
 
 func (fb *ssaFuncBuilder) buildAssert(e *syntax.AssertExpr) (s SSAValue) {
 	x := fb.buildExpr(e.X)
-	assertedType := fb.resolveType(e.Type)
+	assertedType := durableForMember(fb.resolveType(e.Type))
 	if ssaIsNil(x) {
 		return SSAValue{}
 	}
