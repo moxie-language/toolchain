@@ -6,7 +6,7 @@ printf format indices (`%[1]s`), and matches whose element-type word is a
 prose connective. This is the list the expurgation works against;
 regenerate it rather than trusting a count in prose.
 
-35 declarations in 13 files.
+33 declarations in 12 files.
 
 
 ## src/x/sys/cpu/cpu.mx
@@ -57,11 +57,6 @@ regenerate it rather than trusting a count in prose.
 - line 122: `[k1024]nttElement` - `t [k1024]nttElement`
 - line 123: `[k1024 * k1024]nttElement` - `a [k1024 * k1024]nttElement`
 - line 128: `[k1024]nttElement` - `s [k1024]nttElement`
-
-## src/net/lookup.mx
-
-- line 84: `[maxProtoLength]byte` - `var lowerProtocol [maxProtoLength]byte`
-- line 118: `[maxPortBufSize]byte` - `var lowerService [maxPortBufSize]byte`
 
 ## src/net/http/server.mx
 
