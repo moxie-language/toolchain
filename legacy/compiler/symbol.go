@@ -442,7 +442,7 @@ func (c *compilerContext) parsePragmas(info *functionInfo, f *ssa.Function) {
 			// disagree - a package that dropped its vestigial blank import
 			// built with stage4 and failed here with "linker could not find
 			// symbol <pkg>.<name>".
-			info.linkName = parts[2]
+			info.linkName = qualifyLinkName(c.pkg.Path(), parts[2])
 		case "//go:section":
 			// Only enable go:section when the package imports "unsafe".
 			// go:section also implies go:noinline since inlining could
@@ -472,6 +472,34 @@ func (c *compilerContext) parsePragmas(info *functionInfo, f *ssa.Function) {
 	if c.Nobounds {
 		info.nobounds = true
 	}
+}
+
+// qualifyLinkName turns a bare "pkg.Name" linkname target into this module's
+// full package path. Upstream spells these "net.newUnixFile" because a GOPATH
+// symbol is bare; here a package's symbol is "moxielang.dev/src/net.newUnixFile",
+// so an unqualified target names nothing and the link fails with "could not find
+// symbol <module>/src/net.newUnixFile". Targets that already carry a slash, and
+// the llvm.* intrinsics, are left alone.
+func qualifyLinkName(from, target string) string {
+	i := strings.LastIndex(target, ".")
+	if i < 0 {
+		return target
+	}
+	pkg, name := target[:i], target[i+1:]
+	if strings.Contains(pkg, "/") || pkg == "llvm" {
+		return target
+	}
+	root := ""
+	for _, seg := range []string{"/src/", "/pkg/"} {
+		if j := strings.Index(from, seg); j >= 0 {
+			root = from[:j]
+			break
+		}
+	}
+	if root == "" {
+		return target
+	}
+	return root + "/src/" + pkg + "." + name
 }
 
 // Check whether this function can be used in //go:wasmimport or
