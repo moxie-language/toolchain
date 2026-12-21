@@ -78,16 +78,15 @@ type DecapsulationKey768 struct {
 	decryptionKey
 }
 
-// newDecapsulationKeyStorage allocates a decapsulation key and the byte storage
-// its fields need, in this function's frame, so the caller takes the whole key
-// in one move.
-func newDecapsulationKeyStorage768() (out *DecapsulationKey768) {
-	return &DecapsulationKey768{
-		d:   []byte{:32},
-		z:   []byte{:32},
-		rho: []byte{:32},
-		h:   []byte{:32},
-	}
+
+func (dk *DecapsulationKey768) initStorage() {
+	dk.t = newNTTList(k)
+	dk.a = newNTTList(k * k)
+	dk.s = newNTTList(k)
+	dk.d = []byte{:32}
+	dk.z = []byte{:32}
+	dk.rho = []byte{:32}
+	dk.h = []byte{:32}
 }
 
 // Bytes returns the decapsulation key as a 64-byte seed in the "d || z" form.
@@ -133,10 +132,12 @@ func (dk *DecapsulationKey768) EncapsulationKey() (ret0 *EncapsulationKey768) {
 	// pointer is not relocated into the receiver's arena, so aliasing dk's
 	// bytes here would leave the new key pointing at a frame that is about to
 	// end.
-	ek := newEncapsulationKeyStorage768()
+	ek := &EncapsulationKey768{}
+	ek.initStorage()
 	copy(ek.rho, dk.rho)
 	copy(ek.h, dk.h)
-	ek.encryptionKey = dk.encryptionKey
+	copyNTTList(ek.t, dk.t)
+	copyNTTList(ek.a, dk.a)
 	return ek
 }
 
@@ -148,11 +149,12 @@ type EncapsulationKey768 struct {
 	encryptionKey
 }
 
-func newEncapsulationKeyStorage768() (out *EncapsulationKey768) {
-	return &EncapsulationKey768{
-		rho: []byte{:32},
-		h:   []byte{:32},
-	}
+
+func (ek *EncapsulationKey768) initStorage() {
+	ek.t = newNTTList(k)
+	ek.a = newNTTList(k * k)
+	ek.rho = []byte{:32}
+	ek.h = []byte{:32}
 }
 
 // Bytes returns the encapsulation key as a byte slice.
@@ -172,20 +174,21 @@ func (ek *EncapsulationKey768) bytes(b []byte) (ret0 []byte) {
 
 // encryptionKey is the parsed and expanded form of a PKE encryption key.
 type encryptionKey struct {
-	t [k]nttElement     // ByteDecode₁₂(ek[:384k])
-	a [k * k]nttElement // A[i*k+j] = sampleNTT(rho, j, i)
+	t []nttElement     // ByteDecode₁₂(ek[:384k])
+	a []nttElement // sampleNTT(A[i*k+j], rho, j, i)
 }
 
 // decryptionKey is the parsed and expanded form of a PKE decryption key.
 type decryptionKey struct {
-	s [k]nttElement // ByteDecode₁₂(dk[:decryptionKeySize])
+	s []nttElement // ByteDecode₁₂(dk[:decryptionKeySize])
 }
 
 // GenerateKey768 generates a new decapsulation key, drawing random bytes from
 // a DRBG. The decapsulation key must be kept secret.
 func GenerateKey768() (ret0 *DecapsulationKey768, ret1 error) {
 	// The actual logic is in a separate function to outline this allocation.
-	dk := newDecapsulationKeyStorage768()
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
 	return generateKey(dk)
 }
 
@@ -193,7 +196,8 @@ func GenerateKey768() (ret0 *DecapsulationKey768, ret1 error) {
 // The production path draws the same bytes from the DRBG; this entry exists for
 // known-answer tests, where the seed is the vector's input.
 func GenerateKey768FromSeed(d, z []byte) (ret0 *DecapsulationKey768, ret1 error) {
-	dk := newDecapsulationKeyStorage768()
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
 	kemKeyGen(dk, d, z)
 	return dk, nil
 }
@@ -216,7 +220,8 @@ func generateKey(dk *DecapsulationKey768) (ret0 *DecapsulationKey768, ret1 error
 // GenerateKeyInternal768 is a derandomized version of GenerateKey768,
 // exclusively for use in tests.
 func GenerateKeyInternal768(d, z []byte) (ret0 *DecapsulationKey768) {
-	dk := newDecapsulationKeyStorage768()
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
 	kemKeyGen(dk, d, z)
 	return dk
 }
@@ -225,7 +230,8 @@ func GenerateKeyInternal768(d, z []byte) (ret0 *DecapsulationKey768) {
 // seed in the "d || z" form. The seed must be uniformly random.
 func NewDecapsulationKey768(seed []byte) (ret0 *DecapsulationKey768, ret1 error) {
 	// The actual logic is in a separate function to outline this allocation.
-	dk := newDecapsulationKeyStorage768()
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
 	return newKeyFromSeed(dk, seed)
 }
 
@@ -250,11 +256,12 @@ func TestingOnlyNewDecapsulationKey768(b []byte) (ret0 *DecapsulationKey768, ret
 		return nil, errors.New("mlkem: invalid NIST decapsulation key length")
 	}
 
-	dk := newDecapsulationKeyStorage768()
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
 	off := int32(0)
 	for i := range dk.s {
 		var decErr error
-		dk.s[i], decErr = polyByteDecode[nttElement](b, off)
+		decErr = polyByteDecode(dk.s[i], b, off)
 		if decErr != nil {
 			return nil, errors.New("mlkem: invalid secret key encoding")
 		}
@@ -267,7 +274,8 @@ func TestingOnlyNewDecapsulationKey768(b []byte) (ret0 *DecapsulationKey768, ret
 	}
 	copy(dk.rho, ek.rho)
 	copy(dk.h, ek.h)
-	dk.encryptionKey = ek.encryptionKey
+	copyNTTList(dk.t, ek.t)
+	copyNTTList(dk.a, ek.a)
 	b = b[EncapsulationKeySize768:]
 
 	if !bytes.Equal(dk.h, b[:32]) {
@@ -292,6 +300,8 @@ func TestingOnlyNewDecapsulationKey768(b []byte) (ret0 *DecapsulationKey768, ret
 // K-PKE.KeyGen according to FIPS 203, Algorithm 13. The two are merged to save
 // copies and allocations.
 func kemKeyGen(dk *DecapsulationKey768, d, z []byte) {
+	tmpRing := newRing()
+	prodNTT := newNTT()
 	copy(dk.d, d)
 	copy(dk.z, z)
 
@@ -305,30 +315,33 @@ func kemKeyGen(dk *DecapsulationKey768, d, z []byte) {
 	// `dk.rho = rho` left the key pointing into this function's frame.
 	copy(dk.rho, rho)
 
-	A := &dk.a
+	A := dk.a
 	for i := byte(0); i < byte(k); i++ {
 		for j := byte(0); j < byte(k); j++ {
-			A[i* byte(k)+j] = sampleNTT(rho, j, i)
+			sampleNTT(A[i* byte(k)+j], rho, j, i)
 		}
 	}
 
 	var N byte
-	s := &dk.s
+	s := dk.s
 	for i := range s {
-		s[i] = ntt(samplePolyCBD(sigma, N))
+		samplePolyCBD(tmpRing, sigma, N)
+		ntt(s[i], tmpRing)
 		N++
 	}
-	e := []nttElement{:k}
+	e := newNTTList(k)
 	for i := range e {
-		e[i] = ntt(samplePolyCBD(sigma, N))
+		samplePolyCBD(tmpRing, sigma, N)
+		ntt(e[i], tmpRing)
 		N++
 	}
 
-	t := &dk.t
+	t := dk.t
 	for i := range t { // t = A ◦ s + e
 		t[i] = e[i]
 		for j := range s {
-			t[i] = polyAdd(t[i], nttMul(A[i*k+j], s[j]))
+			nttMul(prodNTT, A[i*k+j], s[j])
+			polyAdd(t[i], t[i], prodNTT)
 		}
 	}
 
@@ -405,7 +418,8 @@ func kemEncaps(cc []byte, ek *EncapsulationKey768, m []byte) (K, c []byte) {
 // If the encapsulation key is not valid, NewEncapsulationKey768 returns an error.
 func NewEncapsulationKey768(encapsulationKey []byte) (ret0 *EncapsulationKey768, ret1 error) {
 	// The actual logic is in a separate function to outline this allocation.
-	ek := newEncapsulationKeyStorage768()
+	ek := &EncapsulationKey768{}
+	ek.initStorage()
 	return parseEK(ek, encapsulationKey)
 }
 
@@ -426,7 +440,7 @@ func parseEK(ek *EncapsulationKey768, ekPKE []byte) (ret0 *EncapsulationKey768, 
 	off := int32(0)
 	for i := range ek.t {
 		var err error
-		ek.t[i], err = polyByteDecode[nttElement](ekPKE, off)
+		err = polyByteDecode(ek.t[i], ekPKE, off)
 		if err != nil {
 			return nil, err
 		}
@@ -438,7 +452,7 @@ func parseEK(ek *EncapsulationKey768, ekPKE []byte) (ret0 *EncapsulationKey768, 
 
 	for i := byte(0); i < byte(k); i++ {
 		for j := byte(0); j < byte(k); j++ {
-			ek.a[i* byte(k)+j] = sampleNTT(ek.rho, j, i)
+			sampleNTT(ek.a[i* byte(k)+j], ek.rho, j, i)
 		}
 	}
 
@@ -450,34 +464,48 @@ func parseEK(ek *EncapsulationKey768, ekPKE []byte) (ret0 *EncapsulationKey768, 
 // It implements K-PKE.Encrypt according to FIPS 203, Algorithm 14, although the
 // computation of t and AT is done in parseEK.
 func pkeEncrypt(cc []byte, ex *encryptionKey, m []byte, rnd []byte) (ret0 []byte) {
+	tmpRing := newRing()
+	prodNTT := newNTT()
+	prodRing := newRing()
 	var N byte
-	r, e1 := []nttElement{:k}, []ringElement{:k}
+	r, e1 := newNTTList(k), newRingList(k)
 	for i := range r {
-		r[i] = ntt(samplePolyCBD(rnd, N))
+		samplePolyCBD(tmpRing, rnd, N)
+		ntt(r[i], tmpRing)
 		N++
 	}
 	for i := range e1 {
-		e1[i] = samplePolyCBD(rnd, N)
+		samplePolyCBD(e1[i], rnd, N)
 		N++
 	}
-	e2 := samplePolyCBD(rnd, N)
+	e2 := newRing()
+	samplePolyCBD(e2, rnd, N)
 
-	u := []ringElement{:k} // NTT⁻¹(AT ◦ r) + e1
+	u := newRingList(k) // NTT⁻¹(AT ◦ r) + e1
 	for i := range u {
 		u[i] = e1[i]
 		for j := range r {
 			// Note that i and j are inverted, as we need the transposed of A.
-			u[i] = polyAdd(u[i], inverseNTT(nttMul(ex.a[j*k+i], r[j])))
+			nttMul(prodNTT, ex.a[j*k+i], r[j])
+			inverseNTT(prodRing, prodNTT)
+			polyAdd(u[i], u[i], prodRing)
 		}
 	}
 
-	μ := ringDecodeAndDecompress1(m)
+	μ := newRing()
+	ringDecodeAndDecompress1(μ, m)
 
-	var vNTT nttElement // t⊺ ◦ r
+	vNTT := newNTT() // t⊺ ◦ r
 	for i := range ex.t {
-		vNTT = polyAdd(vNTT, nttMul(ex.t[i], r[i]))
+		nttMul(prodNTT, ex.t[i], r[i])
+		polyAdd(vNTT, vNTT, prodNTT)
 	}
-	v := polyAdd(polyAdd(inverseNTT(vNTT), e2), μ)
+	invNTT := newRing()
+	inverseNTT(invNTT, vNTT)
+	sum1 := newRing()
+	polyAdd(sum1, invNTT, e2)
+	v := newRing()
+	polyAdd(v, sum1, μ)
 
 	c := resize(cc, 0)
 	for _, f := range u {
@@ -531,19 +559,27 @@ func kemDecaps(dk *DecapsulationKey768, c []byte) (K []byte) {
 // It implements K-PKE.Decrypt according to FIPS 203, Algorithm 15,
 // although s is retained from kemKeyGen.
 func pkeDecrypt(dx *decryptionKey, c []byte) (ret0 []byte) {
-	u := []ringElement{:k}
+	prodNTT := newNTT()
+	prodNTT2 := newNTT()
+	u := newRingList(k)
 	for i := range u {
 		bv := c[encodingSize10*i : encodingSize10*(i+1)]
-		u[i] = ringDecodeAndDecompress10(bv)
+		ringDecodeAndDecompress10(u[i], bv)
 	}
 
 	b := c[encodingSize10*k:]
-	v := ringDecodeAndDecompress4(b)
+	v := newRing()
+	ringDecodeAndDecompress4(v, b)
 
-	var mask nttElement // s⊺ ◦ NTT(u)
+	mask := newNTT() // s⊺ ◦ NTT(u)
 	for i := range dx.s {
-		mask = polyAdd(mask, nttMul(dx.s[i], ntt(u[i])))
+		ntt(prodNTT2, u[i])
+		nttMul(prodNTT, dx.s[i], prodNTT2)
+		polyAdd(mask, mask, prodNTT)
 	}
-	w := polySub(v, inverseNTT(mask))
+	invMask := newRing()
+	inverseNTT(invMask, mask)
+	w := newRing()
+	polySub(w, v, invMask)
 	return ringCompressAndEncode1(nil, w)
 }
