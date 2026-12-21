@@ -233,4 +233,5 @@ change `pkg/syntax`'s public surface, and `pkg/syntax` is shared with
   member above 1.4% of the build. Package splitting cannot touch it; only
   member-level parallelism can, and that is a separate mechanism (each member
   emitted into its own module fragment and linked). That is the next lever
-  after this plan, not part of it.
+  after this plan, not part of it. It is mapped in
+  [plan-member-parallel.md](plan-member-parallel.md).

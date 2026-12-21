@@ -1,0 +1,375 @@
+# Plan: the member as the unit of compilation
+
+Status: survey and map, 2026-12-21. No code changes. This is the decomposition
+study that [plan-stage4-split.md](plan-stage4-split.md) §6 defers ("member-level
+parallelism ... the next lever"). It answers three questions: what the smallest
+independently compilable piece is, what that piece needs from the rest of the
+compiler, and which mechanism can run one piece per worker.
+
+## 0. The answer
+
+The smallest independently compilable piece is **one function body**. The
+profile of record has 4723 of them, and 1352 of those are in `main` at the tip
+[plan-nano-moxie.md](plan-nano-moxie.md) §1 records. The unit already
+exists in the code: `emitAllFunctions` builds, checks, emits and drops exactly
+one member at a time, in its own arena, and `emitBuiltMember` resets every
+per-member field afterwards. Nothing below it is independent: a basic block is
+joined to its neighbours by phi nodes and by one SSA register namespace, so a
+body is the smallest thing that can be renumbered on its own.
+
+The piece count is not the scheduling unit. A clang invocation costs 40-70ms
+measured on a trivial module, so one module per body would add about 235s of
+process overhead across the profile's 4723 members. The scheduling unit is a
+**package-affine chunk** of members sized to a few seconds of work.
+
+The gate is not granularity, it is the package's declaration state. A body can
+be built only against its package's full declaration graph (types, signatures,
+method sets, generic declarations, unexported names included). Today that graph
+lives only in the compiling domain's arena and is reached by typechecking the
+package. Any scheme that puts two members of one package in two domains must
+either re-derive that state (re-typecheck) or inherit it (fork). Section 6
+prices the three mechanisms.
+
+## 1. What the numbers say
+
+### 1.1 The profile of record
+
+From the timestamped `-j 1` profile of `mxc-fix1` (the source of every ratio
+below; the log itself has since been overwritten in `~/ngwork/tmp/`):
+
+| quantity | value | share |
+| --- | --- | --- |
+| wall | 1482.1s | |
+| package work | 1394s | 94% of wall |
+| member loop | 1349.9s | 96.8% of package work |
+| dependency chain through packages | 1247.7s | 89% of package work |
+| members | 4723 | |
+| member median | 0.02s | |
+| largest member | 20.9s | 1.4% of the build |
+
+Two workers give 1247.7s against 1394s, a 10% gain. A third worker gives
+nothing. That is the signature of a chain-bound schedule, and the chain exists
+because the scheduling unit is the package.
+
+At member granularity the chain stops being a scheduling constraint. A package's
+members have no order between them, so `main`'s 536.8s (43% of the chain, 1352
+members) becomes 1352 independent pieces averaging 0.4s.
+
+What remains of the chain is the **declaration** DAG: a package's declarations
+need its imports' exports, which is a real edge. No one has measured that pass
+in isolation. See §9 gate 0.
+
+### 1.2 Measurements taken for this survey
+
+| quantity | value |
+| --- | --- |
+| clang `-emit-llvm -c` on a 246-byte `.ll`, 5 runs | 0.04-0.07s |
+| cached package bitcode, 49 files | 19.0MB total, median 33KB, max 10.6MB |
+| members per package, 55-package build | median 27, p90 242, max 1307 |
+| members per package, 17-package build | median 33, p90 238, max 1285 |
+
+The distribution is what decides the chunking policy: most packages are one
+chunk, a few are 10-60 chunks.
+
+### 1.3 What is not measured, and is therefore the first task
+
+1. The declaration pass as a fraction of a package's compile. Everything in §6
+   turns on this number.
+2. The split of a member's time into build, checks and emit. `MOXIE_TIME_DIAG`
+   already prints it (`TB nf=... build= checks= emit= tail=`), and no log in the
+   tree was produced with it on.
+3. The sovereign drain's share of the member loop. One comment in
+   `ir_emit.mx` records 126ms/member on `runtime` and 227ms/member on `math`,
+   251s of a 583s member total. If that ratio still holds, the largest single
+   per-member cost is arena maintenance, not compilation, and more workers
+   multiply it.
+4. The absolute build time. Two numbers are in the record: 1482.1s (the
+   profiled `-j 1` run) and 159s for a cold self-build at `bd94d137`
+   ([plan-nano-moxie.md](plan-nano-moxie.md) §0). They are nine times apart and
+   this survey does not reconcile them. Every ratio above is from the profiled
+   run.
+
+## 2. The data structures, by lifetime
+
+`L` is lifetime: `W` whole build, `P` package, `M` member.
+
+| structure | where | L | read by | written by |
+| --- | --- | --- | --- | --- |
+| `bst` buildState | `main.mx` | W | everything | startup, then read-only |
+| `cctx` compileContext | `ir_typecheck.mx` | mixed | everything | every phase |
+| `types.Universe` + `Registry` | `pkg/types` | W | type resolution | prepass, lazily loaded from `.mxh` |
+| `typeDB` | `type_db.mx` | W | dispatch, checks | prepass from `.mxh`, edges added at conversion sites |
+| dispatch index (`dispIfaceMethods`, `dispMethodsByPkg`, `dispProviders`, `dispCache`) | `cctx` | W | every dispatch emit | prepass only, then read-only |
+| `pkgInfo` list | `main.mx` | W | scheduler | `resolveAll` only |
+| `types.TCPackage` graph | per package arena | P | its own compile | typecheck |
+| `.mxh` text | cache dir | W (durable) | every importer, every worker | typecheck |
+| `SSAPackage` + member table | per package arena | P | emitter | `CreatePackage` |
+| `SSAFunction` body | member arena | M | checks, emitter | `BuildBody`, dropped after emit |
+| `irEmitter` | its sovereign arena | P | emitter | per member, reset per member |
+| package accumulators: `extDecls`, `extGlobals`, `pendTypeDescs`, `strConst`, `arrConsts`, `definedSyms`, `globalTypes`, `dispCache`, `wasmAttrs` | `irEmitter` | P | data-module emit | **every member** |
+| `cstate` (`pendingIface`, `coverNames`, `tailDepth`, locks) | `cstate.mx` | W | checks | per member |
+| `workerMeta` bytes | ring | P | worker | parent, once per worker |
+| `initAll` symbol list | `main.mx` | W | link | after all packages |
+| scratch `.ll`/`.bc`/`.o` | tmpdir | P | clang, link | per package |
+
+The row that matters is the package accumulators. They are the only state that
+crosses member boundaries today, and they are what has to be redesigned before
+two members of one package can run in two domains: today each is a mutable table
+in the emitter, updated by every member and read once at the end.
+
+## 3. The couplings, and what each one costs to break
+
+| coupling | today | to make a member independent |
+| --- | --- | --- |
+| member -> package declarations | read-only after `CreatePackage` | nothing; already a barrier only at package granularity |
+| member -> package globals | `globalTypes` refined by every body, first writer wins; definitions emitted after the loop | replace first-writer-wins with a total merge over contributions keyed by member name |
+| member -> string constants | package-global index `len(strConst)+len(pendStrConsts)`, assigned in emit order | per-module private constants, numbered within the module |
+| member -> type descriptors | named `@reflect/types.<tail>`, deduped by `linkonce_odr` across packages already | emit in the data module, or duplicate in member modules; link dedups |
+| member -> dispatch arms | whole-link arm set from the prepass, folded into the cache key (`dispFP`) | nothing; it is read-only bytes, already measured per package |
+| member -> `__varinit` injection | `injectVarInitCalls` rewrites `main`, `domainVarsHook`, `pkgVarInit` at build time | per-member input: the fact that this body is one of the three |
+| member -> generics | `BuildBody` creates monomorphised clones as new members of the owning package, possibly of another package | dynamic work generation: a clone is a new work item, and the clone registry must have one owner |
+| member -> checks | `checkIfaceAssignments` drains `cstate.pendingIface`, filled by this body | per-domain `cstate`; already per member otherwise |
+| package globals -> all members | type refinement is a reduction over every body | a reduction, not a barrier: each worker ships (global, type) pairs, the parent merges |
+| dispatch index -> all packages | prepass types every package, then reads the `.mxh` back | barrier, whole program, unavoidable |
+| `initAll` -> all packages | ordered init symbols, generated after every package | barrier, cheap |
+
+Two of these are real barriers (dispatch index, `initAll`) and both are already
+outside the package loop. The rest are reductions or per-module renames.
+
+## 4. The lattice
+
+| level | unit | count | input | output | independent? |
+| --- | --- | --- | --- | --- | --- |
+| L0 | whole program | 5 | source tree | link set, universe, init order | serial |
+| L1 | package declaration pass | ~40 | source + imports' `.mxh` | decl graph, `.mxh`, member table | yes, over the import DAG |
+| L2 | **member body** | **4723** | package decl graph + body source | one `.ll` fragment + contributions | **yes** |
+| L2a | type descriptor | per named type, thousands | type graph | one named global | yes, but too small to schedule |
+| L2b | string literal | per literal, thousands | body | one private global | yes, too small |
+| L2c | generic instance | hundreds | generic + type args | a new L2 unit | generated during L2 |
+| L3 | package data module | ~40 | merged L2 contributions | globals, descriptors, constants | after L2 for its package |
+| L4 | object file | chunks, ~350-700 | one module | `.bc` then `.o` | yes, already pooled |
+| L5 | link | 1 | all objects | binary | serial |
+
+The maximum number of independently compilable pieces is L2: 4723, of which
+1352 are in one package. L2a/L2b/L2c exist but are not schedulable units: they
+are emitted into an L2 module anyway, so splitting them out costs a process per
+literal and buys nothing.
+
+**The scheduling unit is not the atom.** A chunk is a contiguous run of one
+package's members in member-name order, and its boundary is a cost budget, not a
+member count. The distribution is skewed (median 20ms, mean 0.286s), so a
+count-based rule makes either 200-member chunks of tiny bodies or a chunk that is
+one 20.9s body. The proxy available at scheduling time is the body's source
+extent, which the declaration pass already has; the calibration is gate 0's
+build/emit split. Consequences:
+
+- a 2-4s budget gives ~350-700 chunks for the profile, and one clang module per
+  chunk costs 17-35s of CPU across the build, 1-3% of the pool.
+- a chunk is package-affine, so the cache key stays per package plus a member
+  range, and a data module still belongs to exactly one package.
+- the cache gets **finer for free**: today one edited function invalidates the
+  package's whole `.bc` (the largest cached one is 10.6MB) and, for `main`,
+  536s of work; per-chunk caching recompiles one chunk.
+
+## 5. What the atom needs, exactly
+
+A member work item is:
+
+```
+{ pkgKey, memberName, chunkIndex, chunkMembers }
+```
+
+and the executing domain must hold:
+
+1. **the package's declaration graph**: every type, const, var, func and method
+   declaration of the package, including unexported names, with signatures,
+   fields, method sets and generic declarations. This is the expensive one.
+2. **the import closure's exports**: already the `.mxh` set, already loaded per
+   worker (`workerLoadLinkSet`).
+3. **the body's source or AST**: today the body is found by name in the
+   package's concatenated `syntax.File` (`pb.funcDecls`), so the unit needs the
+   file's parse tree. The source is on disk; the parse is not free.
+4. **the dispatch index** for the whole link: read-only, already serialized as
+   text, already per-worker.
+5. **the generic declarations of the import closure**: today obtained by
+   `concatSources` + `ScanGenericDecls` for every package at worker startup.
+
+It produces:
+
+1. one LLVM module fragment (the `define` plus the named types it uses, the
+   declares it references, its private constants);
+2. a contribution record: the (global, LLVM type) pairs its bodies refined, and
+   any generic instance it created. Descriptors are emitted into its own module
+   (`linkonce_odr` dedups at link) and string constants are already
+   `private global @.str.<n>` per module, so neither crosses the boundary.
+
+## 6. The three mechanisms
+
+### M1 - fork per chunk
+
+The parent reaches the end of a package's declaration pass with its arena stack
+and the type graph live, is single-threaded at that instant, and forks one child
+per chunk. The child builds and emits its members, writes the module and the
+contribution record, `_exit`s. The parent waits, merges, emits the data module,
+links.
+
+- Cost: one `fork` per chunk (page-table copy of a 300-500MB process, order of
+  milliseconds), then COW only for the pages the child writes, which are its
+  own arenas.
+- No new format, no re-derivation, no re-parse, no new codec.
+- The parent already owns a child-process pool (`runPool`, `cWaitAny`) for
+  clang, so the waiting and failure paths exist.
+- This is not a language change and not a domain-model change. `spawn` stays a
+  thread with a copied value boundary; a fork here is the builder's own process
+  pool, the same mechanism it already uses one level down for clang.
+- Hazards, each with a named fix:
+  1. a child must `_exit`, never return through `main`, or the deferred
+     `cleanupScratch`, `releaseHeldRepoLocks` and `writeGenManifest` run in the
+     child and destroy the parent's scratch directory and locks;
+  2. the parent must be single-threaded at the fork point, so a fork pool and
+     the existing thread pool cannot be live at the same time;
+  3. a child's mutations to shared tables are lost, which is why the
+     contribution record is a file or pipe and not memory;
+  4. crash reporting becomes `wait` status plus the chunk's member range, which
+     is a better diagnostic than the current "CRASHED worker N".
+
+### M2 - declaration artifact plus threads
+
+The declaration pass writes a per-package binary decl module (the type graph,
+declarations, signatures, method sets, generic decls). Workers `mmap` it, parse
+one body's source span, build, emit. This is
+[plan-stage-two-pipeline.md](plan-stage-two-pipeline.md)'s boundary artifact
+applied one level down.
+
+- Cost: a new format and a codec for the type graph, deserialization per
+  (worker, package), and a per-member parse of the body text.
+- It also removes the double typecheck (prepass + `CompileToIR`) and the
+  per-worker `concatSources` + `ScanGenericDecls` over every package, which are
+  the two largest reducible fixed costs in a parallel build today.
+- Converges with the existing direction: `.mxh` is already the export half of
+  this artifact.
+
+### M3 - what runs today (package-affine threads)
+
+One worker per package, whole package inside it. Splitting one package across
+workers here requires re-typechecking it in every worker that touches it, which
+pays the declaration pass N times and does not shorten the declaration pass
+itself. For `main` that is 1352 members against one decl pass per worker: the
+decl pass is repeated, and the critical path becomes one decl pass plus
+`1352/W` members, which is an improvement over 536.8s only if the decl pass is
+small. It is the fallback, and it is measurable without any new code.
+
+### Verdict
+
+M1 first. It reaches the atom with no new format, no re-derivation and no
+language surface, and it is the only one whose cost is bounded by pages touched
+rather than by a format. M2 is the shape to converge on when the decl artifact
+exists, because it also kills the double typecheck and the whole-link rescan;
+it subsumes M1 rather than replacing it (a binary decl module can be forked
+over just as well as an arena).
+
+Both need the same refactor, and that refactor is the whole of the first
+landing: split `CompileToIR` into `compilePackageDecls` and `compileMember(name)`.
+Everything else in this document is scheduling around that split.
+
+## 7. What stays serial
+
+| stage | why | shaveable? |
+| --- | --- | --- |
+| universe init | one type table, `uintptr` width depends on target | no |
+| `resolveAll` | recursive filesystem, manifest, git | per import edge, I/O bound, not worth it |
+| declaration pass | per package, needs imports' `.mxh` | yes: DAG-parallel across packages (L1) |
+| dispatch index | needs every `.mxh` | no: barrier |
+| fingerprints | source scan per package | yes: parallel, already per package |
+| data modules | per package, after its members | yes: ~40 pieces |
+| `initAll` | needs every package's init symbol | no: cheap |
+| `bc -> o` | per module | yes: already `runPool` |
+| asm files | per file, **currently a serial loop in `main()`** | yes: trivially, `runPool` |
+| link | one `ld.lld` | no |
+
+The asm loop is a free win and should not wait for any of this: it assembles
+every `.s`/`.S` in the closure one at a time in `main()` today.
+
+## 8. Determinism
+
+Six things are order-dependent today and become scheduling-dependent under any
+of the mechanisms above.
+
+1. **String constant numbering** is `len(strConst)+len(pendStrConsts)` in emit
+   order. Make it per-module private and numbered within the module, or the
+   same source produces different `.bc` bytes on every schedule.
+2. **Global type refinement** is first-writer-wins in member-name order. Define
+   the merge as a total function of the contribution set (smallest member name
+   wins, for example), not of arrival order.
+3. **Chunk boundaries** must be fixed by member-name order, not by work
+   availability.
+4. **Descriptor set** already carries a deterministic per-package rule
+   (`ir_emit.mx` notes it: every package emits its own types, `linkonce_odr`
+   dedups). Keep it.
+5. **Cache keys** gain a member range, so the key must name the chunk's members,
+   the package's declaration hash and the dispatch fingerprint.
+6. **Failure attribution**: a chunk failure must name the package, the member
+   and the range, or a parallel build reports less than a serial one.
+
+The gate for each landing is the same one the bootstrap already uses: the
+compiler builds itself and `s2 == s3`.
+
+## 9. Order and gates
+
+**G0 - measure, no code.** Add a timestamp field to `memLine` (one function) and
+run one cold self-build with `MOXIE_TIME_DIAG=1`. The four existing `ci-*` call
+sites then give the split without any new instrumentation:
+`ci-pre -> ci-tc` is the declaration pass, `ci-tc -> ci-ssa` is the member table,
+`ci-ssa -> ci-free` is the member loop. Report `decl share`,
+`build/checks/emit/tail` per member (already printed), and `drain share`.
+Command shape:
+`MOXIE_TIME_DIAG=1 scripts/moxbox.sh ./mxc-stage4 build -a -o /tmp/mxc-g0 ./_mxc_stage4 > log 2>&1`.
+
+The answer decides the next three steps:
+- decl share < 20%: the member pool is the whole game, go to G1.
+- decl share > 50%: the declaration pass is the target, and it needs L1
+  parallelism plus M2's artifact before member work is worth distributing.
+- drain share > 30%: attack the drain first (per-member arena size or drain
+  policy). Distributing a maintenance cost over more workers is not a speedup.
+
+**G1 - split the function.** `compilePackageDecls` / `compileMember(name)`,
+serial, same output. Gate: self-build and `s2 == s3`.
+
+**G2 - per-member accumulators.** String constants per module, global types as
+a contribution set with a total merge, descriptors in the data module. Gate:
+`G2`'s `.bc` equals `G1`'s for every package, byte for byte, in one build.
+
+**G3 - chunking.** Member-name order, 2-4s cost budget, never split a member,
+package affine. Serial chunker first, same output as G2. Gate: byte-identical
+objects.
+
+**G4 - fork pool.** N=2, then N=4. Gate: per-chunk objects identical to the
+serial chunker's, linked binary identical, `s2 == s3`, and the failure path
+tested by killing one child mid-build.
+
+**G5 - per-chunk cache.** Key, lookup, and the cold/warm equality that
+`pkgHash` currently provides per package.
+
+**G6 - measure.** Same instrumentation as G0, now with `-j 2` and `-j 4`, and
+the per-worker RSS. The worker count is memory-bound, not CPU-bound: ~460MB per
+worker at three-way today, most of it the whole-link `.mxh` registry, so the
+scaling limit is `RAM / 460MB` unless the per-member closure replaces the
+whole-link load.
+
+**G7 - M2.** Decl artifact, drop the second typecheck, drop the whole-link
+rescan per worker. This is the step that changes the fixed cost per worker, and
+therefore the step that raises the ceiling on worker count.
+
+## 10. Out of scope
+
+- **Splitting `irEmitter`'s 259 methods.** The emitter is one type across 15
+  files, so it is one package until the type is split. That is a 12k-line
+  rewrite for at most 90s of chain ([plan-stage4-split.md](plan-stage4-split.md)
+  §6), and it does not touch the member loop.
+- **The declaration pass itself.** Making it DAG-parallel is L1, and it is
+  valuable on its own, but it is a different change with a different gate.
+- **Removing the double typecheck.** That is M2/G7, and it is one of the two
+  largest fixed costs in the build today.
+- **Instruction- or block-level parallelism.** Not sound: one register
+  namespace, phi nodes across blocks, one set of named results.
+- **Wasm.** No threads, no fork; that target keeps the serial path.
