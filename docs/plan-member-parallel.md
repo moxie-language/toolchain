@@ -316,8 +316,11 @@ compiler builds itself and `s2 == s3`.
 
 ## 9. Order and gates
 
-**Status 2026-12-21: G0 is blocked by a red self-build.** The tree at HEAD does
-not bootstrap itself: a cold `-a` build dies at 48-60s in package `errors`,
+**Status 2026-12-21: G0 is blocked by a red tree, and worse than a red
+self-build.** A cold build of an ordinary fixture (`src/crypto/bip39`) dies with
+the same SIGSEGV in package `errors`, so the compiler cannot build anything
+whose closure contains `errors`: G0 cannot be measured on a fixture either, and
+the feature suite cannot be green at HEAD. The tree does not bootstrap itself either: a cold `-a` build dies at 48-60s in package `errors`,
 deterministically, and the fault is R44's family (a type object read after the
 arena that owned it was released). [decisions.md](decisions.md) R44 carries the
 stack, the `CheckPtr` evidence and the eliminated hypotheses. Every gate below
