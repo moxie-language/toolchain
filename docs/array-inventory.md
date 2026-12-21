@@ -1,42 +1,33 @@
 # Array declaration inventory
 
-Measured by scanning `src/` and `pkg/` for `[LEN]T` in type position, with
-string literals stripped, generic parameter lists (a space inside the
-brackets) skipped, and doc-prose references (`[Reader.NextPart] and`) called
+Measured by scanning `src/` and `pkg/` for `[LEN]T` in type position, with string
+literals stripped, generic parameter lists skipped, and prose references called
 out separately. Regenerate rather than trusting a count in prose.
 
-13 declarations in 5 files.
+**Zero array type declarations.** The scan's only matches are documentation
+prose:
 
+- `src/mime/multipart/multipart.mx:18` `[Reader.NextRawPart] limit`
+- `src/mime/multipart/multipart.mx:19` `[Reader.ReadForm] limits`
+- `src/iter/iter.mx:120` `[Seq2] types`
 
-## src/syscall/js/js.mx
+A second lens (`grep -E '\[[0-9A-Za-z_ +*.-]+\](byte|uint|int|bool|string|float|rune|unsafe\.Pointer)'`)
+finds only `map[K]V`, which is a map, not an array.
 
-- line 32: `[0]func`
+## How each class was removed
 
-## src/crypto/internal/fips140/mlkem/field.mx
+| class | what it became |
+| --- | --- |
+| fixed-size local buffers (`[64]byte`, `[pathMax]byte`) | `[]byte{:n}` |
+| value vectors in crypto (`chainhash.Hash`, `schnorr.Signature`, pubkeys) | slices, verified against NIST/SEC vectors |
+| foreign-memory wire layout (tar's 512-byte records) | slices with `unsafe.Slice` offset accessors |
+| tableau tables (`[8]Point`, bigmod's window) | slices allocated where the table is built |
+| parallel stacks (`bidi`'s three `[maxDepth+1]`) | slices allocated with the stack |
+| false-sharing padding (`x/sys/cpu`) | deleted; per-domain copies make it meaningless |
+| ABI padding (`siginfo_t`) | `[]byte{:128}` byte region handed to the syscall |
+| mlkem polynomials (`ringElement`, `nttElement`, `[k]` tables) | slices with destination-passing helpers, gated by ACVP vectors |
+| `syscall/js` comparability guard | `_ func()`, per the owner's decision |
 
-- line 124: `[n]fieldElement`
-- line 127: `[n]fieldElement`
-- line 135: `[n]fieldElement`
-- line 145: `[n]fieldElement`
-- line 163: `[n]fieldElement`
-- line 438: `[n]fieldElement`
-
-## src/crypto/internal/fips140/mlkem/mlkem768.mx
-
-- line 175: `[k]nttElement`
-- line 181: `[k]nttElement`
-
-## src/crypto/internal/fips140/mlkem/mlkem1024.mx
-
-- line 122: `[k1024]nttElement`
-- line 128: `[k1024]nttElement`
-
-## src/iter/iter.mx
-
-- line 126: `[Pull]converts`
-- line 128: `[Pull]starts`
-
-2 further matches are documentation prose, not declarations:
-
-- src/mime/multipart/multipart.mx:18 `[Reader.NextRawPart]limit`
-- src/mime/multipart/multipart.mx:19 `[Reader.ReadForm]limits`
+The two dead files that still carried array types (`chacha_arm64.mx`,
+`p256_ordinv.mx`) were deleted: each duplicated a symbol its `_noasm` file
+already provides, and both were excluded from the build.
