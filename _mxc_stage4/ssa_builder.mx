@@ -2644,7 +2644,16 @@ func (fb *ssaFuncBuilder) buildBody(d *syntax.FuncDecl) {
 func (fb *ssaFuncBuilder) emitAlloc(typ types.Type, pos int32) (s *SSAAlloc) {
 	a := &SSAAlloc{Heap: false}
 	ssaTag(unsafe.Pointer(a), instrAlloc)
+	// The POINTER is a type object and must outlive the member: the emitter
+	// reads `a.typ` at emit time, and a type built here would land in this
+	// builder's SOVEREIGN GROUP (this is a mutating method), whose records are
+	// compacted and released - measured as `slot=*<unresolved>` for the named
+	// result of errors.(*errorString).Error, which then emitted `load ptr` on a
+	// slot that holds a string. durableBegin pushes the package arena and
+	// NewPointer is a free function, so the pointer lands there instead.
+	saveDT := durableBegin()
 	a.typ = types.NewPointer(typ).Type()
+	durableEnd(saveDT)
 	a.pos = pos
 	a.name = fb.nextName()
 	fb.emit(a.toInstr())
@@ -8099,6 +8108,10 @@ func (fb *ssaFuncBuilder) emitMake(typ types.Type, sizeArgs []SSAValue) (s SSAVa
 	if typ == nil {
 		return SSAValue{}
 	}
+	// The make's TYPE is read at emit time, and a type this method creates would
+	// land in the builder's sovereign group, which is compacted mid-member: the
+	// element type then reads as void and clang sees `getelementptr (void, ...)`.
+	typ = durableForMember(typ)
 	if u := types.AsBasic(types.SafeUnderlying(typ)); u != nil {
 		if u.Kind == types.TCString {
 			ms := &SSAMakeSlice{}
