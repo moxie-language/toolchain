@@ -326,6 +326,11 @@ arena that owned it was released). [decisions.md](decisions.md) R44 carries the
 stack, the `CheckPtr` evidence and the eliminated hypotheses. Every gate below
 ends in `s2 == s3`, so the first task is that defect, not the measurement.
 
+**One operational note for every run below:** `scripts/moxbox.sh` stops the
+shared `mxbuild` scope, so a second workstream on this machine kills the first
+one's build (exit 143, no message). Use `MXBOX_UNIT=mxbuild-lead`. The name only
+has to contain `mxbuild`, which is what the compiler's own cgroup check matches.
+
 **A second, operational defect found while running those builds:** the compiler
 does not stop on SIGTERM. A `timeout 90`/`120`/`240` around the compiler leaves
 the process running for another five to ten minutes: the dispatch loop parks in
