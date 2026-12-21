@@ -1,11 +1,12 @@
 # Array declaration inventory
 
 Measured by scanning `src/` and `pkg/` for `[LEN]T` in type position, with
-string literals stripped and doc-prose matches (`[Identifier]`) excluded.
-This is the list the expurgation works against; regenerate it rather than
-trusting a count in prose.
+string literals stripped and these excluded: doc prose (`[Identifier]`),
+printf format indices (`%[1]s`), and matches whose element-type word is a
+prose connective. This is the list the expurgation works against;
+regenerate it rather than trusting a count in prose.
 
-59 declarations in 25 files.
+45 declarations in 19 files.
 
 
 ## src/x/sys/cpu/cpu.mx
@@ -74,14 +75,6 @@ trusting a count in prose.
 
 - line 200: `[8]Point` - `points [8]Point`
 
-## src/crypto/ec/ecdsa/signature.mx
-
-- line 750: `[compactSigSize]byte` - `var b [compactSigSize]byte`
-
-## src/crypto/ec/schnorr/pubkey.mx
-
-- line 37: `[btcec.PubKeyBytesLenCompressed]byte` - `var keyCompressed [btcec.PubKeyBytesLenCompressed]byte`
-
 ## src/net/lookup.mx
 
 - line 84: `[maxProtoLength]byte` - `var lowerProtocol [maxProtoLength]byte`
@@ -99,40 +92,16 @@ trusting a count in prose.
 - line 1202: `[8 << 10]byte` - `return (&[8 << 10]byte{})[:]`
 - line 1204: `[16 << 10]byte` - `return (&[16 << 10]byte{})[:]`
 
-## src/net/http/pattern.mx
-
-- line 419: `[1]s` - `return fmt.Sprintf(%[1]s and %[2]s both match some paths, like %[3]q.`
-- line 419: `[2]s` - `return fmt.Sprintf(%[1]s and %[2]s both match some paths, like %[3]q.`
-- line 419: `[3]q.` - `return fmt.Sprintf(%[1]s and %[2]s both match some paths, like %[3]q.`
-- line 421: `[1]s` - `%[1]s matches %[4]q, but %[2]s doesn't.`
-- line 421: `[2]s` - `%[1]s matches %[4]q, but %[2]s doesn't.`
-- line 422: `[2]s` - `%[2]s matches %[5]q, but %[1]s doesn't.,`
-- line 422: `[1]s` - `%[2]s matches %[5]q, but %[1]s doesn't.,`
-
-## src/strconv/itoa.mx
-
-- line 94: `[64 + 1]byte` - `var a [64 + 1]byte`
-
 ## src/iter/iter.mx
 
 - line 31: `[maps.Keys]returns` - `For instance, [maps.Keys] returns an iterator that produces the sequence`
-- line 164: `[maps]and` - `most notably the [maps] and [slices] packages.`
 - line 164: `[slices]packages.` - `most notably the [maps] and [slices] packages.`
 - line 165: `[maps.Keys]returns` - `For example, [maps.Keys] returns an iterator over the keys of a map,`
 - line 166: `[slices.Sorted]collects` - `while [slices.Sorted] collects the values of an iterator into a slice,`
 
-## src/image/gif/writer.mx
-
-- line 52: `[3 * 256]byte` - `globalColorTable [3 * 256]byte`
-- line 53: `[3 * 256]byte` - `localColorTable  [3 * 256]byte`
-
 ## src/runtime/relocate.mx
 
 - line 191: `[64]unsafe.Pointer` - `ptrs  [64]unsafe.Pointer`
-
-## src/archive/zip/struct.mx
-
-- line 8: `[ZIP specification]for` - `See the [ZIP specification] for details.`
 
 ## src/archive/tar/format.mx
 
