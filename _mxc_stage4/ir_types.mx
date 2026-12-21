@@ -99,6 +99,23 @@ func errNameState() (out string) {
 
 // sigState renders the current function's parameter and result types, so a nil
 // type in a DECLARATION is distinguishable from one in a body.
+// emitTail renders the last few fragments the emitter wrote, so a lost type can
+// be read off the IR being produced instead of guessed from a stale tag.
+func emitTail(e *irEmitter) (out string) {
+	if e == nil || len(e.segs) == 0 {
+		return ", tail=<empty>"
+	}
+	from := int32(len(e.segs)) - 6
+	if from < 0 {
+		from = 0
+	}
+	out = ", tail=["
+	for i := from; i < int32(len(e.segs)); i++ {
+		out = out | e.segs[i]
+	}
+	return out | "]"
+}
+
 func sigState(e *irEmitter) (out string) {
 	if e == nil || e.curFunc == nil || e.curFunc.Signature == nil {
 		return ", no-sig"
@@ -146,7 +163,7 @@ func (e *irEmitter) llvmType(t types.Type) (s string) {
 		}
 		fatal("llvmType(nil): a value has no type in " | fn | " (pkg " | cctx.curPkgPath |
 			", site " | e.site | ", instr kind " | simpleItoa(e.curKind) | ", nextReg " | simpleItoa(e.nextReg) |
-			", errorName " | errNameState() | sigState(e) | ")")
+			", errorName " | errNameState() | sigState(e) | emitTail(e) | ")")
 	}
 	if cached, ok := e.typeCache.get(t); ok {
 		return cached
@@ -589,6 +606,12 @@ func (e *irEmitter) arrayElemType(arrType string) (s string) {
 
 func (e *irEmitter) namedResultType(nr *SSAAlloc) (s string) {
 	e.site = "namedResultType"
+	if nr == nil {
+		// A nil slot in NamedResults is a different defect from a slot without a
+		// type: the list has a hole, which is filled where it is built.
+		fatal("namedResultType(nil): NamedResults has a nil entry in " | e.curFunc.name |
+			" (pkg " | cctx.curPkgPath | ", n=" | simpleItoa(int32(len(e.curFunc.NamedResults))) | ")")
+	}
 	if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(nr))).SSAType())); p != nil && (p.Base != nil) {
 		return e.llvmType(p.Base)
 	}
