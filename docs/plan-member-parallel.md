@@ -458,3 +458,55 @@ with an instrument that does not lie.
 
 Also: `/tmp` is a 7.6 GB tmpfs. A full one gives SIGBUS in the linker, which
 reads as a compiler crash. Clean the build artifacts before a bootstrap.
+
+## 13. The crash today: a cheap reproducer, and what is ruled out
+
+The blocker has not fallen. What this round adds is a reproducer that costs a
+partial rebuild instead of a whole cold one, and four facts that narrow it.
+
+**The reproducer.** `touch pkg/mxregexp/*.mx` and then build the compiler
+warm: the cache key follows the source stamp, so mxregexp and the packages that
+hash-depend on it recompile and nothing else does. The build then reaches
+`errors` and dies, exactly as a cold `-a` does. Two runs died with
+`alloc: implausible allocation size` (6090263808 and 7717758464 bytes), one with
+`caught signal SIGSEGV`. Time to failure varies between about ten minutes and not
+reached in fifteen, so a bounded run around it needs thirty to forty minutes and
+`timeout -s KILL`; a 900s bound truncates the run before the crash often enough
+to waste it.
+
+**It is not the memory cap.** The same build inside a 4GB scope
+(`systemd-run --user --scope -p MemoryMax=4G`, unit name containing `mxbuild`)
+crashed identically: `alloc: implausible size 7717758464 arena=137349769986048`.
+Memory pressure changes when it happens, not whether.
+
+**The stack printers are dead where the crash happens.** `SovPrintStackWordsSkip`
+returns silently when `stackTop == 0`, and `stackTop` is captured only for the
+main thread (`runtime_unix.mx` sets it in `RefreshStackTop` and in the non-c-shared
+entry), so from a worker domain it prints nothing. That is why the guard's
+`from:` line is empty in every crash log. An instrument that needs a stack must
+print raw words from the current stack pointer instead; a raw-word probe was
+built for the oversized-allocation path and had not fired before its run was
+bounded out, so the caller of the 7.7GB request is still unknown.
+
+**What is balanced.** A per-package trace of `FnStackDepth()` and
+`CurrentArena()` shows depth 2 at the entry and the exit of every package that
+reaches both, so no manual frame is leaked at package granularity. mxregexp
+itself prints its entry and never its `ci-free`, so it returns from inside the
+member loop; whether that is the `2464`-`2475` early exit in
+`compilePackageBody` (balanced: exit, free, return) or something inside
+`emitAllFunctions` is not established.
+
+**`DBEGIN odd` is not a reliable signal.** It fires hundreds of times in the cold
+path and never in a warm build, but the fn-stack depth is balanced across it, so
+either the check is too strict for a nested durable scope whose current arena is
+neither the member's nor the package's, or the anomaly it names is real and
+survives at a level the package trace cannot see. Until that is settled it should
+not be read as the fault.
+
+**Next step, in order:** (1) run the reproducer once with the raw-word probe on
+the oversized-allocation path, bounded at 40 minutes, and resolve the printed
+words with `addr2line -f -e` to name the function that asked for 7.7GB; (2) if
+the probe does not fire, print raw words at the SIGSEGV handler instead, since
+that path currently reports nothing usable; (3) only then decide whether the
+fault is a corrupted length feeding a `[]T{:n}` or a corrupted pointer feeding an
+arena.
