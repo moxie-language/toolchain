@@ -6,12 +6,8 @@ printf format indices (`%[1]s`), and matches whose element-type word is a
 prose connective. This is the list the expurgation works against;
 regenerate it rather than trusting a count in prose.
 
-33 declarations in 12 files.
+30 declarations in 10 files.
 
-
-## src/x/sys/cpu/cpu.mx
-
-- line 22: `[cacheLineSize]byte` - `type CacheLinePad struct{ _ [cacheLineSize]byte }`
 
 ## src/x/text/unicode/bidi/core.mx
 
@@ -22,11 +18,6 @@ regenerate it rather than trusting a count in prose.
 ## src/x/net/dns/dnsmessage/message.mx
 
 - line 1251: `[headerLen]byte` - `var hb [headerLen]byte`
-
-## src/syscall/exec_linux.mx
-
-- line 823: `[is64bit]int32` - `_ [is64bit]int32`
-- line 832: `[128 - (6+is64bit)*4]byte` - `_ [128 - (6+is64bit)*4]byte`
 
 ## src/syscall/js/js.mx
 
