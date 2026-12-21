@@ -45,24 +45,23 @@ ErrHashStrSize error
 
 // Hash is used in several of the bitcoin messages and common structures.  It
 // typically represents the double sha256 of data.
-type Hash [HashSize]byte
+type Hash []byte
 
 // hashOf converts a 32-byte digest into a Hash.
 func hashOf(b []byte) (h Hash) {
-	for i := 0; i < HashSize; i++ {
-		h[i] = b[i]
-	}
+	h = []byte{:HashSize}
+	copy(h, b)
 	return h
 }
 
 // String returns the Hash as the hexadecimal string of the byte-reversed
 // hash.
 func (hash *Hash) String() (s string) {
-	rev := *hash
+	rev := hash.CloneBytes()
 	for i := 0; i < HashSize/2; i++ {
 		rev[i], rev[HashSize-1-i] = rev[HashSize-1-i], rev[i]
 	}
-	return string(hex.EncodeToString(rev[:]))
+	return string(hex.EncodeToString(rev))
 }
 
 // CloneBytes returns a copy of the bytes which represent the hash as a byte
@@ -72,7 +71,7 @@ func (hash *Hash) String() (s string) {
 // the same bytes rather than calling this method.
 func (hash *Hash) CloneBytes() (b []byte) {
 	newHash := []byte{:HashSize}
-	copy(newHash, (*hash)[:])
+	copy(newHash, *hash)
 	return newHash
 }
 
@@ -86,7 +85,8 @@ func (hash *Hash) SetBytes(newHash []byte) (derr error) {
 			HashSize,
 		)
 	}
-	copy(hash[:], newHash)
+	*hash = []byte{:HashSize}
+	copy(*hash, newHash)
 	return nil
 }
 
@@ -124,7 +124,7 @@ func (hash *Hash) UnmarshalJSON(input []byte) (derr error) {
 	if err != nil {
 		return err
 	}
-	return hash.SetBytes(newHash[:])
+	return hash.SetBytes(*newHash)
 }
 
 // NewHash returns a new Hash from a byte slice.  An error is returned if
@@ -178,6 +178,7 @@ func NewHashFromStr(hash string) (out *Hash, derr error) {
 // Decode decodes the byte-reversed hexadecimal string encoding of a Hash to a
 // destination.
 func Decode(dst *Hash, src string) (derr error) {
+	*dst = []byte{:HashSize}
 	// Return error if hash string is too long.
 	if len(src) > MaxHashStringSize {
 		return ErrHashStrSize
@@ -193,18 +194,18 @@ func Decode(dst *Hash, src string) (derr error) {
 		mxutil.CopyAt(srcBytes, 1, src)
 	}
 	// Hex decode the source bytes to a temporary destination.
-	var reversedHash Hash
+	reversedHash := []byte{:HashSize}
 	n := hex.DecodedLen(len(srcBytes))
 	decoded := []byte{:n}
 	_, err := hex.Decode(decoded, srcBytes)
-	mxutil.CopyAt(reversedHash[:], HashSize-n, decoded)
+	mxutil.CopyAt(reversedHash, HashSize-n, decoded)
 	if err != nil {
 		return err
 	}
 	// Reverse copy from the temporary hash to destination.  Because the
 	// temporary was zeroed, the written result will be correctly padded.
 	for i, b := range reversedHash[:HashSize/2] {
-		dst[i], dst[HashSize-1-i] = reversedHash[HashSize-1-i], b
+		(*dst)[i], (*dst)[HashSize-1-i] = reversedHash[HashSize-1-i], b
 	}
 	return nil
 }
@@ -219,7 +220,7 @@ func decodeLegacy(dst *Hash, src []byte) (derr error) {
 	// remainder at every byte once a sub-slice is a copy.
 	pos := int32(1)
 	end := int32(len(src)) - 1
-	var hashBytes [HashSize]byte
+	hashBytes := []byte{:HashSize}
 	idx := 0
 	for pos < end && idx < HashSize {
 		// Skip whitespace/commas.
