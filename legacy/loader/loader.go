@@ -308,6 +308,8 @@ func (p *Package) TypeInfo() *types.Info {
 // and converts the result to go/ast.File for downstream compatibility.
 // The *syntax.File is stored in p.SyntaxFiles for the native type checker (B1).
 // data is the raw file contents, already read and hashed by parseFiles.
+
+
 func (p *Package) parseFile(path string, data []byte, mode parser.Mode) (*ast.File, error) {
 	originalPath := p.program.getOriginalPath(path)
 
@@ -454,6 +456,8 @@ func (p *Package) Check() error {
 	if len(badPops) > 0 {
 		return fmt.Errorf("%s: pop takes one element and a slice it can shorten; pop(s, xs...) is a statement", p.program.fset.Position(badPops[0]))
 	}
+	injectEmbedUses(p.Files)
+	resolveBindingKeys(p.Files)
 	typesPkg, err := checker.Check(packageName, p.program.fset, p.Files, &p.info)
 
 	// Filter Moxie-specific type errors from the first pass.
@@ -651,6 +655,130 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 	return files, nil
 }
 
+
+// resolveBindingKeys substitutes a package binding's VALUE where the binding is
+// used as a keyed composite-literal index. A binding is a variable, immutable
+// outside init(), so go/types will not accept it in a constant position; the
+// value is what the language means, and stage4 already evaluates it. Measured on
+// the tracev2 enum: with the substitution the `index NoExperiment must be integer
+// constant` error goes, and a spurious `cannot use iota outside constant
+// declaration` in the same file goes with it.
+//
+// Only an integer literal value is substituted, so a struct-literal field key
+// that happens to share a name is not rewritten; if it did, the type checker
+// reports an unknown field rather than the code silently changing meaning.
+func resolveBindingKeys(files []*ast.File) {
+	vals := map[string]*ast.BasicLit{}
+	for _, f := range files {
+		for _, d := range f.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || (gd.Tok != token.VAR && gd.Tok != token.CONST) {
+				continue
+			}
+			for _, sp := range gd.Specs {
+				vs, ok := sp.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
+					continue
+				}
+				if bl, ok := vs.Values[0].(*ast.BasicLit); ok && bl.Kind == token.INT {
+					vals[vs.Names[0].Name] = bl
+				}
+			}
+		}
+	}
+	if len(vals) == 0 {
+		return
+	}
+	for _, f := range files {
+		ast.Inspect(f, func(n ast.Node) bool {
+			cl, ok := n.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			for _, el := range cl.Elts {
+				kv, ok := el.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				id, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				if v, found := vals[id.Name]; found {
+					// A fresh node, not the declaration's: one node cannot have
+					// two parents.
+					kv.Key = &ast.BasicLit{ValuePos: id.Pos(), Kind: token.INT, Value: v.Value}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// injectEmbedUses marks the embed import used when a file carries a
+// //go:embed directive but no other reference to the package. Go's compiler
+// suppresses the unused-import check for such files; the type checker used
+// here does not.
+func injectEmbedUses(files []*ast.File) {
+	for _, f := range files {
+		hasEmbed := false
+		for _, imp := range f.Imports {
+			if imp.Path.Value == `"embed"` {
+				hasEmbed = true
+			}
+		}
+		if !hasEmbed {
+			continue
+		}
+		hasDirective := false
+		for _, cg := range f.Comments {
+			if hasEmbedDirective(cg) {
+				hasDirective = true
+				break
+			}
+		}
+		if !hasDirective {
+			continue
+		}
+		f.Decls = append(f.Decls, &ast.GenDecl{Tok: token.VAR, Specs: []ast.Spec{
+			&ast.ValueSpec{
+				Names: []*ast.Ident{ast.NewIdent("_")},
+				Type: &ast.SelectorExpr{X: ast.NewIdent("embed"), Sel: ast.NewIdent("FS")},
+			},
+		}})
+	}
+}
+
+func hasEmbedDirective(cg *ast.CommentGroup) bool {
+	if cg == nil {
+		return false
+	}
+	for _, c := range cg.List {
+		if c.Text == "//go:embed" || strings.HasPrefix(c.Text, "//go:embed ") {
+			return true
+		}
+	}
+	return false
+}
+
+// nearestComment returns the comment group ending on the line immediately
+// above pos.
+func nearestComment(file *ast.File, pos token.Pos, fset *token.FileSet) *ast.CommentGroup {
+	var best *ast.CommentGroup
+	for _, cg := range file.Comments {
+		if cg.End() < pos && (best == nil || cg.End() > best.End()) {
+			best = cg
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	if fset.Position(pos).Line-fset.Position(best.End()).Line <= 1 {
+		return best
+	}
+	return nil
+}
+
 // extractEmbedLines finds all //go:embed lines in the package and matches them
 // against EmbedFiles from `moxie list`.
 func (p *Package) extractEmbedLines(addError func(error)) {
@@ -664,6 +792,14 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 			if importSpec.Path.Value == `"embed"` {
 				hasEmbed = true
 			}
+		}
+		// A Moxie source states the directive as //:embed and this loader binds
+		// the data itself, so there is no package to import and no import to
+		// name - the "must import embed" rule is the Go toolchain's, and the
+		// pragma rewrite has already turned the directive into //go:embed by the
+		// time it is read here.
+		if !hasEmbed && strings.HasSuffix(p.program.fset.Position(file.Pos()).Filename, ".mx") {
+			hasEmbed = true
 		}
 
 		for _, decl := range file.Decls {
@@ -687,6 +823,32 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 						//       hello string
 						//   )
 						doc = spec.Doc
+					}
+					if doc == nil || !hasEmbedDirective(doc) {
+						// The Moxie declaration form attaches the doc comment
+						// to the spec even without a 'var (...)' group.
+						doc = spec.Doc
+					}
+					if doc == nil || !hasEmbedDirective(doc) {
+						doc = nearestComment(file, decl.Pos(), p.program.fset)
+					}
+					if doc == nil {
+						// Some parse paths leave the comment in file.Comments
+						// only. Take the nearest group ending on the line
+						// immediately above the declaration.
+						var best *ast.CommentGroup
+						for _, cg := range file.Comments {
+							if cg.End() < decl.Pos() && (best == nil || cg.End() > best.End()) {
+								best = cg
+							}
+						}
+						if best != nil {
+							endLine := p.program.fset.Position(best.End()).Line
+							declLine := p.program.fset.Position(decl.Pos()).Line
+							if declLine-endLine <= 1 {
+								doc = best
+							}
+						}
 					}
 					if doc == nil {
 						continue
@@ -766,8 +928,25 @@ func (p *Package) extractEmbedLines(addError func(error)) {
 						}
 
 						// Match all //go:embed patterns against the embed files
-						// provided by `go list`.
-						for _, name := range p.EmbedFiles {
+						// provided by `go list`, or against the package
+						// directory when the list step did not report any.
+						names := p.EmbedFiles
+						if len(names) == 0 {
+							dir := filepath.Dir(p.program.fset.Position(file.Pos()).Filename)
+							seen := map[string]bool{}
+							for _, pattern := range allPatterns {
+								matches, _ := filepath.Glob(filepath.Join(dir, pattern))
+								for _, m := range matches {
+									rel, err := filepath.Rel(dir, m)
+									if err != nil || seen[rel] {
+										continue
+									}
+									seen[rel] = true
+									names = append(names, filepath.ToSlash(rel))
+								}
+							}
+						}
+						for _, name := range names {
 							for _, pattern := range allPatterns {
 								if matchPattern(pattern, name) {
 									p.EmbedGlobals[globalName] = append(p.EmbedGlobals[globalName], &EmbedFile{
