@@ -995,6 +995,16 @@ func emitBuiltMember(e *irEmitter, fn *SSAFunction) {
 	// before this member's first constant looks it up (measured: SIGSEGV in
 	// (*parser).parseAtom's emit).
 	e.strLitIndex.clear()
+	// The function's signature is read at emit time (the return path asks for the
+	// declared result type of every return). A signature built during a member -
+	// a local func, a monomorphised clone - lives in that builder's sovereign
+	// group, and this is the last point before it is read, so it is copied into
+	// the package arena here.
+	if fn != nil && fn.Signature != nil && cctx != nil && cctx.compileArena != nil {
+		if ds := types.AsSignature(durableForMember(fn.Signature.Type())); ds != nil {
+			fn.Signature = ds
+		}
+	}
 	emitFunctionOf(e, fn)
 	emitAnonFuncsOf(e, fn)
 	e.flush()
@@ -2992,6 +3002,7 @@ func emitFunctionOf(e *irEmitter, f *SSAFunction) {
 
 func (e *irEmitter) emitFuncDecl(f *SSAFunction) {
 	e.site = "emitFuncDecl"
+	e.site = "emitFuncDecl"
 	sym := e.funcSymbol(f)
 	bareKey := sym
 	if len(bareKey) > 0 && bareKey[0] == '@' {
@@ -3785,12 +3796,24 @@ func (e *irEmitter) emitReturn(r *SSAReturn) {
 	}
 	sig := e.curFunc.Signature
 	if len(r.Results) == 1 {
+		if rv0 := r.Results[0]; rv0.SSAType() == nil {
+			// The returned VALUE carries no type. Name it: its kind and its
+			// register say which builder site created it, which is where the fix
+			// belongs.
+			fatal("return value has no type in " | e.curFunc.name | " (pkg " | cctx.curPkgPath |
+				", value kind " | simpleItoa(ssaKind(rv0)) | ", name " | ssaNameOf(rv0) |
+				", results declared " | simpleItoa(int32(e.curFunc.Signature.Results.Len())) | ")")
+		}
+		e.site = "return:A-typ"
 		typ := e.llvmType((r.Results[0]).SSAType())
+		e.site = "return:B-operand"
 		val := e.operand(r.Results[0])
 		expectType := typ
 		if sig != nil && sig.Results != nil && sig.Results.Len() == 1 {
+			e.site = "return:C-expect"
 			expectType = e.llvmType(sig.Results.At(0).Typ)
 		}
+		e.site = "return:D-frt"
 		if typ == "void" { typ = frt }
 		if expectType == "void" { expectType = frt }
 		if val == "null" && expectType != "ptr" {
@@ -5103,6 +5126,7 @@ func (e *irEmitter) operandNoSideEffect(v SSAValue) (s string) {
 }
 
 func (e *irEmitter) operand(v SSAValue) (s string) {
+	e.site = "operand"
 	if ssaIsNil(v) {
 		return "zeroinitializer"
 	}
