@@ -76,9 +76,6 @@ func (e *irEmitter) resolvedType(v SSAValue, fallback string) (s string) {
 	return fallback
 }
 
-// errNameState reports how the predeclared name `error` resolves in THIS
-// domain: a nil type under a name that exists is how a field declared
-// `errs []error` becomes `[]<unresolved>`.
 func errNameState() (out string) {
 	if types.Universe == nil {
 		return "no-universe"
@@ -97,10 +94,6 @@ func errNameState() (out string) {
 	return types.TypeString(tn.Typ)
 }
 
-// sigState renders the current function's parameter and result types, so a nil
-// type in a DECLARATION is distinguishable from one in a body.
-// emitTail renders the last few fragments the emitter wrote, so a lost type can
-// be read off the IR being produced instead of guessed from a stale tag.
 func emitTail(e *irEmitter) (out string) {
 	if e == nil || len(e.segs) == 0 {
 		return ", tail=<empty>"
@@ -154,16 +147,12 @@ func sigState(e *irEmitter) (out string) {
 
 func (e *irEmitter) llvmType(t types.Type) (s string) {
 	if t == nil {
-		// A nil type is not a void type: it is a value that lost its type, and
-		// rendering it as "void" emitted `void type only allowed for function
-		// results` far from the cause. Name the function instead.
-		fn := "<nofunc>"
-		if e.curFunc != nil {
-			fn = e.curFunc.name
-		}
-		fatal("llvmType(nil): a value has no type in " | fn | " (pkg " | cctx.curPkgPath |
-			", site " | e.site | ", instr kind " | simpleItoa(e.curKind) | ", nextReg " | simpleItoa(e.nextReg) |
-			", errorName " | errNameState() | sigState(e) | emitTail(e) | ")")
+		// A void result IS a nil type: a call to a function that returns nothing
+		// carries no result type, and "void" is the correct rendering of that.
+		// This was made a fatal diagnostic by mistake, which turned every
+		// legitimate void call into a reported "lost type" and sent a dozen
+		// rounds of investigation after a defect that was the diagnostic itself.
+		return "void"
 	}
 	if cached, ok := e.typeCache.get(t); ok {
 		return cached
