@@ -510,3 +510,37 @@ the probe does not fire, print raw words at the SIGSEGV handler instead, since
 that path currently reports nothing usable; (3) only then decide whether the
 fault is a corrupted length feeding a `[]T{:n}` or a corrupted pointer feeding an
 arena.
+
+### 13.1 The oversized allocation is a corrupt tuple in the durable walk
+
+The raw-word probe (words printed as decimal, resolved with `addr2line -f -e`)
+answered it. The 3.1GB request comes from
+
+    runtime.alloc -> runtime.ArenaAllocTD -> runtime.arenaBump
+
+called from `main.durableTuple`, which is called from
+`main.durableTypeInner` (`ssa_builder.mx`), the walk that copies a type into the
+package arena. `durableTuple` presizes `out.Vars = []*types.TCVar{:len(t.Vars)}`,
+so the request size IS `len(t.Vars)` times a pointer: the tuple's Vars header is
+garbage.
+
+A guard added in `durableTuple` (`len(t.Vars)` below zero or above 65536: print
+the tuple address and a raw stack, then panic) fires on the reproducer with
+`n=1298153888` - a slice length of 1.3 billion on an object whose tag still
+reads as a tuple. So the object is dead memory whose bytes were reused, and
+`types.AsTuple` cannot tell. The read is at the durable walk; the fault is
+upstream, in whatever stored a type in an arena that dies before the walk reads
+it. That is the R49 class the plan described, now with a name, a byte count and a
+call site instead of a nil type.
+
+Two facts about the instrument, both learned the hard way: `printuint64` prints
+DECIMAL, so a raw stack word is decoded with `printf '%x'`, not by treating the
+printed digits as hex; and the filtered stack printer (`SovPrintStackWordsSkip`)
+is useless here because `stackTop` is captured only for the main thread.
+
+What is still unknown: which arena the tuple was born in, and therefore which
+creation site must make it durable immediately instead of relying on the
+emit-time walk. The walk runs per instruction, so a type that is reachable only
+through a signature - a call's parameter or result tuple, a receiver - is not
+covered by it, and that is where the next instrument belongs: record the arena a
+signature's tuples are created in, and print it when the guard fires.
