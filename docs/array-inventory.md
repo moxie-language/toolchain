@@ -3,20 +3,18 @@
 Measured by scanning `src/` and `pkg/` for `[LEN]T` in type position, with
 string literals stripped and these excluded: doc prose (`[Identifier]`),
 printf format indices (`%[1]s`), and matches whose element-type word is a
-prose connective. This is the list the expurgation works against;
-regenerate it rather than trusting a count in prose.
+prose connective.
 
-21 declarations in 7 files.
+18 declarations in 5 files. What is left is not convertible today:
+mlkem's extents are required by its generic helpers, tar's are the wire
+layout its offset accessors write through, and syscall/js's zero-size guard
+keeps Value one word for the wasm ABI. Each has its reason in
+`docs/decisions.md`.
 
 
 ## src/syscall/js/js.mx
 
 - line 32: `[0]func` - `_   [0]func()`
-
-## src/crypto/tls/cipher_suites.mx
-
-- line 493: `[aeadNonceLength]byte` - `nonce [aeadNonceLength]byte`
-- line 514: `[aeadNonceLength]byte` - `nonceMask [aeadNonceLength]byte`
 
 ## src/crypto/internal/fips140/mlkem/field.mx
 
@@ -38,10 +36,6 @@ regenerate it rather than trusting a count in prose.
 - line 122: `[k1024]nttElement` - `t [k1024]nttElement`
 - line 123: `[k1024 * k1024]nttElement` - `a [k1024 * k1024]nttElement`
 - line 128: `[k1024]nttElement` - `s [k1024]nttElement`
-
-## src/net/http/server.mx
-
-- line 755: `[copyBufPoolSize]byte` - `buf := [copyBufPoolSize]byte{}`
 
 ## src/archive/tar/format.mx
 
