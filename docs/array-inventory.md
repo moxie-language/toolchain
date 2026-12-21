@@ -6,7 +6,7 @@ printf format indices (`%[1]s`), and matches whose element-type word is a
 prose connective. This is the list the expurgation works against;
 regenerate it rather than trusting a count in prose.
 
-26 declarations in 8 files.
+21 declarations in 7 files.
 
 
 ## src/syscall/js/js.mx
@@ -42,14 +42,6 @@ regenerate it rather than trusting a count in prose.
 ## src/net/http/server.mx
 
 - line 755: `[copyBufPoolSize]byte` - `buf := [copyBufPoolSize]byte{}`
-
-## src/net/http/h2_bundle.mx
-
-- line 1196: `[1 << 10]byte` - `return (&[1 << 10]byte{})[:]`
-- line 1198: `[2 << 10]byte` - `return (&[2 << 10]byte{})[:]`
-- line 1200: `[4 << 10]byte` - `return (&[4 << 10]byte{})[:]`
-- line 1202: `[8 << 10]byte` - `return (&[8 << 10]byte{})[:]`
-- line 1204: `[16 << 10]byte` - `return (&[16 << 10]byte{})[:]`
 
 ## src/archive/tar/format.mx
 
