@@ -1455,17 +1455,27 @@ func scanGlobalTypesOf(e *irEmitter, fn *SSAFunction) {
 			for _, instr := range b.Instrs {
 				if st := (*SSAStore)(asStore(instr)); st != nil && !ssaIsNil(st.Addr) && !ssaIsNil(st.Val) {
 					if g := (*SSAGlobal)(asSSAGlobal(st.Addr)); g != nil {
-						vt := e.llvmType((st.Val).SSAType())
+						// The stored value may have no type of its own (a nil
+						// literal assigned to a package global). Asking llvmType
+						// for the descriptor of nil asked for nothing: the GLOBAL's
+						// declared type is what its IR declaration needs, and it is
+						// computed just below.
+						vt := ""
+						if (st.Val).SSAType() != nil {
+							vt = e.llvmType((st.Val).SSAType())
+						}
 						if vt != "ptr" && vt != "void" && vt != "i1" && vt != "" {
 							name := e.globalName(g)
 							gt := ""
-							if p := types.AsPointer(types.SafeUnderlying(g.typ)); p != nil {
+							if p := types.AsPointer(types.SafeUnderlying(g.typ)); p != nil && p.Base != nil {
 								gt = e.llvmType(p.Base)
 							}
-							if gt != "" && gt != "ptr" && gt != "i8" && gt[0] == '{' && vt[0] != '{' {
+							if gt != "" && gt != "ptr" && gt != "i8" && gt[0] == '{' && (vt == "" || vt[0] != '{') {
 								vt = gt
 							}
-							e.globalTypes.set(name, vt)
+							if vt != "" {
+								e.globalTypes.set(name, vt)
+							}
 						}
 					}
 				}
