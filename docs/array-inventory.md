@@ -5,7 +5,7 @@ string literals stripped and doc-prose matches (`[Identifier]`) excluded.
 This is the list the expurgation works against; regenerate it rather than
 trusting a count in prose.
 
-63 declarations in 29 files.
+59 declarations in 25 files.
 
 
 ## src/x/sys/cpu/cpu.mx
@@ -126,25 +126,9 @@ trusting a count in prose.
 - line 52: `[3 * 256]byte` - `globalColorTable [3 * 256]byte`
 - line 53: `[3 * 256]byte` - `localColorTable  [3 * 256]byte`
 
-## src/runtime/panic.mx
-
-- line 42: `[0]unsafe.Pointer` - `ExtraRegs  [0]unsafe.Pointer`
-
-## src/runtime/poll.mx
-
-- line 67: `[512]pollDesc` - `pdAlloc  [512]pollDesc`
-
-## src/runtime/typekind.mx
-
-- line 93: `[1]rtStructFieldDesc` - `fields    [1]rtStructFieldDesc`
-
 ## src/runtime/relocate.mx
 
 - line 191: `[64]unsafe.Pointer` - `ptrs  [64]unsafe.Pointer`
-
-## src/runtime/sync.mx
-
-- line 18: `[256]semaWaiter` - `semaPool      [256]semaWaiter`
 
 ## src/archive/zip/struct.mx
 
