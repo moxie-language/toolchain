@@ -5,6 +5,7 @@
 package tar
 
 import (
+	"unsafe"
 	"bytes"
 	"io"
 	"strconv"
@@ -79,7 +80,7 @@ func (tr *Reader) next() (h *Header, rerr error) {
 		if err != nil {
 			return nil, err
 		}
-		_, err = tryReadFull(tr.r, tr.blk[:tr.pad])
+		_, err = tryReadFull(tr.r, unsafe.Slice(&tr.blk[0], tr.pad))
 		if err != nil {
 			return nil, err
 		}
@@ -357,11 +358,11 @@ func parsePAX(r io.Reader) (out map[string][]byte, rerr error) {
 //   - At least 2 blocks of zeros are read.
 func (tr *Reader) readHeader() (h *Header, raw *block, rerr error) {
 	// Two blocks of zero bytes marks the end of the archive.
-	if _, err := io.ReadFull(tr.r, tr.blk[:]); err != nil {
+	if _, err := io.ReadFull(tr.r, unsafe.Slice(&tr.blk[0], blockSize)); err != nil {
 		return nil, nil, err // EOF is okay here; exactly 0 bytes read
 	}
 	if bytes.Equal(tr.blk[:], _zeroBlock()) {
-		if _, err := io.ReadFull(tr.r, tr.blk[:]); err != nil {
+		if _, err := io.ReadFull(tr.r, unsafe.Slice(&tr.blk[0], blockSize)); err != nil {
 			return nil, nil, err // EOF is okay here; exactly 1 block of zeros read
 		}
 		if bytes.Equal(tr.blk[:], _zeroBlock()) {
@@ -506,7 +507,7 @@ func (tr *Reader) readOldGNUSparseMap(hdr *Header, blk *block) (out []sparseEntr
 
 		if sparseArrayIsExtended(s)[0] > 0 {
 			// There are more entries. Read an extension header and parse its entries.
-			if _, err := mustReadFull(tr.r, blk[:]); err != nil {
+			if _, err := mustReadFull(tr.r, unsafe.Slice(&(*blk)[0], blockSize)); err != nil {
 				return nil, err
 			}
 			s = blk.toSparse()
@@ -536,7 +537,7 @@ func (sr *sparseMapReader) feedTokens(n int64) (rerr error) {
 		if sr.totalSize > maxSpecialFileSize {
 			return errSparseTooLong
 		}
-		_, err = mustReadFull(sr.r, sr.blk[:])
+		_, err = mustReadFull(sr.r, unsafe.Slice(&sr.blk[0], blockSize))
 		if err != nil {
 			return err
 		}
