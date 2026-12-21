@@ -28,6 +28,13 @@ import "unsafe"
 // the pages, and sysUnmap can only return them to the pool, never to the host.
 // A 1 MiB root segment would therefore be 1 MiB permanently committed per
 // segment even after cleaning, so the wasm granule is one 64 KiB page.
+// codeAddrLimit is the upper bound of a plausible TEXT address on this target:
+// wasm32 addresses are one word wide, so the 64-bit literal alloc.mx used to
+// carry was an overflow and stopped this target from building.
+func codeAddrLimit() (n uintptr) {
+	return 0xffffffff
+}
+
 func arenaRootSegCap() (n uintptr) {
 	return uintptr(wasmPageSize)
 }
@@ -36,7 +43,7 @@ func arenaRootSegCap() (n uintptr) {
 // (the root region table alone is 40 KiB), so the domain root needs four pages
 // before any root data is useful.
 func arenaDomainSegCap() (n uintptr) {
-	return uintptr(4) * wasmPageSize
+	return uintptr(4) * uintptr(wasmPageSize)
 }
 
 // arenaPhaseChainCap is the wasm overflow class of a phase scope or sovereign
@@ -116,7 +123,7 @@ func sysMap(size uintptr) (res unsafe.Pointer) {
 	if size == 0 {
 		return nil
 	}
-	size = (size + wasmPageSize - 1) &^ (wasmPageSize - 1)
+	size = (size + uintptr(wasmPageSize) - 1) &^ (uintptr(wasmPageSize) - 1)
 	reused := sysFreeTake(size)
 	if reused != 0 {
 		// The region held a free-list header and whatever the released arena
@@ -125,10 +132,10 @@ func sysMap(size uintptr) (res unsafe.Pointer) {
 		memzero(unsafe.Pointer(reused), size)
 		return unsafe.Pointer(reused)
 	}
-	pages := int32(size / wasmPageSize)
+	pages := int32(size / uintptr(wasmPageSize))
 
 	if sysMemBump == 0 {
-		sysMemBump = uintptr(wasm_memory_size(0)) * wasmPageSize
+		sysMemBump = uintptr(wasm_memory_size(0)) * uintptr(wasmPageSize)
 	}
 	prev := wasm_memory_grow(0, pages)
 	if prev < 0 {
@@ -141,7 +148,7 @@ func sysMap(size uintptr) (res unsafe.Pointer) {
 	// agree means the cursor was seeded after something else already grew
 	// memory, which would hand out overlapping regions - fail loud rather
 	// than corrupt the heap.
-	if uintptr(prev)*wasmPageSize != base {
+	if uintptr(prev)*uintptr(wasmPageSize) != base {
 		runtimePanic("wasm: memory.grow overtook the region cursor")
 	}
 	return unsafe.Pointer(base)
@@ -162,7 +169,7 @@ func sysMapShared(size uintptr) (out unsafe.Pointer) {
 // whole 64KiB pages for it, and the round-up recovers the tail that the
 // arena's own capacity does not count.
 func sysUnmap(p unsafe.Pointer, size uintptr) {
-	size = (size + wasmPageSize - 1) &^ (wasmPageSize - 1)
+	size = (size + uintptr(wasmPageSize) - 1) &^ (uintptr(wasmPageSize) - 1)
 	sysFreePut(uintptr(p), size)
 }
 
