@@ -3,6 +3,7 @@
 package schnorr
 
 import (
+	"unsafe"
 	"fmt"
 
 	"crypto/ec"
@@ -50,9 +51,9 @@ func NewSignature(r *btcec.FieldVal, s *btcec.ModNScalar) (sig *Signature) {
 //			s, encoded also as big-endian uint256
 func (sig *Signature) Serialize() (serialized []byte) {
 	// Total length of returned signature is the length of r and s.
-	var b [SignatureSize]byte
-	sig.r.PutBytesUnchecked(b[0:32])
-	sig.s.PutBytesUnchecked(b[32:64])
+	b := []byte{:SignatureSize}
+	sig.r.PutBytesUnchecked(unsafe.Slice(&b[0], 32))
+	sig.s.PutBytesUnchecked(unsafe.Slice(&b[32], 32))
 	serialized = b[:]
 	return
 }
@@ -176,7 +177,7 @@ func schnorrVerify(sig *Signature, hash []byte, pubKeyBytes []byte) (err error) 
 		chainhash.TagBIP0340Challenge, rBytes, pBytes, hash,
 	)
 	var e btcec.ModNScalar
-	e.SetBytes(commitment[:])
+	e.SetBytes([]byte(*commitment))
 	// Negate e here so we can use AddNonConst below to subtract the s*G
 	// point from e*P.
 	e.Negate()
@@ -311,7 +312,7 @@ func schnorrSign(
 		chainhash.TagBIP0340Challenge, rBytes, pBytes, hash,
 	)
 	var e btcec.ModNScalar
-	if overflow := e.SetBytes(commitment[:]); overflow != 0 {
+	if overflow := e.SetBytes([]byte(*commitment)); overflow != 0 {
 		k.Zero()
 		str := "hash of (r || P || m) too big"
 		err = signatureError(ErrSchnorrHashValue, str)
@@ -489,9 +490,10 @@ func Sign(
 		//
 		// t = bytes(d) xor tagged_hash("BIP0340/aux", a)
 		privBytes := privKeyScalar.Bytes()
-		t := chainhash.TaggedHash(
+		tp := chainhash.TaggedHash(
 			chainhash.TagBIP0340Aux, opts.authNonce,
 		)
+		t := *tp
 		for i := 0; i < len(t); i++ {
 			t[i] ^= privBytes[i]
 		}
@@ -508,7 +510,7 @@ func Sign(
 		//
 		// k'= int32(rand) mod n
 		var kPrime btcec.ModNScalar
-		kPrime.SetBytes(rand[:])
+		kPrime.SetBytes((*rand)[:])
 		// Step 9.
 		//
 		// Fail if k' = 0
