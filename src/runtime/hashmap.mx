@@ -29,8 +29,18 @@ type hashmap struct {
 // ordering is to make sure the keys and values are well aligned when one of
 // them is smaller than the system word size.
 type hashmapBucket struct {
-	tophash [8]uint8
-	next    *hashmapBucket // next bucket (if there are more than 8 in a chain)
+	// The eight top-hash bytes are NAMED fields, not an extent: they are
+	// contiguous from offset 0 by construction and reached through
+	// bucketTopHash, the accessor for the layout the bucket relies on.
+	top0 uint8
+	top1 uint8
+	top2 uint8
+	top3 uint8
+	top4 uint8
+	top5 uint8
+	top6 uint8
+	top7 uint8
+	next *hashmapBucket // next bucket (if there are more than 8 in a chain)
 	// Followed by the actual keys, and then the actual values. These are
 	// allocated but as they're of variable size they can't be shown here.
 }
@@ -41,6 +51,12 @@ type hashmapIterator struct {
 	index      uintptr        // current position in sorted keys
 	keySize    uintptr        // size of each key (copied from hashmap)
 	valueSize  uintptr        // size of each value (copied from hashmap)
+}
+
+// bucketTopHash is the accessor for slot i's top-hash byte: the bytes are the
+// first eight of the bucket, so the slot IS the offset.
+func bucketTopHash(b *hashmapBucket, i int32) (p *uint8) {
+	return (*uint8)(unsafe.Add(unsafe.Pointer(b), uintptr(i)))
 }
 
 func hashmapNewIterator() (out unsafe.Pointer) {
@@ -136,7 +152,7 @@ func hashmapClear(m *hashmap) {
 		bucket := hashmapBucketAddr(m, m.buckets, i)
 		for bucket != nil {
 			// Clear the tophash, to mark these keys/values as removed.
-			bucket.tophash = [8]uint8{}
+			memzero(unsafe.Pointer(bucket), 8)
 
 			// Clear the keys and values in the bucket.
 			memzero(unsafe.Add(unsafe.Pointer(bucket), unsafe.Sizeof(hashmapBucket{})), bucketSize-unsafe.Sizeof(hashmapBucket{}))
@@ -336,14 +352,14 @@ func hashmapSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, hash uint3
 		for i := uint8(0); i < 8; i++ {
 			slotKey := hashmapSlotKey(m, bucket, i)
 			slotValue := hashmapSlotValue(m, bucket, i)
-			if bucket.tophash[i] == 0 && emptySlotKey == nil {
+			if *bucketTopHash(bucket, int32(i)) == 0 && emptySlotKey == nil {
 				// Found an empty slot, store it for if we couldn't find an
 				// existing slot.
 				emptySlotKey = slotKey
 				emptySlotValue = slotValue
-				emptySlotTophash = &bucket.tophash[i]
+				emptySlotTophash = bucketTopHash(bucket, int32(i))
 			}
-			if bucket.tophash[i] == tophash {
+			if *bucketTopHash(bucket, int32(i)) == tophash {
 				// Could be an existing key that's the same.
 				if m.keyEqual(key, slotKey, m.keySize) {
 					// found same key, replace it
@@ -385,7 +401,7 @@ func hashmapInsertIntoNewBucket(m *hashmap, key, value unsafe.Pointer, tophash u
 	m.count++
 	memcpy(slotKey, key, m.keySize)
 	memcpy(slotValue, value, m.valueSize)
-	bucket.tophash[0] = tophash
+	*bucketTopHash(bucket, 0) = tophash
 	return bucket
 }
 
@@ -411,7 +427,7 @@ func hashmapGrow(m *hashmap) {
 		bucket := (*hashmapBucket)(unsafe.Add(oldBuckets, bucketSize*bi))
 		for bucket != nil {
 			for i := uint8(0); i < 8; i++ {
-				if bucket.tophash[i] != 0 {
+				if *bucketTopHash(bucket, int32(i)) != 0 {
 					kp := hashmapSlotKey(m, bucket, i)
 					vp := hashmapSlotValue(m, bucket, i)
 					hash := m.keyHash(kp, m.keySize, m.seed)
@@ -496,7 +512,7 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 		for i := uint8(0); i < 8; i++ {
 			slotKey := hashmapSlotKey(m, bucket, i)
 			slotValue := hashmapSlotValue(m, bucket, i)
-			if bucket.tophash[i] == tophash {
+			if *bucketTopHash(bucket, int32(i)) == tophash {
 				if m.keyEqual(key, slotKey, m.keySize) {
 					memcpy(value, slotValue, m.valueSize)
 					return true
@@ -530,11 +546,11 @@ func hashmapDelete(m *hashmap, key unsafe.Pointer, hash uint32) {
 	for bucket != nil {
 		for i := uint8(0); i < 8; i++ {
 			slotKey := hashmapSlotKey(m, bucket, i)
-			if bucket.tophash[i] == tophash {
+			if *bucketTopHash(bucket, int32(i)) == tophash {
 				// This could be the key we're looking for.
 				if m.keyEqual(key, slotKey, m.keySize) {
 					// Found the key, delete it.
-					bucket.tophash[i] = 0
+					*bucketTopHash(bucket, int32(i)) = 0
 					// Zero out the key and value.
 					memzero(slotKey, m.keySize)
 					slotValue := hashmapSlotValue(m, bucket, i)
@@ -577,7 +593,7 @@ func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) (ou
 			bucket := hashmapBucketAddr(m, m.buckets, bi)
 			for bucket != nil {
 				for si := uint8(0); si < 8; si++ {
-					if bucket.tophash[si] != 0 {
+					if *bucketTopHash(bucket, int32(si)) != 0 {
 						slotKey := hashmapSlotKey(m, bucket, si)
 						dst := unsafe.Add(buf, pos*m.keySize)
 						memcpy(dst, slotKey, m.keySize)
