@@ -232,7 +232,10 @@ v1BuiltinStrings []string
 func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR error) {
 	var mappedType tracev2.EventType
 	mappedArgs := timedEventArgs{:tracev2.MaxTimedEventArgs - 1}
-	copy(mappedArgs[:], ev.Args[:])
+	mappedArgs[0] = ev.Arg(0)
+	mappedArgs[1] = ev.Arg(1)
+	mappedArgs[2] = ev.Arg(2)
+	mappedArgs[3] = ev.Arg(3)
 
 	switch ev.Type {
 	case tracev1.EvGomaxprocs:
@@ -264,7 +267,7 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 			return Event{}, errSkip
 		}
 	case tracev1.EvProcStart:
-		it.procMs[ProcID(ev.P)] = ThreadID(ev.Args[0])
+		it.procMs[ProcID(ev.P)] = ThreadID(ev.Arg(0))
 		if _, ok := it.seenProcs[ProcID(ev.P)]; ok {
 			mappedType = tracev2.EvProcStart
 			mappedArgs = timedEventArgs{uint64(ev.P)}
@@ -287,7 +290,7 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 	case tracev1.EvGCDone:
 		mappedType = tracev2.EvGCEnd
 	case tracev1.EvSTWStart:
-		sid := it.builtinToStringID[sSTWUnknown+it.trace.STWReason(ev.Args[0])]
+		sid := it.builtinToStringID[sSTWUnknown+it.trace.STWReason(ev.Arg(0))]
 		it.lastStwReason = sid
 		mappedType = tracev2.EvSTWBegin
 		mappedArgs = timedEventArgs{uint64(sid)}
@@ -300,15 +303,15 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		mappedType = tracev2.EvGCSweepEnd
 	case tracev1.EvGoCreate:
 		if it.preInit {
-			it.createdPreInit[GoID(ev.Args[0])] = struct{}{}
+			it.createdPreInit[GoID(ev.Arg(0))] = struct{}{}
 			return Event{}, errSkip
 		}
 		mappedType = tracev2.EvGoCreate
 	case tracev1.EvGoStart:
 		if it.preInit {
 			mappedType = tracev2.EvGoStatus
-			mappedArgs = timedEventArgs{ev.Args[0], ^uint64(0), uint64(tracev2.GoRunning)}
-			delete(it.createdPreInit, GoID(ev.Args[0]))
+			mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoRunning)}
+			delete(it.createdPreInit, GoID(ev.Arg(0)))
 		} else {
 			mappedType = tracev2.EvGoStart
 		}
@@ -323,7 +326,7 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 			base: baseEvent{
 				typ:  tracev2.EvGoLabel,
 				time: Time(ev.Ts),
-				args: timedEventArgs{ev.Args[2]},
+				args: timedEventArgs{ev.Arg(2)},
 			},
 		}}
 		return Event{
@@ -438,15 +441,15 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		return Event{}, errSkip
 	case tracev1.EvGoWaiting:
 		mappedType = tracev2.EvGoStatus
-		mappedArgs = timedEventArgs{ev.Args[0], ^uint64(0), uint64(tracev2.GoWaiting)}
-		delete(it.createdPreInit, GoID(ev.Args[0]))
+		mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoWaiting)}
+		delete(it.createdPreInit, GoID(ev.Arg(0)))
 	case tracev1.EvGoInSyscall:
 		mappedType = tracev2.EvGoStatus
 		// In the new tracer, GoStatus with GoSyscall knows what thread the
 		// syscall is on. In trace v1, EvGoInSyscall doesn't contain that
 		// information and all we can do here is specify NoThread.
-		mappedArgs = timedEventArgs{ev.Args[0], ^uint64(0), uint64(tracev2.GoSyscall)}
-		delete(it.createdPreInit, GoID(ev.Args[0]))
+		mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoSyscall)}
+		delete(it.createdPreInit, GoID(ev.Arg(0)))
 	case tracev1.EvHeapAlloc:
 		mappedType = tracev2.EvHeapAlloc
 	case tracev1.EvHeapGoal:
@@ -457,42 +460,42 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		mappedType = tracev2.EvGCMarkAssistEnd
 	case tracev1.EvUserTaskCreate:
 		mappedType = tracev2.EvUserTaskBegin
-		parent := ev.Args[1]
+		parent := ev.Arg(1)
 		if parent == 0 {
 			parent = uint64(NoTask)
 		}
-		mappedArgs = timedEventArgs{ev.Args[0], parent, ev.Args[2], uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{ev.Arg(0), parent, ev.Arg(2), uint64(ev.StkID)}
 		strs := it.evt.strings
 		var name []byte
-		name, _ = strs.get(stringID(ev.Args[2]))
-		it.tasks[TaskID(ev.Args[0])] = taskState{name: name, parentID: TaskID(ev.Args[1])}
+		name, _ = strs.get(stringID(ev.Arg(2)))
+		it.tasks[TaskID(ev.Arg(0))] = taskState{name: name, parentID: TaskID(ev.Arg(1))}
 	case tracev1.EvUserTaskEnd:
 		mappedType = tracev2.EvUserTaskEnd
 		// Event.Task expects the parent and name to be smuggled in extra args
 		// and as extra strings.
-		ts, ok := it.tasks[TaskID(ev.Args[0])]
+		ts, ok := it.tasks[TaskID(ev.Arg(0))]
 		if ok {
-			delete(it.tasks, TaskID(ev.Args[0]))
+			delete(it.tasks, TaskID(ev.Arg(0)))
 			mappedArgs = timedEventArgs{
-				ev.Args[0],
-				ev.Args[1],
+				ev.Arg(0),
+				ev.Arg(1),
 				uint64(ts.parentID),
 				uint64(it.evt.addExtraString(ts.name)),
 			}
 		} else {
-			mappedArgs = timedEventArgs{ev.Args[0], ev.Args[1], uint64(NoTask), uint64(it.evt.addExtraString(""))}
+			mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(1), uint64(NoTask), uint64(it.evt.addExtraString(""))}
 		}
 	case tracev1.EvUserRegion:
-		switch ev.Args[1] {
+		switch ev.Arg(1) {
 		case 0: // start
 			mappedType = tracev2.EvUserRegionBegin
 		case 1: // end
 			mappedType = tracev2.EvUserRegionEnd
 		}
-		mappedArgs = timedEventArgs{ev.Args[0], ev.Args[2], uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(2), uint64(ev.StkID)}
 	case tracev1.EvUserLog:
 		mappedType = tracev2.EvUserLog
-		mappedArgs = timedEventArgs{ev.Args[0], ev.Args[1], it.inlineToStringID[ev.Args[3]], uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(1), it.inlineToStringID[ev.Arg(3)], uint64(ev.StkID)}
 	case tracev1.EvCPUSample:
 		mappedType = tracev2.EvCPUSample
 		// When emitted by the Go 1.22 tracer, CPU samples have 5 arguments:
