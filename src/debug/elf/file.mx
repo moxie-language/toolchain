@@ -293,6 +293,28 @@ func (f *File) SectionByType(typ SectionType) (_r0 *Section) {
 
 // NewFile creates a new [File] for accessing an ELF binary in an underlying reader.
 // The ELF binary is expected to start at position 0 in the ReaderAt.
+// elfHdrOffsets are the byte offsets of the fixed fields of an ELF header, per
+// class. The header is FOREIGN memory - it is read into a byte slice and the
+// fields are taken at their offsets - so no struct declares the layout and no
+// extent appears in a type.
+type elfHdrOffsets struct {
+	size      int32
+	typ       int32
+	machine   int32
+	version   int32
+	entry     int32
+	phoff     int32
+	shoff     int32
+	phentsize int32
+	phnum     int32
+	shentsize int32
+	shnum     int32
+	shstrndx  int32
+}
+
+elf32Hdr = elfHdrOffsets{52, 16, 18, 20, 24, 28, 32, 42, 44, 46, 48, 50}
+elf64Hdr = elfHdrOffsets{64, 16, 18, 20, 24, 32, 40, 54, 56, 58, 60, 62}
+
 func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	sr := io.NewSectionReader(r, 0, 1<<63-1)
 	// Read and decode ELF identifier
@@ -341,43 +363,43 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	var shentsize, shnum, shstrndx int32
 	switch f.Class {
 	case ELFCLASS32:
-		var hdr Header32
-		data := []byte{:unsafe.Sizeof(hdr)}
+		off := elf32Hdr
+		data := []byte{:off.size}
 		if _, derr := sr.ReadAt(data, 0); derr != nil {
 			return nil, derr
 		}
-		f.Type = Type(bo.Uint16(data[unsafe.Offsetof(hdr.Type):]))
-		f.Machine = Machine(bo.Uint16(data[unsafe.Offsetof(hdr.Machine):]))
-		f.Entry = uint64(bo.Uint32(data[unsafe.Offsetof(hdr.Entry):]))
-		if v := Version(bo.Uint32(data[unsafe.Offsetof(hdr.Version):])); v != f.Version {
+		f.Type = Type(bo.Uint16(data[off.typ:]))
+		f.Machine = Machine(bo.Uint16(data[off.machine:]))
+		f.Entry = uint64(bo.Uint32)(data[off.entry:])
+		if v := Version(bo.Uint32(data[off.version:])); v != f.Version {
 			return nil, &FormatError{0, "mismatched ELF version", v}
 		}
-		phoff = int64(bo.Uint32(data[unsafe.Offsetof(hdr.Phoff):]))
-		phentsize = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Phentsize):]))
-		phnum = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Phnum):]))
-		shoff = int64(bo.Uint32(data[unsafe.Offsetof(hdr.Shoff):]))
-		shentsize = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shentsize):]))
-		shnum = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shnum):]))
-		shstrndx = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shstrndx):]))
+		phoff = int64(bo.Uint32(data[off.phoff:]))
+		phentsize = int32(bo.Uint16(data[off.phentsize:]))
+		phnum = int32(bo.Uint16(data[off.phnum:]))
+		shoff = int64(bo.Uint32(data[off.shoff:]))
+		shentsize = int32(bo.Uint16(data[off.shentsize:]))
+		shnum = int32(bo.Uint16(data[off.shnum:]))
+		shstrndx = int32(bo.Uint16(data[off.shstrndx:]))
 	case ELFCLASS64:
-		var hdr Header64
-		data := []byte{:unsafe.Sizeof(hdr)}
+		off := elf64Hdr
+		data := []byte{:off.size}
 		if _, derr := sr.ReadAt(data, 0); derr != nil {
 			return nil, derr
 		}
-		f.Type = Type(bo.Uint16(data[unsafe.Offsetof(hdr.Type):]))
-		f.Machine = Machine(bo.Uint16(data[unsafe.Offsetof(hdr.Machine):]))
-		f.Entry = bo.Uint64(data[unsafe.Offsetof(hdr.Entry):])
-		if v := Version(bo.Uint32(data[unsafe.Offsetof(hdr.Version):])); v != f.Version {
+		f.Type = Type(bo.Uint16(data[off.typ:]))
+		f.Machine = Machine(bo.Uint16(data[off.machine:]))
+		f.Entry = bo.Uint64(data[off.entry:])
+		if v := Version(bo.Uint32(data[off.version:])); v != f.Version {
 			return nil, &FormatError{0, "mismatched ELF version", v}
 		}
-		phoff = int64(bo.Uint64(data[unsafe.Offsetof(hdr.Phoff):]))
-		phentsize = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Phentsize):]))
-		phnum = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Phnum):]))
-		shoff = int64(bo.Uint64(data[unsafe.Offsetof(hdr.Shoff):]))
-		shentsize = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shentsize):]))
-		shnum = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shnum):]))
-		shstrndx = int32(bo.Uint16(data[unsafe.Offsetof(hdr.Shstrndx):]))
+		phoff = int64(bo.Uint64(data[off.phoff:]))
+		phentsize = int32(bo.Uint16(data[off.phentsize:]))
+		phnum = int32(bo.Uint16(data[off.phnum:]))
+		shoff = int64(bo.Uint64(data[off.shoff:]))
+		shentsize = int32(bo.Uint16(data[off.shentsize:]))
+		shnum = int32(bo.Uint16(data[off.shnum:]))
+		shstrndx = int32(bo.Uint16(data[off.shstrndx:]))
 	}
 
 	if shoff < 0 {
