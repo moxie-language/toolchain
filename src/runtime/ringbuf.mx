@@ -63,40 +63,50 @@ func ringDefaultDataSize() (out uint32) {
 	return 128 * 1024
 }
 
-// ringBuf is the shared header. The pad fields are layout constants, not data
-// structures: they are what put writeIdx and readIdx 128 bytes apart.
-type ringBuf struct {
-	writeIdx    uint32 // producer line
-	sentFrames  uint32
-	padProducer [120]byte
+// ringBuf is the shared header, and it carries NO fields. The layout IS three
+// lines of uint32 at fixed offsets in the shared mapping, 128 bytes apart so the
+// producer's and the consumer's indices never share a cache line. The offsets
+// are the codec: a struct with padding fields would spell the same layout in a
+// type the language does not have.
+ringProdOff uintptr = 0     // writeIdx, sentFrames
+ringConsOff uintptr = 128   // readIdx, recvFrames
+ringSharedOff uintptr = 256 // size, closed, recvSleeper, sendSleeper, refcount
 
-	readIdx    uint32 // consumer line
-	recvFrames uint32
-	padConsumer [120]byte
+type ringBuf struct{}
 
-	size        uint32 // shared line
-	closed      uint32
-	recvSleeper uint32
-	sendSleeper uint32
-	refcount    uint32
-	padShared   [108]byte
+func (h *ringBuf) prodWrite() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringProdOff))
+}
+func (h *ringBuf) prodSent() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringProdOff+4))
+}
+func (h *ringBuf) consRead() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringConsOff))
+}
+func (h *ringBuf) consRecv() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringConsOff+4))
+}
+func (h *ringBuf) shSize() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff))
+}
+func (h *ringBuf) shClosed() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+4))
+}
+func (h *ringBuf) shRecvSleeper() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+8))
+}
+func (h *ringBuf) shSendSleeper() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+12))
+}
+func (h *ringBuf) shRefs() (p *uint32) {
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+16))
 }
 
-// ringLayoutCheck is the compile-time-intent assertion of D2, run once per ring
-// creation because the runtime has no const-assert form. A layout that puts the
-// indices on one line is the bug this check exists to make loud.
+// ringLayoutCheck asserts the offsets the codec uses. There is no struct to
+// measure any more, so this checks the constants themselves and the header size
+// the data area is carved after.
 func ringLayoutCheck() {
-	var h ringBuf
-	if unsafe.Offsetof(h.writeIdx) != 0 ||
-		unsafe.Offsetof(h.sentFrames) != 4 ||
-		unsafe.Offsetof(h.readIdx) != 128 ||
-		unsafe.Offsetof(h.recvFrames) != 132 ||
-		unsafe.Offsetof(h.size) != 256 ||
-		unsafe.Offsetof(h.closed) != 260 ||
-		unsafe.Offsetof(h.recvSleeper) != 264 ||
-		unsafe.Offsetof(h.sendSleeper) != 268 ||
-		unsafe.Offsetof(h.refcount) != 272 ||
-		unsafe.Sizeof(ringBuf{}) != ringHeaderSize {
+	if ringProdOff != 0 || ringConsOff != 128 || ringSharedOff != 256 || ringHeaderSize != 384 {
 		runtimePanic("ring: write and read indices must be on separate cache lines")
 	}
 }
@@ -119,15 +129,15 @@ func ringCreate(dataSize uint32) (out uintptr) {
 		return 0
 	}
 	hdr := (*ringBuf)(p)
-	hdr.writeIdx = 0
-	hdr.readIdx = 0
-	hdr.size = dataSize
-	hdr.closed = 0
-	hdr.recvSleeper = 0
-	hdr.sendSleeper = 0
-	hdr.sentFrames = 0
-	hdr.recvFrames = 0
-	hdr.refcount = 2
+	*hdr.prodWrite() = 0
+	*hdr.consRead() = 0
+	*hdr.shSize() = dataSize
+	*hdr.shClosed() = 0
+	*hdr.shRecvSleeper() = 0
+	*hdr.shSendSleeper() = 0
+	*hdr.prodSent() = 0
+	*hdr.consRecv() = 0
+	*hdr.shRefs() = 2
 	RecordSegmentAdd(segKindChannel, total)
 	return uintptr(p)
 }
@@ -140,7 +150,7 @@ func ringRetain(ring uintptr) {
 		return
 	}
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	moxie_atomic_add_u32(&hdr.refcount, 1)
+	moxie_atomic_add_u32(hdr.shRefs(), 1)
 }
 
 // ringEndDrop drops one holder's reference. The mapping is released exactly by
@@ -151,7 +161,7 @@ func ringEndDrop(ring uintptr) {
 		return
 	}
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	if moxie_atomic_add_u32(&hdr.refcount, 0xFFFFFFFF) == 0 {
+	if moxie_atomic_add_u32(hdr.shRefs(), 0xFFFFFFFF) == 0 {
 		ringDestroy(ring)
 	}
 }
@@ -161,7 +171,7 @@ func ringDestroy(ring uintptr) {
 		return
 	}
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	total := uintptr(ringHeaderSize) + uintptr(hdr.size)
+	total := uintptr(ringHeaderSize) + uintptr(*hdr.shSize())
 	RecordSegmentFree(segKindChannel, total)
 	sysUnmap(unsafe.Pointer(ring), total)
 }
@@ -172,46 +182,46 @@ func ringDataPtr(ring uintptr) (out unsafe.Pointer) {
 
 func ringAvail(ring uintptr) (out uint32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	w := atomicLoadU32(&hdr.writeIdx)
-	r := atomicLoadU32(&hdr.readIdx)
+	w := atomicLoadU32(hdr.prodWrite())
+	r := atomicLoadU32(hdr.consRead())
 	return w - r
 }
 
 func ringSpace(ring uintptr) (out uint32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	w := atomicLoadU32(&hdr.writeIdx)
-	r := atomicLoadU32(&hdr.readIdx)
-	return hdr.size - (w - r)
+	w := atomicLoadU32(hdr.prodWrite())
+	r := atomicLoadU32(hdr.consRead())
+	return *hdr.shSize() - (w - r)
 }
 
 func ringIsClosed(ring uintptr) (out bool) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	return atomicLoadU32(&hdr.closed) != 0
+	return atomicLoadU32(hdr.shClosed()) != 0
 }
 
 func ringClose(ring uintptr) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	atomicStoreU32(&hdr.closed, 1)
+	atomicStoreU32(hdr.shClosed(), 1)
 	// Unpark both sides: a peer parked on either index must learn about the
 	// close now, not at its next timeout.
-	moxie_futex_wake_all_shared(&hdr.writeIdx)
-	moxie_futex_wake_all_shared(&hdr.readIdx)
+	moxie_futex_wake_all_shared(hdr.prodWrite())
+	moxie_futex_wake_all_shared(hdr.consRead())
 }
 
 // ringWakeReaders wakes a receiver parked on writeIdx after a publish. The
 // sleeper flag keeps the uncontended publish syscall-free.
 func ringWakeReaders(ring uintptr) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	if atomicLoadU32(&hdr.recvSleeper) != 0 {
-		moxie_futex_wake_all_shared(&hdr.writeIdx)
+	if atomicLoadU32(hdr.shRecvSleeper()) != 0 {
+		moxie_futex_wake_all_shared(hdr.prodWrite())
 	}
 }
 
 // ringWakeWriters wakes a writer parked on readIdx after a consume.
 func ringWakeWriters(ring uintptr) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	if atomicLoadU32(&hdr.sendSleeper) != 0 {
-		moxie_futex_wake_all_shared(&hdr.readIdx)
+	if atomicLoadU32(hdr.shSendSleeper()) != 0 {
+		moxie_futex_wake_all_shared(hdr.consRead())
 	}
 }
 
@@ -222,12 +232,12 @@ func ringWakeWriters(ring uintptr) {
 // or rejected by the kernel's expected-value check - it cannot be lost.
 func ringParkWrite(ring uintptr) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	atomicStoreU32(&hdr.recvSleeper, 1)
-	cmp := atomicLoadU32(&hdr.writeIdx)
+	atomicStoreU32(hdr.shRecvSleeper(), 1)
+	cmp := atomicLoadU32(hdr.prodWrite())
 	if ringAvail(ring) < ringChunkHdr && !ringIsClosed(ring) {
-		moxie_futex_wait_timeout_shared(&hdr.writeIdx, cmp, pipeParkTimeoutNs)
+		moxie_futex_wait_timeout_shared(hdr.prodWrite(), cmp, pipeParkTimeoutNs)
 	}
-	atomicStoreU32(&hdr.recvSleeper, 0)
+	atomicStoreU32(hdr.shRecvSleeper(), 0)
 }
 
 // ringParkRead parks the calling writer on the read index until the consumer
@@ -243,12 +253,12 @@ func ringParkWrite(ring uintptr) {
 // conditions.
 func ringParkRead(ring uintptr, need uint32, slots uint32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	atomicStoreU32(&hdr.sendSleeper, 1)
-	cmp := atomicLoadU32(&hdr.readIdx)
+	atomicStoreU32(hdr.shSendSleeper(), 1)
+	cmp := atomicLoadU32(hdr.consRead())
 	if (ringSpace(ring) < need || ringDepth(ring) >= slots) && !ringIsClosed(ring) {
-		moxie_futex_wait_timeout_shared(&hdr.readIdx, cmp, pipeParkTimeoutNs)
+		moxie_futex_wait_timeout_shared(hdr.consRead(), cmp, pipeParkTimeoutNs)
 	}
-	atomicStoreU32(&hdr.sendSleeper, 0)
+	atomicStoreU32(hdr.shSendSleeper(), 0)
 }
 
 // ringDepth is the number of messages published and not yet consumed: the
@@ -258,7 +268,7 @@ func ringParkRead(ring uintptr, need uint32, slots uint32) {
 // count that needs no read-modify-write to be shared.
 func ringDepth(ring uintptr) (out uint32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	return atomicLoadU32(&hdr.sentFrames) - atomicLoadU32(&hdr.recvFrames)
+	return atomicLoadU32(hdr.prodSent()) - atomicLoadU32(hdr.consRecv())
 }
 
 func ringAlign8(n uint32) (out uint32) {
@@ -269,7 +279,7 @@ func ringAlign8(n uint32) (out uint32) {
 // leaves the other half as room for the reader to consume it.
 func ringChunkCap(ring uintptr) (n int32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	n = int32(hdr.size/2) - int32(ringChunkHdr)
+	n = int32(*hdr.shSize()/2) - int32(ringChunkHdr)
 	if n < 1 {
 		n = 1
 	}
@@ -292,12 +302,12 @@ func ringGetU32(b []byte, off int32) (v uint32) {
 func ringWrite(ring uintptr, pos, n uint32, src unsafe.Pointer) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	data := ringDataPtr(ring)
-	mask := hdr.size - 1
+	mask := *hdr.shSize() - 1
 	start := pos & mask
-	if start+n <= hdr.size {
+	if start+n <= *hdr.shSize() {
 		memcpy(unsafe.Add(data, uintptr(start)), src, uintptr(n))
 	} else {
-		first := hdr.size - start
+		first := *hdr.shSize() - start
 		memcpy(unsafe.Add(data, uintptr(start)), src, uintptr(first))
 		memcpy(data, unsafe.Add(src, uintptr(first)), uintptr(n-first))
 	}
@@ -307,12 +317,12 @@ func ringWrite(ring uintptr, pos, n uint32, src unsafe.Pointer) {
 func ringRead(ring uintptr, pos, n uint32, dst unsafe.Pointer) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	data := ringDataPtr(ring)
-	mask := hdr.size - 1
+	mask := *hdr.shSize() - 1
 	start := pos & mask
-	if start+n <= hdr.size {
+	if start+n <= *hdr.shSize() {
 		memcpy(dst, unsafe.Add(data, uintptr(start)), uintptr(n))
 	} else {
-		first := hdr.size - start
+		first := *hdr.shSize() - start
 		memcpy(dst, unsafe.Add(data, uintptr(start)), uintptr(first))
 		memcpy(unsafe.Add(dst, uintptr(first)), data, uintptr(n-first))
 	}
@@ -344,9 +354,9 @@ func ringSendChunk(ring uintptr, payload []byte, off int32, first, final bool) (
 	if ringSpace(ring) < total {
 		return 0, false
 	}
-	w := atomicLoadU32(&hdr.writeIdx)
+	w := atomicLoadU32(hdr.prodWrite())
 	if first {
-		atomicStoreU32(&hdr.sentFrames, atomicLoadU32(&hdr.sentFrames)+1)
+		atomicStoreU32(hdr.prodSent(), atomicLoadU32(hdr.prodSent())+1)
 	}
 	hb := []byte{:ringChunkHdr}
 	ringPutU32(hb, 0, uint32(n))
@@ -359,7 +369,7 @@ func ringSendChunk(ring uintptr, payload []byte, off int32, first, final bool) (
 	if n > 0 {
 		ringWrite(ring, w+ringChunkHdr, uint32(n), unsafe.Add(unsafe.Pointer(&payload[0]), uintptr(off)))
 	}
-	atomicStoreU32(&hdr.writeIdx, w+total)
+	atomicStoreU32(hdr.prodWrite(), w+total)
 	ringWakeReaders(ring)
 	return n, true
 }
@@ -374,7 +384,7 @@ func ringRecvChunk(ring uintptr) (chunk []byte, final bool, ok bool) {
 	if ringAvail(ring) < ringChunkHdr {
 		return nil, false, false
 	}
-	r := atomicLoadU32(&hdr.readIdx)
+	r := atomicLoadU32(hdr.consRead())
 	hb := []byte{:ringChunkHdr}
 	ringRead(ring, r, ringChunkHdr, unsafe.Pointer(&hb[0]))
 	n := int32(ringGetU32(hb, 0))
@@ -394,10 +404,10 @@ func ringRecvChunk(ring uintptr) (chunk []byte, final bool, ok bool) {
 		chunk = []byte{:n}
 		ringRead(ring, r+ringChunkHdr, uint32(n), unsafe.Pointer(&chunk[0]))
 	}
-	atomicStoreU32(&hdr.readIdx, r+total)
+	atomicStoreU32(hdr.consRead(), r+total)
 	final = flags&ringFlagFinal != 0
 	if final {
-		atomicStoreU32(&hdr.recvFrames, atomicLoadU32(&hdr.recvFrames)+1)
+		atomicStoreU32(hdr.consRecv(), atomicLoadU32(hdr.consRecv())+1)
 	}
 	ringWakeWriters(ring)
 	return chunk, final, true
