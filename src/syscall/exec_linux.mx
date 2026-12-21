@@ -813,29 +813,13 @@ func os_checkClonePidfd() (rerr error) {
 	// ideal. The structures are copied (mostly) verbatim from syscall/unix,
 	// which we obviously cannot import because of an import loop.
 
-	var is64bit = ^uint32(0) >> 63 // 0 for 32-bit hosts, 1 for 64-bit ones.
-	type sigInfo struct {
-		Signo int32
-		_     struct {
-			Errno int32
-			Code  int32
-		} // Two int32 fields, swapped on MIPS.
-		_ [is64bit]int32 // Extra padding for 64-bit hosts only.
-
-		// End of common part. Beginning of signal-specific part.
-
-		Pid    int32
-		Uid    uint32
-		Status int32
-
-		// Pad to 128 bytes.
-		_ [128 - (6+is64bit)*4]byte
-	}
-
+	// siginfo_t is 128 bytes on every Linux ABI. The kernel fills it and this
+	// code reads nothing back, so it is a byte region rather than a struct with
+	// padding fields whose lengths depend on the host's word size.
+	siBuf := []byte{:128}
 	for {
 		var _P_PIDFD = 3
-		var info sigInfo
-		_, _, errno = Syscall6(SYS_WAITID, _P_PIDFD, uintptr(pidfd), uintptr(unsafe.Pointer(&info)), WEXITED|WCLONE, 0, 0)
+		_, _, errno = Syscall6(SYS_WAITID, _P_PIDFD, uintptr(pidfd), uintptr(unsafe.Pointer(&siBuf[0])), WEXITED|WCLONE, 0, 0)
 		if errno != EINTR {
 			break
 		}
