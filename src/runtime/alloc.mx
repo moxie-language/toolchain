@@ -286,6 +286,9 @@ func arenaLiveAdd(a *Arena) {
 	}
 	liveArenaHead = a
 	a.liveIn = 1
+	// Live again: whatever freed this address before, it is an arena now and a
+	// later use of it is not a use after free.
+	freeSiteForget(uintptr(unsafe.Pointer(a)))
 }
 
 // arenaLiveDel unregisters a. Idempotent, because ArenaRelease frees an arena
@@ -397,7 +400,20 @@ func alloc(size uintptr, layout unsafe.Pointer, td unsafe.Pointer) (res unsafe.P
 	// pointer keeps this at the cost of the switches. An arena pointer into an
 	// unmapped page is the shape of the crash in §13.42, and this is the only test
 	// that can run before the first field read.
-	if poisonFreeArmed && a != lastCheckedArena && curArenaReadReports < 8 {
+	if a != lastCheckedArena && curArenaReadReports < 8 {
+		lastCheckedArena = a
+		if site := freeSiteOf(uintptr(unsafe.Pointer(a))); site != 0 {
+			curArenaReadReports++
+			printstring("ARENA-FREED-USED a=")
+			printuint64(uint64(uintptr(unsafe.Pointer(a))))
+			printstring(" site=")
+			printuint64(uint64(int64(site)))
+			printstring(" size=")
+			printuint64(uint64(size))
+			printstring("\n")
+		}
+	}
+	if poisonFreeArmed && curArenaReadReports < 8 {
 		lastCheckedArena = a
 		if addrMapped(unsafe.Pointer(a)) == 0 {
 		curArenaReadReports++
@@ -2156,6 +2172,9 @@ func sovNewArena(capacity uintptr) (a *Arena) {
 		a.sovereign = 1
 		a.growDouble = 1
 		arenaLiveAdd(a)
+		// Re-issued: the address is live again, so a later use of it is not a use
+		// after free and must not be reported as one.
+		freeSiteForget(uintptr(unsafe.Pointer(a)))
 		return a
 	}
 	a = ArenaNew(capacity)
@@ -2217,10 +2236,12 @@ func sovReleaseArena(a *Arena) {
 	tooBig := sovPoolBytes+a.regions[0].cap > sovPoolMaxBytes
 	s := sovPoolSlots()
 	if sovPoolN >= sovPoolMax || tooBig {
+		freeSiteRecord(uintptr(unsafe.Pointer(a)), 2)
 		RecordSegmentFree(segKindFn, a.regions[0].cap)
 		sysUnmap(unsafe.Pointer(a.regions[0].base), a.regions[0].cap)
 		return
 	}
+	freeSiteRecord(uintptr(unsafe.Pointer(a)), 3)
 	a.regions[0].off = a.dataOff
 	a.regions[0].state = segLive
 	a.owner = nil
@@ -5637,6 +5658,92 @@ func arenaShapeOK(a *Arena) (ok bool) {
 	return int32(len(a.regions)) >= a.nregions
 }
 
+// freedSiteTab remembers which code path freed each arena region-0 address, so a
+// use of a freed arena names its killer without a syscall, a stack scan or a
+// debugger. A compiler allocates millions of times against a handful of arenas, so
+// the check is cached on the arena pointer and costs one hash probe per switch.
+//
+// Sites:
+//   1 ArenaFree            3 pool return (ArenaReset)
+//   2 sovReleaseArena unmap
+freeSiteTab []int64
+freeSiteN   int32
+
+freeSiteSlots = int32(8192)
+
+func freeSiteInit() {
+	if freeSiteTab != nil {
+		return
+	}
+	p := ArenaAlloc(RootArena(), uintptr(freeSiteSlots)*16)
+	freeSiteTab = unsafe.Slice((*int64)(p), freeSiteSlots*2)
+}
+
+func freeSiteHash(addr uintptr) (h int32) {
+	x := uint64(addr) >> 12
+	x ^= x >> 33
+	x *= 0xff51afd7ed558ccd
+	x ^= x >> 29
+	return int32(x) & (freeSiteSlots - 1)
+}
+
+// freeSiteRecord notes that addr's arena was freed by site.
+func freeSiteRecord(addr uintptr, site int32) {
+	freeSiteInit()
+	if freeSiteTab == nil {
+		return
+	}
+	h := freeSiteHash(addr)
+	for i := int32(0); i < freeSiteSlots; i++ {
+		k := (h + i) & (freeSiteSlots - 1)
+		cur := freeSiteTab[k*2]
+		if cur == 0 || uintptr(cur) == addr {
+			freeSiteTab[k*2] = int64(addr)
+			freeSiteTab[k*2+1] = int64(site)
+			freeSiteN++
+			return
+		}
+	}
+}
+
+// freeSiteForget drops the record for addr: the arena has been issued again.
+func freeSiteForget(addr uintptr) {
+	if freeSiteTab == nil {
+		return
+	}
+	h := freeSiteHash(addr)
+	for i := int32(0); i < freeSiteSlots; i++ {
+		k := (h + i) & (freeSiteSlots - 1)
+		cur := freeSiteTab[k*2]
+		if cur == 0 {
+			return
+		}
+		if uintptr(cur) == addr {
+			freeSiteTab[k*2+1] = 0
+			return
+		}
+	}
+}
+
+// freeSiteOf returns the site that freed addr, or 0 when it is not known.
+func freeSiteOf(addr uintptr) (site int32) {
+	if freeSiteTab == nil {
+		return 0
+	}
+	h := freeSiteHash(addr)
+	for i := int32(0); i < freeSiteSlots; i++ {
+		k := (h + i) & (freeSiteSlots - 1)
+		cur := freeSiteTab[k*2]
+		if cur == 0 {
+			return 0
+		}
+		if uintptr(cur) == addr {
+			return int32(freeSiteTab[k*2+1])
+		}
+	}
+	return 0
+}
+
 func arenaBump(a *Arena, size uintptr) (out unsafe.Pointer) {
 	if a == nil {
 		runtimePanic("ArenaAlloc: nil arena")
@@ -5795,6 +5902,7 @@ func ArenaFree(a *Arena) {
 	if a == nil {
 		return
 	}
+	freeSiteRecord(uintptr(unsafe.Pointer(a)), 1)
 	// A freed arena must not remain in the function pool: the next
 	// FnArenaPush would be handed unmapped memory. Freeing a pooled arena
 	// means some exit released or freed it while another path still held it,

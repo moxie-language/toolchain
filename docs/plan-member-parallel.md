@@ -2098,3 +2098,31 @@ machine), and the defect's window is narrow enough that the machine's speed is p
 of the reproduction conditions. A run that cannot reproduce has to say which of the
 two changed - the code or the machine - before it concludes anything about the
 defect.
+
+### 13.45 A free-site table, and two rounds of false positives before it was clean
+
+The crash is a use of an arena at an unmapped address, so the question is which path
+freed it. `freeSiteTab` answers that without a syscall, a stack scan or a debugger:
+an 8192-slot open-addressed table keyed by arena address, written by the three places
+that free one (ArenaFree, the sov release path, the pool return), read on every arena
+*change* in `alloc`.
+
+Two false-positive rounds before it was worth anything:
+
+1. The pool hand-out path re-issues an arena, so a later use is legitimate. Recording
+   the forget at `sovNewArena` alone left reports for every other re-issue.
+2. Even that was not enough, because the kernel itself can hand the same address back
+   from a fresh `mmap`. A healthy fixture still produced eight reports.
+
+The forget now sits in `arenaLiveAdd`, the one function every arena passes through
+when it becomes live, whichever path created it. With that:
+
+| run | reports |
+| --- | --- |
+| `mlkem-kat` | 0 |
+| `mxc build ./pkg/mxutil` | 0 - and the run did not reach the crash |
+
+The earlier 16 reports (site 2, the sov release path) were from the leaky version, so
+they prove nothing; what they did was point at the release path as the one to watch.
+The instrument is clean, cheap, and silent, which is the state it needs to be in when
+a fast run finally reaches the defect.
