@@ -2130,3 +2130,28 @@ The earlier 16 reports (site 2, the sov release path) were from the leaky versio
 they prove nothing; what they did was point at the release path as the one to watch.
 The instrument is clean, cheap, and silent, which is the state it needs to be in when
 a fast run finally reaches the defect.
+
+### 13.46 The closure trap: three targets, one quadratic
+
+Every reproduction attempt this session ran `mxc build ./pkg/mxutil` or `./pkg/types`,
+and both closures contain packages whose own compilation hits the quadratic codec:
+
+- `./pkg/mxutil` pulls in `mxregexp`, and every run - warm cache or not - spends its
+  life in `SSA mem fn=parseRepeat` at ~350MB and never reaches the point where the
+  arena defect fires;
+- `./pkg/types` pulls in `token` (124 members), the same story one package later.
+
+So the reproduction has been racing the quadratic, not the defect. A run that took
+three minutes and crashed at eight packages in §13.42 did so because the cache was
+warm enough to get past those two packages; every run since has not been, and no
+amount of waiting fixes a closure that contains the slowest thing in the tree.
+
+**The target has to be chosen for its closure.** What is needed is a package set large
+enough to exercise the compiler's own type graphs and free of `mxregexp` and `token`:
+
+- `./src/runtime` - one large package, neither of the two in its closure;
+- a crypto fixture - `tests/features/mlkem_kat` builds in minutes and compiles a real
+  closure, with no `mxregexp` and no `token`.
+
+That is step 1 of §17 done properly, and it is the reason §17 step 1 mattered enough to
+write down: the wrong target makes every other instrument useless, however good it is.
