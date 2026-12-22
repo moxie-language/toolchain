@@ -838,3 +838,32 @@ length in its element slot; the walk and the instructions are downstream of it.
 Verified on the committed tree: stage4 builds, mlkem-kat-ok, os-net-time-ok,
 tar-writes-land. The self-build still stops at twelve packages, now with a named
 panic instead of a SIGSEGV.
+
+### 13.10 Negative result: the element type is fine, so the node is being corrupted after it is built
+
+The instrument put at `elemTyp := sl.Elem` in `buildSliceLit` never fired, on the
+same run where the wild type is still reported as 512. So `sl.Elem` is valid and
+the 512 does not come from the literal's element type.
+
+What is left is narrow. `buildSliceLit` emits two typed nodes in its constant
+path: the `SSAMakeSlice`, whose `typ` is the function's `typ` parameter (which
+`types.AsSlice(types.SafeUnderlying(typ))` had just accepted a few lines earlier
+in the caller, so it is a valid Slice), and the `SSAIndexAddr`, whose
+`typ` is built from the valid `elemTyp`. `emit` then reads the register's `typ`
+and gets 512. A value that is valid where it is written and garbage where it is
+read means one of two things, and the next instrument decides which:
+
+1. something writes 512 into that node's `typ` field between construction and
+   the emit, which would be a field-offset error - the ABI-divergence class
+   `CLAUDE.md` names; or
+2. `(*ssaRegister)(v.p).typ` does not land on the field `ms.typ = typ` writes,
+   which would mean the layout the compiler uses for its own payloads differs
+   from the one the struct declares.
+
+The instrument that decides it is one print at the top of `emit`: the
+instruction's kind, the node address, and the raw value of its type field,
+printed only when that value is below 0x10000. That names the node and its kind
+directly instead of inferring them from the stack.
+
+No code change this round beyond the reverted instrument. `instrCarriesType`
+from §13.9 stays, because it removes a write that could not have been valid.
