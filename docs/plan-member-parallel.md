@@ -345,9 +345,11 @@ member reads package declarations that are already package-lifetime; the crash
 says a type named in a body is still allocated in the per-member arena, which is
 the one assumption the whole decomposition rests on.
 
-**G0 - measure, no code.** Add a timestamp field to `memLine` (one function) and
-run one cold self-build with `MOXIE_TIME_DIAG=1`. The four existing `ci-*` call
-sites then give the split without any new instrumentation:
+**G0 - measure, no code.** The timestamp this gate asks for is ALREADY in
+`memLine`: every `ci-*` marker carries `dt`, the wall time since the previous
+marker in that domain (see §13.12). Nothing has to be added; the split is read out
+of any build log by summing the `mem    ci-* <pkg> ... dt=Nms` lines per tag. The
+four `ci-*` call sites give the split without any new instrumentation:
 `ci-pre -> ci-tc` is the declaration pass, `ci-tc -> ci-ssa` is the member table,
 `ci-ssa -> ci-free` is the member loop. Report `decl share`,
 `build/checks/emit/tail` per member (already printed), and `drain share`.
@@ -954,3 +956,28 @@ One more thing this run exposes: the `STALL` report from §13.6 fires while both
 workers are busy, so it reports slowness as a stall. It should say so only when
 nothing is in flight; the line prints the worker states, so the reader can tell,
 but the label is wrong.
+
+## 14. What the last ten rounds changed about this plan
+
+The plan's analysis has held up; its premises about the *build* did not. Corrected
+in place above, and summarised here because the order of work changed:
+
+1. **The blocker was never one defect.** It was a family: a type that outlived
+   the arena that owned it. Four instances are fixed - a signature read at emit
+   (`bindSignature`), a member's storage pointer (`ptrTypeOf`), statement
+   instructions read and written as registers (`instrCarriesType`), and the gate
+   that made the last one effective (`instr.kind`, §13.11) - and each fix moved
+   the build further. The durable-creation rule the plan argued for in §11 is the
+   right general shape, and these four are what it looks like in practice.
+2. **Diagnostics were part of the problem.** The DBEGIN-odd report walked 65536
+   ring slots per event on a path that fires thousands of times, and cost most of
+   the build (§13.13). Any instrument on a hot path has to be off by default or
+   counted, not formatted.
+3. **G0's number is only meaningful from a stage4-built compiler**, and the
+   plan's 1482s profile is exactly that (`mxc-fix1` at its fixpoint). A
+   legacy-built compiler is not comparable, which is why the gate cannot be
+   measured before the self-build closes.
+4. **The member loop is 97.9% of `ci-*` time** on the packages that compile today,
+   against 96.8% in the profile of record. The plan's central premise reproduces.
+5. **What is still open, in order:** the self-build completing (`s2`), `s2 == s3`,
+   then G0 from that log, then G1. Everything after G1 is unchanged.
