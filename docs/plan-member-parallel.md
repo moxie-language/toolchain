@@ -1780,6 +1780,10 @@ default, costs nothing when off, and is named with the thing it found.
 | seen-set index | `MOXIE_CODEC_SEEN_INDEX=1` | hashes the pointer set instead of scanning it | 5.81s to 0.25s on the same encode (§13.23, 13.34) |
 | index verifier | `MOXIE_CODEC_SEEN_VERIFY=1` | compares every indexed answer with the linear scan | the index returning the wrong entry (§13.35) |
 | dead-memory pattern | `MOXIE_POISON_FREE=1` | fills a reset arena's bytes with 0xdd | a stale group over a reset arena, deterministically (§13.36) |
+| inaccessible frees | `MOXIE_PROTECT_FREE=1` | freed regions above a megabyte become `PROT_NONE` | that protecting every region exhausts the address space (§13.40) |
+| free-site table | always on | records which path freed each arena address | two rounds of false positives before it was clean (§13.45) |
+| page check | `MOXIE_POISON_FREE=1`, cached | `mincore` on an arena before its first field read | it slows the build enough to hide the defect (§13.44) |
+| faulting stack | always on | sixty-four words from the SIGSEGV handler's SP | not yet fired (§13.43) |
 | arena shape checks | always on | four compares in `arenaBump`, the fn-stack and stable slots | nothing yet; they turn the next one into a name |
 | group liveness word | always on | magic on create, poison on release, checked before the first field read | an ordering error in group creation (§13.33) |
 | range table invariant | always on | the two sovereign range tables must stay the same length | rules the tables out as a corruption source (§13.30) |
