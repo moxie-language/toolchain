@@ -1208,3 +1208,40 @@ decoder shares the encoder's set.
 
 The fixtures earned their keep: a codec change that looked structurally right was
 caught in the first minute of running rather than after a bootstrap.
+
+### 13.22 Correction: the cache, not the layout. And the index is not ready.
+
+§13.21 is wrong on the reason the fixtures died. The layout change is fine: with
+`-a` the same struct, the same emitted IR and all three fixtures pass -
+`mlkem-kat-ok`, `os-net-time-ok`, `tar-writes-land`. Without `-a` they died at the
+first decoded byte, `codec expected iface tag: got 0 at 1/294`, on every fixture,
+every time.
+
+**The build cache is layout-blind.** A per-package `.bc` from before a
+`src/runtime` change is reused as-is, so a program links an object that allocates
+the old 32-byte `codecSeenSet` with runtime code that writes the new 88-byte one.
+That is a deterministic byte-level mismatch, which is exactly what a
+first-byte decode failure looks like. Two consequences, both operational rather
+than theoretical:
+
+- **After any change to `src/runtime`, rebuild with `-a`** - the compiler binary
+  AND everything it will link. A stage4 compiler built without `-a` right after a
+  runtime change segfaults in ways that look like compiler defects (the run in
+  this round died at four packages inside `codecEncodeValue` called from
+  `mxutil.ReadFile`, with no fault address printed because the report itself was
+  built against the old layout).
+- **Timing and crash comparisons are worthless across a cache boundary.** Several
+  anomalies earlier in this campaign - a stall that moved, a crash that appeared
+  only with tracing on, a build that behaved differently between two runs of the
+  same binary - were produced on a cache whose runtime objects did not match the
+  compiler. The numbers in §13.18 and §13.19 were taken from `ci-free` lines in a
+  single run and are internally consistent, so they stand; the cross-run
+  inferences do not, and the next measurement must pin the cache state.
+
+**The index is written but not trusted.** With the cache correct it passed all
+three fixtures, and on a cold harness build it crashed at four packages inside
+`codecEncodeValue` instead of stalling at twenty. Small graphs pass, large ones
+do not, so there is a bug in the index that the fixtures cannot see. It is
+reverted until there is a test that exercises it - a round trip over a large
+cyclic graph - because "it passed mlkem-kat" is not evidence about a 100k-node
+graph.
