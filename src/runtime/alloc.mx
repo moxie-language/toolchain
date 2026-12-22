@@ -792,7 +792,17 @@ type sovRecord struct {
 }
 
 // sovGroup is the per-receiver sovereign arena group.
+// sovGroupLive and sovGroupDead mark a group struct's liveness. A group lives in
+// the arena that holds its receiver, and the range table keeps a pointer to it, so
+// a group whose memory has been recycled is read as a group by every later walk.
+// The marker is written on acquire and on release, and checked before the first
+// field read, so that case names itself instead of faulting (plan
+// docs/plan-member-parallel.md 13.30).
+sovGroupLive = uint32(0x5306a17e)
+sovGroupDead = uint32(0x5306dead)
+
 type sovGroup struct {
+	magic    uint32
 	data     *Arena
 	allocTbl *Arena
 	recv     unsafe.Pointer
@@ -1110,7 +1120,22 @@ func sovGroupInDyingArena(a *Arena, p uintptr) (ok bool) {
 		return false
 	}
 	g := sovRangeOwner(p)
-	if g == nil || g.released || g.data == nil {
+	if g == nil {
+		return false
+	}
+	if g.magic != sovGroupLive {
+		printstring("SOVG-BAD magic=")
+		printuint64(uint64(g.magic))
+		printstring(" g=")
+		printuint64(uint64(uintptr(unsafe.Pointer(g))))
+		printstring(" p=")
+		printuint64(uint64(p))
+		printstring("\n")
+		SovPrintStackWords(24)
+		printstring("\n")
+		runtimePanic("sovGroupInDyingArena: range owner is not a live group")
+	}
+	if g.released || g.data == nil {
 		return false
 	}
 	return g.ctxArena == a
@@ -2137,6 +2162,8 @@ func codecSovereignArena(recv unsafe.Pointer, recvTypeDesc *RawType) (g *sovGrou
 	// per group is most of that virtual peak. An absent table is a defined
 	// state - the same as an empty table.
 	g.recv = recv
+	g.magic = sovGroupLive
+	g.released = false
 	g.recvTypeDesc = recvTypeDesc
 	g.ctxArena = home
 	if arenaTraceWanted() {
@@ -4229,6 +4256,7 @@ func sovReleaseGroup(g *sovGroup) {
 	}
 	sovUnqueueCompact(g)
 	g.released = true
+	g.magic = sovGroupDead
 	RecordSovRelease()
 	if g.ctxArena != nil && g.ctxArena.sovGroups > 0 {
 		g.ctxArena.sovGroups--

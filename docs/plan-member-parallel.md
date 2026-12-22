@@ -1490,3 +1490,31 @@ comparisons and it names a broken invariant instead of faulting inside it.
 
 The codec index is out again; the fixture still measures it at 5.14s linear
 against 0.26s indexed.
+
+### 13.31 The owner entry is a wild pointer, and the marker proves it by not firing
+
+`sovGroup` now carries a liveness word: `sovGroupLive` written when a group is
+created, `sovGroupDead` written by `sovReleaseGroup`, and checked in
+`sovGroupInDyingArena` before the first field read. It is harmless on every good
+run - the linear self-build still reaches twenty packages, `mlkem-kat`,
+`os-net-time` and `codeccycle` all pass - and the plan now has a name for the case
+it catches.
+
+**It does not fire on the crash.** With the indexed codec the process still
+segfaults and no `SOVG-BAD` line appears, which is informative precisely because
+the check reads `g.magic` as its first access. If `g` were a *recycled* group
+struct, that read would succeed and report a dead magic. It does not: the read is
+the fault. So `domainRoot.sovRangeOwners[k]` is not a group at all - it is a
+wild pointer, and the table passed it out.
+
+That moves the question back one step, to the write: whoever calls
+`sovRangeRegister(base, size, owner)` with a pointer that is not a live group
+puts it there. §13.30 established the tables are the same length, so it is not an
+index that overran; it is a value.
+
+The next check belongs on the store - `sovRangeRegister` validating its `owner`
+argument the same way, and naming the caller when it is not a live group - rather
+than on the read, which is too late by then.
+
+The codec index stays out. The fixture still measures it: 5.14s linear against
+0.26s indexed, same output.
