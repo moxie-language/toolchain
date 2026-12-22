@@ -941,6 +941,26 @@ func sovRangeRegister(base, size uintptr, owner *sovGroup) {
 	if size == 0 {
 		return
 	}
+	// The range table is what a later pointee lookup trusts, and it holds the
+	// owner pointer for as long as the data arena lives. Store nothing that is
+	// not a live group: a wild entry there is read before any length or magic
+	// test can save it (docs/plan-member-parallel.md 13.31).
+	// A nil owner is the normal case for an arena that is not a sovereign data
+	// arena: sovRangeRegister is called for every new segment of every arena, and
+	// only a sovereign data arena has a group. What must never reach the table is
+	// a non-nil owner that is not a live group.
+	if owner != nil && owner.magic != sovGroupLive {
+		printstring("SOVR-WILD owner=")
+		printuint64(uint64(uintptr(unsafe.Pointer(owner))))
+		printstring(" base=")
+		printuint64(uint64(base))
+		printstring(" size=")
+		printuint64(uint64(size))
+		printstring("\n")
+		SovPrintStackWords(24)
+		printstring("\n")
+		runtimePanic("sovRangeRegister: owner is not a live group")
+	}
 	lo := base
 	hi := base + size
 	r := domainRoot.sovRanges
@@ -2152,6 +2172,10 @@ func codecSovereignArena(recv unsafe.Pointer, recvTypeDesc *RawType) (g *sovGrou
 	save := CurrentArena()
 	SetCurrentArena(trueRootArena())
 	g = sovGroupTake()
+	// Live BEFORE the range is registered: sovRangeRegister stores g in the owner
+	// table, and a store of something that is not yet a live group is exactly the
+	// wild-entry case the registration check refuses.
+	g.magic = sovGroupLive
 	g.data = sovNewArena(8192)
 	g.data.sovereign = 1
 	sovRangeRegister(g.data.regions[0].base, g.data.regions[0].cap, g)
@@ -2162,7 +2186,6 @@ func codecSovereignArena(recv unsafe.Pointer, recvTypeDesc *RawType) (g *sovGrou
 	// per group is most of that virtual peak. An absent table is a defined
 	// state - the same as an empty table.
 	g.recv = recv
-	g.magic = sovGroupLive
 	g.released = false
 	g.recvTypeDesc = recvTypeDesc
 	g.ctxArena = home
@@ -4379,30 +4402,6 @@ func sovInvalidateArena(a *Arena) {
 	// holding thousands of entries.
 	for _, g := range a.sovGroupList {
 		if g == nil || g.released || g.recv == nil || g.ctxArena != a {
-			// A group whose ctxArena is another arena is a BEQUEST: a relocation
-			// moved its receiver, and that other arena's exit releases it. That
-			// promise only holds if the group struct itself outlives this arena -
-			// and the struct is allocated in the arena that held the receiver when
-			// it was created, which can be the arena being released here. Such a
-			// group cannot be bequeathed: its memory is about to be unmapped or
-			// recycled, and until now its range entry stayed in the table pointing
-			// at it, so a later pointee lookup returned a pointer into dead memory
-			// and the read of the first field faulted (plan
-			// docs/plan-member-parallel.md 13.31).
-			if g != nil && !g.released && sovAddrInArena(a, uintptr(unsafe.Pointer(g))) {
-				if g.data != nil {
-					for i := int32(0); i < g.data.nregions; i++ {
-						sovRangeUnregister(g.data.regions[i].base)
-					}
-				}
-				g.released = true
-				g.magic = sovGroupDead
-				g.data = nil
-				RecordSovReleaseRefused()
-				continue
-			}
-			RecordSovReleaseRefused()
-			continue
 		}
 		codecSovereignFree(g.recv)
 	}

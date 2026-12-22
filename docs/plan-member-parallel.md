@@ -1551,3 +1551,34 @@ The remaining crash is the next round's question, and it should start from the s
 place this one ended: which arena a group struct is allocated in, and whether every
 release path proves the struct is going before it promises the group to another
 arena.
+
+### 13.33 Correction: the group struct is root-allocated, and the write path is clean
+
+Two things §13.32 got wrong, both now fixed in the tree rather than in prose.
+
+**The struct does not live in the receiver's arena.** `codecSovereignArena` calls
+`SetCurrentArena(trueRootArena())` and then `sovGroupTake()`, so a group struct is
+ROOT-lifetime and is recycled from a pool, not unmapped with a frame. The
+"bequest is a lie because the struct dies" reasoning was therefore wrong, and the
+retirement added for it is reverted: it was a change justified by a story the code
+does not tell.
+
+**The magic has to be set before the range is registered.** `sovRangeRegister` is
+called immediately after the group is taken and before `g.recv` is assigned, so the
+first version of the registration check fired on `mlkem-kat` in a healthy run.
+`sovGroupLive` is now written straight after `sovGroupTake()`.
+
+**A nil owner is normal.** `sovRangeRegister` is called for every new segment of
+every arena (`sovAddRec -> ArenaAlloc -> arenaBump -> arenaOpenSegment`), and only
+a sovereign data arena has a group, so the check now refuses only a NON-NIL owner
+that is not live.
+
+With those corrections: `mlkem-kat`, `os-net-time` and `codeccycle` pass, the plain
+self-build still reaches twenty packages, and the indexed reproducer still crashes
+at four packages **without** the registration check firing. So nothing writes a
+dead owner into the table, and the wild entry §13.31 observed must come from the
+table's own storage or from the read itself - the two things left.
+
+The registration check and the liveness word stay. They cost nothing on a healthy
+run, they caught an ordering error in this round, and they close off the write side
+of the range table as a source.
