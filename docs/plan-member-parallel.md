@@ -1434,3 +1434,31 @@ and package-global block are set up, and whether anything can enter Moxie on a
 thread that never ran that setup - the runtime's own C entry points, a
 `runtime.Panic` path, the signal handler, or a thread the OS created without the
 runtime's knowledge.
+
+### 13.29 Stage 6: the fault is in `sovGroupInDyingArena`
+
+A one-shot stage marker before each check in `codecIsStableArenaAddr`, run against
+the indexed codec that reproduces the crash, prints `STAGE 2 3 4 5 6` and then
+dies. So every check up to and including `codecArenaContains(top, p)` completes,
+and the fault is inside the next one:
+
+    if sovGroupInDyingArena(top, p) { return false }
+
+That function walks the sovereign groups of the frame being released
+(`top.sovGroupList`) to decide whether data the group owns is about to be freed
+with the frame. A null-base fault inside it means an entry of that list, or a
+field of one, is not what it should be - and `arenaShapeOK(top)` passed, so the
+arena itself is intact and the list hanging off it is the problem.
+
+Two things this rules out with evidence rather than argument: the codec's index
+(§13.25: it never disagreed with the linear scan) and `domainRoot` being nil
+(§13.28: the one-shot NOROOT report never printed, so the line-212 attribution
+was inlined code, not the nil check).
+
+The stage markers were removed after the measurement - they run five times per
+pointee and that is not a cost a codec can carry. The shape checks stay.
+
+**Next:** shape-check `top.sovGroupList` and the `sovGroup` fields it reaches, the
+same way `arenaShapeOK` does for arenas. The pattern holds: every fault in this
+campaign has been a pointer that was already dead when it was read, and the list
+walks have not been checked yet.
