@@ -5415,6 +5415,27 @@ func arenaBump(a *Arena, size uintptr) (out unsafe.Pointer) {
 	if a == nil {
 		runtimePanic("ArenaAlloc: nil arena")
 	}
+	// A pointer that is not an arena at all reaches here when the current-arena
+	// slot has been overwritten with something else, and the fault then lands on
+	// `a.regions[a.active]` with no idea which slot it was. The shape check is
+	// four compares and it turns that into a named failure with the stack that
+	// produced it (docs/plan-member-parallel.md 13.25).
+	if a.nregions <= 0 || a.active < 0 || a.active >= a.nregions || int32(len(a.regions)) < a.nregions {
+		printstring("ARENA-BAD a=")
+		printuint64(uint64(uintptr(unsafe.Pointer(a))))
+		printstring(" nregions=")
+		printuint64(uint64(int64(a.nregions)))
+		printstring(" active=")
+		printuint64(uint64(int64(a.active)))
+		printstring(" regions=")
+		printuint64(uint64(int64(len(a.regions))))
+		printstring(" size=")
+		printuint64(uint64(size))
+		printstring("\n")
+		SovPrintStackWords(24)
+		printstring("\n")
+		runtimePanic("arenaBump: current arena is not an arena")
+	}
 	size = align(size)
 	if size > maxSingleAlloc {
 		printstring("alloc: implausible size ")

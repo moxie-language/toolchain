@@ -1356,3 +1356,47 @@ The index perturbs when that slot is stale, and the linear scan does not.
 The index stays out until that is fixed. The fixture and the measurements stay:
 the fix is worth 20x on the encode path, and it is blocked by an arena-lifetime
 defect rather than by its own design.
+
+### 13.26 /tmp is tmpfs on this machine, and it was 80% full
+
+`df -h /tmp` reports `tmpfs 7.6G 6.1G 1.6G 80% /tmp`. §13 states it is disk-backed
+with a citation to `CLAUDE.md`; that is wrong here and the wrong claim cost a
+build this round (`failed to run linker: signal: bus error`) because a link writes
+into a full tmpfs. Two consequences that matter beyond the noise:
+
+- **tmpfs pages are RAM, and they are charged to the cgroup that wrote them.** A
+  boxed build that writes a large object into /tmp pays for it in the 1GB budget
+  as well as in the node's memory. Any memory measurement taken while /tmp is
+  near full is measuring the wrong thing.
+- The large consumers are other work's leftovers (`/tmp/go1.27.5` 276M, `/tmp/pw`
+  231M, `/tmp/orly-pre` 214M, `/tmp/trawl` 195M, `/tmp/prog` 194M). My own
+  compiler binaries were 474M after this campaign; they are removed. Nothing here
+  is a substitute for the `$HOME` rule in `CLAUDE.md`: nothing durable belongs in
+  /tmp, and builds should write there only when there is room.
+
+### 13.27 The crash under the indexed codec is in the arena-stability walk
+
+With the index in place and an arena-shape check added to `arenaBump`, gdb gives a
+different frame than §13.25 - the shape check does not fire, and the fault is one
+level up:
+
+    #0 runtime.codecIsStableArenaAddr (p=0x7fffb5803750)
+    #1 runtime.codecIsStableAddr (p=0x7fffb5803750)
+    #2 runtime.retPointeeDies
+    #3 runtime.retPointeeDies (p=0x7fffb5803750)
+    #4.. runtime.codecEncodeValue, still cycling three pointers
+
+`codecIsStableArenaAddr` walks the root arena, the manual frame, the top of the fn
+stack (`domainRoot.fnStack[fnTop]`), the sovereign groups of the dying frame, and
+`codecOnStack(p)`. A fault there means one of those is not what it should be,
+which is a different statement from "the codec's index is wrong".
+
+So the picture is now: **the indexed codec makes the compiler reach this defect
+sooner, and the defect is in the arena bookkeeping the codec consults** - the same
+family as §13.16, §13.25 and the original `DTUPLE`/`AsPointer` faults. The index
+itself has never produced a wrong answer when checked against the linear scan
+(§13.25).
+
+The arena-shape check in `arenaBump` stays: it is four compares, it passed a full
+`-a` build and every fixture, and it turns one class of silent corruption into a
+named panic. The index stays out.
