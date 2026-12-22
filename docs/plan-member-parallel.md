@@ -1620,3 +1620,58 @@ arena phases and encodes across them.
 A switch with a documented blocker is the honest form for a 23x optimisation that
 cannot yet be turned on: the work is in the tree, the fixture gates it, and the
 default path is untouched.
+
+## 15. The execution plan from here
+
+The gates in §9 are unchanged. What has changed is the distance to the first one,
+and it is worth writing down in one place because the log above reaches it by a
+long route.
+
+**Where the work stands.**
+
+- The compiler builds, and the fixtures that exercise the runtime - crypto, the
+  network, tar, and now the codec's own seen table - all pass.
+- A self-build does not finish. It reaches twenty of thirty-nine packages and then
+  spends tens of minutes inside one package, because the encoder's seen-set lookup
+  is linear over every pointer it has registered, so an encode of n pointers costs
+  O(n^2). Measured on a fixture: 5.81s at 40000 nodes, 4.3x the time for 2x the
+  nodes.
+- The fix for that is written, tested and off: an address index in the seen set
+  takes the same fixture to 0.25s. It is off because switching it on makes the
+  compiler segfault when it compiles its own packages, and every hypothesis for
+  that has been excluded - the index's answers, the domain root, the range and
+  owner tables, the write path.
+
+**The order of work, and why it is that order.**
+
+1. **One complete self-build, with the index off.** Nothing else can be measured
+   until a stage4-built compiler exists: every number in §9's G0 is a comparison
+   against a compiler at its fixpoint, and today's is built by legacy. This is the
+   first thing to finish, and it is a waiting problem rather than a diagnosis
+   problem - the run is bounded, the log is `ci-*` lines, and the ratio between the
+   declaration pass and the member loop comes out of it directly.
+2. **`s2 == s3`.** A self-build that completes once is a milestone; a self-build
+   that reproduces itself is the baseline the whole plan assumes. If the two
+   binaries differ, that difference is the first thing to understand, not the
+   second.
+3. **The indexed crash, on an input that reproduces it in seconds.** `mxc build
+   ./pkg/mxutil` with the switch on dies after four packages, so the loop is
+   minutes long, not hours. The remaining unexplored difference between a program
+   and the compiler is the manual arena phase: the compiler opens one around each
+   member's emit, and a fixture that encodes across a phase boundary is the test
+   that has not been written.
+4. **G0 again with the index on.** The number that decides G1 is the member loop's
+   share of `ci-*`. It measured 97.9% on the twenty packages that compiled before
+   the wall, against 96.8% in the profile of record, so the expectation is that
+   G1 follows immediately.
+5. **G1 to G7 as §9 states them.** Splitting the function, per-member
+   accumulators, chunking, the fork pool, the per-chunk cache, the measurement
+   pass, the declaration artifact.
+
+**The one structural risk worth stating.** The compiler's own memory discipline is
+what this work multiplies: every gate above assumes one package can be compiled by
+several workers at once without sharing state that outlives an arena. Nine of the
+last twenty rounds went into defects of exactly that kind - a pointer read after
+the arena that held it was released. Parallelising before those are gone would
+multiply the number of ways to reach them, which is why steps 1 to 3 come before G1
+and not after it.
