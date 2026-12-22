@@ -2001,3 +2001,31 @@ Two instruments added this round, both gated:
 
 Neither has fired yet, because no run since has reached the crash. They are in the
 tree for the run that does.
+
+### 15.3 Where §15 stands after rounds 31 to 42
+
+§15's order is unchanged; three of its premises are now measured rather than
+assumed, and one of them was wrong.
+
+- **The indexed codec changes no output.** A fixture built with the linear scan and
+  with the index is byte-identical (§13.41). So the index is a pure speed change -
+  5.81s to 0.25s on the same encode - and turning it on cannot alter what the
+  compiler emits.
+- **The crash is not the index's.** The plain default build crashes on
+  `./pkg/mxutil` after eight packages at 318MB (§13.42). The index moves that to six
+  packages by changing the timing, nothing more. §15 step 3 said "the indexed crash";
+  the accurate statement is "the crash, which the index reaches sooner".
+- **The crash hides from instrumentation** (§13.43). Every check that slows the build
+  down - an allocation-time `mincore` test, the dead-memory pattern, one CPU, a cold
+  cache - makes it go away. That is a race or an allocation-order-dependent read, and
+  it means the reproduction has to be the plain, warm, fast build with nothing
+  enabled.
+
+**What this changes about the order.** Step 3 becomes: warm the package cache with a
+self-build (which caches twenty of thirty-nine packages even when it does not
+finish), then run `mxc build ./pkg/mxutil` - a closure that is mostly those packages
+- on the warm cache, plain, and read the sixty-four stack words the SIGSEGV handler
+now prints from the faulting stack pointer. Steps 1, 2 and 4 are then as written.
+
+**What has not changed.** G1 onwards, and the reason the parallel work comes after
+the memory work rather than beside it.
