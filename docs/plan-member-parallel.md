@@ -867,3 +867,33 @@ directly instead of inferring them from the stack.
 
 No code change this round beyond the reverted instrument. `instrCarriesType`
 from §13.9 stays, because it removes a write that could not have been valid.
+
+### 13.11 FOUND: statement payloads are emitted untagged, and the gate was reading the wrong word
+
+The instrument at the top of `emit` answered it in one run:
+
+    emit: wild type 512 kind 0 node 124092220448832
+
+`kind 0`. `ssaKind(v)` reads the payload's own first word, and most statement
+payloads are built inline as `fb.emit((&SSAJump{...}).toInstr())` - `toInstr` sets
+the SSAInstruction's kind and nothing else, so the PAYLOAD's tag stays zero. Round
+six's `instrCarriesType(ssaKind(v))` therefore missed exactly the payloads it was
+written for: a zero kind matches no case in the deny list, so the gate passed and
+`ssaTypeOf` read the register's `typ` offset out of the payload anyway. For a
+`SSAConstMemCpy` that offset lands on its text length or its `Bytes`, which is
+where 512 came from; for a `SSAJump` it is the comment string, and for a
+`SSAReturn` its result slice - every one of them a candidate "type" to make
+durable, and a real pointer there makes the walk copy an unrelated object.
+
+The fix is that the *instruction* knows its kind even when the payload does not:
+`emit` now tests `instrCarriesType(instr.kind)`, which `toInstr` always fills in.
+
+Measured: the self-build goes from twelve packages `ci-free` to twenty with no
+crash, no wild type and no clang failure, and it is still running when the bound
+expires - it spent the last twenty minutes inside `moxielang.dev/pkg/token`, a
+124-member package. That is the first time this build has got past the tangles
+around `errors`/`bytealg`/`math/bits` at all.
+
+The lesson generalises beyond this line: a kind test that reads the payload is
+only valid for payloads that tag themselves, and the codebase tags them in two
+different places. `toInstr().kind` is the single reliable source.
