@@ -2460,6 +2460,21 @@ func sovAddRec(g *sovGroup, dataAddr, size uintptr, typeDesc *RawType) {
 // referrer). Used by the compiler for allocations stored into the
 // receiver's data structure.
 func codecSovereignAlloc(g *sovGroup, size uintptr, typeDesc *RawType) (out unsafe.Pointer) {
+	// This is the entry the emitted IR calls with a group the compiler obtained
+	// earlier, so a group that was released between the two is used here first.
+	if poisonFreeArmed && ownerBadReports < 8 && (g == nil || g.magic != sovGroupLive || !sovAddrInArena(trueRootArena(), uintptr(unsafe.Pointer(g)))) {
+		ownerBadReports++
+		printstring("SOVALLOC-BAD g=")
+		printuint64(uint64(uintptr(unsafe.Pointer(g))))
+		printstring(" size=")
+		printuint64(uint64(size))
+		printstring("\n")
+		SovPrintStackWords(20)
+		printstring("\n")
+		if g == nil || g.magic != sovGroupLive {
+			runtimePanic("codecSovereignAlloc: group is not live")
+		}
+	}
 	p := arenaAllocRaw(g.data, align(size))
 	sovAddRec(g, uintptr(p), size, typeDesc)
 	return p
@@ -5713,8 +5728,26 @@ func ArenaAllocTD(a *Arena, size uintptr, td *RawType) (res unsafe.Pointer) {
 	}
 	size = align(size)
 	ptr := arenaBump(a, size)
-	if a.sovereign != 0 && a.owner != nil && !a.owner.compacting {
-		sovAddRec(a.owner, uintptr(ptr), size, td)
+	if a.sovereign != 0 && a.owner != nil {
+		// A group struct is allocated by sovGroupTake in the ROOT arena, so the
+		// owner of a sovereign arena must lie inside it. A stack address here is
+		// the frame §13.38 showed, and reading .compacting on one is how the build
+		// died (docs/plan-member-parallel.md 13.39).
+		if poisonFreeArmed && ownerBadReports < 8 && !sovAddrInArena(trueRootArena(), uintptr(unsafe.Pointer(a.owner))) {
+			ownerBadReports++
+			printstring("OWNER-BAD a=")
+			printuint64(uint64(uintptr(unsafe.Pointer(a))))
+			printstring(" owner=")
+			printuint64(uint64(uintptr(unsafe.Pointer(a.owner))))
+			printstring(" sovereign=")
+			printuint64(uint64(int64(a.sovereign)))
+			printstring("\n")
+			SovPrintStackWords(20)
+			printstring("\n")
+		}
+		if !a.owner.compacting {
+			sovAddRec(a.owner, uintptr(ptr), size, td)
+		}
 	}
 	return ptr
 }
@@ -5777,6 +5810,7 @@ func ArenaFree(a *Arena) {
 // Off by default: it is a pass over every live byte of a frame, which is a cost
 // nobody should pay in a normal build.
 poisonFreeArmed bool
+ownerBadReports int32
 sovResetReports int32
 
 // SetPoisonFree arms the dead-memory pattern.

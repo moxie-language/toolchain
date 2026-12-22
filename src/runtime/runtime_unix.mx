@@ -524,8 +524,27 @@ func sysMapShared(size uintptr) (out unsafe.Pointer) {
 }
 
 // sysUnmap releases a region from sysMap or sysMapShared.
+// protectFreeArmed keeps freed regions mapped but inaccessible, so a use after
+// free faults on the first access at the exact address instead of landing in
+// whatever the next mmap put there. Reserved address space is cheap; a
+// use-after-free that reads a live neighbour is not. Set by SetProtectFree.
+protectFreeArmed bool
+
+// SetProtectFree arms the inaccessible-free mode.
+func SetProtectFree(on bool) {
+	protectFreeArmed = on
+}
+
 func sysUnmap(p unsafe.Pointer, size uintptr) {
 	RecordSysUnmap(size)
+	// Only large regions: reserving the address space of every freed frame
+	// exhausts it, and the compiler frees millions of frames. A megabyte and up
+	// is where a use-after-free is worth an address.
+	if protectFreeArmed && size >= (1<<20) {
+		if mprotect(p, size, flag_PROT_NONE) == 0 {
+			return
+		}
+	}
 	munmap(p, size)
 }
 

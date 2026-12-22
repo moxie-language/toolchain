@@ -1888,3 +1888,27 @@ facts is not true in this build.
 **Next:** validate `a.owner` where it is used (`sovAddRec`'s caller and
 `ArenaAllocTD`), the same way `a` was just validated. The chain to explain is now
 one field, not a stack.
+
+### 13.40 Inaccessible frees, and the next experiment that will settle it
+
+`MOXIE_PROTECT_FREE=1` makes `sysUnmap` turn a freed region into `PROT_NONE` instead
+of returning it to the kernel, so a use after free faults on the first access at the
+exact address instead of reading whatever the next mapping put there.
+
+Two things learned by running it. **Protecting every region crashes the compiler**:
+the address space fills with reservations and the legacy compiler dies with a Go
+SIGSEGV during the build - my first version did exactly that. **Protecting only
+regions of a megabyte and up is harmless** - the build succeeds, `mlkem-kat` and
+`codeccycle` pass - and it changes nothing about the indexed crash, which still
+lands at four packages with no operand printed.
+
+So the fault is not a use-after-free of a large region either. Six checks now sit in
+the runtime's own writers and readers (arena stack, slot, owner, group, range
+tables) and none of them fires before the crash.
+
+**The experiment that will settle it** does not depend on finding the bad pointer at
+all: build one package twice, once with the linear scan and once with the index, and
+compare the emitted object files. If the bytes are identical, the index does not
+change any output and the crash is timing in code that was always wrong; if they
+differ, the difference is the semantic effect of the index and it can be bisected a
+package at a time, which is minutes rather than hours.
