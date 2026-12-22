@@ -1825,3 +1825,38 @@ scoped as the code it inspects: this is the second time in this campaign that a
 diagnostic was the fault being reported (the first was the DBEGIN report costing
 most of a build, §13.13). Re-run the fixture suite after any change to a pattern,
 and treat a "sudden determinism" as a suspect rather than a result.
+
+### 13.38 The current-arena slot holds a stack address
+
+With the codec fixed (§13.35) and the pattern corrected (§13.37), gdb gives a
+frame that names the real defect without any inference:
+
+    #0 runtime.arenaBump (a=0x7fff9410c000, size=48)
+    #1 runtime.ArenaAllocTD (a=0x7fff9410c000, size=48, td=0x0)
+    #2 runtime.ArenaAlloc (a=0x30, size=48)
+    #3 runtime.sovAddRec (g=0x7fff8df804f0, ...)
+    #4 runtime.ArenaAllocTD (size=16)
+    #5 runtime.alloc (size=8)
+    #6 runtime.codecEncodeValue
+
+Read the registers with the source: `sovAddRec` calls
+`ArenaAlloc(g.allocTbl, unsafe.Sizeof(sovRecord{}))`, `sovRecord` is 48 bytes, and
+`rdi` at the fault is `0x30`. So `g.allocTbl` held **48** - a size, not an arena -
+and both `a` and `g` in the frames above are `0x7fff...`, STACK addresses. Groups
+are root-arena objects; an arena is a mapped region. Neither of those pointers is
+what its type says it is.
+
+The chain that produces it is the ordinary one: `codecEncodeValue` allocates
+(`alloc`, `size=8`), `alloc` reads the CURRENT ARENA, and the current-arena slot
+returned a stack address. From there every frame is reading fields out of a frame
+that belongs to the encoder's caller, which is why the failure looks different in
+every build: the "arena" is whatever that stack frame holds.
+
+This is §13.28's finding - the domain root read faulting - arrived at from the
+inside. The current-arena slot, not the codec, is the thing to fix.
+
+**Where to look next:** every writer of the fn stack (`SetCurrentArena`,
+`ManualArenaEnter`, `FnArenaPush`/`FnArenaPop`) and the rule that they must push a
+pointer that is a mapped arena. The check already exists in `arenaBump` (§13.23) but
+it runs after the damage; the same shape test belongs in the writers, where the
+stack address is still available to name.
