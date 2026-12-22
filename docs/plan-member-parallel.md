@@ -1283,3 +1283,43 @@ Ruled out as the *cause* of the four-package crash, that is. What remains is tha
 the index and the compiler's encode paths disagree somewhere the fixture cannot
 see, and the next step is a smaller graph that does reproduce it - start with a
 `ReadFile`-shaped return (a large `[]byte`) through a function boundary.
+
+### 13.24 The index passes every program and fails every compiler build
+
+The fixture was extended with the shape that looked like the trigger: `makeBig`
+returns an 11MB `[]byte` across a function boundary and `sumBig` checks its
+contents, which is what `mxutil.ReadFile` does inside `main.selfBinaryHash`.
+Measured, whole process:
+
+| fixture case | linear | indexed |
+| --- | --- | --- |
+| 40000-node ring | 3.40s | 0.14s |
+| + 11MB byte return | 5.14s | **0.26s** |
+
+Both outputs correct, `codec-cycle-ok n=80000` and
+`codec-big-ok len=11534336 sum=1470627840`. So the indexed codec is right for
+every program shape tried, at a fifth of the time.
+
+**And the stage4 compiler built against it cannot compile anything.** Bisected
+with the indexed binary:
+
+    ./pkg/mxutil   exit 139, zero packages completed
+    ./pkg/types    exit 139, zero packages completed
+    ./pkg/syntax   exit 139, two packages completed
+
+It dies at once, on a package build, where the linear codec runs to twenty
+packages. Concurrency is not required (pinning the box to one CPU changes
+nothing). Nothing in the compiler's *inputs* is the trigger either - `mxutil` is
+small and still dies.
+
+What separates the two is the one thing the fixture does not do: the compiler
+allocates in per-package arenas and opens and closes MANUAL PHASES around the
+work, and it keeps several encode sets alive across those phases. The index adds
+two slices per set, adopted from package-level bindings; if a set outlives the
+phase whose arena backs anything it reaches, the linear scan still worked because
+it only ever read `ptrs`, which is deliberately root-arena. The index reads the
+tables too, and where the tables came from is the next thing to establish.
+
+The index is reverted again. The fixture stays and is now the entry test for it:
+any version that cannot run `codeccycle` is not a candidate, and any version that
+runs it is not yet proven either.
