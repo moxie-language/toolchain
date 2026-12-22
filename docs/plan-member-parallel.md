@@ -1766,3 +1766,34 @@ one run because the pattern does not lie about what is dead.
 The next round starts there: which path resets a sovereign data arena with a live
 group pointing at it, and why the reset's `arenaReleaseGroups` does not catch the
 group when the free path's does.
+
+## 16. The instruments this plan built, and what each one is for
+
+Thirty-three rounds went into the compiler not surviving its own build. The gates
+did not move, but the tools to move them exist now, and a plan that expects someone
+else to start at G1 should say what is in the drawer. Every switch below is off by
+default, costs nothing when off, and is named with the thing it found.
+
+| instrument | switch | what it does | what it found |
+| --- | --- | --- | --- |
+| SIGQUIT sampler | `kill -QUIT <tid>` | prints the interrupted pc and sp and returns, so a stuck build can be asked where it is without a debugger | the quadratic `codecSeenLookup` (§13.20) |
+| seen-set index | `MOXIE_CODEC_SEEN_INDEX=1` | hashes the pointer set instead of scanning it | 5.81s to 0.25s on the same encode (§13.23, 13.34) |
+| index verifier | `MOXIE_CODEC_SEEN_VERIFY=1` | compares every indexed answer with the linear scan | the index returning the wrong entry (§13.35) |
+| dead-memory pattern | `MOXIE_POISON_FREE=1` | fills a reset arena's bytes with 0xdd | a stale group over a reset arena, deterministically (§13.36) |
+| arena shape checks | always on | four compares in `arenaBump`, the fn-stack and stable slots | nothing yet; they turn the next one into a name |
+| group liveness word | always on | magic on create, poison on release, checked before the first field read | an ordering error in group creation (§13.33) |
+| range table invariant | always on | the two sovereign range tables must stay the same length | rules the tables out as a corruption source (§13.30) |
+| function and statement trace | `MOXIE_FUNC_TRACE=1` | names the body and statement a build is in | the stall is not in one function (§13.16) |
+| durable-scope trace | `MOXIE_DURABLE_TRACE=1` | the DBEGIN report, gated | it cost most of the build when ungated (§13.13) |
+| per-phase timing | `MOXIE_TIME_DIAG=1` | `build`/`checks`/`emit`/`tail` per member | the member loop at 97.9% of `ci-*` (§13.12) |
+
+**One rule earns its place beside them: after any change to `src/runtime`, rebuild
+with `-a` -** the compiler and everything it links. The per-package cache is
+layout-blind, and a stale runtime against a new struct is a deterministic
+first-byte decode failure that looks like a codec defect (§13.22).
+
+**What is still open.** The indexed build fails at `sovReleaseArena` reading an
+arena that was reset with a live group pointing at it, and that is the next thing
+to fix. The linear build does not get past `pkg/token` in any time worth waiting
+for. Both routes to G0 run through the same defect, which is why §15 puts it before
+G1 rather than beside it.
