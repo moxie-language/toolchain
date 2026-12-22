@@ -113,6 +113,74 @@ static void signal_handler(int sig, siginfo_t *info, void *context) {
 	moxie_handle_fatal_signal(sig, fault_addr);
 }
 
+// A STALL SAMPLE. SIGQUIT does not kill this process: it prints the interrupted
+// program counter and stack pointer on stderr and returns, so a build that has
+// stopped advancing can be asked where it is without attaching a debugger (which
+// ptrace_scope forbids) and without changing the heap (which attaching also
+// does). The stack is not printed here because a raw scan cannot tell a return
+// address from a data word; the sp is, so the caller can read the words out of
+// /proc/<pid>/mem while the process is still alive and resolve them with
+// addr2line. Sixteen hex digits because that is what addr2line and a dd offset
+// both take.
+static void sample_handler(int sig, siginfo_t *info, void *uctx) {
+	(void)sig;
+	(void)info;
+	uintptr_t pc = 0;
+	uintptr_t sp = 0;
+	ucontext_t *uc = (ucontext_t *)uctx;
+	#if __APPLE__
+		#if __arm64__
+			pc = uc->uc_mcontext->__ss.__pc;
+			sp = uc->uc_mcontext->__ss.__sp;
+		#elif __x86_64__
+			pc = uc->uc_mcontext->__ss.__rip;
+			sp = uc->uc_mcontext->__ss.__rsp;
+		#endif
+	#elif __linux__
+		#if __arm__
+			pc = uc->uc_mcontext.arm_pc;
+			sp = uc->uc_mcontext.arm_sp;
+		#elif __i386__
+			pc = uc->uc_mcontext.gregs[REG_EIP];
+			sp = uc->uc_mcontext.gregs[REG_ESP];
+		#elif __x86_64__
+			pc = uc->uc_mcontext.gregs[REG_RIP];
+			sp = uc->uc_mcontext.gregs[REG_RSP];
+		#else
+			pc = uc->uc_mcontext.pc;
+			sp = uc->uc_mcontext.sp;
+		#endif
+	#endif
+	char msg[64];
+	int n = 0;
+	const char *pre = "  sample pc=0x";
+	for (const char *q = pre; *q; q++) {
+		msg[n++] = *q;
+	}
+	uintptr_t vals[2];
+	vals[0] = pc;
+	vals[1] = sp;
+	for (int v = 0; v < 2; v++) {
+		int started = 0;
+		for (int shift = (int)(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+			unsigned d = (unsigned)((vals[v] >> shift) & 0xf);
+			if (d != 0 || started || shift == 0) {
+				msg[n++] = (char)(d < 10 ? ('0' + (int)d) : ('a' + (int)d - 10));
+				started = 1;
+			}
+		}
+		if (v == 0) {
+			const char *mid = " sp=0x";
+			for (const char *q = mid; *q; q++) {
+				msg[n++] = *q;
+			}
+		}
+	}
+	msg[n++] = '\n';
+	ssize_t wr = write(2, msg, (size_t)n);
+	(void)wr;
+}
+
 void moxie_register_fatal_signals(void) {
 	// Ignore SIGPIPE — network servers must not die on write-to-closed-socket.
 	// Go's runtime does this; moxie must too.
@@ -138,4 +206,10 @@ void moxie_register_fatal_signals(void) {
 	sigaction(SIGBUS, &act, NULL);
 	sigaction(SIGILL, &act, NULL);
 	sigaction(SIGSEGV, &act, NULL);
+	// SIGQUIT samples instead of dying: no SA_RESETHAND, so it can be asked
+	// again while the same stall persists.
+	struct sigaction sact = { 0 };
+	sact.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sact.sa_sigaction = &sample_handler;
+	sigaction(SIGQUIT, &sact, NULL);
 }

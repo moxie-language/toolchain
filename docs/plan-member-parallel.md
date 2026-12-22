@@ -1135,3 +1135,41 @@ The check is reverted. What it does establish is worth keeping: the compiler's
 slices routinely live in arenas this list does not cover, which is the same
 mechanism that releases them early, and any future check has to ask the arena the
 allocation came from rather than a global registry.
+
+### 13.20 The wall, sampled: the codec's seen-set scan is quadratic
+
+A `SIGQUIT` sampler in `src/runtime/runtime_unix.c` prints the interrupted program
+counter and stack pointer and returns, so a build that has stopped advancing can
+be asked where it is without a debugger (ptrace_scope is 1 here) and without
+changing the heap the way attaching does. Send it to every thread in
+`/proc/<pid>/task`, resolve the printed pc with `addr2line`.
+
+Two independent runs, both stalled after `array`:
+
+    sample pc=0x2b7990   runtime.codecSeenLookup   codec.mx:1110
+    sample pc=0x2b7abd   runtime.codecSeenLookup   codec.mx:1110
+
+and the main thread at `sccp`/`syscall`, i.e. parked.
+
+**`codecSeenLookup` is a linear scan**: for every pointer an encode visits it
+walks every pointer already registered, comparing address and encoded size. An
+encode of a graph with n pointers therefore costs O(n^2). That is the wall: not a
+specific function's SSA build, not a type outliving its arena. It is the reason
+the stall moved between `parseRepeat`, `array.At` and `classFrag` - each of those
+was simply the frame that happened to contain the encode - and the reason tracing
+changed the outcome, since tracing adds graph nodes.
+
+**A Bloom pre-filter does not fix it.** Gating the scan on a generation-stamped
+bit filter (1MB, 2^18 slots) makes the *miss* path - a pointer not registered,
+which is every first visit - one load and one compare. The build went no faster
+and sampled in the same place, so the cost is in the **hit** path: the match is
+found deep in a list of tens of thousands of entries. The filter is reverted.
+
+**What the fix has to be.** A hash index from address to entry, held for the
+lifetime of one encode. That needs state the seen set does not have, and
+`codecSeenSet`'s layout is part of the ABI: the epilogue of EVERY function
+returning a pointer allocates one from emitted IR in both compilers. So the next
+step is either a field added to the struct in the runtime AND in both compilers'
+emission (wood law: legacy first), or a side table keyed per encode, pushed and
+popped around the one place an encode begins. The second avoids the IR change
+and is the one to try first.
