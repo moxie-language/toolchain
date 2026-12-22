@@ -2075,3 +2075,7 @@ reads it next does not have to reconstruct it from the log.
    and the caller of `arenaBump` is named.
 3. Fix the dangling reference that names.
 4. Turn the index on by default, re-measure, and only then start §9's G0.
+
+**Verification at round 44, on the committed tree.** `moxie build -a ./_mxc_stage4`
+succeeds; `mlkem-kat`, `os-net-time`, `tar-writes-land`, `codeccycle` (linear and
+indexed) and `codecphase` all pass. That is the state a reader can start from.
