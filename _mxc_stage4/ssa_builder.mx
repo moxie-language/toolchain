@@ -2123,9 +2123,53 @@ func ssaProbeTick(name string) {
 	mxutil.WriteStr(2, "    SSA mem fn="|name|" net="|simpleItoa(int32(net>>20))|"MB acap="|simpleItoa(int32(runtime.LiveArenaCap()>>20))|"MB rss="|simpleItoa(int32(rssKB()/1024))|"MB\n")
 }
 
+// funcTrace is the per-FUNCTION progress trace: which body is being built and how
+// many instructions it has emitted so far. The SSA marker above is a memory
+// probe, so it names the function where the last 32MB was mapped, not the one
+// still running - and a body that maps nothing for twenty minutes looks
+// identical to a crash in it. Gated: MOXIE_FUNC_TRACE.
+type funcTraceState struct {
+	loaded bool
+	on     bool
+	name   string
+	ninstr int64
+	nstmt  int64
+}
+
+funcTrace *funcTraceState = &funcTraceState{}
+
+func funcTraceOn() (on bool) {
+	if !funcTrace.loaded {
+		funcTrace.on = getenv("MOXIE_FUNC_TRACE") != ""
+		funcTrace.loaded = true
+	}
+	return funcTrace.on
+}
+
+func funcTraceBegin(name string) {
+	if !funcTraceOn() {
+		return
+	}
+	funcTrace.name = name
+	funcTrace.ninstr = 0
+	funcTrace.nstmt = 0
+	mxutil.WriteStr(2, "    BF> " | name | "\n")
+}
+
+func funcTraceTick() {
+	if !funcTraceOn() {
+		return
+	}
+	funcTrace.ninstr++
+	if funcTrace.ninstr%5000 == 0 {
+		mxutil.WriteStr(2, "    EMIT " | funcTrace.name | " n=" | simpleItoa64(funcTrace.ninstr) | "\n")
+	}
+}
+
 func (pb *ssaPkgBuilder) buildFunc(d *syntax.FuncDecl) {
 	if d.Name != nil {
 		ssaProbeTick(d.Name.Value)
+		funcTraceBegin(d.Name.Value)
 	}
 	if len(d.TParamList) > 0 {
 		return
@@ -2567,6 +2611,7 @@ func (fb *ssaFuncBuilder) emit(instr SSAInstruction) {
 	// SSAInstruction's kind and nothing else), so ssaKind reads 0 for them and
 	// every kind test inside the accessors misses. What identifies the payload
 	// here is the instruction, which toInstr always fills in.
+	funcTraceTick()
 	if v := ssaMake(instr.ptr); instrCarriesType(instr.kind) {
 		if tt := v.SSAType(); tt != nil {
 			ssaSetType(v, durableForMember(tt))
@@ -2925,6 +2970,12 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 	// coverage and error maps use. Blocks created while this statement compiles
 	// carry its line.
 	sp := s.Pos()
+	// Which STATEMENT a stalled body is in. The instruction tick never fires for
+	// a body that hangs before emitting, and that is exactly the shape here.
+	if funcTraceOn() {
+		funcTrace.nstmt++
+		mxutil.WriteStr(2, "      ST " | funcTrace.name | " #" | simpleItoa64(funcTrace.nstmt) | " L" | simpleItoa(int32(sp.Line())) | "\n")
+	}
 	fb.curLine = int32(sp.Line())
 	if ls, ok := syntax.AsLabeledStmt(s); ok {
 		if ls.Label != nil {

@@ -1026,3 +1026,30 @@ compiler is spending minutes of SSA construction on a small function, and the
 profile of record's slowest member is 20.9s.
 
 The next instrument belongs inside BuildBody for one function, not around it.
+
+### 13.16 The stall is in a five-statement function, on its `return`
+
+`MOXIE_FUNC_TRACE=1` prints `BF> <name>` at the top of every body and
+`ST <name> #n` for every statement entered, so the last line names the function
+and the statement a stalled build died in. Two runs of the single-package
+harness:
+
+    BF> Last
+    BF> At
+    ST At #5 L18
+
+`At` is `array.At` in `src/array/array.mx` - four field assignments and a
+`return`, five statements, the fifth of which is the return. No `EMIT` tick fires
+(that counter prints every 5000 instructions in a body), so the time is spent
+before any instruction of that body is emitted.
+
+An earlier run of the same harness stopped with `BF> parseRepeat` as its last
+line, so the stall is not one named function: it moves, and what it has in common
+is that it lands just after a body's last statement or at its return. That is
+consistent with the durability family again - building a return makes the
+compiler touch the member's type graph, and the whole of §13.9 through §13.11 was
+types being walked out of memory that no longer holds them.
+
+The trace is gated by `MOXIE_FUNC_TRACE` and its check is a cached bool read, but
+it sits on the per-instruction path, so it is an instrument and not a permanent
+feature.
