@@ -1173,3 +1173,38 @@ step is either a field added to the struct in the runtime AND in both compilers'
 emission (wood law: legacy first), or a side table keyed per encode, pushed and
 popped around the one place an encode begins. The second avoids the IR change
 and is the one to try first.
+
+### 13.21 The seen-set index: room exists, but the obvious version is wrong
+
+The first attempt at an index failed, and the failure is more useful than the
+design.
+
+**The room exists.** stage4 emits the seen set as `alloca [64 x ptr]` - 512
+bytes, zero-initialised - and passes that buffer to `codecSeenInit`. The Moxie
+struct is 32 bytes, so four fields can be added to it (a hash table, a chain
+array, a mask) without touching one line of emitted IR, because the buffer is far
+larger than the struct. Legacy allocates the same object at
+`getLLVMRuntimeType("codecSeenSet")`, i.e. at whatever size the runtime package's
+type reports, so it follows the struct automatically. That is the whole ABI
+question answered: **grow the struct, leave the IR alone.**
+
+**The lifetime is the hard part.** A set is a stack alloca that is zeroed afresh
+at every call, so a field that is nil at entry cannot carry anything from one
+encode to the next. `ptrs` is not allocated in the frame at all: `codecSeenGrow`
+allocates it in the ROOT arena and adopts the backing into a package-level
+reusable slice (`codecSeenTab`), because the set must outlive nested frames and
+because a per-call allocation in the root arena would leak on every call. An
+index has to obey both rules at once - root arena for survival, package-level
+reuse for cost - and the version tried here obeyed neither: it allocated the
+tables with `[]int32{:n}` in the current frame.
+
+**It broke at once, deterministically.** All three fixtures died at the first
+byte of the decode: `codec expected iface tag: got 0 at 1/294`. A dangling frame
+allocation would be intermittent; this is layout or identity, and it was not
+diagnosed before the attempt was reverted. What is now known to check first next
+time: whether any path adds to `ptrs` without going through `codecSeenAdd` (a nil
+index then makes `codecSeenInit` run mid-encode and reset the set), and whether the
+decoder shares the encoder's set.
+
+The fixtures earned their keep: a codec change that looked structurally right was
+caught in the first minute of running rather than after a bootstrap.
