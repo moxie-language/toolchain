@@ -807,3 +807,34 @@ graph it did not create and cannot validate, so any field in it may be a recycle
 value. Making durable creation the only way an SSA type is built is now the
 change with the best return, and it is the one the plan has been circling since
 §11.
+
+### 13.9 `ssaTypeOf` was reading a register out of a statement, and the 512 is a slice's Elem
+
+The stack for the wild type ends `buildSliceLit -> ssaFuncBuilder.emit ->
+durableForMember -> durableTypeForced -> durableTypeInner(512)`.
+
+Two findings, one fixed and one not yet.
+
+**Fixed: `emit` treated every instruction as a register.** Every instruction
+payload embeds `ssaInstr` first, and twelve of them - jump, if, return, runDefers,
+panic, defer, send, coverHit, constMemCpy, store, mapUpdate and the basic block -
+embed ONLY that. `ssaTypeOf` and `ssaSetType` assume a `ssaRegister` at the
+payload's start for every other kind, so for those twelve they were reading, and
+in `emit`'s durability step WRITING, whatever field happens to sit at the
+register's `typ` offset. For a const-memcpy node that field is `Bytes`: the walk
+was handed a node's byte count (512) as a type, and `ssaSetType` would have
+written a type pointer over that node's `ConstText`. `instrCarriesType` now gates
+both, so a statement instruction is no longer read or written as a register.
+
+**Not yet fixed: the 512 is the slice literal's element type.** With the gate in
+place the wild type is still 512 and the wildChild report never fires, which
+locates it precisely: `t` itself is 512 when `durableTypeInner` is entered, i.e.
+`durableForMember(512)`. In `buildSliceLit` the value handed to it comes from
+`types.NewArray(elemTyp, int64(n))`, where `elemTyp := sl.Elem` - so the SLICE
+TYPE of the composite literal has 512 in its `Elem` field, and 512 is also the
+literal's length. The next question is therefore who builds that Slice with a
+length in its element slot; the walk and the instructions are downstream of it.
+
+Verified on the committed tree: stage4 builds, mlkem-kat-ok, os-net-time-ok,
+tar-writes-land. The self-build still stops at twelve packages, now with a named
+panic instead of a SIGSEGV.

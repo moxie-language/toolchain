@@ -88,6 +88,17 @@ func durableTypeForced(t types.Type, memo *typeByType) (out types.Type) {
 	return durableTypeInner(t, memo, true)
 }
 
+// wildChild names the branch of the durable walk whose child type is not an
+// address. A corrupted child is fatal whichever branch finds it, and the branch
+// is the only thing that says which field of the parent was bad.
+func wildChild(t types.Type, site string) (bad bool) {
+	if t != nil && uintptr(unsafe.Pointer(t)) < 0x10000 {
+		println("durableTypeInner: wild child at", site, uint64(uintptr(unsafe.Pointer(t))))
+		return true
+	}
+	return false
+}
+
 func durableTypeInner(t types.Type, memo *typeByType, force bool) (out types.Type) {
 	if t == nil {
 		return nil
@@ -101,18 +112,24 @@ func durableTypeInner(t types.Type, memo *typeByType, force bool) (out types.Typ
 	}
 	var r types.Type
 	if u := types.AsPointer(t); u != nil {
+		wildChild(u.Base, "pointer.Base")
 		r = types.NewPointer(durableTypeInner(u.Base, memo, force)).Type()
 	}
 	if u := types.AsSlice(t); u != nil {
+		wildChild(u.Elem, "slice.Elem")
 		r = types.NewSlice(durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsArray(t); u != nil {
+		wildChild(u.Elem, "array.Elem")
 		r = types.NewArray(durableTypeInner(u.Elem, memo, force), u.Len).Type()
 	}
 	if u := types.AsTCMap(t); u != nil {
+		wildChild(u.Key, "map.Key")
+		wildChild(u.Elem, "map.Elem")
 		r = types.NewTCMap(durableTypeInner(u.Key, memo, force), durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsTCChan(t); u != nil {
+		wildChild(u.Elem, "chan.Elem")
 		r = types.NewTCChan(u.Dir, durableTypeInner(u.Elem, memo, force)).Type()
 	}
 	if u := types.AsSignature(t); u != nil {
@@ -2524,7 +2541,7 @@ func (fb *ssaFuncBuilder) emit(instr SSAInstruction) {
 	// the one place every instruction passes through, rather than at each
 	// creation site. durableForMember returns immediately for a type that is
 	// already package-lifetime.
-	if v := ssaMake(instr.ptr); v.SSAType() != nil {
+	if v := ssaMake(instr.ptr); instrCarriesType(ssaKind(v)) && v.SSAType() != nil {
 		ssaSetType(v, durableForMember(v.SSAType()))
 	}
 	growInstrs(&fb.currentBlock.Instrs, instr)
