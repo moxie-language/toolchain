@@ -381,6 +381,38 @@ func alloc(size uintptr, layout unsafe.Pointer, td unsafe.Pointer) (res unsafe.P
 	if a == nil {
 		runtimePanic("alloc: nil arena")
 	}
+	// The slot must hold an arena. A stack address here means the arena stack
+	// itself was written wrongly, and the switch ring records every write, so the
+	// report names the switches that could have done it
+	// (docs/plan-member-parallel.md 13.38).
+	// An arena is an mmap'd region, never a stack object: a slot value that lies
+	// on the stack is the wrong pointer no matter how plausible its fields look,
+	// and a stack frame copied into that shape is exactly what a stale slot holds.
+	if poisonFreeArmed && curArenaReadReports < 8 && (!arenaShapeOK(a) || !arenaInLiveList(a)) {
+		curArenaReadReports++
+		printstring("ALLOC-BAD fnTop=")
+		printuint64(uint64(int64(fnTop)))
+		printstring(" a=")
+		printuint64(uint64(uintptr(unsafe.Pointer(a))))
+		printstring(" size=")
+		printuint64(uint64(size))
+		printstring("\n")
+		n := CurSwitchCount()
+		k := int32(0)
+		for k < 8 && k < n {
+			o, c, d, kind := CurSwitchAt(n - 1 - k)
+			printstring("  sw old=")
+			printuint64(uint64(o))
+			printstring(" new=")
+			printuint64(uint64(c))
+			printstring(" dep=")
+			printuint64(uint64(int64(d)))
+			printstring(" kind=")
+			printuint64(uint64(int64(kind)))
+			printstring("\n")
+			k++
+		}
+	}
 	return ArenaAllocTD(a, align(size), (*RawType)(td))
 }
 
@@ -675,9 +707,32 @@ func ManualFrameDepth() (n int32) {
 }
 
 // CurrentArena returns the active arena (top of function stack).
+curArenaReadReports int32
+
 func CurrentArena() (a *Arena) {
 	if domainRoot == nil {
 		return nil
+	}
+	// fnTop out of range, or a slot that does not hold an arena, means the arena
+	// stack itself is wrong - and every allocation from here on works in another
+	// frame's memory. The read is the last point where the slot index is still
+	// available, so report there (docs/plan-member-parallel.md 13.38).
+	if poisonFreeArmed && curArenaReadReports < 8 {
+		bad := domainRoot.fnTop < 0 || domainRoot.fnTop >= int32(len(domainRoot.fnStack))
+		if !bad {
+			a = domainRoot.fnStack[domainRoot.fnTop]
+			bad = a != nil && !arenaShapeOK(a)
+		}
+		if bad {
+			curArenaReadReports++
+			printstring("CURARENA-READ fnTop=")
+			printuint64(uint64(int64(domainRoot.fnTop)))
+			printstring(" stacklen=")
+			printuint64(uint64(int64(len(domainRoot.fnStack))))
+			printstring("\n")
+			SovPrintStackWords(20)
+			printstring("\n")
+		}
 	}
 	return domainRoot.fnStack[domainRoot.fnTop]
 }
@@ -721,9 +776,26 @@ func curEvNote(kind uint8, old, new *Arena) {
 
 // SetCurrentArena overwrites the top of the function arena stack.
 // Used by hashmap owner-arena switching. Caller must save/restore.
+curArenaBadReports int32
+
 func SetCurrentArena(a *Arena) {
 	if domainRoot == nil {
 		return
+	}
+	// The one place that can catch a bad current-arena pointer while the caller
+	// that produced it is still on the stack. arenaBump's check (§13.23) runs
+	// after the damage: by then the pointer has been read out of the slot and
+	// every frame in between has been reading another frame's memory
+	// (docs/plan-member-parallel.md 13.38). Four compares.
+	if poisonFreeArmed && a != nil && !arenaShapeOK(a) && curArenaBadReports < 8 {
+		curArenaBadReports++
+		printstring("CURARENA-BAD a=")
+		printuint64(uint64(uintptr(unsafe.Pointer(a))))
+		printstring(" fnTop=")
+		printuint64(uint64(int64(domainRoot.fnTop)))
+		printstring("\n")
+		SovPrintStackWords(20)
+		printstring("\n")
 	}
 	prev := domainRoot.fnStack[domainRoot.fnTop]
 	curEvNote(evSet, prev, a)
@@ -5482,6 +5554,27 @@ func printRawStackWords(n int32) {
 // arena. It is the same test arenaBump applies, factored out so the places that
 // read an arena out of a slot - the fn stack, the stable slot, the root - can
 // say WHICH slot held a non-arena instead of faulting inside it.
+// arenaInLiveList reports whether a is one of the arenas the runtime currently
+// holds. An arena is created by ArenaNew, sovNewArena or FnArenaPush, and every
+// one of those adds it to liveArenaHead; the root arena is added when the domain
+// starts. A current-arena slot naming anything else is wrong, and unlike a shape
+// test this cannot be satisfied by a stack frame that happens to look like an
+// arena.
+func arenaInLiveList(a *Arena) (ok bool) {
+	if a == nil {
+		return false
+	}
+	if a == trueRootArena() || uintptr(unsafe.Pointer(a)) == rootArenaAddr() {
+		return true
+	}
+	for p := liveArenaHead; p != nil; p = p.liveNext {
+		if p == a {
+			return true
+		}
+	}
+	return false
+}
+
 func arenaShapeOK(a *Arena) (ok bool) {
 	if a == nil {
 		return false

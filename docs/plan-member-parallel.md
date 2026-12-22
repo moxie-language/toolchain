@@ -1860,3 +1860,31 @@ inside. The current-arena slot, not the codec, is the thing to fix.
 pointer that is a mapped arena. The check already exists in `arenaBump` (§13.23) but
 it runs after the damage; the same shape test belongs in the writers, where the
 stack address is still available to name.
+
+### 13.39 Three checks at the writers, and none of them fires
+
+The arena-stack slots are written in three places and read in two, so the check
+went into all of them, gated by `MOXIE_POISON_FREE` so a normal build pays nothing:
+
+- `SetCurrentArena`: a pushed pointer that does not have the shape of an arena.
+- `CurrentArena`: `fnTop` out of range, or a slot that is not an arena.
+- `alloc`: the slot it is about to allocate in, tested with `arenaShapeOK` AND
+  `arenaInLiveList` - the second compares against `liveArenaHead`, the root arena
+  and `rootArenaAddr`, so a stack frame that merely looks like an arena cannot pass
+  it the way it passes the shape test.
+
+None of the three reports anything before the indexed build dies. That is a
+result, not a no-op: the bad arena pointer the gdb frame in §13.38 showed does not
+arrive through the arena stack. The slot holds a pointer that IS in the live list,
+so either the live list is not the set of arenas I think it is, or the corruption is
+one level down - a field of a live arena or of the group it names, not the slot.
+
+The gdb frame that started this was `sovAddRec(g=0x7fff8df804f0)` with `g` a stack
+address, reached as `a.owner` from an arena that passed every test. `a.owner` is a
+`*sovGroup`, groups are root-allocated by `sovGroupTake`, and `sovReleaseArena`
+clears `a.owner` when the arena is pooled - so the question is which of those three
+facts is not true in this build.
+
+**Next:** validate `a.owner` where it is used (`sovAddRec`'s caller and
+`ArenaAllocTD`), the same way `a` was just validated. The chain to explain is now
+one field, not a stack.
