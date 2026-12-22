@@ -897,3 +897,39 @@ around `errors`/`bytealg`/`math/bits` at all.
 The lesson generalises beyond this line: a kind test that reads the payload is
 only valid for payloads that tag themselves, and the codebase tags them in two
 different places. `toInstr().kind` is the single reliable source.
+
+### 13.12 After the fix: the build is slow, not broken, and G0 already has its instrument
+
+With §13.11 in place the reproducer no longer crashes. It runs: twenty packages
+reach `ci-free` before a bound expires, and the run then sits for thirty minutes
+inside `moxielang.dev/pkg/token`, a 124-member package. The failure mode has
+changed from "dies after twelve" to "takes hours", which is a different problem
+and a much better one.
+
+Two operational facts.
+
+**G0 needs no new instrumentation.** `memLine` already stamps `dt` - the wall
+time since the previous `memLine` call in that domain - and the `ci-pre`,
+`ci-tc`, `ci-ssa` and `ci-free` markers already carry it, so the split the gate
+asks for is in any build log. Parsing the `mem    ci-* <pkg> ... dt=Nms` lines
+and summing per tag gives it; `ci-tc`'s dt is the declaration pass, `ci-ssa`'s the
+member table, `ci-free`'s the member loop.
+
+**Measured that way on the twenty-package run, before `pkg/token`:** the member
+loop is 97.9% of the `ci-*` time (374.3s of 382.2s over ten completed packages),
+against the plan's 96.8% from the profile of record. The plan's central premise -
+the member loop is the whole game - reproduces on today's compiler.
+
+**The 1GB box is not why it is slow.** A run under `scripts/moxbox.sh` sat in
+`mxregexp` for thirty-six minutes at 100% of one core and 495MB RSS; the same
+binary under a 4GB scope did four packages in twenty minutes and then thirty in
+`pkg/token`. RSS never approached the cap, so this is compile time, not
+throttling. It also means the plan's 1482s profile cannot be compared with a
+legacy-built compiler: that profile is `mxc-fix1`, a stage4-built compiler at its
+fixpoint, and the whole reason for this work is that no such compiler can be
+produced today.
+
+**What the next round needs:** one self-build allowed to run to completion
+(hours, not minutes), then `s2 == s3` and the G0 numbers from that log. The
+running job is that attempt; it is bounded at two hours and its log is
+`/tmp/s114.log`.
