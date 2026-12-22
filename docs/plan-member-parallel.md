@@ -709,3 +709,35 @@ descriptor, not the value. `PrimeRK` is a plain `uint32`, so the recorded type
 should be `i32` and nothing should override it. The next step is to print what
 `g.typ` holds for `PrimeRK` at that site and where it was set, then record the
 storage type rather than guessing it from the pointee.
+
+### 13.6 The bytealg type is a dead pointer type, and it is fixed
+
+The `{ i64, ptr }` storage type for `PrimeRK` was not the store-site heuristic.
+Tracing `resolveGlobalDeclType` for `internal/bytealg`'s three package variables
+printed
+
+    GDBG decl name=@"internal/bytealg.PrimeRK" typ={i64, ptr} raw=ptr ptr=yes
+
+`raw=ptr ptr=yes` is the tell: `g.typ` IS a pointer, and `AsPointer` finds it, but
+its `Base` reads nil. `resolveGlobalDeclType` treats a nil pointee as "unknown"
+and declares the storage as an interface type, which is where `{ i64, ptr }`
+comes from - and every scalar load of that variable then loads a two-word struct.
+A dead pointer type answers the tag question and lies about its pointee, which is
+the same failure the signature crash had: a type that outlived its arena.
+
+The fix is the same shape as `bindSignature`. `ptrTypeOf` in `ssa_builder.mx` is
+now the single place a package member's storage pointer is built, and it returns
+the pointer through `durableForMember`, so it is created in the package arena at
+the moment the member is registered. It also refuses a nil member type with a
+message naming the member, instead of silently producing a pointer to nil.
+
+Measured after the change: the three bytealg declarations print `typ=i32`, clang
+accepts `internal/bytealg`, and the build reaches twelve packages `ci-free`
+against eight before - past `internal/bytealg` for the first time.
+
+**The next fault, already located.** The build now dies with a SIGSEGV inside
+`types.AsPointer` (`pkg/types/tc_types.mx:61`) after `math/bits` reaches
+`ci-ssa` and `internal/cpu` completes. That is a dead type being classified, so
+it is the same family again and the same rule applies: whatever type it is being
+asked about must be made durable where it is created, not where it is read. The
+next instrument is the name of the type `AsPointer` is given at that point.

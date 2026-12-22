@@ -1737,6 +1737,22 @@ func varDeclType(p *SSAPackage, d *syntax.VarDecl, obj *types.TCVar) (typ types.
 	return typ
 }
 
+// ptrTypeOf is the pointer-to-storage type of a package member. A nil member
+// type is a bug upstream, not a shape to paper over: the emitter then declares
+// the storage as an interface type and every scalar load of that variable
+// becomes a struct load, which clang rejects on the first arithmetic use.
+func ptrTypeOf(t types.Type, what string) (out types.Type) {
+	if t == nil {
+		panic("package member has no type: " | what)
+	}
+	// The pointer is package state: an SSAGlobal outlives the member that first
+	// mentioned it, and a pointer created in a member arena is dead by the time
+	// the emitter declares the storage. A dead one still answers AsPointer, but
+	// its Base reads as nil, and the emitter then declares the variable as an
+	// interface - which is how a uint32 became a {i64, ptr} storage type.
+	return durableForMember(types.NewPointer(t).Type())
+}
+
 // newSSAGlobal is a free function so the node it builds is allocated in this
 // function's own frame arena and returned by value, instead of accumulating in
 // the caller's sovereign arena one call at a time.
@@ -1744,7 +1760,7 @@ func newSSAGlobal(p *SSAPackage, name string, obj *types.TCVar, typ types.Type) 
 	return &SSAGlobal{kind: ValKindGlobal, 
 		name:   name,
 		object: obj,
-		typ:    types.NewPointer(typ).Type(),
+		typ:    ptrTypeOf(typ, name),
 		pos:    0,
 		pkg:    p,
 	}
@@ -6745,7 +6761,7 @@ func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {
 				saveDurable := durableBegin()
 				g = &SSAGlobal{kind: ValKindGlobal, 
 					name: e.Value,
-					typ:  types.NewPointer(ob.Typ).Type(),
+					typ:  ptrTypeOf(ob.Typ, e.Value),
 					pkg:  impPkg,
 				}
 				impPkg.SetMember(e.Value, newMemberGlobal(g))
@@ -9093,7 +9109,7 @@ func (fb *ssaFuncBuilder) buildPkgMember(pn *types.PkgName, memberName string) (
 			saveDurable := durableBegin()
 			g = &SSAGlobal{kind: ValKindGlobal, 
 				name: memberName,
-				typ:  types.NewPointer(ob.Typ).Type(),
+				typ:  ptrTypeOf(ob.Typ, memberName),
 				pkg:  impPkg,
 			}
 			impPkg.SetMember(memberName, newMemberGlobal(g))
@@ -10029,7 +10045,7 @@ func (fb *ssaFuncBuilder) tryConstArrayMemcpy(lhs, rhs syntax.Expr) (handled boo
 			g3 := (*SSAGlobal)(impPkg.Members.globalOf(lv.Value))
 			ok7 := g3 != nil
 			if !ok7 {
-				g3 = &SSAGlobal{kind: ValKindGlobal, name: lv.Value, typ: types.NewPointer(v.Typ).Type(), pkg: impPkg}
+				g3 = &SSAGlobal{kind: ValKindGlobal, name: lv.Value, typ: ptrTypeOf(v.Typ, lv.Value), pkg: impPkg}
 				impPkg.SetMember(lv.Value, newMemberGlobal(g3))
 			}
 			dst = ssaMake(unsafe.Pointer(g3))
@@ -10571,7 +10587,7 @@ func (fb *ssaFuncBuilder) buildPkgMemberAddr(pn *types.PkgName, memberName strin
 			saveDurable := durableBegin()
 			g = &SSAGlobal{kind: ValKindGlobal, 
 				name: memberName,
-				typ:  types.NewPointer(ob.Typ).Type(),
+				typ:  ptrTypeOf(ob.Typ, memberName),
 				pkg:  impPkg,
 			}
 			impPkg.SetMember(memberName, newMemberGlobal(g))
