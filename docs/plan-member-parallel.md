@@ -2029,3 +2029,49 @@ now prints from the faulting stack pointer. Steps 1, 2 and 4 are then as written
 
 **What has not changed.** G1 onwards, and the reason the parallel work comes after
 the memory work rather than beside it.
+
+## 17. Status at round 43, and the shortest path out
+
+This is the honest state of the work, and it is written so that whichever round
+reads it next does not have to reconstruct it from the log.
+
+**Verified, on the committed tree.**
+
+- stage4 builds with `-a`; `mlkem-kat`, `os-net-time`, `tar-writes-land`,
+  `codeccycle` (both modes) and `codecphase` pass, with the dead-memory pattern on
+  and off.
+- The indexed seen-set scan is byte-identical in output to the linear scan (§13.41)
+  and 23x faster on an encode large enough to measure (§13.34).
+- The codec's index returned the wrong entry for one address registered twice; fixed
+  by returning the lowest match (§13.35), with a verifier that reports zero
+  disagreements.
+- The index was reallocating its tables on every encode through a `resize(s, 0)`
+  length test; fixed, and the indexed compiler's peak fell from 2129MB to 960MB
+  (§13.41).
+- Instruments: SIGQUIT sampler, dead-memory pattern, inaccessible frees, per-index
+  verification, arena shape checks, group liveness word, range-table invariant,
+  per-phase timing, function and statement traces, and now sixty-four stack words
+  from the faulting stack pointer in the SIGSEGV handler (§16, §13.43).
+
+**Not done, and why.**
+
+- **No self-build completes.** The plain build crashes after eight packages in
+  `arenaBump` on an arena whose page is not mapped (§13.42). Every instrument that
+  slows the build hides it (§13.43), so the flaw is a dangling arena reference whose
+  target's fate depends on allocation order, and the stack the handler now prints is
+  the missing evidence.
+- **G0 is not measured.** It cannot be: it compares against a stage4-built compiler,
+  and there is not one.
+- **G1 to G7 have not started**, for the reason §15 states - the compiler's memory
+  discipline is what parallelism multiplies.
+
+**The shortest path, in order.**
+
+1. Pick a reproduction target whose closure does not include `mxregexp`. The
+   `pkg/mxutil` target does include it, which is why several rounds stalled in
+   `parseRepeat` instead of crashing: the quadratic encode is in the closure.
+2. Warm the package cache with a self-build, then run that target plain. Read the
+   `sp+N` lines the handler prints, resolve the code addresses with `addr2line`,
+   and the caller of `arenaBump` is named.
+3. Fix the dangling reference that names.
+4. Turn the index on by default, re-measure, and only then start §9's G0.
