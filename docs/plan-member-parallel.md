@@ -981,3 +981,23 @@ in place above, and summarised here because the order of work changed:
    against 96.8% in the profile of record. The plan's central premise reproduces.
 5. **What is still open, in order:** the self-build completing (`s2`), `s2 == s3`,
    then G0 from that log, then G1. Everything after G1 is unchanged.
+
+### 13.14 Where the wall clock goes now: one package, forty-five minutes
+
+With the trace gated the build reaches twenty `ci-free` in nine minutes and then
+spends forty-five minutes inside `moxielang.dev/pkg/token` (124 members) with both
+workers busy and no crash, no clang failure and no wild type. The log stops
+advancing entirely in that window - not a slow trickle, nothing.
+
+The per-member diagnostics did not name it: `MOXIE_EMIT_DIAG=1` and
+`MOXIE_TIME_DIAG=1` were set for the run and only `EAF0...` arena-census lines
+appeared, no `EAF nf=...` and no `TIME nf=...`. `cctx.emitDiag` is read from the
+environment where the compile context is created, and package compiles happen in
+worker domains, so the worker's context never got the flag. Setting it per domain
+is what makes the per-member instrument usable here, and that is a one-line fix in
+whichever function constructs a worker's context.
+
+Until then the fact stands on its own: one member of `token` - or one phase of
+one member - takes longer than the whole of the rest of the build so far. The
+plan's §1.1 says the largest member in the profile of record was 20.9s, so this is
+either a pathological function or a phase that is quadratic in something.
