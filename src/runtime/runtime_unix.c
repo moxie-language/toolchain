@@ -82,6 +82,31 @@ static void signal_handler(int sig, siginfo_t *info, void *context) {
 			fault_addr = uctx->uc_mcontext.pc;
 		#endif
 	#endif
+	// The OPERAND address, printed for the reader and never fed to addr2line
+	// (see the note above): for a bad read or write it names the pointer that
+	// was bad, which the instruction alone cannot, and it is the difference
+	// between "the destination was wrong" and "the source was freed".
+	// Hand-rolled because this file does not include stdio.
+	{
+		char msg[48];
+		int n = 0;
+		const char *pre = "  fault operand=0x";
+		for (const char *p = pre; *p; p++) {
+			msg[n++] = *p;
+		}
+		uintptr_t a = (uintptr_t)info->si_addr;
+		int started = 0;
+		for (int shift = (int)(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+			unsigned d = (unsigned)((a >> shift) & 0xf);
+			if (d != 0 || started || shift == 0) {
+				msg[n++] = (char)(d < 10 ? ('0' + (int)d) : ('a' + (int)d - 10));
+				started = 1;
+			}
+		}
+		msg[n++] = '\n';
+		ssize_t wr = write(2, msg, (size_t)n);
+		(void)wr;
+	}
 	// No chain is printed: this runtime emits no frame pointers, and the
 	// stack scan that would reconstruct one cannot tell a data word from an
 	// address in these binaries.

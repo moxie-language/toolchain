@@ -774,3 +774,36 @@ then twelve packages - but the general fix the plan already argued for is to mak
 durable creation the ONLY way an SSA type or a shared value is built, so the
 class closes rather than being sampled. That is the change to make next if the
 site-by-site route stops paying.
+
+### 13.8 The wild type is in the durable walk, and the operand address was the datum
+
+Two instruments were needed and both are now in the tree.
+
+**The faulting operand.** `moxie_handle_fatal_signal` printed the faulting
+instruction and nothing else, so "bad destination" and "freed source" were
+indistinguishable. The C handler now prints `fault operand=0x...` from
+`si_addr` (hand-formatted, the file has no stdio), next to the instruction
+address rather than instead of it. That answered the codec question immediately:
+the operand is `0x200`, not a buffer pointer, so `codecWriteRaw` was never the
+fault - the crash is above it.
+
+**A Type that is not an address.** `types.AsPointer` compared `t.TypeTag` first,
+and the tag IS the first word of the object, so a Type holding `512` faulted on
+the comparison itself. The check now runs before the tag read, prints the value
+and a raw stack, and panics:
+
+    types.AsPointer: wild type 512
+    ... durableTypeInner ...
+
+So the durable walk is handed a `Pointer` whose `Base` is 512 - a type object
+whose field was overwritten, which is the same recycled-arena story as
+`bindSignature` and `ptrTypeOf`, one level further in. `codecWriteRaw` and
+`mxutil.ReadFile` are innocent; the stack that named them was the *encode* that
+happened to be running.
+
+This is the third instance in the same class, and it is the one that argues for
+the general fix rather than a fourth site patch: `durableTypeInner` walks a type
+graph it did not create and cannot validate, so any field in it may be a recycled
+value. Making durable creation the only way an SSA type is built is now the
+change with the best return, and it is the one the plan has been circling since
+§11.

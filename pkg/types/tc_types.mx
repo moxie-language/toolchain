@@ -58,7 +58,23 @@ func AsSlice(t Type) (v *Slice) {
 	return (*Slice)(unsafe.Pointer(t))
 }
 func AsPointer(t Type) (v *Pointer) {
-	if t == nil || t.TypeTag != typeapi.TagPointer {
+	if t == nil {
+		return nil
+	}
+	// BEFORE the tag is read: the tag IS the first word of the object, so a
+	// Type that is not an address at all faults on the comparison itself and
+	// nothing downstream ever gets the chance to name it.
+	if p := uintptr(unsafe.Pointer(t)); p < 0x10000 {
+		// A Type is a tagged pointer to a concrete type object. One that is not
+		// an address at all is a corrupted value - the tag read faults well
+		// before any caller can check it - so name it and answer "not a
+		// pointer" instead of dying inside memcpy or the tag lookup.
+		println("types.AsPointer: wild type", uint64(p))
+		runtime.SovPrintStackWords(16)
+		println("")
+		panic("types.AsPointer: a Type that is not an address")
+	}
+	if t.TypeTag != typeapi.TagPointer {
 		return nil
 	}
 	return (*Pointer)(unsafe.Pointer(t))
