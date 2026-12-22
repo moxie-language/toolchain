@@ -1113,3 +1113,25 @@ The measurement also names the slow packages for the first time: `math` takes 10
 seconds and `math/bits` 18 in a 17-package build, which is the shape the plan's
 §1.1 predicted (a few packages holding most of the time) but at much larger
 absolute numbers than the profile of record.
+
+### 13.19 The live-arena list is not an oracle for slice backing
+
+The next slice of durable creation was meant to be the dead-backing push from
+§13.17, so a check was added to `slicePush`: before the growth copy, test whether
+the source backing lies inside a region of a live arena (walking `liveArenaHead`),
+print it and panic if not, armed by `MOXIE_PUSH_CHECK`.
+
+It fired immediately - `push: source backing is not in a live arena ptr=... len=41
+cap=82 elem=1`, from `syscall.Stat -> syscall.fstatat -> ByteSliceFromString` -
+which looked like the answer. It was not. Run with the panic replaced by a capped
+report, the build produced **forty** such lines with sane, freshly allocated
+buffers (`len=512 cap=1024`, `len=1024 cap=2048`, the doubling series) and then
+went on to stall exactly as before, without faulting. So the pushes it names are
+fine and the oracle is wrong: `liveArenaHead` does not contain every arena a
+slice's backing can live in - sovereign group data arenas and manual frames are
+the obvious gaps - and a membership test against it reports live memory as dead.
+
+The check is reverted. What it does establish is worth keeping: the compiler's
+slices routinely live in arenas this list does not cover, which is the same
+mechanism that releases them early, and any future check has to ask the arena the
+allocation came from rather than a global registry.
