@@ -692,3 +692,20 @@ instead of `i32` - so the emitter is taking the type of the variable's storage
 record rather than the variable's type. Whether legacy gets this right is the
 first thing to check, because that decides whether it is a stage4-only emitter
 bug or a shared one.
+
+**Where the wrong type comes from, most likely.** Legacy compiles the same source
+(every build in this session ran `legacy/moxie build` over this tree), so it
+emits `i32` and the defect is stage4-only. In `ir_emit.mx` the store walk records
+a global's LLVM type into `e.globalTypes`, and it overrides the stored value's
+type with the global's pointee type whenever that type is a struct:
+
+    if gt != "" && gt != "ptr" && gt != "i8" && gt[0] == '{' && vt[0] != '{' {
+        vt = gt
+    }
+
+That rule turns a scalar store into a struct-typed load when the global's
+recorded type is a struct, which is exactly what `{ i64, ptr }` looks like - a
+descriptor, not the value. `PrimeRK` is a plain `uint32`, so the recorded type
+should be `i32` and nothing should override it. The next step is to print what
+`g.typ` holds for `PrimeRK` at that site and where it was set, then record the
+storage type rather than guessing it from the pointee.
