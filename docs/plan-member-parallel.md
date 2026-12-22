@@ -1518,3 +1518,36 @@ than on the read, which is too late by then.
 
 The codec index stays out. The fixture still measures it: 5.14s linear against
 0.26s indexed, same output.
+
+### 13.32 A bequest is only a promise if the struct outlives the arena
+
+`sovInvalidateArena` skips any group whose `ctxArena` is not the arena being
+released, on the rule that a relocation moved the receiver and the new arena will
+release the group. That rule assumes the GROUP STRUCT survives the arena - and the
+struct is allocated in the arena that held the receiver when the group was created,
+which can be the arena being released right now. When it is, the group is not
+bequeathed by anyone: its memory is about to be unmapped or recycled, and its range
+entry in `domainRoot.sovRanges`/`sovRangeOwners` stays behind pointing at it. A
+later pointee lookup then returns a pointer into dead memory, which is exactly the
+"read of `g.magic` faults" that §13.31 could not explain any other way.
+
+The fix retires such a group when the arena that holds its struct is released:
+unregister its data range, mark it released and dead, drop `g.data`, and count it
+as a refused release as before.
+
+Measured:
+
+| build | before | after |
+| --- | --- | --- |
+| `mxc build ./_mxc_stage4` (linear codec) | 20 packages, then the quadratic stall | 20 packages, then the quadratic stall |
+| `mxc build ./pkg/mxutil` (indexed codec) | segfault at 0 packages | segfault at **4** packages |
+
+So it is not the whole story, and it is not nothing: retiring groups whose struct
+dies moved the indexed run four packages past the point where it used to die
+instantly. The fixtures are unchanged: `mlkem-kat`, `os-net-time`, `codeccycle`
+all pass.
+
+The remaining crash is the next round's question, and it should start from the same
+place this one ended: which arena a group struct is allocated in, and whether every
+release path proves the struct is going before it promises the group to another
+arena.

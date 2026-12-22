@@ -4379,6 +4379,28 @@ func sovInvalidateArena(a *Arena) {
 	// holding thousands of entries.
 	for _, g := range a.sovGroupList {
 		if g == nil || g.released || g.recv == nil || g.ctxArena != a {
+			// A group whose ctxArena is another arena is a BEQUEST: a relocation
+			// moved its receiver, and that other arena's exit releases it. That
+			// promise only holds if the group struct itself outlives this arena -
+			// and the struct is allocated in the arena that held the receiver when
+			// it was created, which can be the arena being released here. Such a
+			// group cannot be bequeathed: its memory is about to be unmapped or
+			// recycled, and until now its range entry stayed in the table pointing
+			// at it, so a later pointee lookup returned a pointer into dead memory
+			// and the read of the first field faulted (plan
+			// docs/plan-member-parallel.md 13.31).
+			if g != nil && !g.released && sovAddrInArena(a, uintptr(unsafe.Pointer(g))) {
+				if g.data != nil {
+					for i := int32(0); i < g.data.nregions; i++ {
+						sovRangeUnregister(g.data.regions[i].base)
+					}
+				}
+				g.released = true
+				g.magic = sovGroupDead
+				g.data = nil
+				RecordSovReleaseRefused()
+				continue
+			}
 			RecordSovReleaseRefused()
 			continue
 		}
