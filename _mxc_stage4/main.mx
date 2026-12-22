@@ -10601,6 +10601,7 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 
 	// Phase 3: three-check dispatch loop
 	failed := false
+	stallIters := int32(0)
 	for {
 		allDone := true
 		for i := int32(0); i < n; i++ {
@@ -10611,6 +10612,16 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 		}
 		if allDone {
 			break
+		}
+		// A recorded failure stops dispatch, so with only this test the loop spins
+		// for ever: every worker idle, nothing dispatchable, no message. Measured
+		// on the self-build after a clang failure on internal/bytealg - forty
+		// minutes of ~60% CPU against a build that had already failed.
+		if failed {
+			// Do NOT join: a worker can be deep inside a member when another
+			// one reports the failure, and joining it waits for work nobody
+			// wants. The error is already printed by the collect path.
+			fatal("parallel build failed")
 		}
 
 		// On failure: close all ringAs to signal workers to stop, drain busy
@@ -10744,7 +10755,77 @@ func buildPkgsParallel(pkgs []*pkgInfo, triple, clang, tmpdir, cacheBase string,
 
 		// Join point
 		if !progress {
+			// TEMPORARY INSTRUMENT: a stall here is invisible - the phase
+			// markers are package-scoped, so the build looks idle. Report the
+			// state once every two minutes: who is busy, what is done, and
+			// which packages are still waiting and on what.
+			stallIters++
+			if stallIters == 120000 {
+				mxutil.WriteStr(2, "  STALL done=")
+				dn := int32(0)
+				for i := int32(0); i < n; i++ {
+					if done[i] {
+						dn++
+					}
+				}
+				mxutil.WriteStr(2, simpleItoa(dn) | "/" | simpleItoa(n) | " busy:")
+				for wi := int32(0); wi < int32(len(workers)); wi++ {
+					if workers[wi] != nil && workers[wi].busy {
+						mxutil.WriteStr(2, " " | simpleItoa(wi))
+					}
+				}
+				mxutil.WriteStr(2, " waiting:")
+				shown := int32(0)
+				for i := int32(0); i < n && shown < 6; i++ {
+					if !done[i] {
+						mxutil.WriteStr(2, " " | pkgs[i].path)
+						shown++
+					}
+				}
+				mxutil.WriteStr(2, " failed=")
+				if failed {
+					mxutil.WriteStr(2, "yes")
+				} else {
+					mxutil.WriteStr(2, "no")
+				}
+				mxutil.WriteStr(2, " workers=" | simpleItoa(int32(len(workers))) | " live=")
+				for wi := int32(0); wi < int32(len(workers)); wi++ {
+					if workers[wi] == nil {
+						mxutil.WriteStr(2, "nil ")
+					} else if workers[wi].busy {
+						mxutil.WriteStr(2, "busy ")
+					} else {
+						mxutil.WriteStr(2, "idle ")
+					}
+				}
+				mxutil.WriteStr(2, "\n")
+				// Name the unmet dependency of the first package that is
+				// neither done nor in flight: a stall with nothing busy means
+				// no package is ready, and this says which edge is missing.
+				for i := int32(0); i < n; i++ {
+					if done[i] || !needBuild[i] {
+						continue
+					}
+					mxutil.WriteStr(2, "  STALLDEP " | pkgs[i].path | " unmet:")
+					for _, j := range transDeps[i] {
+						if done[j] {
+							continue
+						}
+						mxutil.WriteStr(2, " " | pkgs[j].path | "(")
+						if needBuild[j] {
+							mxutil.WriteStr(2, "need")
+						} else {
+							mxutil.WriteStr(2, "skip")
+						}
+						mxutil.WriteStr(2, ")")
+					}
+					mxutil.WriteStr(2, "\n")
+					break
+				}
+			}
 			cUsleep(1000)
+		} else {
+			stallIters = 0
 		}
 	}
 

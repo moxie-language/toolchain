@@ -650,3 +650,45 @@ where the time is going.
 right tool for making the crash deterministic and was removed once it had served
 that purpose: it costs a memset of the whole region per reset, which roughly
 halved throughput.
+
+### 13.5 The stall was a failed build that never exited, and behind it a codegen bug
+
+With the signature crash gone the self-build stopped instead: eight packages
+compiled, then nothing for forty minutes at about 60% of a core. The dispatch
+loop's stall report (`STALL`, printed once every two minutes, with the state of
+every worker, the packages still waiting, and the unmet dependency of the first)
+named it in one run:
+
+    STALL done=3/39 busy: 0 ... failed=yes workers=2 live=busy idle
+    STALLDEP moxielang.dev/pkg/mxregexp unmet:
+
+`mxregexp` had no unmet dependency and was never dispatched, because
+`failed=yes` disables dispatch and the loop's only exit was `allDone`. The
+failure itself was a clang rejection, not a crash:
+
+    clang failed for internal/bytealg
+    internal_bytealg.ll:514:24: error: '%t12' defined with type '{ i64, ptr }'
+        but expected 'i32'
+      514 |   %t13 = mul i32 %t11, %t12
+
+So two defects, and the first is fixed: **a failed build now exits.** `fatal`
+reports it as soon as the flag is set, without joining a worker that may be deep
+inside a member nobody wants the result of. Verified: the reproducer now ends in
+seconds with `mxc: parallel build failed` where it previously burned forty
+minutes.
+
+The second is the next task, and it is a real codegen bug rather than a lifetime
+fault. The IR keeps the artifact (`clang-failed.ll` is written at the repo root,
+and the emitted module is under `tmp/mxc-build-<pid>/<hash>/`). The offending
+sequence is a package variable read:
+
+    %t11 = load i32, ptr %t4
+    %t12 = load {i64, ptr}, ptr @"internal/bytealg.PrimeRK"
+    %t13 = mul i32 %t11, %t12
+
+`PrimeRK` is `PrimeRK uint32 = 16777619` in `internal/bytealg/bytealg.mx`, an
+ordinary package variable, and the load is emitted with the type `{i64, ptr}`
+instead of `i32` - so the emitter is taking the type of the variable's storage
+record rather than the variable's type. Whether legacy gets this right is the
+first thing to check, because that decides whether it is a stage4-only emitter
+bug or a shared one.
