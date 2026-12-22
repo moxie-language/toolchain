@@ -1001,3 +1001,28 @@ Until then the fact stands on its own: one member of `token` - or one phase of
 one member - takes longer than the whole of the rest of the build so far. The
 plan's §1.1 says the largest member in the profile of record was 20.9s, so this is
 either a pathological function or a phase that is quadratic in something.
+
+### 13.15 `parseRepeat`, and a harness that costs a fifth of the build
+
+**The per-member instruments were never reaching the workers.**
+`cctx.emitDiag` and `cctx.blkDiagOn` were set in the caller that initialises the
+MAIN domain's context. A worker domain starts with its own nil `cctx` and builds
+one through `initCompileCtx`, so every package compile - which is where the time
+goes - ran with the diagnostics off. Both switches are now read inside
+`initCompileCtx`, and `MOXIE_TIME_DIAG=1 MOXIE_EMIT_DIAG=1` prints `TIME nf=...`
+lines from workers.
+
+**A single-package build is the cheap harness.** `mxc build -o out ./pkg/token`
+compiles that package and its closure - 17 packages instead of the self-build's 39
+- and reaches the stall in about ten minutes. `mxc` also prints `SSA mem fn=<name>`
+as it builds each function, so the stall is named without any new instrument.
+
+**The stall is `parseRepeat`.** The SSA-build marker prints `fn=parseRepeat` and
+nothing follows; the `EAF`/`TIME` line for that member never appears, so the time
+is in BuildBody for that one function, not in checks or emit. `parseRepeat` is
+fifty lines of recursive-descent parsing in `pkg/mxregexp/mxregexp.mx` - nothing
+that looks pathological at the source level, which is the interesting part: the
+compiler is spending minutes of SSA construction on a small function, and the
+profile of record's slowest member is 20.9s.
+
+The next instrument belongs inside BuildBody for one function, not around it.
