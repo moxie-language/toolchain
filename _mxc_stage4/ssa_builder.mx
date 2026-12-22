@@ -385,6 +385,27 @@ func addCompileError(msg string) {
 	runtime.SetCurrentArena(save)
 }
 
+// durableTraceOn gates the DBEGIN-odd report. It is a DEBUG instrument and it is
+// ruinously expensive when it fires in a loop: each event formats a line and
+// walks up to 65536 slots of the arena switch ring, and a cold self-build fires
+// it thousands of times. Measured instruction, not theory: with the report
+// unconditional, a build sat in one package for half an hour with the log frozen
+// between two identical ring dumps. Off unless MOXIE_DURABLE_TRACE is set.
+type durableTraceFlag struct {
+	durable bool
+	loaded  bool
+}
+
+durableTrace *durableTraceFlag = &durableTraceFlag{}
+
+func durableTraceOn() (on bool) {
+	if !durableTrace.loaded {
+		durableTrace.durable = getenv("MOXIE_DURABLE_TRACE") != ""
+		durableTrace.loaded = true
+	}
+	return durableTrace.durable
+}
+
 // durableBegin points allocation at the package arena and returns the arena to
 // restore. Compile-lifetime state created while a member's body is being built
 // (a new member, its signature, a type it instantiates) has to outlive the
@@ -415,7 +436,7 @@ func durableBegin() (save uintptr) {
 	// arena it is about to enter); any other value means the fn-stack slot was
 	// already wrong when the scope opened, and the scope then restores that wrong
 	// value at its close.
-	if cctx != nil && mem != 0 && save != mem && save != ca {
+	if durableTraceOn() && cctx != nil && mem != 0 && save != mem && save != ca {
 		sv := (*runtime.Arena)(unsafe.Pointer(save))
 		d := int64(0)
 		if save != 0 {

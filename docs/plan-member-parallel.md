@@ -933,3 +933,24 @@ produced today.
 (hours, not minutes), then `s2 == s3` and the G0 numbers from that log. The
 running job is that attempt; it is bounded at two hours and its log is
 `/tmp/s114.log`.
+
+### 13.13 The DBEGIN-odd report was costing most of the build
+
+`durableBegin` prints a report whenever the current arena is neither the member's
+nor the package's, and each report walks up to 65536 slots of the arena switch
+ring before formatting up to twelve of them. On a cold self-build the condition
+fires thousands of times, so the build spent its time formatting diagnostics: the
+log froze between two identical ring dumps and a package took half an hour.
+
+The report is now off unless `MOXIE_DURABLE_TRACE` is set.
+
+Measured: with it unconditional the same binary did four packages in thirty
+minutes and then sat in `pkg/token`; with the gate in place it does **twenty
+packages in nine minutes**, and no DBEGIN line is printed at all. The condition is
+still worth chasing - it says a durable scope is opening on an arena that is
+neither - but it is a trace, not a progress meter.
+
+One more thing this run exposes: the `STALL` report from §13.6 fires while both
+workers are busy, so it reports slowness as a stall. It should say so only when
+nothing is in flight; the line prints the worker states, so the reader can tell,
+but the label is wrong.
