@@ -392,7 +392,14 @@ func alloc(size uintptr, layout unsafe.Pointer, td unsafe.Pointer) (res unsafe.P
 	// any shape test can run. Ask the kernel instead: mincore says whether the page
 	// exists, and this is the only check that can run before touching it
 	// (docs/plan-member-parallel.md 13.42).
-	if poisonFreeArmed && curArenaReadReports < 8 && addrMapped(unsafe.Pointer(a)) == 0 {
+	// One mincore per arena CHANGE, not per allocation: the compiler allocates
+	// millions of times against a handful of arenas, so caching the last checked
+	// pointer keeps this at the cost of the switches. An arena pointer into an
+	// unmapped page is the shape of the crash in §13.42, and this is the only test
+	// that can run before the first field read.
+	if poisonFreeArmed && a != lastCheckedArena && curArenaReadReports < 8 {
+		lastCheckedArena = a
+		if addrMapped(unsafe.Pointer(a)) == 0 {
 		curArenaReadReports++
 		printstring("ARENA-UNMAPPED fnTop=")
 		printuint64(uint64(int64(fnTop)))
@@ -415,6 +422,7 @@ func alloc(size uintptr, layout unsafe.Pointer, td unsafe.Pointer) (res unsafe.P
 			printuint64(uint64(int64(kind)))
 			printstring("\n")
 			k++
+		}
 		}
 	}
 	if poisonFreeArmed && curArenaReadReports < 8 && (!arenaShapeOK(a) || !arenaInLiveList(a)) {
@@ -5840,6 +5848,7 @@ func ArenaFree(a *Arena) {
 // nobody should pay in a normal build.
 poisonFreeArmed bool
 ownerBadReports int32
+lastCheckedArena *Arena
 sovResetReports int32
 
 // SetPoisonFree arms the dead-memory pattern.

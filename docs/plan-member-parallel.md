@@ -2079,3 +2079,22 @@ reads it next does not have to reconstruct it from the log.
 **Verification at round 44, on the committed tree.** `moxie build -a ./_mxc_stage4`
 succeeds; `mlkem-kat`, `os-net-time`, `tar-writes-land`, `codeccycle` (linear and
 indexed) and `codecphase` all pass. That is the state a reader can start from.
+
+### 13.44 The machine got slower, and the reproduction went with it
+
+The page check was made always-on for one round, with a cache so it runs once per
+arena *change* rather than once per allocation. Result: twenty packages completed and
+the crash did not happen - and the run took fifteen minutes for what had taken three
+minutes for eight packages in §13.42.
+
+The check itself costs one `mincore` per arena switch, which in a compiler is one per
+function frame: measurable, and measurable in the direction that matters, because
+every extra microsecond per frame is time the defect does not spend in the window
+where it fires.
+
+So it is gated again. What this round adds to §13.43 is a second variable: the *box*
+is slower than it was this morning (`/tmp` at 76% of a 7.6GB tmpfs, other work on the
+machine), and the defect's window is narrow enough that the machine's speed is part
+of the reproduction conditions. A run that cannot reproduce has to say which of the
+two changed - the code or the machine - before it concludes anything about the
+defect.
