@@ -741,3 +741,36 @@ against eight before - past `internal/bytealg` for the first time.
 it is the same family again and the same rule applies: whatever type it is being
 asked about must be made durable where it is created, not where it is read. The
 next instrument is the name of the type `AsPointer` is given at that point.
+
+### 13.7 A crash stack from a worker, and the next fault it names
+
+`SovPrintStackWords` printed nothing from a worker because it needs `stackTop`,
+which is captured for the main thread only; every crash inside a compile worker
+therefore ended with an empty `from:` line. It now falls back to raw words from
+the current stack pointer when `stackTop` is zero, which is worse to read and
+names something instead of nothing.
+
+That immediately named the next fault. After `ptrTypeOf` the build reaches twelve
+packages and then dies with SIGSEGV, and the stack is
+
+    main.concatSources -> mxutil.ReadFile -> runtime.codecEncodeValue
+        -> runtime.codecWriteRaw -> (fault)
+
+so a []byte returned from `ReadFile` and encoded by the return protocol faults
+inside the raw copy. `ReadFile` itself is careful (it returns the buffer itself
+rather than a reslice, for the reason its comment gives), so the next question is
+whether the length or the destination is wrong at `codecWriteRaw`. The handler
+prints the faulting instruction but not `si_addr`, which is the datum that would
+settle read-versus-write; the comment in `moxie_handle_fatal_signal` already says
+so, and plumbing `si_addr` through the C trampoline is the cheapest next
+instrument.
+
+**The pattern is now undeniable, and it is the real work.** Every fault in this
+series is a value that outlived the arena that owns it: a signature read at emit
+(NOW FIXED by `bindSignature`), a member's pointer type read when the storage
+was declared (FIXED by `ptrTypeOf`), and now a slice inside the return protocol.
+Fixing them one crash at a time works - each one moves the build further, eight
+then twelve packages - but the general fix the plan already argued for is to make
+durable creation the ONLY way an SSA type or a shared value is built, so the
+class closes rather than being sampled. That is the change to make next if the
+site-by-site route stops paying.
