@@ -1738,3 +1738,31 @@ measurable one.
 The verify switch stays: it is ruinously slow, but it is the test that catches this
 class - an index that answers "a" where the scan answers "b" - and it belongs on
 whenever the index changes.
+
+### 13.36 A dead-memory pattern makes the next defect immediate and deterministic
+
+`MOXIE_POISON_FREE=1` makes `ArenaReset` overwrite every byte the arena handed out
+with `0xdd` before the region is reused. It is a pass over the whole frame, so it
+is off by default and it is a diagnostic, not a mode. What it buys is the thing the
+last twenty rounds could not get: a stale read no longer returns whatever the next
+frame happened to write there, so the reader fails on the FIRST bad read instead of
+faulting wherever the heap layout puts it.
+
+On the fixtures it changes nothing - `mlkem-kat` and `codeccycle` pass with it on
+and off, which is the control that says the pattern is not itself a bug.
+
+On the indexed compiler build it makes the failure deterministic. `mxc build
+./pkg/mxutil` with the index and the pattern on dies at once, at zero completed
+packages, with:
+
+    runtime.sovReleaseArena  alloc.mx:2108   fault operand=0x0
+
+instead of a segfault somewhere inside the codec after four packages, one that
+moved every time the build changed. `sovReleaseArena` reading a poisoned arena means
+a sovereign group still references a data arena that was RESET - not freed, reset -
+while the group was alive. That is a specific defect with a specific name, found in
+one run because the pattern does not lie about what is dead.
+
+The next round starts there: which path resets a sovereign data arena with a live
+group pointing at it, and why the reset's `arenaReleaseGroups` does not catch the
+group when the free path's does.

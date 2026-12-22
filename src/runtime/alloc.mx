@@ -2086,6 +2086,7 @@ func sovReleaseArena(a *Arena) {
 	// Measured: ~1 MB of root arena per CreateCertificate, 9.5 MB -> 112.9 MB
 	// over 100 calls, and 4,272 live groups after six.
 	arenaReleaseGroups(a)
+	arenaPoison(a)
 	arenaScopeFreed(a.scope, uintptr(a.alloc))
 	a.alloc = 0
 	if a.nregions > 1 {
@@ -5679,6 +5680,39 @@ func ArenaFree(a *Arena) {
 
 // ArenaReset resets the arena for reuse. Frees all regions except
 // the first, resets the first region's offset.
+// poisonFreeArmed makes ArenaReset overwrite the bytes the arena no longer owns.
+// Off by default: it is a pass over every live byte of a frame, which is a cost
+// nobody should pay in a normal build.
+poisonFreeArmed bool
+
+// SetPoisonFree arms the dead-memory pattern.
+func SetPoisonFree(on bool) {
+	poisonFreeArmed = on
+}
+
+// arenaPoison writes a recognisable pattern over the bytes an arena has handed
+// out. A stale pointer into a reset arena then reads 0xdddddddd rather than
+// whatever the next frame happened to leave there, so the magic words and shape
+// checks in the runtime fire on the FIRST bad read with a name, instead of the
+// fault moving around with the heap layout. Every defect in
+// docs/plan-member-parallel.md from 13.8 onward was of that kind: the same code
+// passes or dies depending on what reused the memory.
+func arenaPoison(a *Arena) {
+	if !poisonFreeArmed || a == nil {
+		return
+	}
+	for i := int32(0); i < a.nregions; i++ {
+		off := a.regions[i].off
+		if off == 0 {
+			continue
+		}
+		base := unsafe.Pointer(a.regions[i].base)
+		for k := uintptr(0); k < off; k++ {
+			*(*byte)(unsafe.Add(base, int32(k))) = 0xdd
+		}
+	}
+}
+
 func ArenaReset(a *Arena) {
 	if a == nil {
 		return
