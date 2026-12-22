@@ -284,12 +284,56 @@ type Array struct {
 }
 
 func NewArray(elem Type, n int64) (a *Array) {
-	a = (&Array{}); a.TypeTag = typeapi.TagArray; a.Len = n; a.Elem = elem; return a
+	saved := enterTypeAlloc()
+	a = (&Array{}); a.TypeTag = typeapi.TagArray; a.Len = n; a.Elem = elem;
+	leaveTypeAlloc(saved)
+	return a
 }
 func (t *Array) String() (s string) { return "[" | token.Itoa64(t.Len) | "]" | typeString(t.Elem) }
 
 // ----------------------------------------------------------------------------
 // Slice
+
+// typeAlloc is the arena every composite type constructor allocates in while it
+// is set. The SSA builder sets it to the PACKAGE arena for the duration of a
+// member's body, because a type a body creates can be read long after that
+// body's arena is released: that is the whole family of faults recorded in
+// docs/plan-member-parallel.md from 13.8 onward - a signature read at emit, a
+// storage pointer with no pointee, a statement payload read as a register, a
+// slice pushed into a released page. Copying at the point of use cannot fix it,
+// because the copy has to read the dead object; creating it in the package arena
+// can.
+//
+// A package binding would do, but package bindings are immutable outside init,
+// so the state lives behind a pointer that the builder mutates.
+type typeAllocState struct {
+	arena *runtime.Arena
+}
+
+typeAlloc *typeAllocState = &typeAllocState{}
+
+// SetTypeArena makes composite types allocate in a. nil restores the default
+// (the calling frame's arena).
+func SetTypeArena(a *runtime.Arena) {
+	typeAlloc.arena = a
+}
+
+// enterTypeAlloc returns the arena to restore, or nil when no type arena is set.
+func enterTypeAlloc() (saved *runtime.Arena) {
+	a := typeAlloc.arena
+	if a == nil {
+		return nil
+	}
+	saved = runtime.CurrentArena()
+	runtime.SetCurrentArena(a)
+	return saved
+}
+
+func leaveTypeAlloc(saved *runtime.Arena) {
+	if saved != nil {
+		runtime.SetCurrentArena(saved)
+	}
+}
 
 type Slice struct {
 	TypeTag typeapi.TypeTag
@@ -297,7 +341,10 @@ type Slice struct {
 }
 
 func NewSlice(elem Type) (s *Slice) {
-	s = (&Slice{}); s.TypeTag = typeapi.TagSlice; s.Elem = elem; return s
+	saved := enterTypeAlloc()
+	s = (&Slice{}); s.TypeTag = typeapi.TagSlice; s.Elem = elem;
+	leaveTypeAlloc(saved)
+	return s
 }
 func (t *Slice) String() (s string) { return "[]" | typeString(t.Elem) }
 
@@ -310,7 +357,10 @@ type Pointer struct {
 }
 
 func NewPointer(base Type) (p *Pointer) {
-	p = (&Pointer{}); p.TypeTag = typeapi.TagPointer; p.Base = base; return p
+	saved := enterTypeAlloc()
+	p = (&Pointer{}); p.TypeTag = typeapi.TagPointer; p.Base = base;
+	leaveTypeAlloc(saved)
+	return p
 }
 func (t *Pointer) Elem() (tv Type) { return t.Base }
 func (t *Pointer) String() (s string) { return "*" | typeString(t.Base) }
@@ -324,7 +374,10 @@ type TCMap struct {
 }
 
 func NewTCMap(key, elem Type) (t *TCMap) {
-	t = (&TCMap{}); t.TypeTag = typeapi.TagMap; t.Key = key; t.Elem = elem; return t
+	saved := enterTypeAlloc()
+	t = (&TCMap{}); t.TypeTag = typeapi.TagMap; t.Key = key; t.Elem = elem;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (t *TCMap) String() (s string) { return "map[" | typeString(t.Key) | "]" | typeString(t.Elem) }
 
@@ -346,7 +399,10 @@ type TCChan struct {
 }
 
 func NewTCChan(dir TCChanDir, elem Type) (t *TCChan) {
-	t = (&TCChan{}); t.TypeTag = typeapi.TagChan; t.Dir = dir; t.Elem = elem; return t
+	saved := enterTypeAlloc()
+	t = (&TCChan{}); t.TypeTag = typeapi.TagChan; t.Dir = dir; t.Elem = elem;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (t *TCChan) String() (s string) {
 	switch t.Dir {
@@ -372,10 +428,16 @@ type TCVar struct {
 }
 
 func NewTCVar(pkg *TCPackage, name string, typ Type) (t *TCVar) {
-	t = (&TCVar{}); t.Kind = ObjVar; t.Pkg = pkg; t.Name = name; t.Typ = typ; return t
+	saved := enterTypeAlloc()
+	t = (&TCVar{}); t.Kind = ObjVar; t.Pkg = pkg; t.Name = name; t.Typ = typ;
+	leaveTypeAlloc(saved)
+	return t
 }
 func NewTCField(pkg *TCPackage, name string, typ Type, anonymous bool) (t *TCVar) {
-	t = (&TCVar{}); t.Kind = ObjVar; t.Pkg = pkg; t.Name = name; t.Typ = typ; t.Anonymous = anonymous; return t
+	saved := enterTypeAlloc()
+	t = (&TCVar{}); t.Kind = ObjVar; t.Pkg = pkg; t.Name = name; t.Typ = typ; t.Anonymous = anonymous;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (v *TCVar) Object() (x Object) { return Object(unsafe.Pointer(v)) }
 func (v *TCVar) Exported() (ok bool) { return len(v.Name) > 0 && v.Name[0] >= 'A' && v.Name[0] <= 'Z' }
@@ -391,7 +453,10 @@ type TCStruct struct {
 }
 
 func NewTCStruct(fields []*TCVar, tags []string) (t *TCStruct) {
-	t = (&TCStruct{}); t.TypeTag = typeapi.TagStruct; t.Fields = fields; t.Tags = tags; return t
+	saved := enterTypeAlloc()
+	t = (&TCStruct{}); t.TypeTag = typeapi.TagStruct; t.Fields = fields; t.Tags = tags;
+	leaveTypeAlloc(saved)
+	return t
 }
 
 // TagText returns a struct field tag literal without its surrounding
@@ -454,11 +519,17 @@ type Tuple struct {
 }
 
 func NewTuple(vars ...*TCVar) (t *Tuple) {
-	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars; return t
+	saved := enterTypeAlloc()
+	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars;
+	leaveTypeAlloc(saved)
+	return t
 }
 // NewTupleOf is NewTuple for a slice the caller already has.
 func NewTupleOf(vars []*TCVar) (t *Tuple) {
-	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars; return t
+	saved := enterTypeAlloc()
+	t = (&Tuple{}); t.TypeTag = typeapi.TagTuple; t.Vars = vars;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (t *Tuple) Len() (n int32) { return len(t.Vars) }
 func (t *Tuple) At(i int32) (tv *TCVar) { return t.Vars[i] }
@@ -510,7 +581,10 @@ func NewSignature(recv *TCVar, params, results *Tuple, variadic bool) (s *Signat
 	if results == nil {
 		results = NewTuple()
 	}
-	s = (&Signature{}); s.TypeTag = typeapi.TagSignature; s.Recv = recv; s.Params = params; s.Results = results; s.Variadic = variadic; return s
+	saved := enterTypeAlloc()
+	s = (&Signature{}); s.TypeTag = typeapi.TagSignature; s.Recv = recv; s.Params = params; s.Results = results; s.Variadic = variadic;
+	leaveTypeAlloc(saved)
+	return s
 }
 func (t *Signature) Underlying() (tv Type) { return t.Type() }
 func (t *Signature) String() (s string) {
@@ -607,7 +681,10 @@ type IfaceMethod struct {
 
 // IfaceMethod constructor used by the bridge package.
 func NewTCIfaceMethod(name string, sig *Signature) (i *IfaceMethod) {
-	i = (&IfaceMethod{}); i.Name = name; i.Sig = sig; return i
+	saved := enterTypeAlloc()
+	i = (&IfaceMethod{}); i.Name = name; i.Sig = sig;
+	leaveTypeAlloc(saved)
+	return i
 }
 
 type TCInterface struct {
@@ -619,7 +696,10 @@ type TCInterface struct {
 }
 
 func NewTCInterface(methods []*IfaceMethod, embeds []Type) (t *TCInterface) {
-	t = (&TCInterface{}); t.TypeTag = typeapi.TagInterface; t.XMethods = methods; t.Embeds = embeds; return t
+	saved := enterTypeAlloc()
+	t = (&TCInterface{}); t.TypeTag = typeapi.TagInterface; t.XMethods = methods; t.Embeds = embeds;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (t *TCInterface) NumMethods() (n int32) { return len(t.AllMethods) }
 func (t *TCInterface) Method(i int32) (i2 *IfaceMethod) { return t.AllMethods[i] }
@@ -728,7 +808,10 @@ type TypeParam struct {
 }
 
 func NewTypeParam(obj *TypeName, constraint Type) (t *TypeParam) {
-	t = (&TypeParam{}); t.TypeTag = typeapi.TagParam; t.Obj = obj; t.Constraint = constraint; return t
+	saved := enterTypeAlloc()
+	t = (&TypeParam{}); t.TypeTag = typeapi.TagParam; t.Obj = obj; t.Constraint = constraint;
+	leaveTypeAlloc(saved)
+	return t
 }
 func (t *TypeParam) Underlying() (tv Type) { return t.Type() }
 func (t *TypeParam) String() (s string) {

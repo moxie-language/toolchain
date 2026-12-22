@@ -1080,3 +1080,36 @@ seconds while tracing is on. It works, but it fires on the first statement of
 whichever function is current when the interval elapses rather than holding the
 one that stopped, so it reads as noise unless the build is truly wedged - and a
 wedged build is now the rarer case.
+
+### 13.18 First slice of durable creation: composite types allocate in the package arena
+
+`types.SetTypeArena(a)` makes every composite type constructor allocate in `a`
+while it is set, and `SSAPackage.BuildBody` now sets it to the package arena for
+the duration of a member's body, so a type a body creates is package-lifetime from
+the moment it exists rather than being copied later. Fourteen single-line
+constructors are wrapped (Basic, Array, Slice, Pointer, map, chan, var, field,
+struct, tuple, tupleOf, signature, iface method, interface, type param, named);
+`NewNamedFull` and anything else with a multi-statement body is untouched this
+round.
+
+Measured, single-package harness (`mxc build ./pkg/token`):
+
+| package | before | after |
+| --- | --- | --- |
+| math/bits `ci-free` | 18836ms, 333MB | 18005ms, 330MB |
+| math `ci-free` | 118193ms, 412MB | 108461ms, 390MB |
+| array `ci-free` | 5134ms, 425MB | 5213ms, 412MB |
+
+So it is cost-neutral - slightly cheaper on two of the three - and the fixtures
+pass (`mlkem-kat-ok`, `os-net-time-ok`, `tar-writes-land`).
+
+**It did not change the stall.** The build still stops after `array` and sits in
+`mxregexp`, as before. That is a negative result with a use: the remaining fault
+is NOT composite-type allocation, so the next slice of durable creation must
+target what the trace named last - the slice pushed into a released page (§13.17)
+- rather than more type constructors.
+
+The measurement also names the slow packages for the first time: `math` takes 108
+seconds and `math/bits` 18 in a 17-package build, which is the shape the plan's
+§1.1 predicted (a few packages holding most of the time) but at much larger
+absolute numbers than the profile of record.
