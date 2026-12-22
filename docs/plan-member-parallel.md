@@ -1400,3 +1400,37 @@ itself has never produced a wrong answer when checked against the linear scan
 The arena-shape check in `arenaBump` stays: it is four compares, it passed a full
 `-a` build and every fixture, and it turns one class of silent corruption into a
 named panic. The index stays out.
+
+### 13.28 The fault is the domain root itself, on a worker thread
+
+gdb with line numbers:
+
+    #0 runtime.codecIsStableArenaAddr (p=0x7fffcfa02000) at codec.mx:212
+    #1 runtime.codecIsStableAddr
+    #2 runtime.retPointeeDies
+    #4 runtime.codecEncodeValue (typ=...pointer:named:ru...)
+    rax 0x0   rdi 0x7fffcfa02000
+
+Line 212 is `if domainRoot == nil {` - the first statement of the function, the
+one that reads the thread-local domain root. `rax` is zero, so the load faulted on
+a null base: **the thread that was encoding has no domain root to read.** Thread 3
+in the dump is a worker.
+
+Neither shape check fires (the fn-stack slot, the stable slot, `arenaBump`), which
+is consistent: nothing was the wrong arena, the thread had no arena bookkeeping at
+all.
+
+That reframes the whole class again, and it is the fourth time the trail has led
+here by a different route: the faults are never in the reader's logic, they are a
+thread reaching Moxie code without the thread-local state the code assumes. The
+codec index merely gives such a thread more to do before it gets there.
+
+The two shape checks stay - they cost four compares on the fn-stack and stable
+slots and they turn a silent bad-arena read into a named panic. The index stays
+out.
+
+**What to look at next:** which threads run Moxie code, how a worker's domain root
+and package-global block are set up, and whether anything can enter Moxie on a
+thread that never ran that setup - the runtime's own C entry points, a
+`runtime.Panic` path, the signal handler, or a thread the OS created without the
+runtime's knowledge.
