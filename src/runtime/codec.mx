@@ -1058,6 +1058,25 @@ func codecReadBytes(cb *CodecBuf) (v []byte) {
 type codecSeenSet struct {
 	ptrs  []unsafe.Pointer
 	count int32
+	// hash and chain are the address index: the scan over ptrs is linear and an
+	// encode visits every pointer in the graph, so without an index an encode of
+	// n pointers costs O(n^2) - measured at 4.3x the time for 2x the nodes on
+	// tests/features/codeccycle (docs/plan-member-parallel.md 13.23).
+	//
+	// OFF BY DEFAULT. It is correct for every program shape tested and it crashes
+	// the stage4 compiler when it compiles its own packages; that is unexplained
+	// and it is the reason this is a switch and not the implementation
+	// (docs/plan-member-parallel.md 13.31 onward). Set MOXIE_CODEC_SEEN_INDEX=1 to
+	// use it.
+	//
+	// The fields live INSIDE the struct because emitted code allocates it: stage4
+	// emits `alloca [64 x ptr]` (512 bytes, zeroed) and legacy allocates it at the
+	// size the runtime type reports, so the struct may grow up to that buffer and
+	// no emitted IR changes. Changing this layout REQUIRES `-a` for the compiler
+	// and for everything it links (docs/plan-member-parallel.md 13.22).
+	hash  []int32
+	chain []int32
+	mask  int32
 }
 
 // codecSeenCap bounds how many pointers ONE encode may register. Past the cap
@@ -1085,7 +1104,89 @@ codecSeenCap = 1 << 21
 // to 355 MB.
 codecSeenTab []unsafe.Pointer
 
+codecSeenIdxStart = 256
+
+// codecSeenIdxState carries the switch. The runtime has no accessor for the
+// environment, so the program sets it from its own: the compiler reads
+// MOXIE_CODEC_SEEN_INDEX at startup and calls SetCodecSeenIndex.
+type codecSeenIdxFlag struct {
+	on bool
+}
+
+codecSeenIdxState = &codecSeenIdxFlag{}
+
+// SetCodecSeenIndex turns the address index on or off. It must be called before
+// the first encode; the index is chosen per seen set at codecSeenInit.
+func SetCodecSeenIndex(on bool) {
+	codecSeenIdxState.on = on
+}
+
+func codecSeenIdxOn() (on bool) {
+	return codecSeenIdxState.on
+}
+
+func codecSeenSlot(p unsafe.Pointer, mask int32) (s int32) {
+	h := uint64(uintptr(p))
+	h ^= h >> 33
+	h *= 0xff51afd7ed558ccd
+	h ^= h >> 29
+	return int32(h) & mask
+}
+
+codecSeenIdxH []int32
+codecSeenIdxC []int32
+
+func codecSeenIdxGrow(n int32) (h []int32, c []int32) {
+	nh := n
+	if nh < codecSeenIdxStart {
+		nh = codecSeenIdxStart
+	}
+	hp := ArenaAlloc(RootArena(), uintptr(nh)*4)
+	cp := ArenaAlloc(RootArena(), uintptr(nh)*4)
+	h = unsafe.Slice((*int32)(hp), nh)
+	c = unsafe.Slice((*int32)(cp), nh)
+	for i := int32(0); i < nh; i++ {
+		h[i] = 0
+		c[i] = -1
+	}
+	return h, c
+}
+
+func codecSeenIdxAdopt(n int32) (h []int32, c []int32) {
+	if len(codecSeenIdxH) < n {
+		h, c = codecSeenIdxGrow(n)
+		codecSeenIdxH = resize(h, 0)
+		codecSeenIdxC = resize(c, 0)
+		return h, c
+	}
+	return resize(codecSeenIdxH, n), resize(codecSeenIdxC, n)
+}
+
+func codecSeenRehash(ss *codecSeenSet) {
+	n := int32(len(ss.hash)) * 2
+	h, c := codecSeenIdxGrow(n)
+	codecSeenIdxH = resize(h, 0)
+	codecSeenIdxC = resize(c, 0)
+	m := n - 1
+	for i := int32(0); i < ss.count; i++ {
+		s := codecSeenSlot(ss.ptrs[i*2], m)
+		c[i] = h[s] - 1
+		h[s] = i + 1
+	}
+	ss.hash = h
+	ss.chain = c
+	ss.mask = m
+}
+
 func codecSeenInit(ss *codecSeenSet) {
+	if codecSeenIdxOn() && ss.hash == nil {
+		ss.hash, ss.chain = codecSeenIdxAdopt(codecSeenIdxStart)
+		ss.mask = int32(len(ss.hash)) - 1
+		for i := int32(0); i < int32(len(ss.hash)); i++ {
+			ss.hash[i] = 0
+			ss.chain[i] = -1
+		}
+	}
 	ss.ptrs = resize(codecSeenTab, 0)
 	ss.count = 0
 }
@@ -1133,6 +1234,12 @@ func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 // entry (it only needs the address), and the pair index is the back-reference
 // index, so the two tables stay position-aligned.
 func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
+	if ss.hash != nil {
+		for e := ss.hash[codecSeenSlot(p, ss.mask)] - 1; e >= 0 && e < ss.count; e = ss.chain[e] {
+			if ss.ptrs[e*2] == p && uintptr(ss.ptrs[e*2+1]) >= sz { return e }
+		}
+		return -1
+	}
 	for i := int32(0); i < ss.count; i++ {
 		if ss.ptrs[i*2] == p && uintptr(ss.ptrs[i*2+1]) >= sz { return i }
 	}
@@ -1146,6 +1253,14 @@ func codecSeenAdd(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	}
 	ss.ptrs = push(ss.ptrs, p, unsafe.Pointer(sz))
 	n := ss.count
+	if ss.hash != nil {
+		if (n+1)*2 > int32(len(ss.hash)) {
+			codecSeenRehash(ss)
+		}
+		s := codecSeenSlot(p, ss.mask)
+		ss.chain[n] = ss.hash[s] - 1
+		ss.hash[s] = n + 1
+	}
 	ss.count++
 	return n
 }

@@ -1582,3 +1582,41 @@ table's own storage or from the read itself - the two things left.
 The registration check and the liveness word stay. They cost nothing on a healthy
 run, they caught an ordering error in this round, and they close off the write side
 of the range table as a source.
+
+### 13.34 The indexed scan lands, off by default
+
+The address index is in the tree and it is not on. `codecSeenSet` carries
+`hash`, `chain` and `mask`; `codecSeenInit` allocates the tables only when the
+switch is set; `codecSeenLookup` uses the chain walk when `hash != nil` and the
+linear scan when it is not, so a set without an index behaves exactly as before
+and the two paths share one `ptrs` array.
+
+The switch is `runtime.SetCodecSeenIndex(bool)`. The runtime has no accessor for
+the environment, so the compiler reads `MOXIE_CODEC_SEEN_INDEX` at startup and
+calls it, the same way it reads the other diagnostic switches; a test program can
+call it directly, which `tests/features/codeccycle` now does when it is given
+`indexed` as its first argument.
+
+Measured through the fixture, whole process, in the box:
+
+| run | time |
+| --- | --- |
+| `codeccycle` (linear) | 5.81s |
+| `codeccycle indexed` | **0.25s** |
+
+Both print `codec-cycle-ok n=80000` and `codec-big-ok len=11534336
+sum=1470627840`. `mlkem-kat`, `os-net-time` and `tar-writes-land` pass with the
+switch off and `mlkem-kat` passes with it on.
+
+**Why it is not the default.** With the switch on, the stage4 compiler crashes
+when it compiles its own packages (four packages, then a segfault inside the
+codec's arena-stability walk), and that is unexplained. Everything checked so far
+is clean: the index's answers match the linear scan over fourteen packages
+(§13.25), `domainRoot` is not nil (§13.28), the range and owner tables agree
+(§13.30), the write path stores only live groups (§13.33). The remaining
+difference between a program and the compiler is that the compiler opens manual
+arena phases and encodes across them.
+
+A switch with a documented blocker is the honest form for a 23x optimisation that
+cannot yet be turned on: the work is in the tree, the fixture gates it, and the
+default path is untouched.
