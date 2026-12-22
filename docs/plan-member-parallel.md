@@ -1969,3 +1969,35 @@ whether the page behind a pointer exists, which is the only test that can run
 *before* the first field read of an arena. It is wired into `alloc` behind the
 poison switch and has not yet fired, because the poison path does not reach the
 crash; it belongs on the default path when the next round resumes.
+
+### 13.43 The defect hides from every instrument that slows the build
+
+Round 40 found that the plain default build crashes on `./pkg/mxutil` after eight
+packages. Every attempt to observe it since has made it go away, and the pattern is
+now unambiguous:
+
+| run | result |
+| --- | --- |
+| default, warm cache | crash at 8 packages, 318MB, `arenaBump` on an unmapped arena |
+| default + `mincore` check on every allocation | 20+ packages, no crash, still running at the bound |
+| default + `MOXIE_POISON_FREE` | 20 packages, no crash |
+| default pinned to one CPU | 4 packages in fifteen minutes, no crash |
+| default, built `-a`, cold cache | 20+ packages, no crash |
+
+Anything that slows the build, or changes the memory layout, hides it. That is the
+signature of a race between domains or of a read of memory whose contents depend on
+allocation order - and the practical consequence matters more than the diagnosis:
+**reproduce first, instrument second, and never instrument the path you are trying to
+reproduce on.**
+
+Two instruments added this round, both gated:
+
+- the SIGSEGV handler now prints sixty-four words from the FAULTING stack pointer,
+  read out of the ucontext, instead of relying on the Moxie-side report - which
+  formats from the handler's own stack and printed an empty `from:` line on every
+  worker-thread fault;
+- `addrMapped`, a `mincore` wrapper, answers whether the page behind a pointer
+  exists before the first field read.
+
+Neither has fired yet, because no run since has reached the crash. They are in the
+tree for the run that does.

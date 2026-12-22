@@ -17,6 +17,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
+
+int moxie_addr_mapped(void *p);
 #include <ucontext.h>
 
 // Coverage dump support: read an environment variable and open a path for
@@ -108,9 +110,74 @@ static void signal_handler(int sig, siginfo_t *info, void *context) {
 		ssize_t wr = write(2, msg, (size_t)n);
 		(void)wr;
 	}
-	// No chain is printed: this runtime emits no frame pointers, and the
-	// stack scan that would reconstruct one cannot tell a data word from an
-	// address in these binaries.
+	// The STACK, printed here rather than from the Moxie side: the Moxie report
+	// formats from the stack it is running on, which in a fault is the handler's
+	// own, and the "from:" line came out empty on every worker-thread fault. The
+	// faulting SP is in the ucontext, so the words that matter are reachable
+	// without guessing. Sixty-four words, hex, one per line, because a reader
+	// resolves them with addr2line and a decimal dump (the Moxie side) is
+	// unreadable for that.
+	{
+		uintptr_t fsp = 0;
+		ucontext_t *fuc = (ucontext_t *)uctx;
+		#if __APPLE__
+			#if __arm64__
+				fsp = fuc->uc_mcontext->__ss.__sp;
+			#elif __linux__ || __x86_64__
+				fsp = fuc->uc_mcontext->__ss.__rsp;
+			#endif
+		#elif __linux__
+			#if __x86_64__
+				fsp = fuc->uc_mcontext.gregs[REG_RSP];
+			#elif __i386__
+				fsp = fuc->uc_mcontext.gregs[REG_ESP];
+			#elif __arm__
+				fsp = fuc->uc_mcontext.arm_sp;
+			#else
+				fsp = fuc->uc_mcontext.sp;
+			#endif
+		#endif
+		if (fsp != 0 && moxie_addr_mapped((void *)fsp)) {
+			uintptr_t *w = (uintptr_t *)fsp;
+			for (int i = 0; i < 64; i++) {
+				char line[24];
+				int m = 0;
+				const char *pre2 = "  sp+";
+				for (const char *q = pre2; *q; q++) {
+					line[m++] = *q;
+				}
+				unsigned off = (unsigned)(i * 8);
+				char tmp[8];
+				int tn = 0;
+				if (off == 0) {
+					tmp[tn++] = '0';
+				}
+				while (off > 0) {
+					tmp[tn++] = (char)('0' + (int)(off % 10));
+					off /= 10;
+				}
+				while (tn > 0) {
+					line[m++] = tmp[--tn];
+				}
+				const char *mid2 = " 0x";
+				for (const char *q = mid2; *q; q++) {
+					line[m++] = *q;
+				}
+				uintptr_t v = w[i];
+				int started = 0;
+				for (int shift = (int)(sizeof(uintptr_t) * 8) - 4; shift >= 0; shift -= 4) {
+					unsigned d = (unsigned)((v >> shift) & 0xf);
+					if (d != 0 || started || shift == 0) {
+						line[m++] = (char)(d < 10 ? ('0' + (int)d) : ('a' + (int)d - 10));
+						started = 1;
+					}
+				}
+				line[m++] = '\n';
+				ssize_t wr2 = write(2, line, (size_t)m);
+				(void)wr2;
+			}
+		}
+	}
 	moxie_handle_fatal_signal(sig, fault_addr);
 }
 
