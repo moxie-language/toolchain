@@ -1147,6 +1147,14 @@ func codecSeenSlot(p unsafe.Pointer, mask int32) (s int32) {
 codecSeenIdxH []int32
 codecSeenIdxC []int32
 
+// codecSeenIdxCap is the length of the reusable backing. It has to be stored:
+// `resize(s, 0)` keeps the backing but reports length 0, so a test against len()
+// reallocates on every call - which is what happened, and it turned a reusable
+// table into a root-arena allocation per encode. Measured on the compiler: 3.1GB
+// mapped after four packages against 400MB for the linear scan
+// (docs/plan-member-parallel.md 13.41).
+codecSeenIdxCap int32
+
 func codecSeenIdxGrow(n int32) (h []int32, c []int32) {
 	nh := n
 	if nh < codecSeenIdxStart {
@@ -1160,15 +1168,15 @@ func codecSeenIdxGrow(n int32) (h []int32, c []int32) {
 		h[i] = 0
 		c[i] = -1
 	}
+	codecSeenIdxCap = nh
+	codecSeenIdxH = h
+	codecSeenIdxC = c
 	return h, c
 }
 
 func codecSeenIdxAdopt(n int32) (h []int32, c []int32) {
-	if len(codecSeenIdxH) < n {
-		h, c = codecSeenIdxGrow(n)
-		codecSeenIdxH = resize(h, 0)
-		codecSeenIdxC = resize(c, 0)
-		return h, c
+	if codecSeenIdxCap < n {
+		codecSeenIdxGrow(n)
 	}
 	return resize(codecSeenIdxH, n), resize(codecSeenIdxC, n)
 }
@@ -1176,8 +1184,6 @@ func codecSeenIdxAdopt(n int32) (h []int32, c []int32) {
 func codecSeenRehash(ss *codecSeenSet) {
 	n := int32(len(ss.hash)) * 2
 	h, c := codecSeenIdxGrow(n)
-	codecSeenIdxH = resize(h, 0)
-	codecSeenIdxC = resize(c, 0)
 	m := n - 1
 	for i := int32(0); i < ss.count; i++ {
 		s := codecSeenSlot(ss.ptrs[i*2], m)

@@ -1912,3 +1912,28 @@ compare the emitted object files. If the bytes are identical, the index does not
 change any output and the crash is timing in code that was always wrong; if they
 differ, the difference is the semantic effect of the index and it can be bisected a
 package at a time, which is minutes rather than hours.
+
+### 13.41 The index reallocated its tables on every encode
+
+The compiled evidence for §13.40's first branch is in: a fixture built twice, once
+with the linear scan and once with the index, produces **the same binary** -
+`ed0fd7114fa76ab5`, 2441736 bytes, identical sha256. The index changes no output.
+
+That made the memory numbers worth another look. With the index on, the compiler was
+at `rss=2129MB maps=539 mapMB=3126` after four packages, against ~400MB for the
+linear scan after twenty. The cause was mine: `codecSeenIdxGrow` stored the grown
+tables back with `resize(h, 0)`, which keeps the backing but reports length 0 - and
+`codecSeenIdxAdopt` tested `len(codecSeenIdxH) < n`. A zero length is always less
+than 256, so **every encode allocated two fresh root-arena tables**. The reusable
+table never was one.
+
+Fixed by keeping the tables at full length and storing their size in
+`codecSeenIdxCap`, which is what the adopt test now uses. Measured after:
+
+| build | before | after |
+| --- | --- | --- |
+| indexed `./pkg/mxutil` | 4 packages, 2129MB | 6 packages, **960MB** at the last completed one |
+| fixtures | pass | pass, and `codeccycle` still 0.23s |
+
+The crash remains, six packages in. What changed is the budget it happens in: the
+compiler is no longer burning the root arena on a table it already had.
