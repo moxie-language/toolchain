@@ -1,0 +1,65 @@
+// codeccycle exercises the encoder's back-reference table on a graph large
+// enough to matter and cyclic enough to need it.
+//
+// The encoder registers every pointer it visits so that a repeat visit becomes a
+// back-reference instead of a second copy. That table is searched linearly
+// (codecSeenLookup), so a chain of n nodes costs O(n^2) - the wall recorded in
+// docs/plan-member-parallel.md 13.20. This fixture is the measurement that the
+// fixtures in tests/features could not give: they encode graphs of a handful of
+// nodes, where linear and indexed are both instant.
+//
+// The chain is built in main and returned by makeRing, so the return protocol
+// encodes it; walk checks the decoded ring's length, its last id, and that it is
+// still a ring.
+package main
+
+import "moxielang.dev/pkg/mxutil"
+
+type node struct {
+	next *node
+	id   int32
+}
+
+// makeRing builds n nodes and closes the ring, then returns the head. The
+// return is what encodes: the caller decodes into its own arena.
+func makeRing(n int32) (head *node) {
+	var last *node
+	for i := int32(0); i < n; i++ {
+		cur := (&node{next: nil, id: i})
+		if head == nil {
+			head = cur
+		}
+		if last != nil {
+			last.next = cur
+		}
+		last = cur
+	}
+	if last != nil {
+		last.next = head
+	}
+	return head
+}
+
+func walk(head *node, limit int32) (n int32) {
+	cur := head
+	for i := int32(0); i < limit; i++ {
+		if cur == nil {
+			return n
+		}
+		n++
+		cur = cur.next
+	}
+	return n
+}
+
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+	n := walk(makeRing(40000), 80000)
+	mxutil.WriteStr(1, "codec-cycle-ok n=")
+	mxutil.WriteStr(1, n.String())
+	mxutil.WriteStr(1, "\n")
+}

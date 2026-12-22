@@ -1245,3 +1245,41 @@ do not, so there is a bug in the index that the fixtures cannot see. It is
 reverted until there is a test that exercises it - a round trip over a large
 cyclic graph - because "it passed mlkem-kat" is not evidence about a 100k-node
 graph.
+
+### 13.23 A fixture that measures the wall, and where the index still breaks
+
+`tests/features/codeccycle` builds a ring of 40000 nodes in `makeRing` and
+returns it, so the return protocol encodes the whole graph, back-references and
+cycle included; `walk` then counts 80000 steps to prove it still decodes as a
+ring. It prints `codec-cycle-ok n=80000`.
+
+Measured, whole-process wall time in the box:
+
+| nodes | linear (today) | indexed |
+| --- | --- | --- |
+| 20000 | 0.79s | - |
+| 40000 | 3.40s | **0.14s** |
+
+4.3x the time for 2x the nodes is the quadratic, on a graph small enough to run
+in a fixture. The index (address hash, open-addressed, chain per entry, tables
+reused from a package-level root-arena backing exactly as `codecSeenTab` is)
+turns the same 40000-node encode into 0.14s and still decodes correctly.
+
+**It is not in yet.** With the index, `mxc build ./pkg/token` segfaults after
+four packages, and the stack is always the same:
+
+    mxutil.ReadFile -> codecEncodeValue -> codecWriteRaw
+
+with no fault operand printed. Without the index the same build reaches twenty
+packages, so the fixture's graph is not the shape that breaks it: the compiler
+encodes something the fixture does not - several sets live at once across worker
+domains, and large raw blocks (the 11MB file that `codecWriteRaw` is writing).
+
+Two hypotheses are ruled out by measurement: per-encode allocation (the second
+attempt reused the tables and still crashed) and the chain-indexing bug from
+§13.21 (fixed, and the fixture would have caught it).
+
+Ruled out as the *cause* of the four-package crash, that is. What remains is that
+the index and the compiler's encode paths disagree somewhere the fixture cannot
+see, and the next step is a smaller graph that does reproduce it - start with a
+`ReadFile`-shaped return (a large `[]byte`) through a function boundary.
