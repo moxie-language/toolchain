@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <ucontext.h>
 
 // Coverage dump support: read an environment variable and open a path for
@@ -179,6 +180,25 @@ static void sample_handler(int sig, siginfo_t *info, void *uctx) {
 	msg[n++] = '\n';
 	ssize_t wr = write(2, msg, (size_t)n);
 	(void)wr;
+}
+
+// moxie_addr_mapped reports whether the page containing p is mapped in this
+// process. mincore answers for a mapped range and fails with ENOMEM for an
+// unmapped one, which is the only cheap test that distinguishes "freed and
+// returned to the kernel" from "mapped but stale" - a distinction every check in
+// the arena code needs and none of them had. p must be readable to call this, so
+// callers pass the ADDRESS, never a dereference.
+int moxie_addr_mapped(void *p) {
+	unsigned char vec = 0;
+	long pg = sysconf(_SC_PAGESIZE);
+	if (pg <= 0) {
+		return 0;
+	}
+	uintptr_t a = (uintptr_t)p & ~((uintptr_t)pg - 1);
+	if (mincore((void *)a, (size_t)pg, &vec) == 0) {
+		return 1;
+	}
+	return 0;
 }
 
 void moxie_register_fatal_signals(void) {

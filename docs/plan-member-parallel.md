@@ -1937,3 +1937,35 @@ Fixed by keeping the tables at full length and storing their size in
 
 The crash remains, six packages in. What changed is the budget it happens in: the
 compiler is no longer burning the root arena on a table it already had.
+
+### 13.42 The crash is not the index's: the default build does it too
+
+The control that should have been run forty rounds ago: the **linear** compiler, no
+switches, `mxc build ./pkg/mxutil`.
+
+    8 packages, rss=318MB, then
+    panic: runtime error at 0x...2b1ea3: caught signal SIGSEGV
+      fault operand=0x7c6534422000
+    -> runtime.arenaBump, alloc.mx, the first field read of the arena
+
+Arena at an address with nothing mapped behind it, 318MB resident, no memory
+pressure at all. So every "the indexed codec crashes the compiler" statement in
+this document from §13.23 onward is wrong in its attribution: the compiler crashes
+in the default configuration, and the index changes only *where* it stops - six
+packages instead of eight - by changing the timing.
+
+That is worth stating plainly because it re-frames the work: there is no fast-path
+defect to fix before turning the index on. There is one defect, it is in the default
+build, and the index merely makes it arrive ~30% sooner.
+
+`MOXIE_POISON_FREE=1` hides it (twenty packages and still going when a fifteen
+minute bound stopped it) because the pattern makes every reset far more expensive
+and the build does not reach the same states in the same order. So the crash is
+reproducible with no switches at all, in two to four minutes, which is the harness
+the next round should use.
+
+**New instrument:** `addrMapped` - a `mincore` wrapper in the C runtime - answers
+whether the page behind a pointer exists, which is the only test that can run
+*before* the first field read of an arena. It is wired into `alloc` behind the
+poison switch and has not yet fired, because the poison path does not reach the
+crash; it belongs on the default path when the next round resumes.

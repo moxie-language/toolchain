@@ -388,6 +388,35 @@ func alloc(size uintptr, layout unsafe.Pointer, td unsafe.Pointer) (res unsafe.P
 	// An arena is an mmap'd region, never a stack object: a slot value that lies
 	// on the stack is the wrong pointer no matter how plausible its fields look,
 	// and a stack frame copied into that shape is exactly what a stale slot holds.
+	// An arena pointer into an unmapped page faults on the FIRST field read, before
+	// any shape test can run. Ask the kernel instead: mincore says whether the page
+	// exists, and this is the only check that can run before touching it
+	// (docs/plan-member-parallel.md 13.42).
+	if poisonFreeArmed && curArenaReadReports < 8 && addrMapped(unsafe.Pointer(a)) == 0 {
+		curArenaReadReports++
+		printstring("ARENA-UNMAPPED fnTop=")
+		printuint64(uint64(int64(fnTop)))
+		printstring(" a=")
+		printuint64(uint64(uintptr(unsafe.Pointer(a))))
+		printstring(" size=")
+		printuint64(uint64(size))
+		printstring("\n")
+		n := CurSwitchCount()
+		k := int32(0)
+		for k < 8 && k < n {
+			o, c, d, kind := CurSwitchAt(n - 1 - k)
+			printstring("  sw old=")
+			printuint64(uint64(o))
+			printstring(" new=")
+			printuint64(uint64(c))
+			printstring(" dep=")
+			printuint64(uint64(int64(d)))
+			printstring(" kind=")
+			printuint64(uint64(int64(kind)))
+			printstring("\n")
+			k++
+		}
+	}
 	if poisonFreeArmed && curArenaReadReports < 8 && (!arenaShapeOK(a) || !arenaInLiveList(a)) {
 		curArenaReadReports++
 		printstring("ALLOC-BAD fnTop=")
