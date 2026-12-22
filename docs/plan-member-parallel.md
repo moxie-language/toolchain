@@ -1323,3 +1323,36 @@ tables too, and where the tables came from is the next thing to establish.
 The index is reverted again. The fixture stays and is now the entry test for it:
 any version that cannot run `codeccycle` is not a candidate, and any version that
 runs it is not yet proven either.
+
+### 13.25 The compiler crash is in arenaBump, not in the codec's logic
+
+gdb launching the crashing build as a child (ptrace_scope allows that where
+attaching does not) gives the frame the runtime's own report never did:
+
+    #0 runtime.arenaBump (a=0x7fff81bc4000, size=16)
+    #1 runtime.ArenaAllocTD
+    #2 runtime.alloc (size=8)
+    #3 runtime.codecEncodeValue (cb=..., ss=0x7fffc14578b0, ptr=0x7fffa9002028)
+    #4.. runtime.codecEncodeValue, recursing on three pointers that cycle
+
+Two facts in that frame. The encoder is **following a cycle** - the same three
+pointers alternate down the stack - which happens when a back-reference is not
+recognised. And `arenaBump` is bumping an arena at `0x7fff81bc4000`, a STACK
+address: the current-arena pointer is not an arena at all.
+
+**The index's answers are not the difference.** Instrumenting `codecSeenLookup`
+so that every index miss falls back to the linear scan and reports a disagreement
+printed nothing: over fourteen compiled packages the index never said "absent"
+where the scan found a hit. That run also never crashed - it was still going when
+a 600s bound stopped it, after fourteen packages, where the same binary without
+the fallback died at zero. Pure reads cannot fix a bug, so what changed is timing
+and layout, which is the signature every fault in this campaign has had.
+
+So the index is very likely correct and the underlying defect is the one §13.16
+named by another route: something hands the allocator a current-arena pointer
+that came from a stack slot - an fn-stack or manual-phase slot that was reused.
+The index perturbs when that slot is stale, and the linear scan does not.
+
+The index stays out until that is fixed. The fixture and the measurements stay:
+the fix is worth 20x on the encode path, and it is blocked by an arena-lifetime
+defect rather than by its own design.
