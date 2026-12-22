@@ -1053,3 +1053,30 @@ types being walked out of memory that no longer holds them.
 The trace is gated by `MOXIE_FUNC_TRACE` and its check is a cached bool read, but
 it sits on the per-instruction path, so it is an instrument and not a permanent
 feature.
+
+### 13.17 With the trace on the stall becomes a crash in `slicePush`
+
+Running the single-package harness with `MOXIE_FUNC_TRACE=1` did not stall this
+time: it died with
+
+    fault operand=0x7f5ffd20a520
+    panic: runtime error at ... caught signal SIGSEGV
+      ... runtime.slicePush -> runtime.memcpy
+
+The operand is a heap address, so `slicePush` copied into a page that had been
+handed back - a stale slice header whose backing arena was released. The stall and
+the crash are the same defect observed through different timing: with the trace on,
+the extra work moves the allocation pattern far enough that the dead slice is used
+on a push instead of being used to compute a huge length somewhere else.
+
+That is the useful conclusion, and it is not new: every fault in §13.8 onward is a
+reference to arena memory that no longer holds what it did. `bindSignature`,
+`ptrTypeOf`, `instrCarriesType`/`instr.kind` each closed one site; the sites keep
+appearing because types and slices are still created in arenas that die before
+their last reader.
+
+**The watchdog** added to the trace prints the body and statement every thirty
+seconds while tracing is on. It works, but it fires on the first statement of
+whichever function is current when the interval elapses rather than holding the
+one that stopped, so it reads as noise unless the build is truly wedged - and a
+wedged build is now the rarer case.

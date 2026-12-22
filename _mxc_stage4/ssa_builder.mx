@@ -2134,6 +2134,7 @@ type funcTraceState struct {
 	name   string
 	ninstr int64
 	nstmt  int64
+	last   int64
 }
 
 funcTrace *funcTraceState = &funcTraceState{}
@@ -2154,6 +2155,21 @@ func funcTraceBegin(name string) {
 	funcTrace.ninstr = 0
 	funcTrace.nstmt = 0
 	mxutil.WriteStr(2, "    BF> " | name | "\n")
+}
+
+// funcTraceWatch reports the body and statement every thirty seconds, so a build
+// that stops advancing names where it stopped instead of leaving the last line to
+// be guessed from whatever printed before it.
+func funcTraceWatch() {
+	if !funcTraceOn() {
+		return
+	}
+	now := runtime.NowNano()
+	if funcTrace.last != 0 && now-funcTrace.last < 30000000000 {
+		return
+	}
+	funcTrace.last = now
+	mxutil.WriteStr(2, "    WATCH " | funcTrace.name | " stmt#" | simpleItoa64(funcTrace.nstmt) | " instr#" | simpleItoa64(funcTrace.ninstr) | "\n")
 }
 
 func funcTraceTick() {
@@ -2975,6 +2991,7 @@ func (fb *ssaFuncBuilder) buildStmt(s syntax.Stmt) {
 	if funcTraceOn() {
 		funcTrace.nstmt++
 		mxutil.WriteStr(2, "      ST " | funcTrace.name | " #" | simpleItoa64(funcTrace.nstmt) | " L" | simpleItoa(int32(sp.Line())) | "\n")
+		funcTraceWatch()
 	}
 	fb.curLine = int32(sp.Line())
 	if ls, ok := syntax.AsLabeledStmt(s); ok {
