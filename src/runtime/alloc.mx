@@ -5684,6 +5684,7 @@ func ArenaFree(a *Arena) {
 // Off by default: it is a pass over every live byte of a frame, which is a cost
 // nobody should pay in a normal build.
 poisonFreeArmed bool
+sovResetReports int32
 
 // SetPoisonFree arms the dead-memory pattern.
 func SetPoisonFree(on bool) {
@@ -5707,7 +5708,16 @@ func arenaPoison(a *Arena) {
 			continue
 		}
 		base := unsafe.Pointer(a.regions[i].base)
-		for k := uintptr(0); k < off; k++ {
+		// Region 0 begins with the Arena struct and its carved region table, and
+		// `off` counts from the region base. Poisoning from the base overwrote the
+		// struct itself, which is how the first version of this reported a fault
+		// inside sovReleaseArena: the pattern destroyed the bookkeeping instead of
+		// the data.
+		start := uintptr(0)
+		if i == 0 {
+			start = a.dataOff
+		}
+		for k := start; k < off; k++ {
 			*(*byte)(unsafe.Add(base, int32(k))) = 0xdd
 		}
 	}

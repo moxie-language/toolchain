@@ -1797,3 +1797,31 @@ arena that was reset with a live group pointing at it, and that is the next thin
 to fix. The linear build does not get past `pkg/token` in any time worth waiting
 for. Both routes to G0 run through the same defect, which is why §15 puts it before
 G1 rather than beside it.
+
+### 13.37 Correction: the pattern was overwriting the arena struct
+
+§13.36 is wrong about what it found, and the way it was wrong is worth keeping.
+
+`arenaPoison` is meant to fill the bytes an arena has *handed out*. It filled
+`[base, base+off)` instead, and for region 0 `base` is the start of the **Arena
+struct and its carved region table** - `off` counts from the region base, and the
+data begins at `dataOff`. So the first version scribbled 0xdd over the arena's own
+bookkeeping, which is why `sovReleaseArena` then faulted the instant a build
+started, deterministically, at zero packages.
+
+The pattern now starts at `dataOff` for region 0. With that correction:
+
+| run | result |
+| --- | --- |
+| fixtures, pattern on | `mlkem-kat`, `codeccycle` (both cases) pass - same as with it off |
+| indexed build, pattern on | 4 packages, then a segfault with no operand printed |
+
+So the "deterministic location" of §13.36 was an artifact of my own instrument, not
+a property of the defect, and the honest state is the one before it: the indexed
+build dies after four packages somewhere the runtime does not report.
+
+**The rule this earns.** An instrument that writes memory has to be as carefully
+scoped as the code it inspects: this is the second time in this campaign that a
+diagnostic was the fault being reported (the first was the DBEGIN report costing
+most of a build, §13.13). Re-run the fixture suite after any change to a pattern,
+and treat a "sudden determinism" as a suspect rather than a result.
