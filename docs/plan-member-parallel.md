@@ -1703,3 +1703,38 @@ The consequence for planning is that G0 cannot be reached by waiting. Step 1 of 
 needs the indexed scan, which means step 3 (the indexed crash) is not just the next
 item, it is the only item: everything else is downstream of a build that finishes
 in minutes rather than hours.
+
+### 13.35 The index was returning the wrong entry, and the index is what goes on the wire
+
+`MOXIE_CODEC_SEEN_VERIFY=1` makes every indexed lookup compare its answer with the
+linear scan. Inside the compiler, on the graphs only the compiler produces, it
+printed twenty-one disagreements in one build, all of the same shape:
+
+    IDX-HITDIFF idx=28 lin=27
+
+Two entries carry the same address with different encoded sizes - a struct shares
+its address with its first field - and both satisfy `entrySize >= pointeeSize`, so
+both are "valid" back-references *in memory*. They are not interchangeable on the
+wire: the number written is the entry index, and the decoder resolves it against
+the entry IT decoded at that number. The chain walk returned the newest match, the
+linear scan returned the oldest, and the encoder and decoder disagreed from that
+point on.
+
+That is the defect the whole campaign has been failing to name. Every fixture
+passed because every fixture returned the same answer both ways.
+
+The fix is one line of intent: the indexed lookup now walks its chain to the lowest
+matching entry, which is exactly what the linear scan returns. With that:
+
+| build | before | after |
+| --- | --- | --- |
+| `MOXIE_CODEC_SEEN_VERIFY=1`, indexed | 21 `IDX-HITDIFF`, dies at 4 packages | **0**, dies at 14 packages |
+| failure at 14 packages | segfault in the arena-stability walk | `out of memory: mmap 1048576 bytes failed, live 3222216704` |
+
+So the segfault is gone and what is left is memory: the compiler's own 3GB ceiling,
+reached while compiling `pkg/mxutil`'s closure. That is a different problem, and a
+measurable one.
+
+The verify switch stays: it is ruinously slow, but it is the test that catches this
+class - an index that answers "a" where the scan answers "b" - and it belongs on
+whenever the index changes.

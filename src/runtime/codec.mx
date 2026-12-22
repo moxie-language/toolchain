@@ -1110,7 +1110,8 @@ codecSeenIdxStart = 256
 // environment, so the program sets it from its own: the compiler reads
 // MOXIE_CODEC_SEEN_INDEX at startup and calls SetCodecSeenIndex.
 type codecSeenIdxFlag struct {
-	on bool
+	on     bool
+	verify bool
 }
 
 codecSeenIdxState = &codecSeenIdxFlag{}
@@ -1124,6 +1125,16 @@ func SetCodecSeenIndex(on bool) {
 func codecSeenIdxOn() (on bool) {
 	return codecSeenIdxState.on
 }
+
+// SetCodecSeenVerify makes every indexed lookup compare its answer with the
+// linear scan and report a difference. It is how the index is tested where it
+// matters - inside the compiler on the graphs that only it produces - and it is
+// ruinously slow, so it is a diagnostic and not a mode.
+func SetCodecSeenVerify(on bool) {
+	codecSeenIdxState.verify = on
+}
+
+codecSeenHitDiff int32
 
 func codecSeenSlot(p unsafe.Pointer, mask int32) (s int32) {
 	h := uint64(uintptr(p))
@@ -1233,10 +1244,51 @@ func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 // pointee, entrySize >= pointeeSize. The decoder's table stays one word per
 // entry (it only needs the address), and the pair index is the back-reference
 // index, so the two tables stay position-aligned.
+func codecSeenLinear(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
+	for i := int32(0); i < ss.count; i++ {
+		if ss.ptrs[i*2] == p && uintptr(ss.ptrs[i*2+1]) >= sz { return i }
+	}
+	return -1
+}
+
 func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	if ss.hash != nil {
+		// The lowest matching entry, exactly as the linear scan returns. Two
+		// entries can carry one address with different sizes (a struct shares its
+		// address with its first field), and the INDEX IS WHAT GOES ON THE WIRE:
+		// the decoder resolves it against the entry it decoded at that number, so
+		// "any valid match" is not good enough. Returning the newest match made
+		// the encoder and decoder disagree, which is the corruption this whole
+		// exercise was chasing (docs/plan-member-parallel.md 13.35).
+		best := int32(-1)
 		for e := ss.hash[codecSeenSlot(p, ss.mask)] - 1; e >= 0 && e < ss.count; e = ss.chain[e] {
-			if ss.ptrs[e*2] == p && uintptr(ss.ptrs[e*2+1]) >= sz { return e }
+			if ss.ptrs[e*2] == p && uintptr(ss.ptrs[e*2+1]) >= sz && (best < 0 || e < best) {
+				best = e
+			}
+		}
+		if best >= 0 {
+			if codecSeenIdxState.verify {
+				lin := codecSeenLinear(ss, p, sz)
+				if lin != best && codecSeenHitDiff < 20 {
+					codecSeenHitDiff++
+					printstring("IDX-HITDIFF idx=")
+					printuint64(uint64(int64(best)))
+					printstring(" lin=")
+					printuint64(uint64(int64(lin)))
+					printstring("\n")
+				}
+			}
+			return best
+		}
+		if codecSeenIdxState.verify && codecSeenHitDiff < 20 {
+			if lin := codecSeenLinear(ss, p, sz); lin >= 0 {
+				codecSeenHitDiff++
+				printstring("IDX-MISS2 lin=")
+				printuint64(uint64(int64(lin)))
+				printstring(" count=")
+				printuint64(uint64(int64(ss.count)))
+				printstring("\n")
+			}
 		}
 		return -1
 	}
