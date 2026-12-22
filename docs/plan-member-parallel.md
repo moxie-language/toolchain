@@ -1675,3 +1675,31 @@ last twenty rounds went into defects of exactly that kind - a pointer read after
 the arena that held it was released. Parallelising before those are gone would
 multiply the number of ways to reach them, which is why steps 1 to 3 come before G1
 and not after it.
+
+### 15.1 The manual-phase fixture passes both ways
+
+`tests/features/codecphase` builds a 4000-node ring and a 64KB byte slice inside
+`runtime.ManualArenaEnter(a)` and returns them through the return protocol, eight
+rounds, then exits the phase - the shape the compiler's member loop has, where
+every pointer-bearing return inside the emit window runs the codec with a manual
+frame on the arena stack.
+
+    codec-phase-ok sum=130830720      (linear scan)
+    codec-phase-ok sum=130830720      (indexed scan)
+
+Same result both ways, no crash. So a manual phase around the encode is not by
+itself what breaks the indexed run: the compiler does something else as well, and
+the fixture rules out the simplest version of the hypothesis in §15 step 3.
+
+### 15.2 The long self-build does not finish in 45 minutes
+
+A self-build with the index off, bounded at four hours, was still inside
+`moxielang.dev/pkg/token` after forty-five minutes with twenty of thirty-nine
+packages done. It was stopped. That is the wall stated in §15 measured rather than
+assumed: the build is not "slow", it is quadratic in a package's pointer count, and
+`token` is the package where that matters most.
+
+The consequence for planning is that G0 cannot be reached by waiting. Step 1 of §15
+needs the indexed scan, which means step 3 (the indexed crash) is not just the next
+item, it is the only item: everything else is downstream of a build that finishes
+in minutes rather than hours.
