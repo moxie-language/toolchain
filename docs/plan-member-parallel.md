@@ -1462,3 +1462,31 @@ pointee and that is not a cost a codec can carry. The shape checks stay.
 same way `arenaShapeOK` does for arenas. The pattern holds: every fault in this
 campaign has been a pointer that was already dead when it was read, and the list
 walks have not been checked yet.
+
+### 13.30 The range and owner tables are in step; the group is the dangling part
+
+`sovRangeOwner` binary-searches `domainRoot.sovRanges` (pairs) and returns
+`domainRoot.sovRangeOwners[k]`. Added a check that the two tables agree
+(`len(sovRanges)` even and `len(sovRangeOwners) == len(sovRanges)/2`) and ran the
+reproducer: it does not fire. The tables are consistent, so the fault is the
+dereference of what the table returns - `sovGroupInDyingArena` reads `g.released`
+and `g.data` on a group pointer, and if that group's memory has been recycled
+those reads are exactly the null-base fault in the dump.
+
+The registration bookkeeping looks complete on the surface: `sovRangeUnregister`
+is called from `sovReleaseArena` and from `ArenaFree`, and `sovReleaseGroup` calls
+`sovReleaseArena(g.data)`. What that leaves uncovered is the third way an arena
+can stop holding what it held: a **reset**, not a free. `FnArenaPopFree` and the
+manual-phase exit return an arena to the pool and reuse it; if a group's data
+arena is one of those, its range stays registered while the memory behind it is
+handed to the next frame. The owner entry then points at a group whose arena is
+somebody else's, and the first read of `g.released` is a read of whatever is
+there now.
+
+That is the shape to check next: whether any path releases a group's data
+*without* going through `sovReleaseArena`, and whether `sovReleaseGroup` can run
+with `g.data` already reset. The check added to `sovRangeOwner` stays - it is two
+comparisons and it names a broken invariant instead of faulting inside it.
+
+The codec index is out again; the fixture still measures it at 5.14s linear
+against 0.26s indexed.
