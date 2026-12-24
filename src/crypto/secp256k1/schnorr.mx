@@ -7,30 +7,25 @@ import (
 
 // BIP-340 protocol sizes.
 PubKeyBytesLen = 32
-SignatureSize  = 64
+
+SignatureSize = 64
 
 // ValidateSecretKey returns true if sk is a valid secp256k1 scalar (32 bytes,
 // in [1, n-1]). Callers wanting a fresh random key should loop reading bytes
 // from their preferred source until ValidateSecretKey returns true; this
-// package intentionally does not import crypto/rand so WASM consumers that
-// only need verification do not link unused entropy machinery.
+// package intentionally does not import crypto/rand so WASM consumers that only
+// need verification do not link unused entropy machinery.
 func ValidateSecretKey(sk []byte) (valid bool) {
-	if len(sk) != 32 {
-		return
-	}
+	if len(sk) != 32 { return }
 	k := scalarFromBytes(sk)
 	valid = !scalarIsZero(k) && feCmp(k, curveN()) < 0
 	return
 }
 
 func ValidatePubKey(pubkey []byte) (valid bool) {
-	if len(pubkey) != PubKeyBytesLen {
-		return
-	}
+	if len(pubkey) != PubKeyBytesLen { return }
 	x := feFromBytes(pubkey)
-	if feCmp(x, feP) >= 0 {
-		return
-	}
+	if feCmp(x, feP) >= 0 { return }
 	_, valid = LiftX(x)
 	return
 }
@@ -38,112 +33,66 @@ func ValidatePubKey(pubkey []byte) (valid bool) {
 // VerifySchnorr verifies a BIP-340 signature. Since string and []byte are one
 // type there is no length distinction to make between this and
 // VerifySchnorrBytes, which is kept as the name existing callers use.
-func VerifySchnorr(pubkey, msg, sig []byte) (valid bool) {
+func VerifySchnorr(pubkey []byte, msg []byte, sig []byte) (valid bool) {
 	valid = VerifySchnorrBytes(pubkey, msg, sig)
 	return
 }
 
 func VerifySchnorrBytes(pubkey []byte, msg []byte, sig []byte) (valid bool) {
-	if len(pubkey) != PubKeyBytesLen || len(sig) != SignatureSize {
-		return
-	}
+	if len(pubkey) != PubKeyBytesLen || len(sig) != SignatureSize { return }
 	px := feFromBytes(pubkey)
 	P, ok := LiftX(px)
-	if !ok {
-		return
-	}
-
+	if !ok { return }
 	rx := feFromBytes(sig[:32])
 	s := scalarFromBytes(sig[32:])
-
-	if feCmp(rx, feP) >= 0 {
-		return
-	}
-	if feCmp(s, curveN()) >= 0 {
-		return
-	}
-
+	if feCmp(rx, feP) >= 0 { return }
+	if feCmp(s, curveN()) >= 0 { return }
 	e := computeChallenge(sig[:32], pubkey, msg)
-
 	sG := ScalarBaseMult(s)
 	ePPt := ScalarMult(pointFromAffine(P), e)
 	eP := ePPt.toAffine()
-
 	negEP := AffinePoint{eP.X, feNeg(eP.Y)}
 	RPt := pointAdd(pointFromAffine(sG), pointFromAffine(negEP))
 	R := RPt.toAffine()
-
-	if feIsZero(R.X) && feIsZero(R.Y) {
-		return
-	}
-	if R.X != rx {
-		return
-	}
-	if !feIsEven(R.Y) {
-		return
-	}
+	if feIsZero(R.X) && feIsZero(R.Y) { return }
+	if R.X != rx { return }
+	if !feIsEven(R.Y) { return }
 	valid = true
 	return
 }
 
 // SignSchnorr creates a BIP-340 Schnorr signature over a 32-byte message hash.
 // See VerifySchnorr for why the Bytes spelling also exists.
-func SignSchnorr(seckey, msg, auxRand []byte) (sig []byte, ok bool) {
+func SignSchnorr(seckey []byte, msg []byte, auxRand []byte) (sig []byte, ok bool) {
 	return SignSchnorrBytes(seckey, msg, auxRand)
 }
 
 // SignSchnorrBytes signs a message per BIP-340.
 func SignSchnorrBytes(seckey []byte, msg []byte, auxRand []byte) (sig []byte, ok bool) {
-	if len(seckey) != 32 || len(auxRand) != 32 {
-		return
-	}
+	if len(seckey) != 32 || len(auxRand) != 32 { return }
 	sig = []byte{:SignatureSize}
 	sk := scalarFromBytes(seckey)
-	if scalarIsZero(sk) || feCmp(sk, curveN()) >= 0 {
-		return sig, false
-	}
-
+	if scalarIsZero(sk) || feCmp(sk, curveN()) >= 0 { return sig, false }
 	P := ScalarBaseMult(sk)
-
 	d := sk
-	if !feIsEven(P.Y) {
-		d = scalarNeg(d)
-	}
-
+	if !feIsEven(P.Y) { d = scalarNeg(d) }
 	pkBytes := feToBytes(P.X)
-
 	t := []byte{:32}
 	aux := taggedHash("BIP0340/aux", auxRand)
 	dBytes := feToBytes(d)
-	for i := 0; i < 32; i++ {
-		t[i] = dBytes[i] ^ aux[i]
-	}
-
+	for i := 0; i < 32; i++ { t[i] = dBytes[i] ^ aux[i] }
 	// k' = tagged_hash("BIP0340/nonce", t || pkBytes || msg) mod n
 	nonceInput := t | pkBytes | msg
 	kHash := taggedHash("BIP0340/nonce", nonceInput)
 	k := scalarFromBytes(kHash)
-
-	if feCmp(k, curveN()) >= 0 {
-		k = scalarSub(k, curveN())
-	}
-	if scalarIsZero(k) {
-		return sig, false
-	}
-
+	if feCmp(k, curveN()) >= 0 { k = scalarSub(k, curveN()) }
+	if scalarIsZero(k) { return sig, false }
 	R := ScalarBaseMult(k)
-
-	if !feIsEven(R.Y) {
-		k = scalarNeg(k)
-	}
-
+	if !feIsEven(R.Y) { k = scalarNeg(k) }
 	rxBytes := feToBytes(R.X)
-
 	e := computeChallenge(rxBytes, pkBytes, msg)
-
 	s := scalarAdd(k, scalarMul(e, d))
 	sBytes := feToBytes(s)
-
 	mxutil.CopyAt(sig, 0, rxBytes)
 	mxutil.CopyAt(sig, 32, sBytes)
 	return sig, true
@@ -152,13 +101,9 @@ func SignSchnorrBytes(seckey []byte, msg []byte, auxRand []byte) (sig []byte, ok
 // PubKeyFromSecKey derives the x-only public key from a secret key.
 // Returns nil and false on failure.
 func PubKeyFromSecKey(seckey []byte) (pubkey []byte, ok bool) {
-	if len(seckey) != 32 {
-		return
-	}
+	if len(seckey) != 32 { return }
 	sk := scalarFromBytes(seckey)
-	if scalarIsZero(sk) {
-		return pubkey, false
-	}
+	if scalarIsZero(sk) { return pubkey, false }
 	P := ScalarBaseMult(sk)
 	return feToBytes(P.X), true
 }
@@ -166,24 +111,16 @@ func PubKeyFromSecKey(seckey []byte) (pubkey []byte, ok bool) {
 // ECDH computes the shared secret x-coordinate: seckey * pubkey.
 // pubkey is a 32-byte x-only public key.
 // Returns the 32-byte x-coordinate and true on success.
-func ECDH(seckey, pubkey []byte) (x []byte, ok bool) {
-	if len(seckey) != 32 || len(pubkey) != PubKeyBytesLen {
-		return
-	}
+func ECDH(seckey []byte, pubkey []byte) (x []byte, ok bool) {
+	if len(seckey) != 32 || len(pubkey) != PubKeyBytesLen { return }
 	sk := scalarFromBytes(seckey)
-	if scalarIsZero(sk) {
-		return
-	}
+	if scalarIsZero(sk) { return }
 	px := feFromBytes(pubkey)
 	P, err := LiftX(px)
-	if !err {
-		return
-	}
+	if !err { return }
 	RPt := ScalarMult(pointFromAffine(P), sk)
 	R := RPt.toAffine()
-	if feIsZero(R.X) && feIsZero(R.Y) {
-		return
-	}
+	if feIsZero(R.X) && feIsZero(R.Y) { return }
 	x = feToBytes(R.X)
 	ok = true
 	return
@@ -191,43 +128,30 @@ func ECDH(seckey, pubkey []byte) (x []byte, ok bool) {
 
 // ScalarAddModN returns (a + b) mod n where n is the secp256k1 group order.
 // a and b are 32-byte big-endian scalars.
-func ScalarAddModN(a, b []byte) (out []byte, ok bool) {
-	if len(a) != 32 || len(b) != 32 {
-		return
-	}
+func ScalarAddModN(a []byte, b []byte) (out []byte, ok bool) {
+	if len(a) != 32 || len(b) != 32 { return }
 	sa := scalarFromBytes(a)
 	sb := scalarFromBytes(b)
 	r := scalarAdd(sa, sb)
-	if feCmp(r, curveN()) >= 0 {
-		r = scalarSub(r, curveN())
-	}
-	if scalarIsZero(r) {
-		return
-	}
+	if feCmp(r, curveN()) >= 0 { r = scalarSub(r, curveN()) }
+	if scalarIsZero(r) { return }
 	out = feToBytes(r)
 	ok = true
 	return
 }
 
-// CompressedPubKey returns the 33-byte SEC1 compressed public key for a secret key.
+// CompressedPubKey returns the 33-byte SEC1 compressed public key for a secret
+// key.
 // Format: 0x02 or 0x03 prefix (even/odd Y) followed by 32-byte X coordinate.
 func CompressedPubKey(seckey []byte) (out []byte, ok bool) {
-	if len(seckey) != 32 {
-		return
-	}
+	if len(seckey) != 32 { return }
 	out = []byte{:33}
 	sk := scalarFromBytes(seckey)
-	if scalarIsZero(sk) {
-		return
-	}
+	if scalarIsZero(sk) { return }
 	P := ScalarBaseMult(sk)
 	xb := feToBytes(P.X)
 	yb := feToBytes(P.Y)
-	if yb[31]&1 == 0 {
-		out[0] = 0x02
-	} else {
-		out[0] = 0x03
-	}
+	if yb[31] & 1 == 0 { out[0] = 0x02 } else { out[0] = 0x03 }
 	mxutil.CopyAt(out, 1, xb)
 	ok = true
 	return
@@ -240,14 +164,12 @@ func taggedHash(tag string, msg []byte) (out []byte) {
 	return sha256.Sum(data)
 }
 
-func computeChallenge(rx, px, msg []byte) (e Fe) {
+func computeChallenge(rx []byte, px []byte, msg []byte) (e Fe) {
 	e = Fe{:4}
 	input := rx | px | msg
 	hash := taggedHash("BIP0340/challenge", input)
 	e = scalarFromBytes(hash)
 	// Reduce mod n.
-	if feCmp(e, curveN()) >= 0 {
-		e = scalarSub(e, curveN())
-	}
+	if feCmp(e, curveN()) >= 0 { e = scalarSub(e, curveN()) }
 	return e
 }

@@ -6,19 +6,27 @@ import (
 
 // Recursive value serializer with back-references for shared/cyclic pointers.
 // Encode-side tags emitted per non-trivial value:
-codecTagPtr    uint64 = 0x00  // non-nil pointer: inner value follows
-codecTagStr    uint64 = 0x01  // string/[]byte: uint32 len + bytes
-codecTagSlice  uint64 = 0x02  // slice: uint32 len + uint32 cap + elements
-codecTagIface  uint64 = 0x03  // interface: 8 bytes typecode + inner value
-codecTagStruct uint64 = 0x04  // struct: uint32 nf + field encodings
+codecTagPtr uint64 = 0x00 // non-nil pointer: inner value follows
+
+codecTagStr uint64 = 0x01 // string/[]byte: uint32 len + bytes
+
+codecTagSlice uint64 = 0x02 // slice: uint32 len + uint32 cap + elements
+
+codecTagIface uint64 = 0x03 // interface: 8 bytes typecode + inner value
+
+codecTagStruct uint64 = 0x04 // struct: uint32 nf + field encodings
+
 codecTagBackref uint64 = 0x05 // back-reference: uint32 index into seen set
-codecTagNil    uint64 = 0x06  // nil pointer
-codecTagStable   uint64 = 0x07 // stable pointer: raw target-word address, identity preserved
+
+codecTagNil uint64 = 0x06 // nil pointer
+
+codecTagStable uint64 = 0x07 // stable pointer: raw target-word address, identity preserved
+
 codecTagStableSlice uint64 = 0x08 // stable string/[]byte: raw target-word header (3 words), no copy
 
 // codecStrHdr is the byte width of a string/slice header ({ptr, len, cap}).
-// It is three target words, not three 64-bit words: on wasm32 the header is
-// 12 bytes, and encoding or decoding 24 would run past both the local and the
+// It is three target words, not three 64-bit words: on wasm32 the header is 12
+// bytes, and encoding or decoding 24 would run past both the local and the
 // allocation the decode side makes from typ.Size().
 func codecStrHdr() (out uintptr) { return unsafe.Sizeof(_string{}) }
 
@@ -30,16 +38,14 @@ func codecPtrSize() (out uintptr) { return unsafe.Sizeof(uintptr(0)) }
 // It is a property of the TARGET, not a constant, and the constant was wrong on
 // wasm32: wasm-ld places the first data segment at 1024, so descriptors and
 // string data legitimately live below 0x1000 there. Measured: a wasm build's
-// interface type descriptor sat at 0xAC8, the encoder's plausibility guard
-// (tc > 0x1000) refused it, wrote an interface tag with NO value, and the
-// decoder then ran off the end of its buffer in codecReadVarint - every wasm
-// program trapped in package init, which is why the wasm half of phase 5 had
-// been skipped rather than failing. Native keeps the first page: mmap_min_addr
-// is never below it.
+// interface type descriptor sat at 0xAC8, the encoder's plausibility guard (tc
+// > 0x1000) refused it, wrote an interface tag with NO value, and the decoder
+// then ran off the end of its buffer in codecReadVarint - every wasm program
+// trapped in package init, which is why the wasm half of phase 5 had been
+// skipped rather than failing. Native keeps the first page: mmap_min_addr is
+// never below it.
 func codecDataFloor() (out uintptr) {
-	if codecPtrSize() < 8 {
-		return 1024
-	}
+	if codecPtrSize() < 8 { return 1024 }
 	return 0x1000
 }
 
@@ -52,9 +58,7 @@ func codecDataFloor() (out uintptr) {
 // codecTagNil for every pointer-to-pointer it was handed: fmt's newPrinter
 // returned a valid *pp that the caller received as nil.
 func codecBadPtrFloor() (out uintptr) {
-	if codecPtrSize() < 8 {
-		return codecDataFloor()
-	}
+	if codecPtrSize() < 8 { return codecDataFloor() }
 	return 1048576
 }
 
@@ -64,19 +68,15 @@ func codecBadPtrFloor() (out uintptr) {
 // there silently encoded every string below 64 KiB as EMPTY - a data-loss path
 // that a target-aware floor removes.
 func codecVoidPtr(addr uintptr) (ok bool) {
-	if codecPtrSize() < 8 {
-		return addr < 1024
-	}
+	if codecPtrSize() < 8 { return addr < 1024 }
 	return addr < 65536
 }
 
 // codecArenaContains reports whether addr lies in any allocated region of a.
 func codecArenaContains(a *Arena, p uintptr) (ok bool) {
-	if a == nil {
-		return false
-	}
+	if a == nil { return false }
 	for i := int32(0); i < a.nregions; i++ {
-		if p >= a.regions[i].base && p < a.regions[i].base+a.regions[i].cap {
+		if p >= a.regions[i].base && p < a.regions[i].base + a.regions[i].cap {
 			return true
 		}
 	}
@@ -93,13 +93,11 @@ func codecArenaContains(a *Arena, p uintptr) (ok bool) {
 // so nothing is relocated, and everything the callee allocated for that value
 // lives in the CALLEE's frame and dies with it. asn1.Unmarshal is exactly that
 // shape, and it handed back *big.Int fields whose limbs had been recycled. A
-// parser that switches its current arena to the destination's own arena for
-// the duration of the parse puts every byte it creates where the value will be
-// read from.
+// parser that switches its current arena to the destination's own arena for the
+// duration of the parse puts every byte it creates where the value will be read
+// from.
 func ArenaOwning(p uintptr) (a *Arena) {
-	if domainRoot == nil || p < 65536 {
-		return nil
-	}
+	if domainRoot == nil || p < 65536 { return nil }
 	for i := domainRoot.fnTop; i >= 1; i-- {
 		if ca := domainRoot.fnStack[i]; ca != nil && codecArenaContains(ca, p) {
 			return ca
@@ -116,19 +114,15 @@ func ArenaOwning(p uintptr) (a *Arena) {
 	if domainRoot.stableArena != nil && codecArenaContains(domainRoot.stableArena, p) {
 		return domainRoot.stableArena
 	}
-	if codecArenaContainsAddr(rootArenaAddr(), p) {
-		return trueRootArena()
-	}
+	if codecArenaContainsAddr(rootArenaAddr(), p) { return trueRootArena() }
 	return nil
 }
 
-// codecArenaContainsAddr is codecArenaContains with the arena as an address, for
-// callers on the stability test's hot path, where fetching a pointer-typed arena
-// would pay the very protocol the test exists to skip.
-func codecArenaContainsAddr(a, p uintptr) (ok bool) {
-	if a == 0 {
-		return false
-	}
+// codecArenaContainsAddr is codecArenaContains with the arena as an address,
+// for callers on the stability test's hot path, where fetching a pointer-typed
+// arena would pay the very protocol the test exists to skip.
+func codecArenaContainsAddr(a uintptr, p uintptr) (ok bool) {
+	if a == 0 { return false }
 	// Fast path: the regions are visited newest first. The allocator appends
 	// regions and then keeps allocating in the newest one, so nearly every
 	// question is answered by the last region, and this function sits on the
@@ -138,7 +132,7 @@ func codecArenaContainsAddr(a, p uintptr) (ok bool) {
 	ar := (*Arena)(unsafe.Pointer(a))
 	i := ar.nregions - 1
 	for i >= 0 {
-		if p >= ar.regions[i].base && p < ar.regions[i].base+ar.regions[i].cap {
+		if p >= ar.regions[i].base && p < ar.regions[i].base + ar.regions[i].cap {
 			return true
 		}
 		i--
@@ -146,72 +140,26 @@ func codecArenaContainsAddr(a, p uintptr) (ok bool) {
 	return false
 }
 
-// codecIsStableAddr reports whether addr lives outside all transient
-// function arenas (i.e. in the root arena, a global, the stack, or a
-// sovereign arena currently borrowed / registered stable by a method).
-// When codecTopOnlyTransient is set (sovereign store-backs), only the
-// CURRENT fn arena (the method's scratch) counts as transient: data in
-// the caller's arenas must keep its identity instead of being copied.
-// codecIsStableAddr reports whether a pointer may be kept by identity
-// (aliased) instead of being copied. Stack memory is never stable: frames are
-// reclaimed on return but are not arenas, so the arena scans below cannot see
-// them. Without this, returning a slice of a local array (sha256.Sum256(x)[:]
-// in event.Hash and every similar helper) handed the caller a pointer into a
-// frame that had already returned.
+// codecIsStableAddr reports whether addr lives outside all transient function
+// arenas (i.e. in the root arena, a global, the stack, or a sovereign arena
+// currently borrowed / registered stable by a method).
+// When codecTopOnlyTransient is set (sovereign store-backs), only the CURRENT
+// fn arena (the method's scratch) counts as transient: data in the caller's
+// arenas must keep its identity instead of being copied.
+// codecIsStableAddr reports whether a pointer may be kept by identity (aliased)
+// instead of being copied. Stack memory is never stable: frames are reclaimed
+// on return but are not arenas, so the arena scans below cannot see them.
+// Without this, returning a slice of a local array (sha256.Sum256(x)[:] in
+// event.Hash and every similar helper) handed the caller a pointer into a frame
+// that had already returned.
 func codecIsStableAddr(p uintptr) (ok bool) {
-	if codecOnStack(p) {
-		return false
-	}
+	if codecOnStack(p) { return false }
 	return codecIsStableArenaAddr(p)
-}
-
-// codecInManualArena reports whether p lives in the arena `manualArena` names.
-func codecInManualArena(p uintptr) (ok bool) {
-	if domainRoot == nil || manualArena == nil {
-		return false
-	}
-	return codecArenaContains(manualArena, p)
-}
-
-// codecInManualFrame reports whether p lives in any frame that ManualArenaEnter
-// pushed - a MANUAL PHASE arena, which outlives every return made inside the
-// phase because ManualArenaExit releases it and that is not a return. Such an
-// arena is never a dying frame, so a pointer into one must be aliased for every
-// value kind and in every encode mode.
-//
-// This is a property of the SLOT, not of the `manualArena` global. The two can
-// disagree: instrumenting the encode decisions during a package's SSA build
-// printed manualArena != fnStack[fnTop] on 137 of 137 encodes, so pointers into
-// the actual phase arena were classified as dying-frame data and deep-copied.
-// What got copied was the whole SSA program graph (SSABasicBlock.parent ->
-// SSAFunction.Pkg -> SSAPackage.Prog -> the Prog's package map), which is why
-// the first emitted package cost 880 MB where the known-good compiler spent
-// 147 MB, and the second exhausted 4 GB in codecEncodeValue/codecDecodeMapValue.
-//
-// Byte data is deliberately NOT covered by the alias: a returned string or slice
-// whose bytes live in the phase arena is still copied, because text carved out
-// of a source buffer is what escapes a phase into registry keys. Its BACKING
-// array is covered, because no return inside the phase can release an element.
-func codecInManualFrame(p uintptr) (ok bool) {
-	if domainRoot == nil || domainRoot.manualFrame == nil {
-		return false
-	}
-	for i := int32(0); i <= domainRoot.fnTop && i < fnStackMax; i++ {
-		if domainRoot.manualFrame[i>>6]&(1<<(i&63)) == 0 {
-			continue
-		}
-		if codecArenaContains(domainRoot.fnStack[i], p) {
-			return true
-		}
-	}
-	return false
 }
 
 // codecIsStableArenaAddr is the arena-only half of codecIsStableAddr.
 func codecIsStableArenaAddr(p uintptr) (ok bool) {
-	if domainRoot == nil {
-		return true
-	}
+	if domainRoot == nil { return true }
 	if codecCrossDomain {
 		// A spawn payload is read by a forked process: an alias is an address
 		// in THIS address space, so the receiver would read its own copy of
@@ -219,22 +167,9 @@ func codecIsStableArenaAddr(p uintptr) (ok bool) {
 		return false
 	}
 	// The ROOT arena never dies, so a pointer into it is never transient, in
-	// any encode mode: not at a return, not in a sovereign store-back, not as
-	// a plain value. The root can only appear ON the fn stack through a
-	// temporary SetCurrentArena(RootArena()) switch - the root-arena idiom in
-	// src/net/hosts.mx and net/http's mux registration - and treating it as a
-	// callee's frame made every pointer such a function built get COPIED into
-	// the caller's arena while the receiver stored the original. Measured on
-	// the classic ServeMux: the child registration returned and the child the
-	// tree stored were different nodes, the method level was written to the
-	// copy, and every registration shape (exact, subtree, method, host)
-	// answered pattern=[].
-	if codecArenaContainsAddr(rootArenaAddr(), p) {
-		return true
-	}
-	if codecInManualFrame(p) {
-		return true
-	}
+	// any encode mode: not at a return, not in a sovereign store-back, not as a
+	// plain value.
+	if codecArenaContainsAddr(rootArenaAddr(), p) { return true }
 	if codecRetTransient {
 		// Return-value encoding. The callee's working arena is the top of the
 		// fn stack, and it dies at return in both shapes: a plain frame is
@@ -268,19 +203,13 @@ func codecIsStableArenaAddr(p uintptr) (ok bool) {
 				printstring("\n")
 				runtimePanic("codec: fn stack slot is not an arena")
 			}
-			if codecArenaContains(top, p) {
-				return false
-			}
+			if codecArenaContains(top, p) { return false }
 			// A sovereign group whose receiver lives in the frame being
 			// released is freed with it (sovInvalidateArena). Data owned by
 			// such a group must be copied, not aliased.
-			if sovGroupInDyingArena(top, p) {
-				return false
-			}
+			if sovGroupInDyingArena(top, p) { return false }
 		}
-		if codecOnStack(p) {
-			return false
-		}
+		if codecOnStack(p) { return false }
 	}
 	if domainRoot.stableArena != nil && codecArenaContains(domainRoot.stableArena, p) {
 		return true
@@ -299,62 +228,48 @@ func codecIsStableArenaAddr(p uintptr) (ok bool) {
 		// the SIGSEGV in the store scan and in tag.(*T).Len.
 		owner := int32(-1)
 		for i := domainRoot.fnTop; i >= 1; i-- {
-			if domainRoot.sovScratch[i>>6]&(1<<(i&63)) != 0 {
+			if domainRoot.sovScratch[i >> 6] & (1 << (i & 63)) != 0 {
 				owner = i
 				break
 			}
 		}
 		for i := owner + 1; i <= domainRoot.fnTop; i++ {
-			if codecArenaContains(domainRoot.fnStack[i], p) {
-				return false
-			}
+			if codecArenaContains(domainRoot.fnStack[i], p) { return false }
 		}
 		// Ancestors below the receiver's arena keep identity, except the
 		// sovereign scratch frames, which the store-back reclaims itself.
 		for i := int32(1); i <= owner; i++ {
-			if domainRoot.sovScratch[i>>6]&(1<<(i&63)) == 0 {
-				continue
-			}
-			if codecArenaContains(domainRoot.fnStack[i], p) {
-				return false
-			}
+			if domainRoot.sovScratch[i >> 6] & (1 << (i & 63)) == 0 { continue }
+			if codecArenaContains(domainRoot.fnStack[i], p) { return false }
 		}
 		return true
 	}
 	if codecRetTransient {
 		// Data in a sovereign data arena belongs to a receiver and can be
-		// reclaimed by that receiver's compaction at any later method
-		// boundary, so the caller must get a copy. The receiver's own arena
-		// was handled above and keeps identity (that is the read-only view
-		// case), so this only fires for arenas the current frame does not own.
-		if sovInSovereignDataArena(p) {
-			return false
-		}
+		// reclaimed by that receiver's compaction at any later method boundary,
+		// so the caller must get a copy. The receiver's own arena was handled
+		// above and keeps identity (that is the read-only view case), so this
+		// only fires for arenas the current frame does not own.
+		if sovInSovereignDataArena(p) { return false }
 		return true
 	}
 	nreg := domainRoot.fnTop
-	if nreg < 0 {
-		nreg = 0
-	}
+	if nreg < 0 { nreg = 0 }
 	for i := int32(1); i <= nreg; i++ {
-		if domainRoot.fnBorrow[i>>6]&(1<<(i&63)) != 0 {
-			continue
-		}
-		if codecArenaContains(domainRoot.fnStack[i], p) {
-			return false
-		}
+		if domainRoot.fnBorrow[i >> 6] & (1 << (i & 63)) != 0 { continue }
+		if codecArenaContains(domainRoot.fnStack[i], p) { return false }
 	}
 	return true
 }
 
-// codecSovDataAlias reports whether p points at an object that lives in a
-// live sovereign data arena and may therefore be kept by identity across the
-// current return. Identity is what makes one object one object: copying it
-// splits the receiver's state in two, and both halves keep mutating.
+// codecSovDataAlias reports whether p points at an object that lives in a live
+// sovereign data arena and may therefore be kept by identity across the current
+// return. Identity is what makes one object one object: copying it splits the
+// receiver's state in two, and both halves keep mutating.
 // png.Encode lost its bufio.Writer this way - the encoder's own `bw` field and
 // the writer zlib held through flate's dictWriter became two buffers, so the
-// compressed block went into the copy's buffer and the flush emitted an
-// 18-byte IDAT where Go emits 29.
+// compressed block went into the copy's buffer and the flush emitted an 18-byte
+// IDAT where Go emits 29.
 //
 // The arena belongs to a receiver, so an alias handed outward must not be
 // moved: the group is marked escaped, which is the same promise the other
@@ -362,11 +277,9 @@ func codecIsStableArenaAddr(p uintptr) (ok bool) {
 // released is never aliased - codecIsStableArenaAddr already answered "copy"
 // for it before this is asked - so the alias cannot outlive its arena.
 // Value data (byte/slice backing) is still copied on return; only objects are
-// aliased, because a copied object is a wrong program while a copied byte
-// range is only a copied value.
-func codecSovDataAlias(p uintptr) (ok bool) {
-	return codecSovDataLive(p)
-}
+// aliased, because a copied object is a wrong program while a copied byte range
+// is only a copied value.
+func codecSovDataAlias(p uintptr) (ok bool) { return codecSovDataLive(p) }
 
 // codecSovDataLive reports whether p points into a sovereign data arena that
 // outlives the frame now returning, and marks that group escaped so nothing
@@ -379,11 +292,11 @@ func codecSovDataAlias(p uintptr) (ok bool) {
 // (a read-only method returning its receiver's objects) was still declared
 // "dying" by retPointeeDies purely because one of its fields pointed into the
 // pointee's OWN sovereign arena, and the whole object was deep-copied: every
-// mutation after the return landed on the copy. The store's
-// Engine.allFiles -> flushSidecars path lost every flush bookkeeping update
-// that way, while the copies still wrote to the same file descriptors, so the
-// .buf sidecar accumulated duplicate records and a range scan that sized
-// itself from Count() silently dropped the newest event.
+// mutation after the return landed on the copy. The store's Engine.allFiles ->
+// flushSidecars path lost every flush bookkeeping update that way, while the
+// copies still wrote to the same file descriptors, so the .buf sidecar
+// accumulated duplicate records and a range scan that sized itself from Count()
+// silently dropped the newest event.
 func codecSovDataLive(p uintptr) (ok bool) {
 	// A returned pointer into a receiver group used to become a stable alias
 	// and mark the group escaped forever, with no owner lifetime. Until escape
@@ -391,9 +304,7 @@ func codecSovDataLive(p uintptr) (ok bool) {
 	// and the conservative mark (stack + all groups) keeps real holders alive.
 	// codecRetTransient/domainRoot are still consulted so the fast path below
 	// stays meaningful for non-sovereign data.
-	if !codecRetTransient || domainRoot == nil {
-		return false
-	}
+	if !codecRetTransient || domainRoot == nil { return false }
 	return false
 }
 
@@ -401,9 +312,7 @@ func codecSovDataLive(p uintptr) (ok bool) {
 // frames are not arenas, so callers must copy stack-backed data rather than
 // alias it across a return.
 func codecOnStack(p uintptr) (ok bool) {
-	if stackTop == 0 {
-		return false
-	}
+	if stackTop == 0 { return false }
 	sp := getCurrentStackPointer()
 	return p >= sp && p < stackTop
 }
@@ -421,13 +330,11 @@ codecTopOnlyTransient bool
 // return-value encoding.
 codecRetTransient bool
 
-// codecNoteStable marks the owner arena of a stable emission as escaped
-// when the pointer targets a sovereign data arena: external holders now
-// reference it, so it must not be compacted.
+// codecNoteStable marks the owner arena of a stable emission as escaped when
+// the pointer targets a sovereign data arena: external holders now reference
+// it, so it must not be compacted.
 func codecNoteStable(p uintptr) {
-	if domainRoot == nil || domainRoot.stableArena == nil {
-		return
-	}
+	if domainRoot == nil || domainRoot.stableArena == nil { return }
 	a := domainRoot.stableArena
 	if a.sovereign != 0 && a.owner != nil && codecArenaContains(a, p) {
 		// Do not pin the group here. A stable alias the caller keeps is caught
@@ -439,14 +346,14 @@ func codecNoteStable(p uintptr) {
 	}
 }
 
-type CodecBuf struct {
-	data    []byte
-	pos     int32
+type CodecBuf struct{
+	data []byte
+	pos int32
 }
 
-// codecEscapePtr is set when a pointer into a transient fn arena escapes
-// with a basic (unknown-length) pointee. The fn arena must then be leaked
-// instead of released.
+// codecEscapePtr is set when a pointer into a transient fn arena escapes with a
+// basic (unknown-length) pointee. The fn arena must then be leaked instead of
+// released.
 codecEscapePtr bool
 
 // codecEscapeOccurred reports and clears the escape flag.
@@ -469,16 +376,12 @@ func codecEscapeOccurred() (b bool) {
 func CodecEscapeCount() (n int32) { return codecEscapeCount }
 
 func typKindOf(t *RawType) (k Kind) {
-	if t == nil {
-		return Invalid
-	}
+	if t == nil { return Invalid }
 	return t.Kind()
 }
 
 func typSizeOf(t *RawType) (n uintptr) {
-	if t == nil {
-		return 0
-	}
+	if t == nil { return 0 }
 	return t.Size()
 }
 
@@ -489,12 +392,11 @@ func typSizeOf(t *RawType) (n uintptr) {
 // every iteration), then report the running count every 1024 so the rate stays
 // measurable without flooding stderr.
 codecEscapeWarned bool
+
 codecEscapeCount int32
 
 func codecEscWarn(msg string) {
-	if len(msg) == 0 {
-		return
-	}
+	if len(msg) == 0 { return }
 	MoxieWrite(2, unsafe.Pointer(&([]byte(msg))[0]), int32(len(msg)))
 }
 
@@ -511,7 +413,7 @@ func codecEscWarnInt(msg string, n int32) {
 		buf[i] = byte('0' + (n % 10))
 		n = n / 10
 	}
-	MoxieWrite(2, unsafe.Pointer(&buf[i]), int32(len(buf))-i)
+	MoxieWrite(2, unsafe.Pointer(&buf[i]), int32(len(buf)) - i)
 	codecEscWarn("\n")
 }
 
@@ -532,7 +434,7 @@ func codecEscapeNote(typ *RawType) {
 		codecEscWarnInt(" size=", int32(typSizeOf(typ)))
 		return
 	}
-	if codecEscapeCount%1024 == 0 {
+	if codecEscapeCount % 1024 == 0 {
 		codecEscWarnInt("moxie: codec arena escapes so far: ", codecEscapeCount)
 	}
 }
@@ -547,54 +449,39 @@ func codecEscapeNote(typ *RawType) {
 // It mirrors codecEncodeValue's own decisions field by field, in return mode: a
 // stable pointer encodes raw, a slice encodes raw unless its elements can hold
 // transient data (the codec walks those), and anything the codec necessarily
-// walks - a map, an interface, a function value, an array - answers false so the
-// real protocol runs. A pointer that looks invalid answers false for the same
-// reason: the encode turns those into nil, and this must not hand the caller a
-// pointer the codec would have dropped.
+// walks - a map, an interface, a function value, an array - answers false so
+// the real protocol runs. A pointer that looks invalid answers false for the
+// same reason: the encode turns those into nil, and this must not hand the
+// caller a pointer the codec would have dropped.
 // SetRetTrace turns on the return-stability trace: every pointer return that is
 // judged STABLE says what it saw. A wrong "stable" is the one decision that can
 // hand a caller a dangling pointer from a correct module.
 codecRetTraceOn int32 = 0
 
-func SetRetTrace() {
-	codecRetTraceOn = 1
-}
+func SetRetTrace() { codecRetTraceOn = 1 }
 
-func codecRetTrace() (ok bool) {
-	return codecRetTraceOn == 1
-}
+func codecRetTrace() (ok bool) { return codecRetTraceOn == 1 }
 
 // CheckPtr panics when p is in no live arena. It is the diagnostic for a
 // pointer that outlived the arena that owned it: the fault it prevents is a
 // write into a released mapping, which reads as a random SIGSEGV at a different
 // offset on every run.
 func CheckPtr(p unsafe.Pointer) {
-	if p == nil || domainRoot == nil {
-		return
-	}
+	if p == nil || domainRoot == nil { return }
 	u := uintptr(p)
-	if codecArenaContains(trueRootArena(), u) {
-		return
-	}
+	if codecArenaContains(trueRootArena(), u) { return }
 	if domainRoot.stableArena != nil && codecArenaContains(domainRoot.stableArena, u) {
 		return
 	}
 	for i := int32(0); i <= domainRoot.fnTop; i++ {
-		if codecArenaContains(domainRoot.fnStack[i], u) {
-			return
-		}
-	}
-	if codecInManualFrame(u) {
-		return
+		if codecArenaContains(domainRoot.fnStack[i], u) { return }
 	}
 	print("ptr-lost ", u, "\n")
 	panic("pointer is in no live arena")
 }
 
 func codecRetStable(ptr unsafe.Pointer, typ *RawType) (ok bool) {
-	if typ == nil || ptr == nil {
-		return false
-	}
+	if typ == nil || ptr == nil { return false }
 	save := codecRetTransient
 	codecRetTransient = true
 	ok = codecRetStableInner(ptr, uintptr(unsafe.Pointer(typ)))
@@ -608,17 +495,13 @@ func codecRetStable(ptr unsafe.Pointer, typ *RawType) (ok bool) {
 // The type kind accessors (Underlying, StructFieldType, Elem) all return
 // *RawType, and every pointer-returning call pays the return protocol: about
 // 100 ns each even on round 283's fast path. The walk makes a dozen of them for
-// a three-field struct, which was 900 ns of time.Now's 1250 (measured by forcing
-// this helper to answer true: 345 ns). Scalars in, scalars out.
+// a three-field struct, which was 900 ns of time.Now's 1250 (measured by
+// forcing this helper to answer true: 345 ns). Scalars in, scalars out.
 func retUnderAddr(tp uintptr) (u uintptr) {
-	for {
-		if tp == 0 {
-			return 0
-		}
+	for  {
+		if tp == 0 { return 0 }
 		t := (*RawType)(unsafe.Pointer(tp))
-		if !t.IsNamed() {
-			return tp
-		}
+		if !t.IsNamed() { return tp }
 		tp = uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(t)).elem))
 	}
 }
@@ -627,12 +510,10 @@ func retUnderAddr(tp uintptr) (u uintptr) {
 func retFieldOffset(data unsafe.Pointer) (off uintptr) {
 	p := (*uint8)(unsafe.Add(data, 1)) // skip flags byte
 	var shift uint32
-	for {
+	for  {
 		b := *p
-		off |= uintptr(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return off
-		}
+		off |= uintptr(b & 0x7f) << shift
+		if b & 0x80 == 0 { return off }
 		shift += 7
 		p = (*uint8)(unsafe.Add(unsafe.Pointer(p), 1))
 	}
@@ -640,30 +521,24 @@ func retFieldOffset(data unsafe.Pointer) (off uintptr) {
 
 // retKindOf reads the kind straight out of the descriptor's meta byte. A named
 // descriptor carries its underlying kind there (which is why codecEncodeValue
-// switches on Kind() for named structs), so this is the same answer Kind() gives
-// without a call: on the return path the check is measured in call overhead, not
-// in work.
+// switches on Kind() for named structs), so this is the same answer Kind()
+// gives without a call: on the return path the check is measured in call
+// overhead, not in work.
 func retKindOf(tp uintptr) (k Kind) {
-	if tp == 0 {
-		return Invalid
-	}
-	if tp&0b11 != 0 {
-		return KindPointer
-	}
+	if tp == 0 { return Invalid }
+	if tp & 0b11 != 0 { return KindPointer }
 	return Kind((*RawType)(unsafe.Pointer(tp)).meta & kindMask)
 }
 
 // retFieldOffsetAt decodes field i's varint offset from the struct descriptor.
 func retFieldOffsetAt(st *rtStructType, i int32) (off uintptr) {
-	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
+	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
 	p := (*uint8)(unsafe.Add(fd.data, 1)) // skip flags byte
 	var shift uint32
-	for {
+	for  {
 		b := *p
-		off |= uintptr(b&0x7f) << shift
-		if b&0x80 == 0 {
-			return off
-		}
+		off |= uintptr(b & 0x7f) << shift
+		if b & 0x80 == 0 { return off }
 		shift += 7
 		p = (*uint8)(unsafe.Add(unsafe.Pointer(p), 1))
 	}
@@ -676,127 +551,88 @@ func retFieldOffsetAt(st *rtStructType, i int32) (off uintptr) {
 // every struct on every encode, it allocated a descriptor copy per field. The
 // walk already has the descriptor, so read the entry in place.
 func retFieldTypeAt(st *rtStructType, i int32) (tp uintptr) {
-	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
+	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
 	return uintptr(unsafe.Pointer(fd.fieldType))
 }
 
 func codecRetStableInner(ptr unsafe.Pointer, tp uintptr) (ok bool) {
-	if ptr == nil || tp == 0 {
-		return false
-	}
+	if ptr == nil || tp == 0 { return false }
 	switch retKindOf(tp) {
 	case KindPointer:
 		p := *(*unsafe.Pointer)(ptr)
-		if p == nil {
-			return true
-		}
-		if uintptr(p) < codecBadPtrFloor() {
-			return false
-		}
-		if !codecIsStableAddr(uintptr(p)) && !codecInManualArena(uintptr(p)) {
-			return false
-		}
+		if p == nil { return true }
+		if uintptr(p) < codecBadPtrFloor() { return false }
+		if !codecIsStableAddr(uintptr(p)) { return false }
 		{
 			// MOXIE_RET_TRACE: a pointer return that is judged STABLE hands the
-			// caller an address in the callee's frame, and the pointee dies with
-			// it. This is the one decision that can produce a dangling pointer
-			// from a correct IR, so it says what it saw.
-			ok2 := codecInManualArena(uintptr(p)) || !retPointeeDies(p, retElemAddr(tp))
+			// caller an address in the callee's frame, and the pointee dies
+			// with it. This is the one decision that can produce a dangling
+			// pointer from a correct IR, so it says what it saw.
+			ok2 := !retPointeeDies(p, retElemAddr(tp))
 			if ok2 && codecRetTrace() {
 				q := *(*unsafe.Pointer)(ptr)
 				inFrame := false
 				if domainRoot != nil && domainRoot.fnTop >= 1 {
 					inFrame = codecArenaContains(domainRoot.fnStack[domainRoot.fnTop], uintptr(q))
 				}
-				if inFrame {
-					print("ret-stable DANGLING q=", uintptr(q), "\n")
-				}
+				if inFrame { print("ret-stable DANGLING q=", uintptr(q), "\n") }
 			}
 			return ok2
 		}
 	case KindBytes:
 		sv := *(*_string)(ptr)
-		if sv.ptr == nil {
-			return true
-		}
-		if uintptr(unsafe.Pointer(sv.ptr)) < 65536 {
-			return false
-		}
+		if sv.ptr == nil { return true }
+		if uintptr(unsafe.Pointer(sv.ptr)) < 65536 { return false }
 		return codecIsStableAddr(uintptr(unsafe.Pointer(sv.ptr)))
 	case KindSlice:
 		sl := *(*_string)(ptr)
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		elem := uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(u)).elem))
-		if elem == 0 {
-			return false
-		}
+		if elem == 0 { return false }
 		// A nil base is stable whatever the length; a base in the frame is not,
 		// even at length zero. Answering stable for an EMPTY slice with a frame
 		// base hands the caller a pointer into a released arena, and the first
 		// write through it lands in whatever the next allocation put there -
 		// measured as an ASN.1 integer whose first byte read 00 instead of 02.
-		if sl.ptr == nil {
-			return true
-		}
-		if sl.length > 0 && retKindHasPtrs(elem, 0) {
-			return false
-		}
+		if sl.ptr == nil { return true }
+		if sl.length > 0 && retKindHasPtrs(elem, 0) { return false }
 		return codecIsStableAddr(uintptr(unsafe.Pointer(sl.ptr)))
 	case KindInterface:
 		// An interface value is a type word plus a payload. Without this arm
 		// EVERY function that returns an interface - which in this compiler is
 		// most of the SSA builder and the emitter's own accessors - took the
 		// slow path and deep-copied the dynamic value's whole graph on every
-		// call. Measured as the recurring 2-3 GB storm in
-		// codecDecodeValue <- SSAName <- inferAllocTypeFromFieldAddrs.
+		// call. Measured as the recurring 2-3 GB storm in codecDecodeValue <-
+		// SSAName <- inferAllocTypeFromFieldAddrs.
 		//
 		// The rule is the pointer rule, applied to the payload, and it splits
-		// exactly where the encoder splits: a payload whose type fits in a
-		// word is stored inline and can hold no reference, and anything larger
-		// is an address whose pointee must not die with this frame.
+		// exactly where the encoder splits: a payload whose type fits in a word
+		// is stored inline and can hold no reference, and anything larger is an
+		// address whose pointee must not die with this frame.
 		it := (*_interface)(ptr)
-		if it.typecode == nil || it.value == nil {
-			return true
-		}
+		if it.typecode == nil || it.value == nil { return true }
 		tc := uintptr(unsafe.Pointer(it.typecode))
 		tcMax := ^uintptr(0)
-		if codecPtrSize() >= 8 {
-			tcMax = ^uintptr(0) >> 16
-		}
-		if tc < codecDataFloor() || tc >= tcMax {
-			return false
-		}
+		if codecPtrSize() >= 8 { tcMax = ^uintptr(0) >> 16 }
+		if tc < codecDataFloor() || tc >= tcMax { return false }
 		ct := (*RawType)(it.typecode)
-		if ct.Kind() == Invalid || ct.Size() > 65536 {
-			return false
-		}
+		if ct.Kind() == Invalid || ct.Size() > 65536 { return false }
 		if ct.Size() <= unsafe.Sizeof(uintptr(0)) {
-			// Inline payload: scalars, and a pointer small enough to sit in
-			// the word, which retPointeeDies vets like any other pointer.
+			// Inline payload: scalars, and a pointer small enough to sit in the
+			// word, which retPointeeDies vets like any other pointer.
 			return !retPointeeDies(unsafe.Pointer(&it.value), uintptr(unsafe.Pointer(ct)))
 		}
-		if !codecIsStableAddr(uintptr(it.value)) && !codecInManualArena(uintptr(it.value)) {
-			return false
-		}
-		if codecInManualArena(uintptr(it.value)) {
-			return true
-		}
+		if !codecIsStableAddr(uintptr(it.value)) { return false }
 		return !retPointeeDies(it.value, uintptr(unsafe.Pointer(ct)))
 	case KindStruct:
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		st := (*rtStructType)(unsafe.Pointer(u))
 		nf := int32(st.numField)
 		for i := int32(0); i < nf; i++ {
-			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
-			if fd.fieldType == nil {
-				return false
-			}
+			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
+			if fd.fieldType == nil { return false }
 			if !codecRetStableInner(unsafe.Add(ptr, retFieldOffsetAt(st, i)), uintptr(unsafe.Pointer(fd.fieldType))) {
 				return false
 			}
@@ -825,31 +661,23 @@ func codecRetStableInner(ptr unsafe.Pointer, tp uintptr) (ok bool) {
 // only sanctioned way to move data out of a frame and every return is checked
 // by this same rule.
 func retPointeeDies(p unsafe.Pointer, tp uintptr) (ok bool) {
-	if p == nil || tp == 0 {
-		return false
-	}
+	if p == nil || tp == 0 { return false }
 	switch retKindOf(tp) {
 	case KindPointer, KindUnsafePointer:
 		q := *(*unsafe.Pointer)(p)
-		return q != nil && uintptr(q) >= codecBadPtrFloor() && !codecIsStableAddr(uintptr(q)) &&
-			!codecSovDataLive(uintptr(q))
+		return q != nil && uintptr(q) >= codecBadPtrFloor() && !codecIsStableAddr(uintptr(q)) && !codecSovDataLive(uintptr(q))
 	case KindBytes, KindSlice:
 		sv := *(*_string)(p)
-		return sv.ptr != nil && !codecIsStableAddr(uintptr(unsafe.Pointer(sv.ptr))) &&
-			!codecSovDataLive(uintptr(unsafe.Pointer(sv.ptr)))
+		return sv.ptr != nil && !codecIsStableAddr(uintptr(unsafe.Pointer(sv.ptr))) && !codecSovDataLive(uintptr(unsafe.Pointer(sv.ptr)))
 	case KindStruct:
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		st := (*rtStructType)(unsafe.Pointer(u))
 		nf := int32(st.numField)
 		for i := int32(0); i < nf; i++ {
-			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
+			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
 			ft := uintptr(unsafe.Pointer(fd.fieldType))
-			if ft == 0 || !retKindHasPtrs(ft, 0) {
-				continue
-			}
+			if ft == 0 || !retKindHasPtrs(ft, 0) { continue }
 			if retPointeeDies(unsafe.Add(p, retFieldOffsetAt(st, i)), ft) {
 				return true
 			}
@@ -857,32 +685,23 @@ func retPointeeDies(p unsafe.Pointer, tp uintptr) (ok bool) {
 		return false
 	case KindArray:
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		elem := uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(u)).elem))
-		if elem == 0 || !retKindHasPtrs(elem, 0) {
-			return false
-		}
+		if elem == 0 || !retKindHasPtrs(elem, 0) { return false }
 		eu := retUnderAddr(elem)
-		if eu == 0 {
-			return false
-		}
+		if eu == 0 { return false }
 		esz := (*RawType)(unsafe.Pointer(eu)).Size()
-		if esz == 0 {
-			return false
-		}
+		if esz == 0 { return false }
 		n := (*RawType)(unsafe.Pointer(u)).ArrayLen()
 		for i := int32(0); i < n; i++ {
-			if retPointeeDies(unsafe.Add(p, uintptr(i)*esz), elem) {
+			if retPointeeDies(unsafe.Add(p, uintptr(i) * esz), elem) {
 				return true
 			}
 		}
 		return false
 	case KindMap, KindChan, KindFunc:
 		q := *(*unsafe.Pointer)(p)
-		return q != nil && uintptr(q) >= codecBadPtrFloor() && !codecIsStableAddr(uintptr(q)) &&
-			!codecSovDataLive(uintptr(q))
+		return q != nil && uintptr(q) >= codecBadPtrFloor() && !codecIsStableAddr(uintptr(q)) && !codecSovDataLive(uintptr(q))
 	}
 	return false
 }
@@ -891,21 +710,13 @@ func retPointeeDies(p unsafe.Pointer, tp uintptr) (ok bool) {
 // return (the return protocol costs ~100 ns each and this is asked per pointer
 // result). Mirrors RawType.Elem.
 func retElemAddr(tp uintptr) (r0 uintptr) {
-	if tp == 0 {
-		return 0
-	}
-	if tag := tp & 0b11; tag != 0 {
-		return tp - 1
-	}
-	for {
+	if tp == 0 { return 0 }
+	if tag := tp & 0b11; tag != 0 { return tp - 1 }
+	for  {
 		t := (*RawType)(unsafe.Pointer(tp))
-		if !t.IsNamed() {
-			break
-		}
+		if !t.IsNamed() { break }
 		tp = uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(t)).elem))
-		if tp == 0 {
-			return 0
-		}
+		if tp == 0 { return 0 }
 	}
 	if retKindOf(tp) == KindPointer {
 		return uintptr(unsafe.Pointer((*rtPtrType)(unsafe.Pointer(tp)).elem))
@@ -913,33 +724,27 @@ func retElemAddr(tp uintptr) (r0 uintptr) {
 	return uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(tp)).elem))
 }
 
-// retKindHasPtrs is sovTypeHasPtrs with an address in and no pointer returns, for
-// the slice case above: a slice whose elements can hold pointers is walked by the
-// codec, so the check has to answer false for it.
+// retKindHasPtrs is sovTypeHasPtrs with an address in and no pointer returns,
+// for the slice case above: a slice whose elements can hold pointers is walked
+// by the codec, so the check has to answer false for it.
 func retKindHasPtrs(tp uintptr, depth int32) (ok bool) {
-	if tp == 0 || depth > 8 {
-		return false
-	}
+	if tp == 0 || depth > 8 { return false }
 	switch retKindOf(tp) {
 	case KindBytes, KindPointer, KindSlice, KindInterface, KindMap, KindChan, KindFunc:
 		return true
 	case KindArray:
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		elem := uintptr(unsafe.Pointer((*rtElemType)(unsafe.Pointer(u)).elem))
-		return retKindHasPtrs(elem, depth+1)
+		return retKindHasPtrs(elem, depth + 1)
 	case KindStruct:
 		u := retUnderAddr(tp)
-		if u == 0 {
-			return false
-		}
+		if u == 0 { return false }
 		st := (*rtStructType)(unsafe.Pointer(u))
 		nf := int32(st.numField)
 		for i := int32(0); i < nf; i++ {
-			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
-			if retKindHasPtrs(uintptr(unsafe.Pointer(fd.fieldType)), depth+1) {
+			fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
+			if retKindHasPtrs(uintptr(unsafe.Pointer(fd.fieldType)), depth + 1) {
 				return true
 			}
 		}
@@ -950,19 +755,20 @@ func retKindHasPtrs(tp uintptr, depth int32) (ok bool) {
 // codecBufScratch is the reusable encode buffer. The structural codec never
 // re-enters compiled code, so only one encode is in flight at a time, and the
 // epilogue reads the encoded bytes during its decode before the next encode
-// begins. A fresh 256-byte buffer per call is 2 KiB of waste for the encode
-// and decode pair, on every call that returns a pointer-containing value -
-// which for the compiler is every call, inside a per-frame arena that never
-// reclaims it. Growth past 256 bytes still allocates, as before.
+// begins. A fresh 256-byte buffer per call is 2 KiB of waste for the encode and
+// decode pair, on every call that returns a pointer-containing value - which
+// for the compiler is every call, inside a per-frame arena that never reclaims
+// it. Growth past 256 bytes still allocates, as before.
 // It is a SLICE that keeps its grown capacity, and it lives in the ROOT arena
 // so that capacity survives every phase.
 //
-// It used to be `var codecBufScratch [256]byte` reset with `codecBufScratch[:0]`,
-// and that is a COPY in Moxie: the header handed to the encode had capacity 0,
-// so the buffer allocated 256 bytes on entry and doubled from there, on EVERY
-// call that returns a pointer-containing value, in an arena that does not
-// reclaim until the package ends. Measured on an app build: 29.1M encode
-// entries across 2.2M return relocations, ~1.5 KB of arena each, 3.2 GB live.
+// It used to be `var codecBufScratch [256]byte` reset with
+// `codecBufScratch[:0]`, and that is a COPY in Moxie: the header handed to the
+// encode had capacity 0, so the buffer allocated 256 bytes on entry and doubled
+// from there, on EVERY call that returns a pointer-containing value, in an
+// arena that does not reclaim until the package ends. Measured on an app build:
+// 29.1M encode entries across 2.2M return relocations, ~1.5 KB of arena each,
+// 3.2 GB live.
 // The reuse this variable was documented to provide had never happened.
 codecBufScratch []byte
 
@@ -982,13 +788,9 @@ func codecBufInit(cb *CodecBuf) {
 // the array in this frame to be released with it. The caller stores the result
 // into the CodecBuf field; old backing arrays are left to the arena.
 func codecEnsure(data []byte, n int32) (r0 []byte) {
-	if len(data)+n <= cap(data) {
-		return data
-	}
+	if len(data) + n <= cap(data) { return data }
 	need := (len(data) + n) * 2
-	if need < 1024 {
-		need = 1024
-	}
+	if need < 1024 { need = 1024 }
 	// Root-allocated and ADOPTED, so the doubling happens a handful of times
 	// over a build instead of once per return.
 	p := ArenaAlloc(RootArena(), uintptr(need))
@@ -1001,39 +803,37 @@ func codecEnsure(data []byte, n int32) (r0 []byte) {
 
 func codecWriteU32(cb *CodecBuf, v uint32) {
 	cb.data = codecEnsure(cb.data, 4)
-	push(cb.data, byte(v), byte(v>>8), byte(v>>16), byte(v>>24))
+	push(cb.data, byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24))
 }
 
 func codecReadU32(cb *CodecBuf) (v uint32) {
-	v = uint32(cb.data[cb.pos]) | uint32(cb.data[cb.pos+1])<<8 |
-		uint32(cb.data[cb.pos+2])<<16 | uint32(cb.data[cb.pos+3])<<24
-	cb.pos += 4; return
+	v = uint32(cb.data[cb.pos]) | uint32(cb.data[cb.pos + 1]) << 8 | uint32(cb.data[cb.pos + 2]) << 16 | uint32(cb.data[cb.pos + 3]) << 24
+	cb.pos += 4
+	return
 }
 
 // codecWriteVarint writes v as a LEB128 unsigned varint (1-10 bytes).
 // Used for type tags and encoded lengths; u64 range future-proofs the format.
 func codecWriteVarint(cb *CodecBuf, v uint64) {
 	cb.data = codecEnsure(cb.data, 10)
-	for {
+	for  {
 		b := byte(v & 0x7f)
 		v >>= 7
 		if v == 0 {
 			push(cb.data, b)
 			break
 		}
-		push(cb.data, b|0x80)
+		push(cb.data, b | 0x80)
 	}
 }
 
 func codecReadVarint(cb *CodecBuf) (v uint64) {
 	var shift uint32
-	for {
+	for  {
 		b := cb.data[cb.pos]
 		cb.pos++
-		v |= uint64(b&0x7f) << shift
-		if b&0x80 == 0 {
-			break
-		}
+		v |= uint64(b & 0x7f) << shift
+		if b & 0x80 == 0 { break }
 		shift += 7
 	}
 	return
@@ -1041,54 +841,52 @@ func codecReadVarint(cb *CodecBuf) (v uint64) {
 
 func codecWriteBytes(cb *CodecBuf, v []byte) {
 	codecWriteVarint(cb, uint64(uint32(len(v))))
-	if len(v) > 0 {
-		codecWriteRaw(cb, unsafe.Pointer(&v[0]), uintptr(len(v)))
-	}
+	if len(v) > 0 { codecWriteRaw(cb, unsafe.Pointer(&v[0]), uintptr(len(v))) }
 }
 
 func codecReadBytes(cb *CodecBuf) (v []byte) {
 	n := int32(codecReadVarint(cb))
 	if n == 0 { return nil }
-	if int32(len(cb.data)) < cb.pos+n { runtimePanic("codec underflow") }
+	if int32(len(cb.data)) < cb.pos + n { runtimePanic("codec underflow") }
 	v = []byte{:n}
 	memcpy(unsafe.Pointer(&v[0]), unsafe.Pointer(&cb.data[cb.pos]), uintptr(n))
-	cb.pos += n; return
+	cb.pos += n
+	return
 }
 
-type codecSeenSet struct {
-	ptrs  []unsafe.Pointer
+type codecSeenSet struct{
+	ptrs []unsafe.Pointer
 	count int32
-	// hash and chain are the address index: the scan over ptrs is linear and an
-	// encode visits every pointer in the graph, so without an index an encode of
-	// n pointers costs O(n^2) - measured at 4.3x the time for 2x the nodes on
-	// tests/features/codeccycle (docs/plan-member-parallel.md 13.23).
-	//
-	// OFF BY DEFAULT. It is correct for every program shape tested and it crashes
-	// the stage4 compiler when it compiles its own packages; that is unexplained
-	// and it is the reason this is a switch and not the implementation
-	// (docs/plan-member-parallel.md 13.31 onward). Set MOXIE_CODEC_SEEN_INDEX=1 to
-	// use it.
-	//
-	// The fields live INSIDE the struct because emitted code allocates it: stage4
-	// emits `alloca [64 x ptr]` (512 bytes, zeroed) and legacy allocates it at the
-	// size the runtime type reports, so the struct may grow up to that buffer and
-	// no emitted IR changes. Changing this layout REQUIRES `-a` for the compiler
-	// and for everything it links (docs/plan-member-parallel.md 13.22).
-	hash  []int32
+	hash []int32
 	chain []int32
-	mask  int32
+	mask int32
 }
+
+// hash and chain are the address index: the scan over ptrs is linear and an
+// encode visits every pointer in the graph, so without an index an encode of n
+// pointers costs O(n^2) - measured at 4.3x the time for 2x the nodes on
+// tests/features/codeccycle (docs/plan-member-parallel.md 13.23).
+//
+// OFF BY DEFAULT. It is correct for every program shape tested and it crashes
+// the stage4 compiler when it compiles its own packages; that is unexplained
+// and it is the reason this is a switch and not the implementation
+// (docs/plan-member-parallel.md 13.31 onward). Set MOXIE_CODEC_SEEN_INDEX=1 to
+// use it.
+//
+// The fields live INSIDE the struct because emitted code allocates it: stage4
+// emits `alloca [64 x ptr]` (512 bytes, zeroed) and legacy allocates it at the
+// size the runtime type reports, so the struct may grow up to that buffer and
+// no emitted IR changes. Changing this layout REQUIRES `-a` for the compiler
+// and for everything it links (docs/plan-member-parallel.md 13.22).
 
 // codecSeenCap bounds how many pointers ONE encode may register. Past the cap
 // no new pointer is registered, so a repeated pointer is no longer recognised
 // and the walk stops closing its cycles: the first cold bootstrap hit 65536 in
 // internal/bytealg's typecheck (measured: "SEEN-CAP-HIT 65536") and then made
 // 137 MILLION allocations re-expanding the same graph. The cap is a runaway
-// guard, so it sits far above any real graph rather than at the size a
-// stdlib package's type universe actually reaches.
+// guard, so it sits far above any real graph rather than at the size a stdlib
+// package's type universe actually reaches.
 codecSeenCap = 1 << 21
-
-
 
 // codecSeenTab is the reusable encode-side seen table: a slice that KEEPS its
 // grown capacity, adopted back here by codecSeenGrow. A seen set is live only
@@ -1099,9 +897,9 @@ codecSeenCap = 1 << 21
 // It used to be `var codecSeenTab [256]unsafe.Pointer` reset with
 // `codecSeenTab[:0]`, and that is a COPY in Moxie: capacity 0 at every call, so
 // every encode grew a table from scratch. Measured on an app build: 10.2M
-// aliased pointers against 505k copied, i.e. ten million table growths. With the
-// table genuinely reused, RSS after the fifth emitted package fell from 577 MB
-// to 355 MB.
+// aliased pointers against 505k copied, i.e. ten million table growths. With
+// the table genuinely reused, RSS after the fifth emitted package fell from 577
+// MB to 355 MB.
 codecSeenTab []unsafe.Pointer
 
 codecSeenIdxStart = 256
@@ -1109,8 +907,8 @@ codecSeenIdxStart = 256
 // codecSeenIdxState carries the switch. The runtime has no accessor for the
 // environment, so the program sets it from its own: the compiler reads
 // MOXIE_CODEC_SEEN_INDEX at startup and calls SetCodecSeenIndex.
-type codecSeenIdxFlag struct {
-	on     bool
+type codecSeenIdxFlag struct{
+	on bool
 	verify bool
 }
 
@@ -1118,21 +916,15 @@ codecSeenIdxState = &codecSeenIdxFlag{}
 
 // SetCodecSeenIndex turns the address index on or off. It must be called before
 // the first encode; the index is chosen per seen set at codecSeenInit.
-func SetCodecSeenIndex(on bool) {
-	codecSeenIdxState.on = on
-}
+func SetCodecSeenIndex(on bool) { codecSeenIdxState.on = on }
 
-func codecSeenIdxOn() (on bool) {
-	return codecSeenIdxState.on
-}
+func codecSeenIdxOn() (on bool) { return codecSeenIdxState.on }
 
 // SetCodecSeenVerify makes every indexed lookup compare its answer with the
 // linear scan and report a difference. It is how the index is tested where it
 // matters - inside the compiler on the graphs that only it produces - and it is
 // ruinously slow, so it is a diagnostic and not a mode.
-func SetCodecSeenVerify(on bool) {
-	codecSeenIdxState.verify = on
-}
+func SetCodecSeenVerify(on bool) { codecSeenIdxState.verify = on }
 
 codecSeenHitDiff int32
 
@@ -1145,23 +937,22 @@ func codecSeenSlot(p unsafe.Pointer, mask int32) (s int32) {
 }
 
 codecSeenIdxH []int32
+
 codecSeenIdxC []int32
 
 // codecSeenIdxCap is the length of the reusable backing. It has to be stored:
-// `resize(s, 0)` keeps the backing but reports length 0, so a test against len()
-// reallocates on every call - which is what happened, and it turned a reusable
-// table into a root-arena allocation per encode. Measured on the compiler: 3.1GB
-// mapped after four packages against 400MB for the linear scan
+// `resize(s, 0)` keeps the backing but reports length 0, so a test against
+// len() reallocates on every call - which is what happened, and it turned a
+// reusable table into a root-arena allocation per encode. Measured on the
+// compiler: 3.1GB mapped after four packages against 400MB for the linear scan
 // (docs/plan-member-parallel.md 13.41).
 codecSeenIdxCap int32
 
 func codecSeenIdxGrow(n int32) (h []int32, c []int32) {
 	nh := n
-	if nh < codecSeenIdxStart {
-		nh = codecSeenIdxStart
-	}
-	hp := ArenaAlloc(RootArena(), uintptr(nh)*4)
-	cp := ArenaAlloc(RootArena(), uintptr(nh)*4)
+	if nh < codecSeenIdxStart { nh = codecSeenIdxStart }
+	hp := ArenaAlloc(RootArena(), uintptr(nh) * 4)
+	cp := ArenaAlloc(RootArena(), uintptr(nh) * 4)
 	h = unsafe.Slice((*int32)(hp), nh)
 	c = unsafe.Slice((*int32)(cp), nh)
 	for i := int32(0); i < nh; i++ {
@@ -1175,9 +966,7 @@ func codecSeenIdxGrow(n int32) (h []int32, c []int32) {
 }
 
 func codecSeenIdxAdopt(n int32) (h []int32, c []int32) {
-	if codecSeenIdxCap < n {
-		codecSeenIdxGrow(n)
-	}
+	if codecSeenIdxCap < n { codecSeenIdxGrow(n) }
 	return resize(codecSeenIdxH, n), resize(codecSeenIdxC, n)
 }
 
@@ -1186,7 +975,7 @@ func codecSeenRehash(ss *codecSeenSet) {
 	h, c := codecSeenIdxGrow(n)
 	m := n - 1
 	for i := int32(0); i < ss.count; i++ {
-		s := codecSeenSlot(ss.ptrs[i*2], m)
+		s := codecSeenSlot(ss.ptrs[i * 2], m)
 		c[i] = h[s] - 1
 		h[s] = i + 1
 	}
@@ -1210,17 +999,15 @@ func codecSeenInit(ss *codecSeenSet) {
 
 // codecSeenGrow returns cur with room for n more entries, doubling and ADOPTING
 // the new backing in the ROOT arena so the capacity survives every phase. The
-// adoption is what makes the table reusable at all: `codecSeenTab[:0]` is a COPY
-// in Moxie, so the "reusable 256-entry table" this code was documented to keep
-// had capacity 0 at every call and every encode grew one from scratch. Measured
-// on an app build with the buffer fix in place: 10.2M aliased pointers against
-// 505k copied, so the tables were being grown 10 million times over.
+// adoption is what makes the table reusable at all: `codecSeenTab[:0]` is a
+// COPY in Moxie, so the "reusable 256-entry table" this code was documented to
+// keep had capacity 0 at every call and every encode grew one from scratch.
+// Measured on an app build with the buffer fix in place: 10.2M aliased pointers
+// against 505k copied, so the tables were being grown 10 million times over.
 func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 	need := (len(cur) + n) * 2
-	if need < 512 {
-		need = 512
-	}
-	p := ArenaAlloc(RootArena(), uintptr(need)*unsafe.Sizeof(unsafe.Pointer(nil)))
+	if need < 512 { need = 512 }
+	p := ArenaAlloc(RootArena(), uintptr(need) * unsafe.Sizeof(unsafe.Pointer(nil)))
 	nb := unsafe.Slice((*unsafe.Pointer)(p), need)
 	copy(nb, cur)
 	codecSeenTab = resize(nb, 0)
@@ -1229,22 +1016,22 @@ func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 }
 
 // Seen entries are (address, encoded object size) PAIRS stored back to back in
-// the ptrs slice, with count counting pairs. The struct layout is unchanged: the
-// epilogue allocates codecSeenSet from the emitted IR of both compilers.
+// the ptrs slice, with count counting pairs. The struct layout is unchanged:
+// the epilogue allocates codecSeenSet from the emitted IR of both compilers.
 //
 // The size is part of the key. An address alone over-claims identity in one
 // direction: a struct shares its address with its first field, so when only the
-// smaller object has been registered the back-reference resolves to a block that
-// is missing the enclosing object's tail. crypto/ecdh.PrivateKey holds
+// smaller object has been registered the back-reference resolves to a block
+// that is missing the enclosing object's tail. crypto/ecdh.PrivateKey holds
 // *fips140/ecdh.PrivateKey, whose first field is its PublicKey; the outer key's
 // fips pointer back-referenced the PublicKey entry, the PrivateKey was never
-// encoded, and the decoded key's private scalar read as a 16-byte slice over the
-// neighbouring allocation ("invalid scalar length" out of ECDH). A pointer to a
-// SMALLER object at a registered address is the other direction and must stay a
-// back-reference: fmt's printer holds `buf *[]byte` pointing at its own first
-// field, and re-encoding that slice instead of preserving the address left every
-// formatted argument writing into a copy that never reached the printer's
-// buffer.
+// encoded, and the decoded key's private scalar read as a 16-byte slice over
+// the neighbouring allocation ("invalid scalar length" out of ECDH). A pointer
+// to a SMALLER object at a registered address is the other direction and must
+// stay a back-reference: fmt's printer holds `buf *[]byte` pointing at its own
+// first field, and re-encoding that slice instead of preserving the address
+// left every formatted argument writing into a copy that never reached the
+// printer's buffer.
 //
 // So: a back-reference is correct exactly when the registered object covers the
 // pointee, entrySize >= pointeeSize. The decoder's table stays one word per
@@ -1252,7 +1039,7 @@ func codecSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 // index, so the two tables stay position-aligned.
 func codecSeenLinear(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	for i := int32(0); i < ss.count; i++ {
-		if ss.ptrs[i*2] == p && uintptr(ss.ptrs[i*2+1]) >= sz { return i }
+		if ss.ptrs[i * 2] == p && uintptr(ss.ptrs[i * 2 + 1]) >= sz { return i }
 	}
 	return -1
 }
@@ -1260,15 +1047,16 @@ func codecSeenLinear(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32)
 func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	if ss.hash != nil {
 		// The lowest matching entry, exactly as the linear scan returns. Two
-		// entries can carry one address with different sizes (a struct shares its
-		// address with its first field), and the INDEX IS WHAT GOES ON THE WIRE:
-		// the decoder resolves it against the entry it decoded at that number, so
-		// "any valid match" is not good enough. Returning the newest match made
-		// the encoder and decoder disagree, which is the corruption this whole
-		// exercise was chasing (docs/plan-member-parallel.md 13.35).
+		// entries can carry one address with different sizes (a struct shares
+		// its address with its first field), and the INDEX IS WHAT GOES ON THE
+		// WIRE:
+		// the decoder resolves it against the entry it decoded at that number,
+		// so "any valid match" is not good enough. Returning the newest match
+		// made the encoder and decoder disagree, which is the corruption this
+		// whole exercise was chasing (docs/plan-member-parallel.md 13.35).
 		best := int32(-1)
 		for e := ss.hash[codecSeenSlot(p, ss.mask)] - 1; e >= 0 && e < ss.count; e = ss.chain[e] {
-			if ss.ptrs[e*2] == p && uintptr(ss.ptrs[e*2+1]) >= sz && (best < 0 || e < best) {
+			if ss.ptrs[e * 2] == p && uintptr(ss.ptrs[e * 2 + 1]) >= sz && (best < 0 || e < best) {
 				best = e
 			}
 		}
@@ -1299,22 +1087,18 @@ func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32)
 		return -1
 	}
 	for i := int32(0); i < ss.count; i++ {
-		if ss.ptrs[i*2] == p && uintptr(ss.ptrs[i*2+1]) >= sz { return i }
+		if ss.ptrs[i * 2] == p && uintptr(ss.ptrs[i * 2 + 1]) >= sz { return i }
 	}
 	return -1
 }
 
 func codecSeenAdd(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 	if ss.count >= codecSeenCap { return -1 }
-	if len(ss.ptrs)+2 > cap(ss.ptrs) {
-		ss.ptrs = codecSeenGrow(ss.ptrs, 2)
-	}
+	if len(ss.ptrs) + 2 > cap(ss.ptrs) { ss.ptrs = codecSeenGrow(ss.ptrs, 2) }
 	ss.ptrs = push(ss.ptrs, p, unsafe.Pointer(sz))
 	n := ss.count
 	if ss.hash != nil {
-		if (n+1)*2 > int32(len(ss.hash)) {
-			codecSeenRehash(ss)
-		}
+		if (n + 1) * 2 > int32(len(ss.hash)) { codecSeenRehash(ss) }
 		s := codecSeenSlot(p, ss.mask)
 		ss.chain[n] = ss.hash[s] - 1
 		ss.hash[s] = n + 1
@@ -1326,14 +1110,12 @@ func codecSeenAdd(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32) {
 // codecPointeeSize is the encoded size of the object a pointer type addresses.
 func codecPointeeSize(typ *RawType) (sz uintptr) {
 	et := typ.Elem()
-	if et == nil {
-		return 0
-	}
+	if et == nil { return 0 }
 	return uintptr(et.Size())
 }
 
-type codecDecodeSeen struct {
-	ptrs  []unsafe.Pointer
+type codecDecodeSeen struct{
+	ptrs []unsafe.Pointer
 	count int32
 }
 
@@ -1348,10 +1130,8 @@ func codecDecodeSeenInit(ds *codecDecodeSeen) {
 // codecDecodeSeenGrow is codecSeenGrow for the decode table, with its own pool.
 func codecDecodeSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 	need := (len(cur) + n) * 2
-	if need < 512 {
-		need = 512
-	}
-	p := ArenaAlloc(RootArena(), uintptr(need)*unsafe.Sizeof(unsafe.Pointer(nil)))
+	if need < 512 { need = 512 }
+	p := ArenaAlloc(RootArena(), uintptr(need) * unsafe.Sizeof(unsafe.Pointer(nil)))
 	nb := unsafe.Slice((*unsafe.Pointer)(p), need)
 	copy(nb, cur)
 	codecDecodeSeenTab = resize(nb, 0)
@@ -1361,7 +1141,7 @@ func codecDecodeSeenGrow(cur []unsafe.Pointer, n int32) (r []unsafe.Pointer) {
 
 func codecDecodeSeenAdd(ds *codecDecodeSeen, p unsafe.Pointer) (out int32) {
 	if ds.count >= codecSeenCap { return -1 }
-	if len(ds.ptrs)+1 > cap(ds.ptrs) {
+	if len(ds.ptrs) + 1 > cap(ds.ptrs) {
 		ds.ptrs = codecDecodeSeenGrow(ds.ptrs, 1)
 	}
 	ds.ptrs = push(ds.ptrs, p)
@@ -1376,21 +1156,17 @@ func codecDecodeSeenLookup(ds *codecDecodeSeen, idx int32) (out unsafe.Pointer) 
 }
 
 func isBasicKind(k Kind) (out bool) {
-	return k == Bool || k == Int || k == Int8 || k == Int16 || k == Int32 || k == Int64 ||
-		k == Uint || k == Uint8 || k == Uint16 || k == Uint32 || k == Uint64 || k == Uintptr ||
-		k == Float32 || k == Float64 || k == KindUnsafePointer || k == KindChan || k == KindFunc
+	return k == Bool || k == Int || k == Int8 || k == Int16 || k == Int32 || k == Int64 || k == Uint || k == Uint8 || k == Uint16 || k == Uint32 || k == Uint64 || k == Uintptr || k == Float32 || k == Float64 || k == KindUnsafePointer || k == KindChan || k == KindFunc
 }
 
 func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *RawType) {
-	if typ == nil {
-		runtimePanic("codecEncodeValue nil typ")
-	}
+	if typ == nil { runtimePanic("codecEncodeValue nil typ") }
 	codecEncodeCalls++
 	badPtr := ptr == nil || uintptr(ptr) < codecBadPtrFloor()
 	k := typ.Kind()
 	if badPtr && k != KindStruct {
 		switch k {
-	case KindBytes:
+		case KindBytes:
 			codecWriteVarint(cb, codecTagStr)
 			codecWriteVarint(cb, uint64(0))
 			codecWriteVarint(cb, uint64(0))
@@ -1421,9 +1197,7 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 	}
 	if isBasicKind(k) {
 		sz := typ.Size()
-		if sz > 65536 {
-			runtimePanic("codec basic bad size")
-		}
+		if sz > 65536 { runtimePanic("codec basic bad size") }
 		codecWriteRaw(cb, ptr, uintptr(sz))
 		return
 	}
@@ -1442,15 +1216,13 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 			codecWriteVarint(cb, uint64(0))
 			return
 		}
-		if s.length > 2*1024*1024*1024 {
+		if s.length > 2 * 1024 * 1024 * 1024 {
 			n := uint32(0)
 			if s.cap > 0 && s.cap <= 65536 { n = uint32(s.cap) }
 			codecWriteVarint(cb, codecTagStr)
 			codecWriteVarint(cb, uint64(n))
 			codecWriteVarint(cb, uint64(n))
-			for i := uint32(0); i < n; i++ {
-				codecWriteU8(cb, 0)
-			}
+			for i := uint32(0); i < n; i++ { codecWriteU8(cb, 0) }
 			return
 		}
 		codecWriteVarint(cb, codecTagStr)
@@ -1464,10 +1236,10 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		elemType := typ.Elem()
 		// A stable backing array is only a safe shortcut when the elements
 		// cannot themselves reference transient data. During a sovereign
-		// store-back (codecTopOnlyTransient) a slice's backing may already
-		// live in the data arena while a freshly-pushed element points into
-		// the scratch fn arena; walk such elements so the pointer targets
-		// get relocated.
+		// store-back (codecTopOnlyTransient) a slice's backing may already live
+		// in the data arena while a freshly-pushed element points into the
+		// scratch fn arena; walk such elements so the pointer targets get
+		// relocated.
 		//
 		// The same holds during a return (codecRetTransient). The callee's
 		// frame is released right after the encode, and FnArenaPop hands its
@@ -1481,15 +1253,13 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		// sovereign store-back.
 		//
 		// A backing array inside a MANUAL PHASE frame is the exception: no
-		// return inside the phase releases it (ManualArenaExit does, and that is
-		// not a return), so its elements cannot die either and the walk has
-		// nothing to relocate. Without this the emitter's own `[]string` segment
-		// list was walked in full on every `Ensure` return - O(len) per push,
-		// quadratic - and the third package of an app build exhausted 3.2 GB
-		// writing IR text.
-		if sl.ptr != nil && codecIsStableAddr(uintptr(unsafe.Pointer(sl.ptr))) &&
-			!(sl.length > 0 && !codecInManualFrame(uintptr(unsafe.Pointer(sl.ptr))) &&
-				(codecTopOnlyTransient || codecRetTransient) && elemType != nil && sovTypeHasPtrs(elemType)) {
+		// return inside the phase releases it (ManualArenaExit does, and that
+		// is not a return), so its elements cannot die either and the walk has
+		// nothing to relocate. Without this the emitter's own `[]string`
+		// segment list was walked in full on every `Ensure` return - O(len) per
+		// push, quadratic - and the third package of an app build exhausted 3.2
+		// GB writing IR text.
+		if sl.ptr != nil && codecIsStableAddr(uintptr(unsafe.Pointer(sl.ptr))) && !(sl.length > 0 && (codecTopOnlyTransient || codecRetTransient) && elemType != nil && sovTypeHasPtrs(elemType)) {
 			codecNoteStable(uintptr(unsafe.Pointer(sl.ptr)))
 			codecWriteVarint(cb, codecTagStableSlice)
 			codecWriteRaw(cb, unsafe.Pointer(&sl), codecStrHdr())
@@ -1499,12 +1269,12 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		codecWriteVarint(cb, uint64(uint32(sl.length)))
 		codecWriteVarint(cb, uint64(uint32(sl.cap)))
 		for i := int32(0); i < int32(sl.length); i++ {
-			ep := unsafe.Add(unsafe.Pointer(sl.ptr), uintptr(i)*elemType.Size())
+			ep := unsafe.Add(unsafe.Pointer(sl.ptr), uintptr(i) * elemType.Size())
 			codecEncodeValue(cb, ss, ep, elemType)
 		}
 	case KindPointer:
-		// Bad pointer check: if ptr looks invalid (low address, nil, etc.)
-		// emit nil instead of dereferencing.
+		// Bad pointer check: if ptr looks invalid (low address, nil, etc.) emit
+		// nil instead of dereferencing.
 		if ptr == nil || uintptr(ptr) < codecBadPtrFloor() {
 			codecWriteVarint(cb, codecTagNil)
 			return
@@ -1529,19 +1299,12 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		// A stable ADDRESS is not a stable OBJECT: the pointee can be an
 		// ancestor's struct that this frame filled with slices of its own
 		// memory (retPointeeDies), and aliasing that hands back a struct whose
-		// fields point into a released frame. Below the same 1 MiB threshold the
-		// bad-pointer check at the top of this branch uses, there is nothing to
-		// read: those values were aliased as garbage before this check existed
-		// and reading them is the SIGSEGV (a zeroed pointer field of a partially
-		// built TLS state).
-		// In manual-arena mode nothing inside the pointee dies at this return:
-		// the whole phase arena lives until ManualArenaExit, which is not a
-		// return. retPointeeDies answers "dies" for any pointee holding a slice
-		// or pointer, and refusing the alias there copied every object handed
-		// out of a phase - so `t := Unparen(x); t != x` compared a copy.
-		if codecInManualArena(uintptr(p)) ||
-			(codecIsStableAddr(uintptr(p)) &&
-				(uintptr(p) < codecBadPtrFloor() || !retPointeeDies(p, retElemAddr(uintptr(unsafe.Pointer(typ)))))) {
+		// fields point into a released frame. Below the same 1 MiB threshold
+		// the bad-pointer check at the top of this branch uses, there is
+		// nothing to read: those values were aliased as garbage before this
+		// check existed and reading them is the SIGSEGV (a zeroed pointer field
+		// of a partially built TLS state).
+		if codecIsStableAddr(uintptr(p)) && (uintptr(p) < codecBadPtrFloor() || !retPointeeDies(p, retElemAddr(uintptr(unsafe.Pointer(typ))))) {
 			codecSeenAdd(ss, p, codecPointeeSize(typ))
 			codecNoteStable(uintptr(p))
 			codecWriteVarint(cb, codecTagStable)
@@ -1550,26 +1313,27 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		}
 		// Pointer into a transient fn arena whose pointee is a basic
 		// (unknown-length, e.g. *byte into a byte buffer) cannot be
-		// deep-copied: the pointee's declared size does not capture the
-		// real object. Preserve the address and leak the fn arena so
-		// the pointee stays alive for the caller.
+		// deep-copied: the pointee's declared size does not capture the real
+		// object. Preserve the address and leak the fn arena so the pointee
+		// stays alive for the caller.
 		if et := typ.Elem(); et != nil && isBasicKind(et.Kind()) {
 			// A pointee inside a sovereign DATA arena is NOT transient: the
 			// arena lives as long as its receiver, so the address is stable and
 			// nothing needs leaking. The stable registration is LIFO and can
 			// already have been popped by the time a caller encodes a pointer
 			// into a callee's arena, so ask the registered regions rather than
-			// the registration - this is the path the relay reported three times
-			// a run (pointee arena class 1), leaking a frame for every one.
+			// the registration - this is the path the relay reported three
+			// times a run (pointee arena class 1), leaking a frame for every
+			// one.
 			//
-			// This must NOT be asked of sovFindContainingArena: that scans every
-			// arena on the fn stack, including the one being released right now,
-			// so `var d digest; return &d` (hash/adler32.New) was answered
-			// "sovereign, stable" for its own dying frame - the pointer was
-			// aliased, no escape was armed, the arena went back to the pool, and
-			// the caller's digest was overwritten by the next frame to acquire
-			// that arena. Every png IDAT ended in an Adler-32 of whatever had
-			// been written into the recycled block.
+			// This must NOT be asked of sovFindContainingArena: that scans
+			// every arena on the fn stack, including the one being released
+			// right now, so `var d digest; return &d` (hash/adler32.New) was
+			// answered "sovereign, stable" for its own dying frame - the
+			// pointer was aliased, no escape was armed, the arena went back to
+			// the pool, and the caller's digest was overwritten by the next
+			// frame to acquire that arena. Every png IDAT ended in an Adler-32
+			// of whatever had been written into the recycled block.
 			if domainRoot != nil && sovInSovereignDataArena(uintptr(p)) {
 				codecSeenAdd(ss, p, codecPointeeSize(typ))
 				codecNoteStable(uintptr(p))
@@ -1593,12 +1357,12 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		codecEncodeValue(cb, ss, p, typ.Elem())
 	case KindInterface:
 		iface := *(*_interface)(ptr)
-		// Plausibility bound for a type descriptor pointer: above the
-		// target's data floor (codecDataFloor - 1024 on wasm32, the native
-		// first page elsewhere) and below the top of the address space. On a
-		// 32-bit target the whole space is plausible, so there is no upper
-		// bound to apply: 2^48 does not fit a uintptr there, and shifting a
-		// 32-bit value by 48 is not expressible at all.
+		// Plausibility bound for a type descriptor pointer: above the target's
+		// data floor (codecDataFloor - 1024 on wasm32, the native first page
+		// elsewhere) and below the top of the address space. On a 32-bit target
+		// the whole space is plausible, so there is no upper bound to apply:
+		// 2^48 does not fit a uintptr there, and shifting a 32-bit value by 48
+		// is not expressible at all.
 		//
 		// An IMPLAUSIBLE typecode is written as a NIL typecode, never as
 		// itself. Writing the raw typecode and then skipping the value looked
@@ -1612,27 +1376,21 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		codecWriteVarint(cb, codecTagIface)
 		tc := uintptr(iface.typecode)
 		tcMax := ^uintptr(0)
-		if codecPtrSize() >= 8 {
-			tcMax = ^uintptr(0) >> 16
-		}
+		if codecPtrSize() >= 8 { tcMax = ^uintptr(0) >> 16 }
 		boxed := iface.typecode
-		if tc < codecDataFloor() || tc >= tcMax {
-			boxed = nil
-		} else if ct := (*RawType)(iface.typecode); ct.Kind() == Invalid || ct.Size() > 65536 {
+		if tc < codecDataFloor() || tc >= tcMax { boxed = nil } else if ct := (*RawType)(iface.typecode); ct.Kind() == Invalid || ct.Size() > 65536 {
 			boxed = nil
 		}
 		codecWriteBytes(cb, unsafe.Slice((*byte)(unsafe.Pointer(&boxed)), codecPtrSize()))
 		if boxed != nil {
 			ct := (*RawType)(boxed)
 			if ct.Kind() != Invalid && ct.Size() <= 65536 {
-				// Zero-size structs (e.g. empty context markers) still
-				// emit their struct tag + field count so the decode
-				// side stays in lockstep with the wire format.
+				// Zero-size structs (e.g. empty context markers) still emit
+				// their struct tag + field count so the decode side stays in
+				// lockstep with the wire format.
 				if ct.Size() <= unsafe.Sizeof(uintptr(0)) {
 					codecEncodeValue(cb, ss, unsafe.Pointer(&iface.value), ct)
-				} else {
-					codecEncodeValue(cb, ss, iface.value, ct)
-				}
+				} else { codecEncodeValue(cb, ss, iface.value, ct) }
 			}
 		}
 	case KindMap:
@@ -1679,8 +1437,8 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		// Register the struct's own address FIRST, then every field address.
 		// The decode side registers in exactly this order (codecDecodeValue's
 		// KindStruct case and codecDecodeInto's), and the two tables are
-		// position-indexed: a back-reference carries the encoder's index and the
-		// decoder resolves it by position, so any extra or missing entry on
+		// position-indexed: a back-reference carries the encoder's index and
+		// the decoder resolves it by position, so any extra or missing entry on
 		// either side shifts every later back-reference to the WRONG object.
 		//
 		// Registering the base is what makes a self-referential struct work:
@@ -1692,13 +1450,13 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		for i := int32(0); i < nf; i++ {
 			off := retFieldOffsetAt(st, i)
 			if off == 0 {
-				// Field 0 sits AT the struct's address, so the base entry
-				// above already covers it. Registering both would add one
-				// entry per struct that the other side would have to mirror
-				// and that every later back-reference index would have to
-				// step over - the tables are position-indexed and looked up
-				// by a linear scan, so extra entries are both a correctness
-				// hazard and a cost.
+				// Field 0 sits AT the struct's address, so the base entry above
+				// already covers it. Registering both would add one entry per
+				// struct that the other side would have to mirror and that
+				// every later back-reference index would have to step over -
+				// the tables are position-indexed and looked up by a linear
+				// scan, so extra entries are both a correctness hazard and a
+				// cost.
 				continue
 			}
 			fp := unsafe.Add(ptr, off)
@@ -1714,14 +1472,12 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		elemSize := elemType.Size()
 		length := typ.ArrayLen()
 		for i := int32(0); i < length; i++ {
-			ep := unsafe.Add(ptr, uintptr(i)*elemSize)
+			ep := unsafe.Add(ptr, uintptr(i) * elemSize)
 			codecEncodeValue(cb, ss, ep, elemType)
 		}
 	default:
 		sz := typ.Size()
-		if sz <= 0 || sz > 65536 {
-			runtimePanic("codec default bad size")
-		}
+		if sz <= 0 || sz > 65536 { runtimePanic("codec default bad size") }
 		codecWriteRaw(cb, ptr, uintptr(sz))
 	}
 }
@@ -1729,37 +1485,32 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 // codecDecodeInto decodes the next value into dst instead of returning a
 // freshly allocated block for it.
 //
-// Callers that place an element or a field inline decoded with
-// codecDecodeValue and then memcpy'd the result, abandoning one allocation per
-// value: for a []*K of n elements that is n abandoned blocks per copy. When
-// the target arena is a sovereign receiver's, every one of those blocks is
-// also recorded in its allocation map, which is how a 3000-element fill grew
-// the map to tens of millions of entries and allocated gigabytes. Basic
-// values and pointers (nil, back-reference, fresh or stable) are written
-// directly; anything with interior structure still decodes through
-// codecDecodeValue and is copied in.
+// Callers that place an element or a field inline decoded with codecDecodeValue
+// and then memcpy'd the result, abandoning one allocation per value: for a []*K
+// of n elements that is n abandoned blocks per copy. When the target arena is a
+// sovereign receiver's, every one of those blocks is also recorded in its
+// allocation map, which is how a 3000-element fill grew the map to tens of
+// millions of entries and allocated gigabytes. Basic values and pointers (nil,
+// back-reference, fresh or stable) are written directly; anything with interior
+// structure still decodes through codecDecodeValue and is copied in.
 func codecDecodeInto(cb *CodecBuf, ds *codecDecodeSeen, dst unsafe.Pointer, typ *RawType) {
 	k := typ.Kind()
 	if isBasicKind(k) {
 		sz := typ.Size()
-		if sz > 65536 {
-			runtimePanic("codec basic bad size")
-		}
+		if sz > 65536 { runtimePanic("codec basic bad size") }
 		memcpy(dst, unsafe.Pointer(&cb.data[cb.pos]), sz)
 		cb.pos += int32(sz)
 		return
 	}
 	if k == KindStruct {
 		// Decoded IN PLACE, exactly like codecDecodeValue's KindStruct case:
-		// the seen-set entry for a struct must be the address its fields and any
-		// back-references end up living at. Registering a temporary buffer and
-		// then memcpy-ing it into the field left every internal back-reference
-		// pointing at that temporary, and shifted the decode-side table against
-		// the encode side's.
+		// the seen-set entry for a struct must be the address its fields and
+		// any back-references end up living at. Registering a temporary buffer
+		// and then memcpy-ing it into the field left every internal
+		// back-reference pointing at that temporary, and shifted the
+		// decode-side table against the encode side's.
 		tag := codecReadVarint(cb)
-		if tag != codecTagStruct {
-			runtimePanic("codec expected struct tag")
-		}
+		if tag != codecTagStruct { runtimePanic("codec expected struct tag") }
 		nf := int32(codecReadVarint(cb))
 		codecDecodeSeenAdd(ds, dst)
 		st := (*rtStructType)(unsafe.Pointer(retUnderAddr(uintptr(unsafe.Pointer(typ)))))
@@ -1791,9 +1542,7 @@ func codecDecodeInto(cb *CodecBuf, ds *codecDecodeSeen, dst unsafe.Pointer, typ 
 		case codecTagBackref:
 			idx := int32(codecReadVarint(cb))
 			orig := codecDecodeSeenLookup(ds, idx)
-			if orig == nil {
-				runtimePanic("codec backref nil")
-			}
+			if orig == nil { runtimePanic("codec backref nil") }
 			*(*unsafe.Pointer)(dst) = orig
 			return
 		case codecTagPtr:
@@ -1803,7 +1552,7 @@ func codecDecodeInto(cb *CodecBuf, ds *codecDecodeSeen, dst unsafe.Pointer, typ 
 			*(*unsafe.Pointer)(dst) = inner
 			return
 		case codecTagStable:
-			if cb.pos+int32(codecPtrSize()) > int32(len(cb.data)) {
+			if cb.pos + int32(codecPtrSize()) > int32(len(cb.data)) {
 				runtimePanic("codec stable underflow")
 			}
 			sp := *(*unsafe.Pointer)(unsafe.Pointer(&cb.data[cb.pos]))
@@ -1841,26 +1590,24 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 			n := int32(codecReadVarint(cb))
 			ncp := int32(codecReadVarint(cb))
 			hdr := alloc(typ.Size(), nil, unsafe.Pointer(typ))
-			// The backing allocation must cover the capacity, not just
-			// the length: push() never grows and writes at len, up to
-			// cap. Allocating only n when ncp > n hands out a truncated
-			// buffer whose tail writes land in the next allocation and
-			// are destroyed by the next alloc's memzero.
+			// The backing allocation must cover the capacity, not just the
+			// length: push() never grows and writes at len, up to cap.
+			// Allocating only n when ncp > n hands out a truncated buffer whose
+			// tail writes land in the next allocation and are destroyed by the
+			// next alloc's memzero.
 			allocN := ncp
-			if allocN < n {
-				allocN = n
-			}
+			if allocN < n { allocN = n }
 			if allocN > 0 {
 				dataPtr := alloc(uintptr(allocN), nil, nil)
 				memcpy(dataPtr, unsafe.Pointer(&cb.data[cb.pos]), uintptr(n))
 				cb.pos += n
 				*(*unsafe.Pointer)(hdr) = dataPtr
 			}
-			// Header fields are target words: {ptr, len, cap}. The cap
-			// slot only exists for the three-word form.
+			// Header fields are target words: {ptr, len, cap}. The cap slot
+			// only exists for the three-word form.
 			*(*uintptr)(unsafe.Add(hdr, codecPtrSize())) = uintptr(n)
-			if typ.Size() > codecPtrSize()*2 {
-				*(*uintptr)(unsafe.Add(hdr, codecPtrSize()*2)) = uintptr(ncp)
+			if typ.Size() > codecPtrSize() * 2 {
+				*(*uintptr)(unsafe.Add(hdr, codecPtrSize() * 2)) = uintptr(ncp)
 			}
 			return hdr
 		}
@@ -1886,15 +1633,15 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 			cp := int32(codecReadVarint(cb))
 			if cp > 0 {
 				elemSize := elemType.Size()
-				arr := alloc(uintptr(cp)*elemSize, nil, nil)
+				arr := alloc(uintptr(cp) * elemSize, nil, nil)
 				*(*unsafe.Pointer)(hdr) = arr
 				for i := int32(0); i < ln; i++ {
-					ep := unsafe.Add(arr, uintptr(i)*elemSize)
+					ep := unsafe.Add(arr, uintptr(i) * elemSize)
 					codecDecodeInto(cb, ds, ep, elemType)
 				}
 			}
 			*(*uintptr)(unsafe.Add(hdr, codecPtrSize())) = uintptr(ln)
-			*(*uintptr)(unsafe.Add(hdr, codecPtrSize()*2)) = uintptr(cp)
+			*(*uintptr)(unsafe.Add(hdr, codecPtrSize() * 2)) = uintptr(cp)
 			return hdr
 		}
 		cb.pos = startPos
@@ -1913,9 +1660,7 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 		case codecTagBackref:
 			idx := int32(codecReadVarint(cb))
 			orig := codecDecodeSeenLookup(ds, idx)
-			if orig == nil {
-				runtimePanic("codec backref nil")
-			}
+			if orig == nil { runtimePanic("codec backref nil") }
 			buf := alloc(typ.Size(), nil, unsafe.Pointer(typ))
 			*(*unsafe.Pointer)(buf) = orig
 			return buf
@@ -1925,7 +1670,7 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 			*(*unsafe.Pointer)(buf) = inner
 			return buf
 		case codecTagStable:
-			if cb.pos+int32(codecPtrSize()) > int32(len(cb.data)) {
+			if cb.pos + int32(codecPtrSize()) > int32(len(cb.data)) {
 				runtimePanic("codec stable underflow")
 			}
 			sp := *(*unsafe.Pointer)(unsafe.Pointer(&cb.data[cb.pos]))
@@ -1944,14 +1689,11 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 			// desynchronised stream (pos at or past the end) or a type whose
 			// encoder wrote a different kind. Both were indistinguishable from
 			// the bare message, and the difference decides which side is wrong.
-			runtimePanic("codec expected iface tag: got " | uint64(tag).String() |
-				" at " | int32(cb.pos).String() | "/" | int32(len(cb.data)).String())
+			runtimePanic("codec expected iface tag: got " | uint64(tag).String() | " at " | int32(cb.pos).String() | "/" | int32(len(cb.data)).String())
 		}
 		typRaw := codecReadBytes(cb)
 		buf := alloc(typ.Size(), nil, unsafe.Pointer(typ))
-		if len(typRaw) == 0 {
-			return buf
-		}
+		if len(typRaw) == 0 { return buf }
 		*(*unsafe.Pointer)(buf) = *(*unsafe.Pointer)(unsafe.Pointer(&typRaw[0]))
 		ct := (*RawType)(*(*unsafe.Pointer)(unsafe.Pointer(&typRaw[0])))
 		if ct == nil {
@@ -1968,14 +1710,12 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 		return buf
 	case KindStruct:
 		tag := codecReadVarint(cb)
-		if tag != codecTagStruct {
-			runtimePanic("codec expected struct tag")
-		}
+		if tag != codecTagStruct { runtimePanic("codec expected struct tag") }
 		nf := int32(codecReadVarint(cb))
 		buf := alloc(typ.Size(), nil, unsafe.Pointer(typ))
-		// Register decoded struct and all its field addresses in the
-		// decode seen-set, matching the encode side's registration order
-		// so that back-references are resolved correctly.
+		// Register decoded struct and all its field addresses in the decode
+		// seen-set, matching the encode side's registration order so that
+		// back-references are resolved correctly.
 		codecDecodeSeenAdd(ds, buf)
 		st := (*rtStructType)(unsafe.Pointer(retUnderAddr(uintptr(unsafe.Pointer(typ)))))
 		for i := int32(0); i < nf; i++ {
@@ -2013,7 +1753,7 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 			return buf
 		}
 		for i := int32(0); i < length; i++ {
-			ep := unsafe.Add(buf, uintptr(i)*elemSize)
+			ep := unsafe.Add(buf, uintptr(i) * elemSize)
 			codecDecodeInto(cb, ds, ep, elemType)
 		}
 		return buf
@@ -2044,9 +1784,11 @@ func codecDecodeValue(cb *CodecBuf, ds *codecDecodeSeen, typ *RawType) (res unsa
 	}
 }
 
-// codecDecodeMapValue decodes a map from the codec buffer, creating a new hashmap.
-// This is a standalone function to avoid function instance specialization issues.
-func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr, alg uint8, flags uint8, kt, vt *RawType) (m *hashmap) {
+// codecDecodeMapValue decodes a map from the codec buffer, creating a new
+// hashmap.
+// This is a standalone function to avoid function instance specialization
+// issues.
+func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz uintptr, valSz uintptr, alg uint8, flags uint8, kt *RawType, vt *RawType) (m *hashmap) {
 	tag := codecReadVarint(cb)
 	if tag == codecTagNil { return nil }
 	if tag == codecTagBackref {
@@ -2064,11 +1806,15 @@ func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr
 	// building it again forever.
 	codecDecodeSeenAdd(ds, unsafe.Pointer(m))
 	if cnt == 0 { return }
-	fixKey := flags&8 != 0; fixStrVal := flags&1 != 0; fixVal := flags&2 != 0; fixIface := flags&4 != 0
-	fixDeep := flags&codecMapValDeep != 0
+	fixKey := flags & 8 != 0
+	fixStrVal := flags & 1 != 0
+	fixVal := flags & 2 != 0
+	fixIface := flags & 4 != 0
+	fixDeep := flags & codecMapValDeep != 0
 	for i := int32(0); i < cnt; i++ {
 		var key, val []byte
-		if fixKey { raw := codecReadBytes(cb)
+		if fixKey {
+			raw := codecReadBytes(cb)
 			hdr := []byte{:keySz}
 			*(*unsafe.Pointer)(unsafe.Pointer(&hdr[0])) = unsafe.Pointer(&raw[0])
 			// A string/[]byte header is {ptr, len, cap} in TARGET words: the
@@ -2076,28 +1822,31 @@ func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr
 			// them at 8/16 on wasm wrote the length into the cap slot and left
 			// the length zero, so every map key decoded empty.
 			*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize())) = uintptr(len(raw))
-			if keySz > codecPtrSize()*2 {
-				*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize()*2)) = uintptr(len(raw))
+			if keySz > codecPtrSize() * 2 {
+				*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize() * 2)) = uintptr(len(raw))
 			}
 			key = hdr
-		} else { key = []byte{:keySz}
+		} else {
+			key = []byte{:keySz}
 			memcpy(unsafe.Pointer(&key[0]), unsafe.Pointer(&cb.data[cb.pos]), keySz)
-			cb.pos += int32(keySz) }
+			cb.pos += int32(keySz)
+		}
 		if fixStrVal {
 			raw := codecReadBytes(cb)
 			hdr := []byte{:valSz}
 			*(*unsafe.Pointer)(unsafe.Pointer(&hdr[0])) = unsafe.Pointer(&raw[0])
 			*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize())) = uintptr(len(raw))
-			if valSz > codecPtrSize()*2 {
-				*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize()*2)) = uintptr(len(raw))
+			if valSz > codecPtrSize() * 2 {
+				*(*uintptr)(unsafe.Add(unsafe.Pointer(&hdr[0]), codecPtrSize() * 2)) = uintptr(len(raw))
 			}
 			val = hdr
 		} else if fixVal {
 			vTag := codecReadVarint(cb)
-			if vTag == codecTagNil { val = []byte{:valSz} } else
-			if vTag == codecTagPtr {
+			if vTag == codecTagNil { val = []byte{:valSz} } else if vTag == codecTagPtr {
 				var valElemType *RawType
-				if vt != nil && vt.Kind() == KindPointer { valElemType = vt.Elem() }
+				if vt != nil && vt.Kind() == KindPointer {
+					valElemType = vt.Elem()
+				}
 				inner := codecDecodeValue(cb, ds, valElemType)
 				buf := []byte{:valSz}
 				*(*unsafe.Pointer)(unsafe.Pointer(&buf[0])) = inner
@@ -2105,7 +1854,9 @@ func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr
 			} else { runtimePanic("codec bad fixVal tag") }
 		} else if fixIface {
 			ifaceTag := codecReadVarint(cb)
-			if ifaceTag != codecTagIface { runtimePanic("codec expected iface tag") }
+			if ifaceTag != codecTagIface {
+				runtimePanic("codec expected iface tag")
+			}
 			typRaw := codecReadBytes(cb)
 			buf := []byte{:valSz}
 			if len(typRaw) > 0 {
@@ -2123,12 +1874,12 @@ func codecDecodeMapValue(cb *CodecBuf, ds *codecDecodeSeen, keySz, valSz uintptr
 		} else if fixDeep {
 			dec := codecDecodeValue(cb, ds, vt)
 			val = []byte{:valSz}
-			if valSz > 0 {
-				memcpy(unsafe.Pointer(&val[0]), dec, valSz)
-			}
-		} else { val = []byte{:valSz}
+			if valSz > 0 { memcpy(unsafe.Pointer(&val[0]), dec, valSz) }
+		} else {
+			val = []byte{:valSz}
 			memcpy(unsafe.Pointer(&val[0]), unsafe.Pointer(&cb.data[cb.pos]), valSz)
-			cb.pos += int32(valSz) }
+			cb.pos += int32(valSz)
+		}
 		h := m.keyHash(unsafe.Pointer(&key[0]), keySz, m.seed)
 		hashmapSet(m, unsafe.Pointer(&key[0]), unsafe.Pointer(&val[0]), h)
 	}
@@ -2147,9 +1898,7 @@ codecMapValDeep = uint8(16)
 // value copies the header, which points at (or into) the dying fn arena; the
 // next function to acquire that arena then overwrites the caller's live data.
 func codecMapValNeedsCopy(vt *RawType) (ok bool) {
-	if vt == nil {
-		return false
-	}
+	if vt == nil { return false }
 	switch vt.Kind() {
 	case KindSlice, KindStruct, KindMap, KindArray:
 		return true
@@ -2161,28 +1910,33 @@ func codecEncodeMap(m *hashmap, cb *CodecBuf, ss *codecSeenSet, fixupFlags uint8
 	// Entry count
 	cnt := int32(0)
 	if m != nil {
-		cKeySz := m.keySize; cValSz := m.valueSize
-		cBucketSz := unsafe.Sizeof(hashmapBucket{}) + cKeySz*8 + cValSz*8
+		cKeySz := m.keySize
+		cValSz := m.valueSize
+		cBucketSz := unsafe.Sizeof(hashmapBucket{}) + cKeySz * 8 + cValSz * 8
 		cNb := uintptr(1) << m.bucketBits
 		for bi := uintptr(0); bi < cNb; bi++ {
-			for b := (*hashmapBucket)(unsafe.Add(m.buckets, cBucketSz*bi)); b != nil; b = b.next {
-				for i := uint8(0); i < 8; i++ { if *bucketTopHash(b, int32(i)) != 0 { cnt++ } }
+			for b := (*hashmapBucket)(unsafe.Add(m.buckets, cBucketSz * bi)); b != nil; b = b.next {
+				for i := uint8(0); i < 8; i++ {
+					if *bucketTopHash(b, int32(i)) != 0 { cnt++ }
+				}
 			}
 		}
 	}
 	codecWriteVarint(cb, uint64(uint32(cnt)))
 	if cnt == 0 { return }
-
-	fixKey := fixupFlags&8 != 0; fixStrVal := fixupFlags&1 != 0; fixVal := fixupFlags&2 != 0; fixIface := fixupFlags&4 != 0
-	fixDeep := fixupFlags&codecMapValDeep != 0
+	fixKey := fixupFlags & 8 != 0
+	fixStrVal := fixupFlags & 1 != 0
+	fixVal := fixupFlags & 2 != 0
+	fixIface := fixupFlags & 4 != 0
+	fixDeep := fixupFlags & codecMapValDeep != 0
 	var valElemType *RawType
 	if vt != nil && vt.Kind() == KindPointer { valElemType = vt.Elem() }
-	keySz := m.keySize; valSz := m.valueSize
-	bucketSz := unsafe.Sizeof(hashmapBucket{}) + keySz*8 + valSz*8
+	keySz := m.keySize
+	valSz := m.valueSize
+	bucketSz := unsafe.Sizeof(hashmapBucket{}) + keySz * 8 + valSz * 8
 	nb := uintptr(1) << m.bucketBits
-
 	for bi := uintptr(0); bi < nb; bi++ {
-		for b := (*hashmapBucket)(unsafe.Add(m.buckets, bucketSz*bi)); b != nil; b = b.next {
+		for b := (*hashmapBucket)(unsafe.Add(m.buckets, bucketSz * bi)); b != nil; b = b.next {
 			for i := uint8(0); i < 8; i++ {
 				if *bucketTopHash(b, int32(i)) != 0 {
 					kp := hashmapSlotKey(m, b, i)
@@ -2190,17 +1944,13 @@ func codecEncodeMap(m *hashmap, cb *CodecBuf, ss *codecSeenSet, fixupFlags uint8
 					if fixKey {
 						_sh := *(*_string)(kp)
 						codecWriteBytes(cb, unsafe.Slice((*byte)(_sh.ptr), _sh.length))
-					} else {
-						codecWriteRaw(cb, kp, uintptr(keySz))
-					}
+					} else { codecWriteRaw(cb, kp, uintptr(keySz)) }
 					if fixStrVal {
 						sv := *(*_string)(vp)
 						codecWriteBytes(cb, unsafe.Slice((*byte)(sv.ptr), sv.length))
 					} else if fixVal {
 						p := *(*unsafe.Pointer)(vp)
-						if p == nil {
-							codecWriteVarint(cb, codecTagNil)
-						} else {
+						if p == nil { codecWriteVarint(cb, codecTagNil) } else {
 							codecWriteVarint(cb, codecTagPtr)
 							codecEncodeValue(cb, ss, p, valElemType)
 						}
@@ -2212,13 +1962,9 @@ func codecEncodeMap(m *hashmap, cb *CodecBuf, ss *codecSeenSet, fixupFlags uint8
 							ct := (*RawType)(iface.typecode)
 							if ct.Size() <= unsafe.Sizeof(uintptr(0)) {
 								codecEncodeValue(cb, ss, unsafe.Pointer(&iface.value), ct)
-							} else {
-								codecEncodeValue(cb, ss, iface.value, ct)
-							}
+							} else { codecEncodeValue(cb, ss, iface.value, ct) }
 						}
-					} else if fixDeep {
-						codecEncodeValue(cb, ss, vp, vt)
-					} else {
+					} else if fixDeep { codecEncodeValue(cb, ss, vp, vt) } else {
 						codecWriteRaw(cb, vp, uintptr(valSz))
 					}
 				}
@@ -2227,10 +1973,9 @@ func codecEncodeMap(m *hashmap, cb *CodecBuf, ss *codecSeenSet, fixupFlags uint8
 	}
 }
 
-// --- Compiler-generated return value encode/decode primitives ---
-// Called from compiler-emitted code to serialize return values across
-// arena boundaries. These replace the old 3-pass Reloc* system.
-
+// --- Compiler-generated return value encode/decode primitives --- Called from
+// compiler-emitted code to serialize return values across arena boundaries.
+// These replace the old 3-pass Reloc* system.
 func codecWriteU8(cb *CodecBuf, v uint8) {
 	cb.data = codecEnsure(cb.data, 1)
 	push(cb.data, v)
@@ -2248,7 +1993,7 @@ func codecWriteRaw(cb *CodecBuf, ptr unsafe.Pointer, sz uintptr) {
 	// this line says which value was being copied and who asked for it.
 	// Measured on the rebuilt compiler: 6,800,368 bytes from mxutil.ReadFile,
 	// returned through extractTupleField.
-	if sz > (1<<20) && codecBigBlocks < 4 {
+	if sz > (1 << 20) && codecBigBlocks < 4 {
 		codecBigBlocks++
 		printFD = 2
 		printstring("codec: raw block of ")
@@ -2261,13 +2006,14 @@ func codecWriteRaw(cb *CodecBuf, ptr unsafe.Pointer, sz uintptr) {
 	if sz > 0 {
 		cb.data = codecEnsure(cb.data, int32(sz))
 		off := len(cb.data)
-		cb.data = resize(cb.data, off+int32(sz))
+		cb.data = resize(cb.data, off + int32(sz))
 		memcpy(unsafe.Pointer(&cb.data[off]), ptr, sz)
 	}
 }
 
 func codecReadU8(cb *CodecBuf) (v uint8) {
-	v = cb.data[cb.pos]; cb.pos++
+	v = cb.data[cb.pos]
+	cb.pos++
 	return
 }
 
@@ -2277,7 +2023,6 @@ func codecReadRaw(cb *CodecBuf, ptr unsafe.Pointer, sz uintptr) {
 		cb.pos += int32(sz)
 	}
 }
-
 
 // codecEncodePtrValue encodes a pointer from its value.
 func codecEncodePtrValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, elemType *RawType) {
@@ -2297,17 +2042,16 @@ func codecEncodePtrValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, ele
 	codecEncodeValue(cb, ss, ptr, elemType)
 }
 
-// codecEncodeIfaceValue encodes an interface from its typecode and value fields.
-func codecEncodeIfaceValue(cb *CodecBuf, ss *codecSeenSet, typecode, value unsafe.Pointer, typ *RawType) {
+// codecEncodeIfaceValue encodes an interface from its typecode and value
+// fields.
+func codecEncodeIfaceValue(cb *CodecBuf, ss *codecSeenSet, typecode unsafe.Pointer, value unsafe.Pointer, typ *RawType) {
 	codecWriteVarint(cb, codecTagIface)
 	codecWriteBytes(cb, unsafe.Slice((*byte)(unsafe.Pointer(&typecode)), codecPtrSize()))
 	if typecode != nil {
 		ct := (*RawType)(typecode)
 		if ct.Size() <= unsafe.Sizeof(uintptr(0)) {
 			codecEncodeValue(cb, ss, unsafe.Pointer(&value), ct)
-		} else {
-			codecEncodeValue(cb, ss, value, ct)
-		}
+		} else { codecEncodeValue(cb, ss, value, ct) }
 	}
 }
 
@@ -2318,9 +2062,7 @@ func codecDecodeString(cb *CodecBuf, ds *codecDecodeSeen) (hdr unsafe.Pointer) {
 	if tag != codecTagStr { runtimePanic("codec: expected string tag") }
 	ln := int32(codecReadVarint(cb))
 	hdr = alloc(unsafe.Sizeof(_string{}), nil, nil)
-	if ln == 0 {
-		return
-	}
+	if ln == 0 { return }
 	ptr := alloc(uintptr(ln), nil, nil)
 	codecReadRaw(cb, ptr, uintptr(ln))
 	sh := (*_string)(hdr)
@@ -2357,9 +2099,7 @@ func codecDecodeSlice(cb *CodecBuf, ds *codecDecodeSeen) (hdr unsafe.Pointer) {
 	ln := int32(codecReadVarint(cb))
 	cp := int32(codecReadVarint(cb))
 	hdr = alloc(unsafe.Sizeof(_string{}), nil, nil)
-	if ln == 0 {
-		return
-	}
+	if ln == 0 { return }
 	ptr := alloc(uintptr(cp), nil, nil)
 	codecReadRaw(cb, ptr, uintptr(ln))
 	sh := (*_string)(hdr)
@@ -2393,9 +2133,7 @@ func codecDecodeInterface(cb *CodecBuf, ds *codecDecodeSeen) (ifacePtr unsafe.Po
 // Uses the interface's own typecode (*RawType) for recursive type info.
 func codecEncodeIfacePayload(cb *CodecBuf, ss *codecSeenSet, ifaceAddr unsafe.Pointer) {
 	iface := *(*_interface)(ifaceAddr)
-	if iface.typecode == nil {
-		return
-	}
+	if iface.typecode == nil { return }
 	t := (*RawType)(iface.typecode)
 	if t.Kind() == KindPointer || t.Size() > unsafe.Sizeof(uintptr(0)) {
 		// Large value: iface.value is a pointer to the data
@@ -2409,45 +2147,40 @@ func codecEncodeIfacePayload(cb *CodecBuf, ss *codecSeenSet, ifaceAddr unsafe.Po
 // codecReadStructTag validates a struct header (tag + field count).
 func codecReadStructTag(cb *CodecBuf, expectedFields int32) {
 	tag := codecReadVarint(cb)
-	if tag != codecTagStruct {
-		runtimePanic("codec: expected struct tag")
-	}
+	if tag != codecTagStruct { runtimePanic("codec: expected struct tag") }
 	nf := int32(codecReadVarint(cb))
 	if nf != expectedFields {
 		runtimePanic("codec: struct field count mismatch")
 	}
 }
 
-
 // codecSetTopOnlyTransient sets the store-back transient mode.
-func codecSetTopOnlyTransient(b bool) {
-	codecTopOnlyTransient = b
-}
+func codecSetTopOnlyTransient(b bool) { codecTopOnlyTransient = b }
 
 // codecSetRetTransient sets the return-value encode transient mode.
 // codecEncodeCalls and codecRetCount are the compiler's per-phase attribution
 // counters: how many encode entries, and over how many returns.
 codecEncodeCalls int64
+
 codecRetCount int64
 
 // CodecCounts reports encode entries and return relocations.
-func CodecCounts() (enc, ret int64) { return codecEncodeCalls, codecRetCount }
+func CodecCounts() (enc int64, ret int64) {
+	return codecEncodeCalls, codecRetCount
+}
 
 func codecSetRetTransient(b bool) {
 	codecRetTransient = b
-	if b {
-		codecRetCount++
-	}
+	if b { codecRetCount++ }
 }
-
 
 // SpawnArgCopy is the spawn boundary's value-parameter handoff: it encodes one
 // value, checks the encoding against the budget the declaration states, and
 // decodes it back into a copy in the ROOT arena. A spawn call then packs that
 // copy's bytes instead of the caller's own, which is what makes "values are
 // copied" true for the contents too: a slice or pointer field would otherwise
-// hand the child a window into the parent's frames, which pop when the
-// spawning function returns.
+// hand the child a window into the parent's frames, which pop when the spawning
+// function returns.
 //
 // The budget is the compiler's frameBudget walk over the parameter type: the
 // same number, from the same cap tags, that sizes a spawn channel's ring. A
@@ -2465,24 +2198,18 @@ func SpawnArgCopy(val unsafe.Pointer, typ *RawType, budget int32, notePtr unsafe
 	codecEncodeValue(&cb, &ss, val, typ)
 	codecCrossDomain = false
 	n := int32(len(cb.data))
-	if n > budget {
-		spawnArgBudgetPanic(n, budget, notePtr, noteLen)
-	}
+	if n > budget { spawnArgBudgetPanic(n, budget, notePtr, noteLen) }
 	var ds codecDecodeSeen
 	codecDecodeSeenInit(&ds)
 	cb.pos = 0
-	// The copy outlives this frame: the child reads it, and the frame pops as
-	// soon as the spawning function returns. The root arena lives as long as
-	// the domain, so that is where the decoded graph goes.
-	save := CurrentArena()
-	SetCurrentArena(trueRootArena())
+	// The decoded graph belongs to the spawn: it is handed to the domain as the
+	// value parameter, and the domain holds it.
 	dup = codecDecodeValue(&cb, &ds, typ)
-	SetCurrentArena(save)
 	return dup
 }
 
 // spawnArgBudgetPanic reports a value parameter that encoded past its budget.
-func spawnArgBudgetPanic(actual, budget int32, notePtr unsafe.Pointer, noteLen uintptr) {
+func spawnArgBudgetPanic(actual int32, budget int32, notePtr unsafe.Pointer, noteLen uintptr) {
 	var note []byte
 	if notePtr != nil && noteLen > 0 {
 		note = unsafe.Slice((*byte)(notePtr), noteLen)
@@ -2494,26 +2221,20 @@ func spawnArgBudgetPanic(actual, budget int32, notePtr unsafe.Pointer, noteLen u
 // linux-only file, and this panic is shared code: a wasm build must be able to
 // name the same mistake.
 func codecItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
 	u := uint32(n)
-	if neg {
-		u = uint32(-n)
-	}
+	if neg { u = uint32(-n) }
 	var d []byte
 	d = []byte{:0:12}
 	for u > 0 {
-		d = push(d, byte('0'+u%10))
+		d = push(d, byte('0' + u % 10))
 		u /= 10
 	}
-	if neg {
-		d = push(d, '-')
-	}
+	if neg { d = push(d, '-') }
 	out := []byte{:0:int32(len(d))}
 	for i := int32(0); i < int32(len(d)); i++ {
-		out = push(out, d[int32(len(d))-1-i])
+		out = push(out, d[int32(len(d)) - 1 - i])
 	}
 	return string(out)
 }

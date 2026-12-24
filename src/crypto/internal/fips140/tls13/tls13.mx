@@ -1,6 +1,6 @@
 // Copyright 2024 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // Package tls13 implements the TLS 1.3 Key Schedule as specified in RFC 8446,
 // Section 7.1 and allowed by FIPS 140-3 IG 2.4.B Resolution 7.
@@ -17,8 +17,8 @@ import (
 // its own.
 
 // ExpandLabel implements HKDF-Expand-Label from RFC 8446, Section 7.1.
-func ExpandLabel[H hash.Hash](hfn func() H, secret []byte, label []byte, context []byte, length int32) (ret0 []byte) {
-	if len("tls13 ")+len(label) > 255 || len(context) > 255 {
+func ExpandLabel[H hash.Hash](hfn func() (H), secret []byte, label []byte, context []byte, length int32) (ret0 []byte) {
+	if len("tls13 ") + len(label) > 255 || len(context) > 255 {
 		// It should be impossible for this to panic: labels are fixed strings,
 		// and context is either a fixed-length computed hash, or parsed from a
 		// field which has the same length limitation.
@@ -29,9 +29,9 @@ func ExpandLabel[H hash.Hash](hfn func() H, secret []byte, label []byte, context
 		// confusing to users.
 		panic("tls13: label or context too long")
 	}
-	hkdfLabel := []byte{:0:2+1+len("tls13 ")+len(label)+1+len(context)}
+	hkdfLabel := []byte{:0:2 + 1 + len("tls13 ") + len(label) + 1 + len(context)}
 	hkdfLabel = byteorder.BEAppendUint16(hkdfLabel, uint16(length))
-	hkdfLabel = push(hkdfLabel, byte(len("tls13 ")+len(label)))
+	hkdfLabel = push(hkdfLabel, byte(len("tls13 ") + len(label)))
 	hkdfLabel = push(hkdfLabel, "tls13 "...)
 	hkdfLabel = push(hkdfLabel, label...)
 	hkdfLabel = push(hkdfLabel, byte(len(context)))
@@ -39,43 +39,44 @@ func ExpandLabel[H hash.Hash](hfn func() H, secret []byte, label []byte, context
 	return hkdf.Expand(hfn, secret, hkdfLabel, length)
 }
 
-func extract[H hash.Hash](hfn func() H, newSecret, currentSecret []byte) (ret0 []byte) {
-	if newSecret == nil {
-		newSecret = []byte{:hfn().Size()}
-	}
+func extract[H hash.Hash](hfn func() (H), newSecret []byte, currentSecret []byte) (ret0 []byte) {
+	if newSecret == nil { newSecret = []byte{:hfn().Size()} }
 	return hkdf.Extract(hfn, newSecret, currentSecret)
 }
 
-func deriveSecret[H hash.Hash](hfn func() H, secret []byte, label []byte, transcript hash.Hash) (ret0 []byte) {
-	if transcript == nil {
-		transcript = hfn()
-	}
+func deriveSecret[H hash.Hash](hfn func() (H), secret []byte, label []byte, transcript hash.Hash) (ret0 []byte) {
+	if transcript == nil { transcript = hfn() }
 	return ExpandLabel(hfn, secret, label, transcript.Sum(nil), transcript.Size())
 }
 
-resumptionBinderLabel         = "res binder"
-clientEarlyTrafficLabel       = "c e traffic"
-clientHandshakeTrafficLabel   = "c hs traffic"
-serverHandshakeTrafficLabel   = "s hs traffic"
-clientApplicationTrafficLabel = "c ap traffic"
-serverApplicationTrafficLabel = "s ap traffic"
-earlyExporterLabel            = "e exp master"
-exporterLabel                 = "exp master"
-resumptionLabel               = "res master"
+resumptionBinderLabel = "res binder"
 
-type EarlySecret struct {
+clientEarlyTrafficLabel = "c e traffic"
+
+clientHandshakeTrafficLabel = "c hs traffic"
+
+serverHandshakeTrafficLabel = "s hs traffic"
+
+clientApplicationTrafficLabel = "c ap traffic"
+
+serverApplicationTrafficLabel = "s ap traffic"
+
+earlyExporterLabel = "e exp master"
+
+exporterLabel = "exp master"
+
+resumptionLabel = "res master"
+
+type EarlySecret struct{
 	secret []byte
-	hash   func() hash.Hash
+	hash func() (hash.Hash)
 }
 
 // NewEarlySecret takes the constructor as func() hash.Hash directly. A generic
-// func() H cannot be assigned to func() hash.Hash, and wrapping it in a
-// closure would capture h, which Moxie forbids.
-func NewEarlySecret(h func() hash.Hash, psk []byte) (ret0 *EarlySecret) {
-	return &EarlySecret{
-		secret: extract(h, psk, nil),
-		hash:   h,
-	}
+// func() H cannot be assigned to func() hash.Hash, and wrapping it in a closure
+// would capture h, which Moxie forbids.
+func NewEarlySecret(h func() (hash.Hash), psk []byte) (ret0 *EarlySecret) {
+	return &EarlySecret{secret: extract(h, psk, nil), hash: h}
 }
 
 func (s *EarlySecret) ResumptionBinderKey() (ret0 []byte) {
@@ -88,17 +89,14 @@ func (s *EarlySecret) ClientEarlyTrafficSecret(transcript hash.Hash) (ret0 []byt
 	return deriveSecret(s.hash, s.secret, clientEarlyTrafficLabel, transcript)
 }
 
-type HandshakeSecret struct {
+type HandshakeSecret struct{
 	secret []byte
-	hash   func() hash.Hash
+	hash func() (hash.Hash)
 }
 
 func (s *EarlySecret) HandshakeSecret(sharedSecret []byte) (ret0 *HandshakeSecret) {
 	derived := deriveSecret(s.hash, s.secret, []byte("derived"), nil)
-	return &HandshakeSecret{
-		secret: extract(s.hash, sharedSecret, derived),
-		hash:   s.hash,
-	}
+	return &HandshakeSecret{secret: extract(s.hash, sharedSecret, derived), hash: s.hash}
 }
 
 // ClientHandshakeTrafficSecret derives the client_handshake_traffic_secret from
@@ -113,58 +111,51 @@ func (s *HandshakeSecret) ServerHandshakeTrafficSecret(transcript hash.Hash) (re
 	return deriveSecret(s.hash, s.secret, serverHandshakeTrafficLabel, transcript)
 }
 
-type MasterSecret struct {
+type MasterSecret struct{
 	secret []byte
-	hash   func() hash.Hash
+	hash func() (hash.Hash)
 }
 
 func (s *HandshakeSecret) MasterSecret() (ret0 *MasterSecret) {
 	derived := deriveSecret(s.hash, s.secret, []byte("derived"), nil)
-	return &MasterSecret{
-		secret: extract(s.hash, nil, derived),
-		hash:   s.hash,
-	}
+	return &MasterSecret{secret: extract(s.hash, nil, derived), hash: s.hash}
 }
 
-// ClientApplicationTrafficSecret derives the client_application_traffic_secret_0
-// from the master secret and the transcript up to the server Finished.
+// ClientApplicationTrafficSecret derives the
+// client_application_traffic_secret_0 from the master secret and the transcript
+// up to the server Finished.
 func (s *MasterSecret) ClientApplicationTrafficSecret(transcript hash.Hash) (ret0 []byte) {
 	return deriveSecret(s.hash, s.secret, clientApplicationTrafficLabel, transcript)
 }
 
-// ServerApplicationTrafficSecret derives the server_application_traffic_secret_0
-// from the master secret and the transcript up to the server Finished.
+// ServerApplicationTrafficSecret derives the
+// server_application_traffic_secret_0 from the master secret and the transcript
+// up to the server Finished.
 func (s *MasterSecret) ServerApplicationTrafficSecret(transcript hash.Hash) (ret0 []byte) {
 	return deriveSecret(s.hash, s.secret, serverApplicationTrafficLabel, transcript)
 }
 
-// ResumptionMasterSecret derives the resumption_master_secret from the master secret
-// and the transcript up to the client Finished.
+// ResumptionMasterSecret derives the resumption_master_secret from the master
+// secret and the transcript up to the client Finished.
 func (s *MasterSecret) ResumptionMasterSecret(transcript hash.Hash) (ret0 []byte) {
 	return deriveSecret(s.hash, s.secret, resumptionLabel, transcript)
 }
 
-type ExporterMasterSecret struct {
+type ExporterMasterSecret struct{
 	secret []byte
-	hash   func() hash.Hash
+	hash func() (hash.Hash)
 }
 
-// ExporterMasterSecret derives the exporter_master_secret from the master secret
-// and the transcript up to the server Finished.
+// ExporterMasterSecret derives the exporter_master_secret from the master
+// secret and the transcript up to the server Finished.
 func (s *MasterSecret) ExporterMasterSecret(transcript hash.Hash) (ret0 *ExporterMasterSecret) {
-	return &ExporterMasterSecret{
-		secret: deriveSecret(s.hash, s.secret, exporterLabel, transcript),
-		hash:   s.hash,
-	}
+	return &ExporterMasterSecret{secret: deriveSecret(s.hash, s.secret, exporterLabel, transcript), hash: s.hash}
 }
 
-// EarlyExporterMasterSecret derives the exporter_master_secret from the early secret
-// and the transcript up to the ClientHello.
+// EarlyExporterMasterSecret derives the exporter_master_secret from the early
+// secret and the transcript up to the ClientHello.
 func (s *EarlySecret) EarlyExporterMasterSecret(transcript hash.Hash) (ret0 *ExporterMasterSecret) {
-	return &ExporterMasterSecret{
-		secret: deriveSecret(s.hash, s.secret, earlyExporterLabel, transcript),
-		hash:   s.hash,
-	}
+	return &ExporterMasterSecret{secret: deriveSecret(s.hash, s.secret, earlyExporterLabel, transcript), hash: s.hash}
 }
 
 func (s *ExporterMasterSecret) Exporter(label []byte, context []byte, length int32) (ret0 []byte) {

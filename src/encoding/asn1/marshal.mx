@@ -1,7 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package asn1
 
 import (
@@ -17,58 +16,54 @@ import (
 )
 
 func _byte00Encoder() (e encoder) { return &byteEncoder{v: 0x00} }
+
 func _byteFFEncoder() (e encoder) { return &byteEncoder{v: 0xff} }
 
 // encoder represents an ASN.1 element that is waiting to be marshaled.
-type encoder interface {
-	// Len returns the number of bytes needed to marshal this element.
-	Len() int32
-	// Encode writes this element's Len() bytes at dst[off:]. The offset form
-	// is required: a sub-slice is a copy, so `x.Encode(dst[off:])` wrote the
-	// copy and the marshalled element stayed zero.
+type encoder interface{
+	Len() (int32)
 	Encode(dst []byte, off int32)
 }
 
-type byteEncoder struct{ v byte }
+// Len returns the number of bytes needed to marshal this element.
 
-func (c *byteEncoder) Len() (n int32) {
-	return 1
+// Encode writes this element's Len() bytes at dst[off:]. The offset form is
+// required: a sub-slice is a copy, so `x.Encode(dst[off:])` wrote the copy and
+// the marshalled element stayed zero.
+type byteEncoder struct{
+	v byte
 }
 
-func (c *byteEncoder) Encode(dst []byte, off int32) {
-	dst[off] = c.v
+func (c *byteEncoder) Len() (n int32) { return 1 }
+
+func (c *byteEncoder) Encode(dst []byte, off int32) { dst[off] = c.v }
+
+type bytesEncoder struct{
+	b []byte
 }
 
-type bytesEncoder struct{ b []byte }
-
-func (e *bytesEncoder) Len() (n int32) {
-	return len(e.b)
-}
+func (e *bytesEncoder) Len() (n int32) { return len(e.b) }
 
 func (e *bytesEncoder) Encode(dst []byte, off int32) {
-	if mxutil.CopyAt(dst, off, e.b) != len(e.b) {
-		panic("internal error")
-	}
+	if mxutil.CopyAt(dst, off, e.b) != len(e.b) { panic("internal error") }
 }
 
-type stringEncoder struct{ s []byte }
-
-func (e *stringEncoder) Len() (n int32) {
-	return len(e.s)
+type stringEncoder struct{
+	s []byte
 }
+
+func (e *stringEncoder) Len() (n int32) { return len(e.s) }
 
 func (e *stringEncoder) Encode(dst []byte, off int32) {
-	if mxutil.CopyAt(dst, off, e.s) != len(e.s) {
-		panic("internal error")
-	}
+	if mxutil.CopyAt(dst, off, e.s) != len(e.s) { panic("internal error") }
 }
 
-type multiEncoder struct{ m []encoder }
+type multiEncoder struct{
+	m []encoder
+}
 
 func (e *multiEncoder) Len() (size int32) {
-	for _, x := range e.m {
-		size += x.Len()
-	}
+	for _, x := range e.m { size += x.Len() }
 	return size
 }
 
@@ -79,38 +74,35 @@ func (e *multiEncoder) Encode(dst []byte, off int32) {
 	}
 }
 
-type setEncoder struct{ s []encoder }
+type setEncoder struct{
+	s []encoder
+}
 
 func (e *setEncoder) Len() (size int32) {
-	for _, x := range e.s {
-		size += x.Len()
-	}
+	for _, x := range e.s { size += x.Len() }
 	return size
 }
 
 func (e *setEncoder) Encode(dst []byte, off0 int32) {
-	// Per X690 Section 11.6: The encodings of the component values of a
-	// set-of value shall appear in ascending order, the encodings being
-	// compared as octet strings with the shorter components being padded
-	// at their trailing end with 0-octets.
+	// Per X690 Section 11.6: The encodings of the component values of a set-of
+	// value shall appear in ascending order, the encodings being compared as
+	// octet strings with the shorter components being padded at their trailing
+	// end with 0-octets.
 	//
-	// First we encode each element to its TLV encoding and then use
-	// octetSort to get the ordering expected by X690 DER rules before
-	// writing the sorted encodings out to dst.
+	// First we encode each element to its TLV encoding and then use octetSort
+	// to get the ordering expected by X690 DER rules before writing the sorted
+	// encodings out to dst.
 	l := [][]byte{:len(e.s)}
 	for i, x := range e.s {
 		l[i] = []byte{:x.Len()}
 		x.Encode(l[i], 0)
 	}
-
-	// Since we are using bytes.Compare to compare TLV encodings we
-	// don't need to right pad s[i] and s[j] to the same length as
-	// suggested in X690. If len(s[i]) < len(s[j]) the length octet of
-	// s[i], which is the first determining byte, will inherently be
-	// smaller than the length octet of s[j]. This lets us skip the
-	// padding step.
+	// Since we are using bytes.Compare to compare TLV encodings we don't need
+	// to right pad s[i] and s[j] to the same length as suggested in X690. If
+	// len(s[i]) < len(s[j]) the length octet of s[i], which is the first
+	// determining byte, will inherently be smaller than the length octet of
+	// s[j]. This lets us skip the padding step.
 	slices.SortFunc(l, bytes.Compare)
-
 	off := off0
 	for _, b := range l {
 		mxutil.CopyAt(dst, off, b)
@@ -118,109 +110,95 @@ func (e *setEncoder) Encode(dst []byte, off0 int32) {
 	}
 }
 
-func newBytesEncoder(b []byte) (e *bytesEncoder)  { return &bytesEncoder{b: b} }
-func newStringEncoder(s []byte) (e *stringEncoder) { return &stringEncoder{s: s} }
-func newMultiEncoder(m []encoder) (e *multiEncoder) { return &multiEncoder{m: m} }
-func newSetEncoder(m []encoder) (e *setEncoder)    { return &setEncoder{s: m} }
+func newBytesEncoder(b []byte) (e *bytesEncoder) { return &bytesEncoder{b: b} }
 
-type taggedEncoder struct {
-	// The tag and length bytes are their own allocation, NOT a slice of an
-	// array field of this struct. A struct-field scratch buffer makes the tag
-	// encoder point into the struct that owns it, and a pointer into the
-	// middle of a struct is an interior pointer the arena codec cannot
-	// rewrite: the struct is copied into the caller's arena at return and
-	// `tag` keeps pointing at the copy in the frame being released. The codec
-	// cannot know the pointee's extent, so it preserves the address and leaks
-	// that frame - one leaked frame per tag, per Marshal. Sixteen bytes from
-	// Ensure costs nothing next to that.
-	tag  encoder
+func newStringEncoder(s []byte) (e *stringEncoder) {
+	return &stringEncoder{s: s}
+}
+
+func newMultiEncoder(m []encoder) (e *multiEncoder) {
+	return &multiEncoder{m: m}
+}
+
+func newSetEncoder(m []encoder) (e *setEncoder) { return &setEncoder{s: m} }
+
+type taggedEncoder struct{
+	tag encoder
 	body encoder
 }
 
-func (t *taggedEncoder) Len() (n int32) {
-	return t.tag.Len() + t.body.Len()
-}
+// The tag and length bytes are their own allocation, NOT a slice of an array
+// field of this struct. A struct-field scratch buffer makes the tag encoder
+// point into the struct that owns it, and a pointer into the middle of a struct
+// is an interior pointer the arena codec cannot rewrite: the struct is copied
+// into the caller's arena at return and `tag` keeps pointing at the copy in the
+// frame being released. The codec cannot know the pointee's extent, so it
+// preserves the address and leaks that frame - one leaked frame per tag, per
+// Marshal. Sixteen bytes from Ensure costs nothing next to that.
+func (t *taggedEncoder) Len() (n int32) { return t.tag.Len() + t.body.Len() }
 
 func (t *taggedEncoder) Encode(dst []byte, off int32) {
 	t.tag.Encode(dst, off)
-	t.body.Encode(dst, off+t.tag.Len())
+	t.body.Encode(dst, off + t.tag.Len())
 }
 
-type int64Encoder struct{ v int64 }
+type int64Encoder struct{
+	v int64
+}
 
 func (e *int64Encoder) Len() (n int32) {
 	v := e.v
 	n = 1
-
 	for v > 127 {
 		n++
 		v >>= 8
 	}
-
 	for v < -128 {
 		n++
 		v >>= 8
 	}
-
 	return n
 }
 
 func (e *int64Encoder) Encode(dst []byte, off int32) {
 	n := e.Len()
-
 	for j := 0; j < n; j++ {
-		dst[off+j] = byte(e.v >> uint32((n-1-j)*8))
+		dst[off + j] = byte(e.v >> uint32((n - 1 - j) * 8))
 	}
 }
 
 func newInt64Encoder(v int64) (e *int64Encoder) { return &int64Encoder{v: v} }
 
 func base128IntLength(n int64) (out int32) {
-	if n == 0 {
-		return 1
-	}
-
+	if n == 0 { return 1 }
 	l := 0
-	for i := n; i > 0; i >>= 7 {
-		l++
-	}
-
+	for i := n; i > 0; i >>= 7 { l++ }
 	return l
 }
 
 func appendBase128Int(dst []byte, n int64) (out []byte) {
 	l := base128IntLength(n)
-
 	for i := l - 1; i >= 0; i-- {
-		o := byte(n >> uint32(i*7))
+		o := byte(n >> uint32(i * 7))
 		o &= 0x7f
-		if i != 0 {
-			o |= 0x80
-		}
-
+		if i != 0 { o |= 0x80 }
 		dst = push(dst, o)
 	}
-
 	return dst
 }
 
 func makeBigInt(n *big.Int) (e encoder, derr error) {
-	if n == nil {
-		return nil, &StructuralError{"empty integer"}
-	}
-
+	if n == nil { return nil, &StructuralError{"empty integer"} }
 	if n.Sign() < 0 {
-		// A negative number has to be converted to two's-complement
-		// form. So we'll invert and subtract 1. If the
-		// most-significant-bit isn't set then we'll need to pad the
-		// beginning with 0xff in order to keep the number negative.
+		// A negative number has to be converted to two's-complement form. So
+		// we'll invert and subtract 1. If the most-significant-bit isn't set
+		// then we'll need to pad the beginning with 0xff in order to keep the
+		// number negative.
 		nMinus1 := (&big.Int{}).Neg(n)
 		nMinus1.Sub(nMinus1, big.NewInt(1))
 		der := nMinus1.Bytes()
-		for i := range der {
-			der[i] ^= 0xff
-		}
-		if len(der) == 0 || der[0]&0x80 == 0 {
+		for i := range der { der[i] ^= 0xff }
+		if len(der) == 0 || der[0] & 0x80 == 0 {
 			return newMultiEncoder([]encoder{_byteFFEncoder(), newBytesEncoder(der)}), nil
 		}
 		return newBytesEncoder(der), nil
@@ -229,9 +207,9 @@ func makeBigInt(n *big.Int) (e encoder, derr error) {
 		return _byte00Encoder(), nil
 	} else {
 		der := n.Bytes()
-		if len(der) > 0 && der[0]&0x80 != 0 {
-			// We'll have to pad this with 0x00 in order to stop it
-			// looking like a negative number.
+		if len(der) > 0 && der[0] & 0x80 != 0 {
+			// We'll have to pad this with 0x00 in order to stop it looking like
+			// a negative number.
 			return newMultiEncoder([]encoder{_byte00Encoder(), newBytesEncoder(der)}), nil
 		}
 		return newBytesEncoder(der), nil
@@ -240,11 +218,7 @@ func makeBigInt(n *big.Int) (e encoder, derr error) {
 
 func appendLength(dst []byte, i int32) (out []byte) {
 	n := lengthLength(i)
-
-	for ; n > 0; n-- {
-		dst = push(dst, byte(i>>uint32((n-1)*8)))
-	}
-
+	for ; n > 0; n-- { dst = push(dst, byte(i >> uint32((n - 1) * 8))) }
 	return dst
 }
 
@@ -259,9 +233,7 @@ func lengthLength(i int32) (numBytes int32) {
 
 func appendTagAndLength(dst []byte, t tagAndLength) (out []byte) {
 	b := uint8(t.class) << 6
-	if t.isCompound {
-		b |= 0x20
-	}
+	if t.isCompound { b |= 0x20 }
 	if t.tag >= 31 {
 		b |= 0x1f
 		dst = push(dst, b)
@@ -270,40 +242,38 @@ func appendTagAndLength(dst []byte, t tagAndLength) (out []byte) {
 		b |= uint8(t.tag)
 		dst = push(dst, b)
 	}
-
 	if t.length >= 128 {
 		l := lengthLength(t.length)
-		dst = push(dst, 0x80|byte(l))
+		dst = push(dst, 0x80 | byte(l))
 		dst = appendLength(dst, t.length)
-	} else {
-		dst = push(dst, byte(t.length))
-	}
-
+	} else { dst = push(dst, byte(t.length)) }
 	return dst
 }
 
-type bitStringEncoder struct{ b BitString }
-
-func (e *bitStringEncoder) Len() (n int32) {
-	return len(e.b.Bytes) + 1
+type bitStringEncoder struct{
+	b BitString
 }
 
+func (e *bitStringEncoder) Len() (n int32) { return len(e.b.Bytes) + 1 }
+
 func (e *bitStringEncoder) Encode(dst []byte, off int32) {
-	dst[off] = byte((8 - e.b.BitLength%8) % 8)
-	if mxutil.CopyAt(dst, off+1, e.b.Bytes) != len(e.b.Bytes) {
+	dst[off] = byte((8 - e.b.BitLength % 8) % 8)
+	if mxutil.CopyAt(dst, off + 1, e.b.Bytes) != len(e.b.Bytes) {
 		panic("internal error")
 	}
 }
 
-func newBitStringEncoder(b BitString) (e *bitStringEncoder) { return &bitStringEncoder{b: b} }
+func newBitStringEncoder(b BitString) (e *bitStringEncoder) {
+	return &bitStringEncoder{b: b}
+}
 
-type oidEncoder struct{ oid []int32 }
+type oidEncoder struct{
+	oid []int32
+}
 
 func (e *oidEncoder) Len() (l int32) {
-	l = base128IntLength(int64(e.oid[0]*40 + e.oid[1]))
-	for i := 2; i < len(e.oid); i++ {
-		l += base128IntLength(int64(e.oid[i]))
-	}
+	l = base128IntLength(int64(e.oid[0] * 40 + e.oid[1]))
+	for i := 2; i < len(e.oid); i++ { l += base128IntLength(int64(e.oid[i])) }
 	return l
 }
 
@@ -316,11 +286,9 @@ func (e *oidEncoder) Len() (l int32) {
 func writeBase128Int(dst []byte, off int32, n int64) (next int32) {
 	l := base128IntLength(n)
 	for i := l - 1; i >= 0; i-- {
-		o := byte(n >> uint32(i*7))
+		o := byte(n >> uint32(i * 7))
 		o &= 0x7f
-		if i != 0 {
-			o |= 0x80
-		}
+		if i != 0 { o |= 0x80 }
 		dst[off] = o
 		off++
 	}
@@ -328,7 +296,7 @@ func writeBase128Int(dst []byte, off int32, n int64) (next int32) {
 }
 
 func (e *oidEncoder) Encode(dst []byte, off0 int32) {
-	off := writeBase128Int(dst, off0, int64(e.oid[0]*40+e.oid[1]))
+	off := writeBase128Int(dst, off0, int64(e.oid[0] * 40 + e.oid[1]))
 	for i := 2; i < len(e.oid); i++ {
 		off = writeBase128Int(dst, off, int64(e.oid[i]))
 	}
@@ -340,23 +308,20 @@ func makeObjectIdentifier(oid ObjectIdentifier) (e encoder, err error) {
 	if len(oid) < 2 || oid[0] > 2 || (oid[0] < 2 && oid[1] >= 40) {
 		return nil, &StructuralError{"invalid object identifier"}
 	}
-
 	return newOidEncoder(oid), nil
 }
 
 func makePrintableString(s []byte) (e encoder, err error) {
 	for i := 0; i < len(s); i++ {
-		// The asterisk is often used in PrintableString, even though
-		// it is invalid. If a PrintableString was specifically
-		// requested then the asterisk is permitted by this code.
-		// Ampersand is allowed in parsing due a handful of CA
-		// certificates, however when making new certificates
-		// it is rejected.
+		// The asterisk is often used in PrintableString, even though it is
+		// invalid. If a PrintableString was specifically requested then the
+		// asterisk is permitted by this code.
+		// Ampersand is allowed in parsing due a handful of CA certificates,
+		// however when making new certificates it is rejected.
 		if !isPrintable(s[i], allowAsterisk, rejectAmpersand) {
 			return nil, &StructuralError{"PrintableString contains invalid character"}
 		}
 	}
-
 	return newStringEncoder(s), nil
 }
 
@@ -366,7 +331,6 @@ func makeIA5String(s []byte) (e encoder, err error) {
 			return nil, &StructuralError{"IA5String contains invalid character"}
 		}
 	}
-
 	return newStringEncoder(s), nil
 }
 
@@ -376,24 +340,17 @@ func makeNumericString(s []byte) (e encoder, err error) {
 			return nil, &StructuralError{"NumericString contains invalid character"}
 		}
 	}
-
 	return newStringEncoder(s), nil
 }
 
-func makeUTF8String(s []byte) (e encoder) {
-	return newStringEncoder(s)
-}
+func makeUTF8String(s []byte) (e encoder) { return newStringEncoder(s) }
 
 func appendTwoDigits(dst []byte, v int32) (out []byte) {
-	return push(dst, byte('0'+(v/10)%10), byte('0'+v%10))
+	return push(dst, byte('0' + (v / 10) % 10), byte('0' + v % 10))
 }
 
 func appendFourDigits(dst []byte, v int32) (out []byte) {
-	return push(dst,
-		byte('0'+(v/1000)%10),
-		byte('0'+(v/100)%10),
-		byte('0'+(v/10)%10),
-		byte('0'+v%10))
+	return push(dst, byte('0' + (v / 1000) % 10), byte('0' + (v / 100) % 10), byte('0' + (v / 10) % 10), byte('0' + v % 10))
 }
 
 func outsideUTCRange(t time.Time) (ok bool) {
@@ -403,38 +360,28 @@ func outsideUTCRange(t time.Time) (ok bool) {
 
 func makeUTCTime(t time.Time) (e encoder, err error) {
 	dst := []byte{:0:18}
-
 	dst, err = appendUTCTime(dst, t)
-	if err != nil {
-		return nil, err
-	}
-
+	if err != nil { return nil, err }
 	return newBytesEncoder(dst), nil
 }
 
 func makeGeneralizedTime(t time.Time) (e encoder, err error) {
 	dst := []byte{:0:20}
-
 	dst, err = appendGeneralizedTime(dst, t)
-	if err != nil {
-		return nil, err
-	}
-
+	if err != nil { return nil, err }
 	return newBytesEncoder(dst), nil
 }
 
 func appendUTCTime(dst []byte, t time.Time) (ret []byte, err error) {
 	year := t.Year()
-
 	switch {
 	case 1950 <= year && year < 2000:
-		dst = appendTwoDigits(dst, year-1900)
+		dst = appendTwoDigits(dst, year - 1900)
 	case 2000 <= year && year < 2050:
-		dst = appendTwoDigits(dst, year-2000)
+		dst = appendTwoDigits(dst, year - 2000)
 	default:
 		return nil, &StructuralError{"cannot represent time as UTCTime"}
 	}
-
 	return appendTimeCommon(dst, t), nil
 }
 
@@ -443,60 +390,43 @@ func appendGeneralizedTime(dst []byte, t time.Time) (ret []byte, err error) {
 	if year < 0 || year > 9999 {
 		return nil, &StructuralError{"cannot represent time as GeneralizedTime"}
 	}
-
 	dst = appendFourDigits(dst, year)
-
 	return appendTimeCommon(dst, t), nil
 }
 
 func appendTimeCommon(dst []byte, t time.Time) (out []byte) {
 	_, month, day := t.Date()
-
 	dst = appendTwoDigits(dst, int32(month))
 	dst = appendTwoDigits(dst, day)
-
 	hour, minute, sec := t.Clock()
-
 	dst = appendTwoDigits(dst, hour)
 	dst = appendTwoDigits(dst, minute)
 	dst = appendTwoDigits(dst, sec)
-
 	_, offset := t.Zone()
-
 	switch {
-	case offset/60 == 0:
+	case offset / 60 == 0:
 		return push(dst, 'Z')
 	case offset > 0:
 		dst = push(dst, '+')
 	case offset < 0:
 		dst = push(dst, '-')
 	}
-
 	offsetMinutes := offset / 60
-	if offsetMinutes < 0 {
-		offsetMinutes = -offsetMinutes
-	}
-
-	dst = appendTwoDigits(dst, offsetMinutes/60)
-	dst = appendTwoDigits(dst, offsetMinutes%60)
-
+	if offsetMinutes < 0 { offsetMinutes = -offsetMinutes }
+	dst = appendTwoDigits(dst, offsetMinutes / 60)
+	dst = appendTwoDigits(dst, offsetMinutes % 60)
 	return dst
 }
 
 func stripTagAndLength(in []byte) (out []byte) {
 	_, offset, err := parseTagAndLength(in, 0)
-	if err != nil {
-		return in
-	}
+	if err != nil { return in }
 	return in[offset:]
 }
 
-
 func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e encoder, err error) {
 	// Known concrete types by type code pointer comparison.
-	if typ == _flagTC() {
-		return newBytesEncoder(nil), nil
-	}
+	if typ == _flagTC() { return newBytesEncoder(nil), nil }
 	if typ == _timeTC() {
 		t := *(*time.Time)(ptr)
 		if params.timeType == TagGeneralizedTime || outsideUTCRange(t) {
@@ -510,16 +440,11 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 	if typ == _objectIdentifierTC() {
 		return makeObjectIdentifier(*(*ObjectIdentifier)(ptr))
 	}
-	if typ == _bigIntPtrTC() {
-		return makeBigInt(*(**big.Int)(ptr))
-	}
-
+	if typ == _bigIntPtrTC() { return makeBigInt(*(**big.Int)(ptr)) }
 	// Kind-based dispatch.
 	switch typ.kind() {
 	case akBool:
-		if *(*bool)(ptr) {
-			return _byteFFEncoder(), nil
-		}
+		if *(*bool)(ptr) { return _byteFFEncoder(), nil }
 		return _byte00Encoder(), nil
 	case akInt, akInt8, akInt16, akInt32, akInt64:
 		var intVal int64
@@ -540,13 +465,9 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 				return nil, &StructuralError{"struct contains unexported fields"}
 			}
 		}
-
 		startingField := 0
 		n := typ.numField()
-		if n == 0 {
-			return newBytesEncoder(nil), nil
-		}
-
+		if n == 0 { return newBytesEncoder(nil), nil }
 		if typ.fieldType(0) == _rawContentsTC() {
 			rc := *(*RawContent)(unsafe.Add(ptr, typ.fieldOffset(0)))
 			if len(rc) > 0 {
@@ -554,7 +475,6 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 			}
 			startingField = 1
 		}
-
 		switch n1 := n - startingField; n1 {
 		case 0:
 			return newBytesEncoder(nil), nil
@@ -571,9 +491,7 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 				fp := unsafe.Add(ptr, typ.fieldOffset(fi))
 				tag := getASN1Tag(typ.fieldTag(fi))
 				m[i], err = makeField(ft, fp, parseFieldParameters(tag))
-				if err != nil {
-					return nil, err
-				}
+				if err != nil { return nil, err }
 			}
 			return newMultiEncoder(m), nil
 		}
@@ -594,13 +512,9 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 			m := []encoder{:l}
 			for i := 0; i < l; i++ {
 				m[i], err = makeField(elemType, sliceIndex(ptr, elemType, i), fp)
-				if err != nil {
-					return nil, err
-				}
+				if err != nil { return nil, err }
 			}
-			if params.set {
-				return newSetEncoder(m), nil
-			}
+			if params.set { return newSetEncoder(m), nil }
 			return newMultiEncoder(m), nil
 		}
 	case akBytes:
@@ -619,7 +533,6 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 			return newBytesEncoder(s), nil
 		}
 	}
-
 	return nil, &StructuralError{"unknown Go type"}
 }
 
@@ -627,9 +540,7 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 func isZeroValue(typ *_rawType, ptr unsafe.Pointer) (ok bool) {
 	sz := typ.size()
 	for i := uintptr(0); i < sz; i++ {
-		if *(*byte)(unsafe.Add(ptr, i)) != 0 {
-			return false
-		}
+		if *(*byte)(unsafe.Add(ptr, i)) != 0 { return false }
 	}
 	return true
 }
@@ -643,11 +554,9 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 	if typ.kind() == akInterface {
 		return nil, fmt.Errorf("asn1: interface{} fields are not supported in Moxie")
 	}
-
 	if typ.kind() == akSlice && (*_sliceHeader)(ptr).len == 0 && params.omitEmpty {
 		return newBytesEncoder(nil), nil
 	}
-
 	if params.optional && params.hasDefault {
 		k := typ.kind()
 		if k == akInt || k == akInt8 || k == akInt16 || k == akInt32 || k == akInt64 {
@@ -667,33 +576,24 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 			}
 		}
 	}
-
 	if params.optional && !params.hasDefault {
-		if isZeroValue(typ, ptr) {
-			return newBytesEncoder(nil), nil
-		}
+		if isZeroValue(typ, ptr) { return newBytesEncoder(nil), nil }
 	}
-
 	if typ == _rawValueTC() {
 		rv := *(*RawValue)(ptr)
-		if len(rv.FullBytes) != 0 {
-			return newBytesEncoder(rv.FullBytes), nil
-		}
+		if len(rv.FullBytes) != 0 { return newBytesEncoder(rv.FullBytes), nil }
 		rt := &taggedEncoder{}
 		rt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{rv.Class, rv.Tag, len(rv.Bytes), rv.IsCompound}))
 		rt.body = newBytesEncoder(rv.Bytes)
 		return rt, nil
 	}
-
 	matchAny, tag, isCompound, ok := getUniversalType(typ)
 	if !ok || matchAny {
 		return nil, &StructuralError{fmt.Sprintf("unknown Go type (kind %d)", typ.kind())}
 	}
-
 	if params.timeType != 0 && tag != TagUTCTime {
 		return nil, &StructuralError{"explicit time type given to non-time member"}
 	}
-
 	// akBytes is the unified string=[]byte type: getUniversalType makes it an
 	// OCTET STRING, and a string parameter promotes it to a character string.
 	// The tag is set to PrintableString so the block below applies the
@@ -702,11 +602,9 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 	if typ.kind() == akBytes && (params.stringLike || params.stringType != 0) {
 		tag = TagPrintableString
 	}
-
 	if params.stringType != 0 && tag != TagPrintableString {
 		return nil, &StructuralError{"explicit string type given to non-string member"}
 	}
-
 	switch tag {
 	case TagPrintableString:
 		if params.stringType == 0 {
@@ -720,86 +618,57 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 					break
 				}
 			}
-		} else {
-			tag = params.stringType
-		}
+		} else { tag = params.stringType }
 	case TagUTCTime:
 		if params.timeType == TagGeneralizedTime || outsideUTCRange(*(*time.Time)(ptr)) {
 			tag = TagGeneralizedTime
 		}
 	}
-
 	if params.set {
 		if tag != TagSequence {
 			return nil, &StructuralError{"non sequence tagged as set"}
 		}
 		tag = TagSet
 	}
-
-	if tag == TagSet && !params.set {
-		params.set = true
-	}
-
+	if tag == TagSet && !params.set { params.set = true }
 	t := &taggedEncoder{}
-
 	t.body, err = makeBody(typ, ptr, params)
-	if err != nil {
-		return nil, err
-	}
-
+	if err != nil { return nil, err }
 	bodyLen := t.body.Len()
-
 	class := ClassUniversal
 	if params.hasTag {
-		if params.application {
-			class = ClassApplication
-		} else if params.private {
+		if params.application { class = ClassApplication } else if params.private {
 			class = ClassPrivate
-		} else {
-			class = ClassContextSpecific
-		}
-
+		} else { class = ClassContextSpecific }
 		if params.explicit {
 			t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{ClassUniversal, tag, bodyLen, isCompound}))
-
 			tt := &taggedEncoder{}
 			tt.body = t
-			tt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{
-				class:      class,
-				tag:        params.tag,
-				length:     bodyLen + t.tag.Len(),
-				isCompound: true,
-			}))
-
+			tt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{class: class, tag: params.tag, length: bodyLen + t.tag.Len(), isCompound: true}))
 			return tt, nil
 		}
-
 		// implicit tag.
 		tag = params.tag
 	}
-
 	t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{class, tag, bodyLen, isCompound}))
-
 	return t, nil
 }
 
-// Marshal returns the ASN.1 encoding of the value at data, whose static type
-// is described by typ (the descriptor returned by unsafe.TypeOf of the value).
-func Marshal(typ, data unsafe.Pointer) (out []byte, derr error) {
+// Marshal returns the ASN.1 encoding of the value at data, whose static type is
+// described by typ (the descriptor returned by unsafe.TypeOf of the value).
+func Marshal(typ unsafe.Pointer, data unsafe.Pointer) (out []byte, derr error) {
 	return MarshalWithParams(typ, data, "")
 }
 
-// MarshalWithParams allows field parameters to be specified for the
-// top-level element. The form of the params is the same as the field tags.
-func MarshalWithParams(typ, data unsafe.Pointer, params []byte) (out []byte, derr error) {
+// MarshalWithParams allows field parameters to be specified for the top-level
+// element. The form of the params is the same as the field tags.
+func MarshalWithParams(typ unsafe.Pointer, data unsafe.Pointer, params []byte) (out []byte, derr error) {
 	tc := (*_rawType)(typ)
 	if tc == nil || data == nil {
 		return nil, fmt.Errorf("asn1: cannot marshal nil value")
 	}
 	e, err := makeField(tc, data, parseFieldParameters(params))
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	b := []byte{:e.Len()}
 	e.Encode(b, 0)
 	return b, nil

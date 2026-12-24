@@ -6,76 +6,82 @@ import (
 	"unsafe"
 )
 
-
 // node is the position every AST node carries. It is a plain struct, not an
 // interface (the AST's four marker interfaces are all gone): Decl, Stmt and
 // Expr each wrap a pointer to a node whose base sits first, and the compiler's
 // consumers read the position through the wrapper.
-type node struct {
+type node struct{
 	pos token.Pos
 }
 
 func (n *node) Pos() (p token.Pos) { return n.pos }
+
 func (n *node) SetPos(pos token.Pos) { n.pos = pos }
 
-type File struct {
-	Pragma    Pragma
-	PkgName   *Name
-	DeclList  []Decl
-	EOF       token.Pos
+type File struct{
+	Pragma Pragma
+	Comments []*Comment
+	PkgName *Name
+	DeclList []Decl
+	EOF token.Pos
 	GoVersion string
 	node
 }
 
+// Comments is every comment in the file, in source order. They are on the file
+// rather than on declarations because a formatter interpolates them by offset
+// and the type checker never looks at them.
+
+// The `decl` base is the FIRST field of every declaration. It carries the kind
+// tag, and Decl reaches it by reinterpreting the node pointer, so the base has
+// to sit at offset zero. (A Go ast declaration puts its base last; nothing here
+// reads a field offset, so the order is ours to choose.)
 type (
-	// The `decl` base is the FIRST field of every declaration. It carries the
-	// kind tag, and Decl reaches it by reinterpreting the node pointer, so the
-	// base has to sit at offset zero. (A Go ast declaration puts its base last;
-	// nothing here reads a field offset, so the order is ours to choose.)
-	ImportDecl struct {
+	ImportDecl struct{
 		decl
-		Group        *Group
-		Pragma       Pragma
+		Group *Group
+		Pragma Pragma
 		LocalPkgName *Name
-		Path         *BasicLit
+		Path *BasicLit
 	}
-
-	ConstDecl struct {
+	ConstDecl struct{
 		decl
-		Group    *Group
-		Pragma   Pragma
+		Group *Group
+		Pragma Pragma
+		Enum bool
 		NameList []*Name
-		Type     Expr
-		Values   Expr
+		Type Expr
+		Values Expr
 	}
 
-	TypeDecl struct {
+	// Enum marks a positional constant block (`enum ( ... )`). The node shape
+	// is a const block, so without this a printer would rewrite `enum (` as
+	// `const (`, a different declaration.
+	TypeDecl struct{
 		decl
-		Group      *Group
-		Pragma     Pragma
-		Name       *Name
+		Group *Group
+		Pragma Pragma
+		Name *Name
 		TParamList []*Field
-		Alias      bool
-		Type       Expr
+		Alias bool
+		Type Expr
 	}
-
-	VarDecl struct {
+	VarDecl struct{
 		decl
-		Group    *Group
-		Pragma   Pragma
+		Group *Group
+		Pragma Pragma
 		NameList []*Name
-		Type     Expr
-		Values   Expr
+		Type Expr
+		Values Expr
 	}
-
-	FuncDecl struct {
+	FuncDecl struct{
 		decl
-		Pragma     Pragma
-		Recv       *Field
-		Name       *Name
+		Pragma Pragma
+		Recv *Field
+		Name *Name
 		TParamList []*Field
-		Type       *FuncType
-		Body       *BlockStmt
+		Type *FuncType
+		Body *BlockStmt
 	}
 )
 
@@ -91,17 +97,17 @@ enum (
 	DeclFunc
 )
 
-type decl struct {
+type decl struct{
 	kind DeclKind
 	node
 }
 
 // Decl is a tagged declaration. The interface it replaces was satisfied by the
-// bare node pointer; a wrapper is needed because a type whose underlying type is
-// a pointer cannot carry methods, and every call site reads Pos(). The kind
+// bare node pointer; a wrapper is needed because a type whose underlying type
+// is a pointer cannot carry methods, and every call site reads Pos(). The kind
 // lives in the node (`decl` is the first field), so the wrapper is one word and
 // As* checks the tag rather than trusting the caller.
-type Decl struct {
+type Decl struct{
 	p unsafe.Pointer
 }
 
@@ -116,64 +122,48 @@ func declOf(ptr unsafe.Pointer, k DeclKind) (d Decl) {
 }
 
 func (d *Decl) Pos() (p token.Pos) {
-	if d.p == nil {
-		return token.Pos{}
-	}
+	if d.p == nil { return token.Pos{} }
 	return (*decl)(d.p).pos
 }
 
 func (d *Decl) SetPos(pos token.Pos) {
-	if d.p == nil {
-		return
-	}
+	if d.p == nil { return }
 	(*decl)(d.p).pos = pos
 }
 
 func (d *Decl) IsNil() (ok bool) { return d.p == nil }
 
 func (d *Decl) KindOf() (k DeclKind) {
-	if d.p == nil {
-		return DeclNone
-	}
+	if d.p == nil { return DeclNone }
 	return (*decl)(d.p).kind
 }
 
 func AsImportDecl(d Decl) (x *ImportDecl, ok bool) {
-	if d.p == nil || (*decl)(d.p).kind != DeclImport {
-		return nil, false
-	}
+	if d.p == nil || (*decl)(d.p).kind != DeclImport { return nil, false }
 	return (*ImportDecl)(d.p), true
 }
 
 func AsConstDecl(d Decl) (x *ConstDecl, ok bool) {
-	if d.p == nil || (*decl)(d.p).kind != DeclConst {
-		return nil, false
-	}
+	if d.p == nil || (*decl)(d.p).kind != DeclConst { return nil, false }
 	return (*ConstDecl)(d.p), true
 }
 
 func AsTypeDecl(d Decl) (x *TypeDecl, ok bool) {
-	if d.p == nil || (*decl)(d.p).kind != DeclType {
-		return nil, false
-	}
+	if d.p == nil || (*decl)(d.p).kind != DeclType { return nil, false }
 	return (*TypeDecl)(d.p), true
 }
 
 func AsVarDecl(d Decl) (x *VarDecl, ok bool) {
-	if d.p == nil || (*decl)(d.p).kind != DeclVar {
-		return nil, false
-	}
+	if d.p == nil || (*decl)(d.p).kind != DeclVar { return nil, false }
 	return (*VarDecl)(d.p), true
 }
 
 func AsFuncDecl(d Decl) (x *FuncDecl, ok bool) {
-	if d.p == nil || (*decl)(d.p).kind != DeclFunc {
-		return nil, false
-	}
+	if d.p == nil || (*decl)(d.p).kind != DeclFunc { return nil, false }
 	return (*FuncDecl)(d.p), true
 }
 
-type Group struct {
+type Group struct{
 	_ int32
 }
 
@@ -185,191 +175,197 @@ func (p *Parser) NewName(pos token.Pos, value string) (n *Name) {
 }
 
 type (
-	BadExpr struct {
+	BadExpr struct{
 		expr
 	}
-
-	Name struct {
+	Name struct{
 		expr
 		Value string
 	}
-
-	BasicLit struct {
+	BasicLit struct{
 		expr
 		Value string
-		Kind  token.LitKind
-		Bad   bool
+		Kind token.LitKind
+		Bad bool
 	}
-
-	CompositeLit struct {
+	CompositeLit struct{
 		expr
-		Type     Expr
+		Alloc bool
+		AllocLen Expr
+		AllocCap Expr
+		Type Expr
 		ElemList []Expr
-		NKeys    int32
-		Rbrace   token.Pos
+		NKeys int32
+		Rbrace token.Pos
 	}
-
-	KeyValueExpr struct {
+	// Alloc marks the surface form `T{:len}` / `T{:len:cap}` (and `chan
+	// T{:depth}` / `chan T{:depth:bytes}`). The parser accepts it directly and
+	// lowers it to the __slicealloc call codegen already handles, so the text
+	// rewrite is not needed to parse the language.
+	KeyValueExpr struct{
 		expr
-		Key, Value Expr
+		Key Expr
+		Value Expr
 	}
-
-	FuncLit struct {
+	FuncLit struct{
 		expr
 		Type *FuncType
 		Body *BlockStmt
 	}
-
-	ParenExpr struct {
+	ParenExpr struct{
 		expr
 		X Expr
 	}
-
-	SelectorExpr struct {
+	SelectorExpr struct{
 		expr
-		X   Expr
+		X Expr
 		Sel *Name
 	}
-
-	IndexExpr struct {
+	IndexExpr struct{
 		expr
-		X     Expr
+		X Expr
 		Index Expr
 	}
-
-	SliceExpr struct {
+	SliceExpr struct{
 		expr
-		X     Expr
+		X Expr
 		Index []Expr
-		Full  bool
+		Full bool
 	}
-
-	AssertExpr struct {
+	AssertExpr struct{
 		expr
-		X    Expr
+		X Expr
 		Type Expr
 	}
-
-	TypeSwitchGuard struct {
+	TypeSwitchGuard struct{
 		expr
 		Lhs *Name
-		X   Expr
+		X Expr
 	}
-
-	Operation struct {
+	Operation struct{
 		expr
-		Op   token.Operator
-		X, Y Expr
+		Op token.Operator
+		X Expr
+		Y Expr
 	}
-
-	CallExpr struct {
+	CallExpr struct{
 		expr
-		Fun     Expr
+		Alloc bool
+		Fun Expr
 		ArgList []Expr
 		HasDots bool
 	}
 
-	ListExpr struct {
+	// Alloc marks a __slicealloc call the programmer wrote as a literal size
+	// form. Codegen treats the call as it always has; a printer reads this to
+	// reproduce the source spelling instead of the call.
+	ListExpr struct{
 		expr
 		ElemList []Expr
 	}
-
-	ArrayType struct {
+	ArrayType struct{
 		expr
-		Len  Expr
+		Len Expr
 		Elem Expr
 	}
-
-	SliceType struct {
+	SliceType struct{
 		expr
 		Elem Expr
 	}
-
-	DotsType struct {
+	DotsType struct{
 		expr
 		Elem Expr
 	}
-
-	StructType struct {
+	StructType struct{
 		expr
 		FieldList []*Field
-		TagList   []*BasicLit
+		TagList []*BasicLit
 	}
-
-	Field struct {
+	Field struct{
 		Name *Name
 		Type Expr
 		node
 	}
-
-	InterfaceType struct {
+	InterfaceType struct{
 		expr
 		MethodList []*Field
 	}
-
-	FuncType struct {
+	FuncType struct{
 		expr
-		ParamList  []*Field
+		ParamList []*Field
 		ResultList []*Field
 	}
-
-	MapType struct {
+	MapType struct{
 		expr
-		Key, Value Expr
+		Key Expr
+		Value Expr
 	}
-
-	ChanType struct {
+	ChanType struct{
 		expr
-		Dir  ChanDir
+		Dir ChanDir
 		Elem Expr
 	}
 )
 
-type TypeAndValue struct {
+type TypeAndValue struct{
 	Type typeapi.Type
 	exprFlags
 }
 
 type exprFlags uint16
 
-func (f *exprFlags) IsVoid() (ok bool) { return *f&1 != 0 }
-func (f *exprFlags) IsType() (ok bool) { return *f&2 != 0 }
-func (f *exprFlags) IsBuiltin() (ok bool) { return *f&4 != 0 }
-func (f *exprFlags) IsValue() (ok bool) { return *f&8 != 0 }
-func (f *exprFlags) IsNil() (ok bool) { return *f&16 != 0 }
-func (f *exprFlags) Addressable() (ok bool) { return *f&32 != 0 }
-func (f *exprFlags) Assignable() (ok bool) { return *f&64 != 0 }
-func (f *exprFlags) HasOk() (ok bool) { return *f&128 != 0 }
-func (f *exprFlags) IsRuntimeHelper() (ok bool) { return *f&256 != 0 }
+func (f *exprFlags) IsVoid() (ok bool) { return *f & 1 != 0 }
 
-func (f *exprFlags) SetIsVoid()          { *f |= 1 }
-func (f *exprFlags) SetIsType()          { *f |= 2 }
-func (f *exprFlags) SetIsBuiltin()       { *f |= 4 }
-func (f *exprFlags) SetIsValue()         { *f |= 8 }
-func (f *exprFlags) SetIsNil()           { *f |= 16 }
-func (f *exprFlags) SetAddressable()     { *f |= 32 }
-func (f *exprFlags) SetAssignable()      { *f |= 64 }
-func (f *exprFlags) SetHasOk()           { *f |= 128 }
+func (f *exprFlags) IsType() (ok bool) { return *f & 2 != 0 }
+
+func (f *exprFlags) IsBuiltin() (ok bool) { return *f & 4 != 0 }
+
+func (f *exprFlags) IsValue() (ok bool) { return *f & 8 != 0 }
+
+func (f *exprFlags) IsNil() (ok bool) { return *f & 16 != 0 }
+
+func (f *exprFlags) Addressable() (ok bool) { return *f & 32 != 0 }
+
+func (f *exprFlags) Assignable() (ok bool) { return *f & 64 != 0 }
+
+func (f *exprFlags) HasOk() (ok bool) { return *f & 128 != 0 }
+
+func (f *exprFlags) IsRuntimeHelper() (ok bool) { return *f & 256 != 0 }
+
+func (f *exprFlags) SetIsVoid() { *f |= 1 }
+
+func (f *exprFlags) SetIsType() { *f |= 2 }
+
+func (f *exprFlags) SetIsBuiltin() { *f |= 4 }
+
+func (f *exprFlags) SetIsValue() { *f |= 8 }
+
+func (f *exprFlags) SetIsNil() { *f |= 16 }
+
+func (f *exprFlags) SetAddressable() { *f |= 32 }
+
+func (f *exprFlags) SetAssignable() { *f |= 64 }
+
+func (f *exprFlags) SetHasOk() { *f |= 128 }
+
 func (f *exprFlags) SetIsRuntimeHelper() { *f |= 256 }
 
-type typeAndValue struct {
+type typeAndValue struct{
 	tv TypeAndValue
 }
 
-func (x *typeAndValue) SetTypeInfo(tv TypeAndValue) {
-	x.tv = tv
-}
-func (x *typeAndValue) GetTypeInfo() (t TypeAndValue) {
-	return x.tv
-}
+func (x *typeAndValue) SetTypeInfo(tv TypeAndValue) { x.tv = tv }
 
-type expr struct {
+func (x *typeAndValue) GetTypeInfo() (t TypeAndValue) { return x.tv }
+
+type expr struct{
 	kind ExprKind
 	node
 	typeAndValue
 }
 
-func (*expr) aExpr() {}
+func (*expr) aExpr() {
+}
 
 // ExprKind tags an expression with the concrete struct it points at. Every
 // expression struct puts `expr` FIRST, so the tag is at offset zero and the
@@ -461,7 +457,7 @@ func ExprKindName(k ExprKind) (s string) {
 // kind in the base, and As* checks the tag rather than trusting the caller.
 // Unlike a declaration or a statement, an expression carries its type info in
 // the base, so SetTypeInfo/GetTypeInfo are wrapper methods over the same word.
-type Expr struct {
+type Expr struct{
 	p unsafe.Pointer
 }
 
@@ -475,116 +471,84 @@ func exprOf(ptr unsafe.Pointer, k ExprKind) (e Expr) {
 }
 
 func (e *Expr) Pos() (p token.Pos) {
-	if e.p == nil {
-		return token.Pos{}
-	}
+	if e.p == nil { return token.Pos{} }
 	return (*expr)(e.p).pos
 }
 
 func (e *Expr) SetPos(pos token.Pos) {
-	if e.p == nil {
-		return
-	}
+	if e.p == nil { return }
 	(*expr)(e.p).pos = pos
 }
 
 func (e *Expr) IsNil() (ok bool) { return e.p == nil }
 
 func (e *Expr) KindOf() (k ExprKind) {
-	if e.p == nil {
-		return ExprNone
-	}
+	if e.p == nil { return ExprNone }
 	return (*expr)(e.p).kind
 }
 
 func (e *Expr) SetTypeInfo(tv TypeAndValue) {
-	if e.p == nil {
-		return
-	}
+	if e.p == nil { return }
 	(*expr)(e.p).typeAndValue.tv = tv
 }
 
 func (e *Expr) GetTypeInfo() (tv TypeAndValue) {
-	if e.p == nil {
-		return TypeAndValue{}
-	}
+	if e.p == nil { return TypeAndValue{} }
 	return (*expr)(e.p).typeAndValue.tv
 }
 
 func AsBadExpr(e Expr) (x *BadExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprBad {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprBad { return nil, false }
 	return (*BadExpr)(e.p), true
 }
 
 func AsName(e Expr) (x *Name, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprName {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprName { return nil, false }
 	return (*Name)(e.p), true
 }
 
 func AsBasicLit(e Expr) (x *BasicLit, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprBasicLit {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprBasicLit { return nil, false }
 	return (*BasicLit)(e.p), true
 }
 
 func AsCompositeLit(e Expr) (x *CompositeLit, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprCompositeLit {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprCompositeLit { return nil, false }
 	return (*CompositeLit)(e.p), true
 }
 
 func AsKeyValueExpr(e Expr) (x *KeyValueExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprKeyValue {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprKeyValue { return nil, false }
 	return (*KeyValueExpr)(e.p), true
 }
 
 func AsFuncLit(e Expr) (x *FuncLit, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprFuncLit {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprFuncLit { return nil, false }
 	return (*FuncLit)(e.p), true
 }
 
 func AsParenExpr(e Expr) (x *ParenExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprParen {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprParen { return nil, false }
 	return (*ParenExpr)(e.p), true
 }
 
 func AsSelectorExpr(e Expr) (x *SelectorExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprSelector {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprSelector { return nil, false }
 	return (*SelectorExpr)(e.p), true
 }
 
 func AsIndexExpr(e Expr) (x *IndexExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprIndex {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprIndex { return nil, false }
 	return (*IndexExpr)(e.p), true
 }
 
 func AsSliceExpr(e Expr) (x *SliceExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprSlice {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprSlice { return nil, false }
 	return (*SliceExpr)(e.p), true
 }
 
 func AsAssertExpr(e Expr) (x *AssertExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprAssert {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprAssert { return nil, false }
 	return (*AssertExpr)(e.p), true
 }
 
@@ -596,51 +560,37 @@ func AsTypeSwitchGuard(e Expr) (x *TypeSwitchGuard, ok bool) {
 }
 
 func AsOperation(e Expr) (x *Operation, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprOperation {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprOperation { return nil, false }
 	return (*Operation)(e.p), true
 }
 
 func AsCallExpr(e Expr) (x *CallExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprCall {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprCall { return nil, false }
 	return (*CallExpr)(e.p), true
 }
 
 func AsListExpr(e Expr) (x *ListExpr, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprList {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprList { return nil, false }
 	return (*ListExpr)(e.p), true
 }
 
 func AsArrayType(e Expr) (x *ArrayType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprArrayType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprArrayType { return nil, false }
 	return (*ArrayType)(e.p), true
 }
 
 func AsSliceType(e Expr) (x *SliceType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprSliceType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprSliceType { return nil, false }
 	return (*SliceType)(e.p), true
 }
 
 func AsDotsType(e Expr) (x *DotsType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprDots {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprDots { return nil, false }
 	return (*DotsType)(e.p), true
 }
 
 func AsStructType(e Expr) (x *StructType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprStructType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprStructType { return nil, false }
 	return (*StructType)(e.p), true
 }
 
@@ -652,26 +602,19 @@ func AsInterfaceType(e Expr) (x *InterfaceType, ok bool) {
 }
 
 func AsFuncType(e Expr) (x *FuncType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprFuncType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprFuncType { return nil, false }
 	return (*FuncType)(e.p), true
 }
 
 func AsMapType(e Expr) (x *MapType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprMapType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprMapType { return nil, false }
 	return (*MapType)(e.p), true
 }
 
 func AsChanType(e Expr) (x *ChanType, ok bool) {
-	if e.p == nil || (*expr)(e.p).kind != ExprChanType {
-		return nil, false
-	}
+	if e.p == nil || (*expr)(e.p).kind != ExprChanType { return nil, false }
 	return (*ChanType)(e.p), true
 }
-
 
 type ChanDir uint32
 
@@ -682,122 +625,114 @@ enum (
 )
 
 type (
-	EmptyStmt struct {
+	EmptyStmt struct{
 		simpleStmt
 	}
-
-	LabeledStmt struct {
+	LabeledStmt struct{
 		stmt
 		Label *Name
-		Stmt  Stmt
+		Stmt Stmt
 	}
-
-	BlockStmt struct {
+	BlockStmt struct{
 		stmt
-		List   []Stmt
+		List []Stmt
 		Rbrace token.Pos
+		HasComment bool
 	}
-
-	ExprStmt struct {
+	// HasComment is set when a comment was collected between the braces. A
+	// printer cannot recover this from positions without depending on where the
+	// scanner happens to stop inside a comment, and a block that holds a
+	// comment cannot be printed on one line.
+	ExprStmt struct{
 		simpleStmt
 		X Expr
 	}
-
-	SendStmt struct {
+	SendStmt struct{
 		simpleStmt
-		Chan, Value Expr
+		Chan Expr
+		Value Expr
 	}
-
-	DeclStmt struct {
+	DeclStmt struct{
 		stmt
 		DeclList []Decl
 	}
-
-	AssignStmt struct {
+	AssignStmt struct{
 		simpleStmt
-		Op       token.Operator
-		Lhs, Rhs Expr
+		Op token.Operator
+		Lhs Expr
+		Rhs Expr
 	}
-
-	BranchStmt struct {
+	BranchStmt struct{
 		stmt
-		Tok    token.Token
-		Label  *Name
+		Tok token.Token
+		Label *Name
 		Target Stmt
 	}
-
-	CallStmt struct {
+	CallStmt struct{
 		stmt
-		Tok     token.Token
-		Call    Expr
+		Tok token.Token
+		Call Expr
 		DeferAt Expr
 	}
-
-	ReturnStmt struct {
+	ReturnStmt struct{
 		stmt
 		Results Expr
 	}
-
-	IfStmt struct {
+	IfStmt struct{
 		stmt
 		Init Stmt
 		Cond Expr
 		Then *BlockStmt
 		Else Stmt
 	}
-
-	ForStmt struct {
+	ForStmt struct{
 		stmt
 		Init Stmt
 		Cond Expr
 		Post Stmt
 		Body *BlockStmt
 	}
-
-	SwitchStmt struct {
+	SwitchStmt struct{
 		stmt
-		Init   Stmt
-		Tag    Expr
-		Body   []*CaseClause
+		Init Stmt
+		Tag Expr
+		Body []*CaseClause
 		Rbrace token.Pos
 	}
-
-	SelectStmt struct {
+	SelectStmt struct{
 		stmt
-		Body   []*CommClause
+		Body []*CommClause
 		Rbrace token.Pos
 	}
 )
 
 type (
-	RangeClause struct {
+	RangeClause struct{
 		simpleStmt
 		Lhs Expr
 		Def bool
-		X   Expr
+		X Expr
 	}
-
-	CaseClause struct {
+	CaseClause struct{
 		Cases Expr
-		Body  []Stmt
+		Body []Stmt
 		Colon token.Pos
 		node
 	}
-
-	CommClause struct {
-		Comm  Stmt
-		Body  []Stmt
+	CommClause struct{
+		Comm Stmt
+		Body []Stmt
 		Colon token.Pos
 		node
 	}
 )
 
-type stmt struct {
+type stmt struct{
 	kind StmtKind
 	node
 }
 
-type simpleStmt struct {
+type simpleStmt struct{
 	stmt
 }
 
@@ -865,7 +800,7 @@ func StmtKindName(k StmtKind) (s string) {
 // node (every statement struct puts `stmt` - or `simpleStmt` over it - FIRST so
 // the base is at offset zero), and As* checks the tag rather than trusting the
 // caller.
-type Stmt struct {
+type Stmt struct{
 	p unsafe.Pointer
 }
 
@@ -882,140 +817,101 @@ func stmtOf(ptr unsafe.Pointer, k StmtKind) (st Stmt) {
 // statement when it builds one; a block reached through a field (IfStmt.Then,
 // ForStmt.Body) is wrapped on demand, and its tag is set here.
 func (b *BlockStmt) AsStmt() (st Stmt) {
-	if b == nil {
-		return st
-	}
+	if b == nil { return st }
 	return stmtOf(unsafe.Pointer(b), StmtBlock)
 }
 
 func (st *Stmt) Pos() (p token.Pos) {
-	if st.p == nil {
-		return token.Pos{}
-	}
+	if st.p == nil { return token.Pos{} }
 	return (*stmt)(st.p).pos
 }
 
 func (st *Stmt) SetPos(pos token.Pos) {
-	if st.p == nil {
-		return
-	}
+	if st.p == nil { return }
 	(*stmt)(st.p).pos = pos
 }
 
 func (st *Stmt) IsNil() (ok bool) { return st.p == nil }
 
 func (st *Stmt) KindOf() (k StmtKind) {
-	if st.p == nil {
-		return StmtNone
-	}
+	if st.p == nil { return StmtNone }
 	return (*stmt)(st.p).kind
 }
 
 func AsEmptyStmt(st Stmt) (x *EmptyStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtEmpty {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtEmpty { return nil, false }
 	return (*EmptyStmt)(st.p), true
 }
 
 func AsLabeledStmt(st Stmt) (x *LabeledStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtLabeled {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtLabeled { return nil, false }
 	return (*LabeledStmt)(st.p), true
 }
 
 func AsBlockStmt(st Stmt) (x *BlockStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtBlock {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtBlock { return nil, false }
 	return (*BlockStmt)(st.p), true
 }
 
 func AsExprStmt(st Stmt) (x *ExprStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtExpr {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtExpr { return nil, false }
 	return (*ExprStmt)(st.p), true
 }
 
 func AsSendStmt(st Stmt) (x *SendStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtSend {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtSend { return nil, false }
 	return (*SendStmt)(st.p), true
 }
 
 func AsDeclStmt(st Stmt) (x *DeclStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtDecl {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtDecl { return nil, false }
 	return (*DeclStmt)(st.p), true
 }
 
 func AsAssignStmt(st Stmt) (x *AssignStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtAssign {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtAssign { return nil, false }
 	return (*AssignStmt)(st.p), true
 }
 
 func AsBranchStmt(st Stmt) (x *BranchStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtBranch {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtBranch { return nil, false }
 	return (*BranchStmt)(st.p), true
 }
 
 func AsCallStmt(st Stmt) (x *CallStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtCall {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtCall { return nil, false }
 	return (*CallStmt)(st.p), true
 }
 
 func AsReturnStmt(st Stmt) (x *ReturnStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtReturn {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtReturn { return nil, false }
 	return (*ReturnStmt)(st.p), true
 }
 
 func AsIfStmt(st Stmt) (x *IfStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtIf {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtIf { return nil, false }
 	return (*IfStmt)(st.p), true
 }
 
 func AsForStmt(st Stmt) (x *ForStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtFor {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtFor { return nil, false }
 	return (*ForStmt)(st.p), true
 }
 
 func AsSwitchStmt(st Stmt) (x *SwitchStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtSwitch {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtSwitch { return nil, false }
 	return (*SwitchStmt)(st.p), true
 }
 
 func AsRangeClause(st Stmt) (x *RangeClause, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtRange {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtRange { return nil, false }
 	return (*RangeClause)(st.p), true
 }
 
 func AsSelectStmt(st Stmt) (x *SelectStmt, ok bool) {
-	if st.p == nil || (*stmt)(st.p).kind != StmtSelect {
-		return nil, false
-	}
+	if st.p == nil || (*stmt)(st.p).kind != StmtSelect { return nil, false }
 	return (*SelectStmt)(st.p), true
 }
-
 
 type CommentKind uint32
 
@@ -1026,8 +922,15 @@ enum (
 	Right
 )
 
-type Comment struct {
-	Kind CommentKind
+type Comment struct{
+	Slash token.Pos
 	Text string
+	Kind CommentKind
 	Next *Comment
 }
+// Slash is the position of the // or /* that opens the comment.
+
+// Text is the comment verbatim, opening delimiter included: where it goes and
+// how it is wrapped is the printer's decision, not the parser's.
+
+// Kind is a hint the printer fills in; the parser leaves it Above.

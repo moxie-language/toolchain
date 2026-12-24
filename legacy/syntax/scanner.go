@@ -56,7 +56,11 @@ func (s *Scanner) Errorf(format string, args ...interface{}) {
 
 // errorAtf reports an error at a byte column offset relative to the current token start.
 func (s *Scanner) ErrorAtf(offset int32, format string, args ...interface{}) {
-	s.errh(s.line, s.col+uint32(offset), fmt.Sprintf(format, args...))
+	// Token positions come from Source.pos(), which is 1-based, and the handler
+	// turns this pair into a Pos. Passing the raw 0-based counters put every
+	// comment and every diagnostic one line and one column early.
+	line, col := s.Source.pos()
+	s.errh(line, col+uint32(offset), fmt.Sprintf(format, args...))
 }
 
 // setLit sets the scanner state for a recognized _Literal token.

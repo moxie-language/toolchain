@@ -3,7 +3,6 @@ package asn1
 // Unsafe type introspection for encoding/asn1, replacing reflect.
 // Reads the compiler's type descriptors directly (same layout as
 // internal/reflectlite/type.mx and runtime/typekind.mx).
-
 import (
 	"array"
 	"runtime"
@@ -43,7 +42,8 @@ enum (
 	akStruct
 )
 
-_kindMask  byte = 31
+_kindMask byte = 31
+
 _flagNamed byte = 32
 
 // Struct field flags from the field descriptor data blob.
@@ -54,69 +54,62 @@ enum (
 )
 
 // _rawType is the base type descriptor.
-type _rawType struct {
+type _rawType struct{
 	meta uint8
 }
 
 // _elemType: named, chan, slice, array, map.
-type _elemType struct {
+type _elemType struct{
 	_rawType
 	numMethod uint16
-	ptrTo     *_rawType
-	elem      *_rawType
+	ptrTo *_rawType
+	elem *_rawType
 }
 
 // _ptrType: pointer types (no ptrTo field).
-type _ptrType struct {
+type _ptrType struct{
 	_rawType
 	numMethod uint16
-	elem      *_rawType
+	elem *_rawType
 }
 
 // _structType: struct types.
-type _structType struct {
+type _structType struct{
 	_rawType
 	numMethod uint16
-	ptrTo     *_rawType
-	pkgpath   *byte
-	size      uint32
-	numField  uint16
-	fields    _structFieldDesc // first of numField; the descriptor's tail
+	ptrTo *_rawType
+	pkgpath *byte
+	size uint32
+	numField uint16
+	fields _structFieldDesc
 }
 
-type _structFieldDesc struct {
+// first of numField; the descriptor's tail
+type _structFieldDesc struct{
 	fieldType *_rawType
-	data      unsafe.Pointer
+	data unsafe.Pointer
 }
 
 // _sliceHeader is the memory layout of a slice.
-type _sliceHeader struct {
+type _sliceHeader struct{
 	data unsafe.Pointer
-	len  int32
-	cap  int32
+	len int32
+	cap int32
 }
 
 func (t *_rawType) kind() (r0 aKind) {
-	if t == nil {
-		return akInvalid
-	}
-	if uintptr(unsafe.Pointer(t))&0b11 != 0 {
-		return akPointer
-	}
+	if t == nil { return akInvalid }
+	if uintptr(unsafe.Pointer(t)) & 0b11 != 0 { return akPointer }
 	return aKind(t.meta & _kindMask)
 }
 
 func (t *_rawType) isNamed() (r0 bool) {
-	if uintptr(unsafe.Pointer(t))&0b11 != 0 {
-		return false
-	}
-	return t.meta&_flagNamed != 0
+	if uintptr(unsafe.Pointer(t)) & 0b11 != 0 { return false }
+	return t.meta & _flagNamed != 0
 }
 
 func (t *_rawType) underlying() (r0 *_rawType) {
-	if t.isNamed() {
-		return (*_elemType)(unsafe.Pointer(t)).elem
-	}
+	if t.isNamed() { return (*_elemType)(unsafe.Pointer(t)).elem }
 	return t
 }
 
@@ -155,9 +148,7 @@ func (t *_rawType) elem() (r0 *_rawType) {
 		return (*_rawType)(unsafe.Pointer(uintptr(unsafe.Pointer(t)) - 1))
 	}
 	u := t.underlying()
-	if u.kind() == akPointer {
-		return (*_ptrType)(unsafe.Pointer(u)).elem
-	}
+	if u.kind() == akPointer { return (*_ptrType)(unsafe.Pointer(u)).elem }
 	return (*_elemType)(unsafe.Pointer(u)).elem
 }
 
@@ -180,24 +171,21 @@ func (t *_rawType) fieldType(i int32) (r0 *_rawType) {
 func (t *_rawType) fieldData(i int32) (flags uint8, offset uintptr, name []byte, tag []byte) {
 	fd := t.fieldDesc(i)
 	p := (*byte)(fd.data)
-
 	// flags byte
 	flags = *p
 	p = (*byte)(unsafe.Add(unsafe.Pointer(p), 1))
-
 	// varint-encoded offset
 	var shift uint32
-	for {
+	for  {
 		b := *p
-		offset |= uintptr(b&0x7f) << shift
-		if b&0x80 == 0 {
+		offset |= uintptr(b & 0x7f) << shift
+		if b & 0x80 == 0 {
 			p = (*byte)(unsafe.Add(unsafe.Pointer(p), 1))
 			break
 		}
 		shift += 7
 		p = (*byte)(unsafe.Add(unsafe.Pointer(p), 1))
 	}
-
 	// null-terminated name
 	nameStart := unsafe.Pointer(p)
 	nameLen := 0
@@ -207,9 +195,8 @@ func (t *_rawType) fieldData(i int32) (flags uint8, offset uintptr, name []byte,
 	}
 	name = unsafe.Slice((*byte)(nameStart), nameLen)
 	p = (*byte)(unsafe.Add(unsafe.Pointer(p), 1)) // skip null
-
 	// tag (if present)
-	if flags&_sfHasTag != 0 {
+	if flags & _sfHasTag != 0 {
 		tagLen := int32(*p)
 		p = (*byte)(unsafe.Add(unsafe.Pointer(p), 1))
 		tag = unsafe.Slice((*byte)(unsafe.Pointer(p)), tagLen)
@@ -229,7 +216,7 @@ func (t *_rawType) fieldTag(i int32) (r0 []byte) {
 
 func (t *_rawType) fieldExported(i int32) (r0 bool) {
 	flags, _, _, _ := t.fieldData(i)
-	return flags&_sfExported != 0
+	return flags & _sfExported != 0
 }
 
 func (t *_rawType) fieldName(i int32) (r0 []byte) {
@@ -239,25 +226,22 @@ func (t *_rawType) fieldName(i int32) (r0 []byte) {
 
 // typeName returns the type's name (empty for unnamed types).
 func (t *_rawType) typeName() (r0 []byte) {
-	if !t.isNamed() {
-		return nil
-	}
-	// namedType has: rawType, numMethod, ptrTo, elem, pkg, name[1]
-	// name starts after pkg (*byte) field.
-	type _namedType struct {
+	if !t.isNamed() { return nil }
+	// namedType has: rawType, numMethod, ptrTo, elem, pkg, name[1] name starts
+	// after pkg (*byte) field.
+	type _namedType struct{
 		_rawType
 		numMethod uint16
-		ptrTo     *_rawType
-		elem      *_rawType
-		pkg       *byte
-		name      byte // first of a NUL-terminated name; the descriptor's tail
+		ptrTo *_rawType
+		elem *_rawType
+		pkg *byte
+		name byte
 	}
+	// first of a NUL-terminated name; the descriptor's tail
 	nt := (*_namedType)(unsafe.Pointer(t))
 	nameArr := array.At(unsafe.Pointer(&nt.name), unsafe.Sizeof(byte(0)), 0)
 	n := 0
-	for *(*byte)(nameArr.Ptr(n)) != 0 {
-		n++
-	}
+	for *(*byte)(nameArr.Ptr(n)) != 0 { n++ }
 	return unsafe.Slice((*byte)(nameArr.Ptr(0)), n)
 }
 
@@ -271,13 +255,11 @@ func (t *_rawType) typeName() (r0 []byte) {
 // zeroBytes clears n bytes at p. Arena memory is only zeroed when it is mapped,
 // and these helpers allocate from arenas that have been used before.
 func zeroBytes(p unsafe.Pointer, n uintptr) {
-	for i := uintptr(0); i < n; i++ {
-		*(*byte)(unsafe.Add(p, i)) = 0
-	}
+	for i := uintptr(0); i < n; i++ { *(*byte)(unsafe.Add(p, i)) = 0 }
 }
 
-// makeZero allocates a zeroed value of the given type in a and returns a pointer
-// to it.
+// makeZero allocates a zeroed value of the given type in a and returns a
+// pointer to it.
 func makeZero(a *runtime.Arena, t *_rawType) (r0 unsafe.Pointer) {
 	sz := uintptr(t.size())
 	p := runtime.ArenaAlloc(a, sz)
@@ -289,9 +271,7 @@ func makeZero(a *runtime.Arena, t *_rawType) (r0 unsafe.Pointer) {
 // result survives the frame that produced src.
 func arenaBytes(a *runtime.Arena, src []byte) (dst []byte) {
 	n := len(src)
-	if n == 0 {
-		return nil
-	}
+	if n == 0 { return nil }
 	p := runtime.ArenaAlloc(a, uintptr(n))
 	dst = unsafe.Slice((*byte)(p), n)
 	memcpy(unsafe.Pointer(&dst[0]), unsafe.Pointer(&src[0]), uintptr(n))
@@ -301,21 +281,17 @@ func arenaBytes(a *runtime.Arena, src []byte) (dst []byte) {
 // arenaInts copies an int32 slice into a, exactly sized.
 func arenaInts(a *runtime.Arena, src []int32) (dst []int32) {
 	n := len(src)
-	if n <= 0 {
-		return nil
-	}
-	p := runtime.ArenaAlloc(a, uintptr(n)*4)
+	if n <= 0 { return nil }
+	p := runtime.ArenaAlloc(a, uintptr(n) * 4)
 	dst = unsafe.Slice((*int32)(p), n)
-	for i := int32(0); i < n; i++ {
-		dst[i] = src[i]
-	}
+	for i := int32(0); i < n; i++ { dst[i] = src[i] }
 	return dst
 }
 
-// makeSliceOf creates a new slice with the given element type, length, and capacity,
-// allocated in a. Returns a pointer to the slice header, which is also in a so the
-// header cannot die before the slice does.
-func makeSliceOf(a *runtime.Arena, elemType *_rawType, length, capacity int32) (r0 unsafe.Pointer) {
+// makeSliceOf creates a new slice with the given element type, length, and
+// capacity, allocated in a. Returns a pointer to the slice header, which is
+// also in a so the header cannot die before the slice does.
+func makeSliceOf(a *runtime.Arena, elemType *_rawType, length int32, capacity int32) (r0 unsafe.Pointer) {
 	elemSize := uintptr(elemType.size())
 	n := elemSize * uintptr(capacity)
 	var dataPtr unsafe.Pointer
@@ -333,8 +309,8 @@ func makeSliceOf(a *runtime.Arena, elemType *_rawType, length, capacity int32) (
 // sliceIndex returns a pointer to the i-th element of a slice.
 func sliceIndex(slicePtr unsafe.Pointer, elemType *_rawType, i int32) (r0 unsafe.Pointer) {
 	hdr := (*_sliceHeader)(slicePtr)
-	return unsafe.Add(hdr.data, elemType.size()*uintptr(i))
+	return unsafe.Add(hdr.data, elemType.size() * uintptr(i))
 }
 
 //:linkname memcpy runtime.memcpy
-func memcpy(dst, src unsafe.Pointer, n uintptr)
+func memcpy(dst unsafe.Pointer, src unsafe.Pointer, n uintptr)

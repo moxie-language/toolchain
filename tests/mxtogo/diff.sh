@@ -13,7 +13,8 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 MXC=${MXC:-$ROOT/moxie}
 MTO=${MTO:-$HOME/mxc-builds/mxtogo}
 WORK=${WORK:-$HOME/mxc-builds/mxtogo-diff}
-SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-21b}
+GOROOTPATH=${MOXIE_GOROOT_PATH:-$HOME/mxc-builds/moxie-goroot}
+SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-22}
 
 pass=0; fail=0
 for src in "$@"; do
@@ -27,7 +28,7 @@ for src in "$@"; do
     if ! MOXIEROOT=$SNAPSHOT MOXIEPATH=$WORK/moxiepath "$MTO" emit -o "$dir/go" "$src" >"$dir/go-emit.log" 2>&1; then
         echo "FAIL $name (emit)"; fail=$((fail + 1)); continue
     fi
-    if ! (cd "$dir/go" && "$ROOT"/scripts/moxbox.sh /tmp/moxie-goroot/bin/go build -o "$dir/goprog" . >"$dir/go-build.log" 2>&1); then
+    if ! (cd "$dir/go" && "$ROOT"/scripts/moxbox.sh "$GOROOTPATH"/bin/go build -o "$dir/goprog" . >"$dir/go-build.log" 2>&1); then
         echo "FAIL $name (go build)"; fail=$((fail + 1)); continue
     fi
     "$dir/mxprog" >"$dir/mx.out" 2>&1

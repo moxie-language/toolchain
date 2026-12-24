@@ -1,6 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 /*
 Package zlib implements reading and writing of zlib format compressed data,
@@ -35,30 +35,31 @@ import (
 
 // Spelled, because an unspelled package binding is an int32 and cannot be
 // compared with the byte the header is read into.
-zlibDeflate   byte = 8
+zlibDeflate byte = 8
+
 zlibMaxWindow byte = 7
 
-
-type reader struct {
-	r            flate.Reader
+type reader struct{
+	r flate.Reader
 	decompressor io.ReadCloser
-	digest       hash.Hash32
-	err          error
+	digest hash.Hash32
+	err error
 }
 
-// Resetter resets a ReadCloser returned by [NewReader] or [NewReaderDict]
-// to switch to a new underlying Reader. This permits reusing a ReadCloser
-// instead of allocating a new one.
-type Resetter interface {
-	// Reset discards any buffered data and resets the Resetter as if it was
-	// newly initialized with the given reader.
-	Reset(r io.Reader, dict []byte) error
+// Resetter resets a ReadCloser returned by [NewReader] or [NewReaderDict] to
+// switch to a new underlying Reader. This permits reusing a ReadCloser instead
+// of allocating a new one.
+type Resetter interface{
+	Reset(r io.Reader, dict []byte) (error)
 }
+
+// Reset discards any buffered data and resets the Resetter as if it was newly
+// initialized with the given reader.
 
 // NewReader creates a new ReadCloser.
 // Reads from the returned ReadCloser read and decompress data from r.
-// If r does not implement [io.ByteReader], the decompressor may read more
-// data than necessary from r.
+// If r does not implement [io.ByteReader], the decompressor may read more data
+// than necessary from r.
 // It is the caller's responsibility to call Close on the ReadCloser when done.
 //
 // The [io.ReadCloser] returned by NewReader also implements [Resetter].
@@ -67,37 +68,31 @@ func NewReader(r io.Reader) (rc io.ReadCloser, werr error) {
 }
 
 // NewReaderDict is like [NewReader] but uses a preset dictionary.
-// NewReaderDict ignores the dictionary if the compressed data does not refer to it.
-// If the compressed data refers to a different dictionary, NewReaderDict returns [ErrDictionary].
+// NewReaderDict ignores the dictionary if the compressed data does not refer to
+// it.
+// If the compressed data refers to a different dictionary, NewReaderDict
+// returns [ErrDictionary].
 //
 // The ReadCloser returned by NewReaderDict also implements [Resetter].
 func NewReaderDict(r io.Reader, dict []byte) (rc io.ReadCloser, werr error) {
 	z := &reader{}
 	err := z.Reset(r, dict)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	return z, nil
 }
 
 func (z *reader) Read(p []byte) (n int32, rerr error) {
-	if z.err != nil {
-		return 0, z.err
-	}
-
+	if z.err != nil { return 0, z.err }
 	n, z.err = z.decompressor.Read(p)
 	z.digest.Write(p[0:n])
 	if z.err != io.EOF {
 		// In the normal case we return here.
 		return n, z.err
 	}
-
 	// Finished file; check checksum.
 	trailer, terr := z.readIntoScratch(4)
 	if terr != nil {
-		if terr == io.EOF {
-			terr = io.ErrUnexpectedEOF
-		}
+		if terr == io.EOF { terr = io.ErrUnexpectedEOF }
 		z.err = terr
 		return n, z.err
 	}
@@ -110,22 +105,21 @@ func (z *reader) Read(p []byte) (n int32, rerr error) {
 	return n, io.EOF
 }
 
-// Calling Close does not close the wrapped [io.Reader] originally passed to [NewReader].
-// In order for the ZLIB checksum to be verified, the reader must be
-// fully consumed until the [io.EOF].
+// Calling Close does not close the wrapped [io.Reader] originally passed to
+// [NewReader].
+// In order for the ZLIB checksum to be verified, the reader must be fully
+// consumed until the [io.EOF].
 func (z *reader) Close() (err error) {
-	if z.err != nil && z.err != io.EOF {
-		return z.err
-	}
+	if z.err != nil && z.err != io.EOF { return z.err }
 	z.err = z.decompressor.Close()
 	return z.err
 }
 
 // readIntoScratch reads n bytes and returns the STORAGE it read into. Callers
-// used `io.ReadFull(z.r, z.scratch[0:n])`, but a subslice is a COPY in Moxie, so
-// the read filled a throwaway and z.scratch kept its old bytes - which made the
-// header check fail on every stream ("zlib: invalid header") and the Adler-32
-// trailer compare stale data. Same defect as gzip (R60).
+// used `io.ReadFull(z.r, z.scratch[0:n])`, but a subslice is a COPY in Moxie,
+// so the read filled a throwaway and z.scratch kept its old bytes - which made
+// the header check fail on every stream ("zlib: invalid header") and the
+// Adler-32 trailer compare stale data. Same defect as gzip (R60).
 func (z *reader) readIntoScratch(n int32) (b []byte, err error) {
 	b = []byte{:n}
 	_, err = io.ReadFull(z.r, b)
@@ -137,28 +131,23 @@ func (z *reader) Reset(r io.Reader, dict []byte) (err error) {
 	// Always buffer: see gzip.Reset. The Adler-32 trailer is read from this
 	// reader after the deflate stream, and Moxie's inflate reads in bulk.
 	z.r = bufio.NewReader(r)
-
 	// Read the header (RFC 1950 section 2.2.).
 	hdrB, hdrErr := z.readIntoScratch(2)
 	if hdrErr != nil {
-		if hdrErr == io.EOF {
-			hdrErr = io.ErrUnexpectedEOF
-		}
+		if hdrErr == io.EOF { hdrErr = io.ErrUnexpectedEOF }
 		z.err = hdrErr
 		return z.err
 	}
 	h := binary.BigEndian().Uint16(hdrB)
-	if (hdrB[0]&0x0f != zlibDeflate) || (hdrB[0]>>4 > zlibMaxWindow) || (h%31 != 0) {
+	if (hdrB[0] & 0x0f != zlibDeflate) || (hdrB[0] >> 4 > zlibMaxWindow) || (h % 31 != 0) {
 		z.err = ErrHeader
 		return z.err
 	}
-	haveDict := hdrB[1]&0x20 != 0
+	haveDict := hdrB[1] & 0x20 != 0
 	if haveDict {
 		dictB, dictErr := z.readIntoScratch(4)
 		if dictErr != nil {
-			if dictErr == io.EOF {
-				dictErr = io.ErrUnexpectedEOF
-			}
+			if dictErr == io.EOF { dictErr = io.ErrUnexpectedEOF }
 			z.err = dictErr
 			return z.err
 		}
@@ -168,23 +157,21 @@ func (z *reader) Reset(r io.Reader, dict []byte) (err error) {
 			return z.err
 		}
 	}
-
 	if z.decompressor == nil {
-		if haveDict {
-			z.decompressor = flate.NewReaderDict(z.r, dict)
-		} else {
+		if haveDict { z.decompressor = flate.NewReaderDict(z.r, dict) } else {
 			z.decompressor = flate.NewReader(z.r)
 		}
-	} else {
-		z.decompressor.(flate.Resetter).Reset(z.r, dict)
-	}
+	} else { z.decompressor.(flate.Resetter).Reset(z.r, dict) }
 	z.digest = adler32.New()
 	return nil
 }
 
 ErrChecksum error
+
 ErrDictionary error
+
 ErrHeader error
+
 func init() {
 	ErrChecksum = errors.New("zlib: invalid checksum")
 	ErrDictionary = errors.New("zlib: invalid dictionary")

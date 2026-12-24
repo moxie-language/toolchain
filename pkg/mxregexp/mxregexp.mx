@@ -1,62 +1,64 @@
 // Package mxregexp matches a byte string against a regular expression.
 //
-// Legacy's -print-allocs takes a Go regexp and matches it against the
-// function name, so the stage4 compiler needs the same semantics to select
-// the same functions. Only a boolean answer is needed, which is why the
-// matcher is a Thompson NFA simulation: it explores every alternative at
-// once, so greediness and backtracking order cannot change the result and
-// pathological patterns cannot blow up exponentially.
+// Legacy's -print-allocs takes a Go regexp and matches it against the function
+// name, so the stage4 compiler needs the same semantics to select the same
+// functions. Only a boolean answer is needed, which is why the matcher is a
+// Thompson NFA simulation: it explores every alternative at once, so greediness
+// and backtracking order cannot change the result and pathological patterns
+// cannot blow up exponentially.
 //
 // Supported: literal bytes, '.', classes '[...]' with ranges, leading '^'
-// negation and \d \D \w \W \s \S members, the repeats '*', '+', '?' (and
-// their lazy '?' forms), '|', '(' ')', '^', '$', and a backslash escaping a
+// negation and \d \D \w \W \s \S members, the repeats '*', '+', '?' (and their
+// lazy '?' forms), '|', '(' ')', '^', '$', and a backslash escaping a
 // metacharacter. Not supported: '{m,n}' repetition, '(?...)' flags and
-// backreferences - each returns a non-empty error rather than a wrong
-// answer.
+// backreferences - each returns a non-empty error rather than a wrong answer.
 //
-// The parser is a self-mutating type, so its per-iteration scratch is
-// declared before the loops that use it: a declaration inside a loop body
-// would allocate in the receiver's sovereign arena once per iteration.
+// The parser is a self-mutating type, so its per-iteration scratch is declared
+// before the loops that use it: a declaration inside a loop body would allocate
+// in the receiver's sovereign arena once per iteration.
 package mxregexp
 
-// Instruction opcodes. Every instruction carries its successor in either
-// next (single) or a/b (split); opMatch is terminal.
+// Instruction opcodes. Every instruction carries its successor in either next
+// (single) or a/b (split); opMatch is terminal.
 enum (
 	opChar = int32(iota) // consume one byte equal to ch
-	opAny                // consume one byte other than '\n'
-	opClass              // consume one byte whose class entry is set
-	opJmp                // continue at next
-	opSplit              // continue at a, or at b
-	opBol                // zero width: only at the start of the text
-	opEol                // zero width: only at the end of the text
-	opMatch              // accept
+	opAny // consume one byte other than '\n'
+	opClass // consume one byte whose class entry is set
+	opJmp // continue at next
+	opSplit // continue at a, or at b
+	opBol // zero width: only at the start of the text
+	opEol // zero width: only at the end of the text
+	opMatch // accept
 )
 
-type inst struct {
-	op    int32
-	ch    int32   // opChar
-	class []uint8 // opClass: 256 entries, 1 = member
-	next  int32   // successor for every single-successor op
-	a     int32   // opSplit: preferred branch
-	b     int32   // opSplit: alternative branch
+type inst struct{
+	op int32
+	ch int32
+	class []uint8
+	next int32
+	a int32
+	b int32
 }
 
-// patch names a successor field that is still unknown: instruction idx,
-// field 0 = next, 1 = b.
-type patch struct {
-	idx   int32
+// opChar opClass: 256 entries, 1 = member successor for every single-successor
+// op opSplit: preferred branch opSplit: alternative branch
+
+// patch names a successor field that is still unknown: instruction idx, field 0
+// = next, 1 = b.
+type patch struct{
+	idx int32
 	field int32
 }
 
 // frag is a partially built fragment plus the outlets that still need a
 // successor.
-type frag struct {
+type frag struct{
 	start int32
-	outs  []patch
+	outs []patch
 }
 
 // program is a compiled pattern: insts with entry point start.
-type program struct {
+type program struct{
 	insts []inst
 	start int32
 }
@@ -64,12 +66,10 @@ type program struct {
 // Match reports whether pattern matches anywhere in s, like Go's
 // regexp.MatchString. A non-empty err means the pattern uses syntax this
 // matcher does not implement.
-func Match(pattern, s string) (ok bool, err string) {
+func Match(pattern string, s string) (ok bool, err string) {
 	pa := &parser{pat: pattern}
 	f := pa.parseAlt()
-	if pa.err != "" {
-		return false, pa.err
-	}
+	if pa.err != "" { return false, pa.err }
 	if pa.pos != int32(len(pa.pat)) {
 		return false, "unbalanced ')' in pattern"
 	}
@@ -80,12 +80,11 @@ func Match(pattern, s string) (ok bool, err string) {
 }
 
 // --- parsing and Thompson construction ---
-
-type parser struct {
-	pat  string
-	pos  int32
+type parser struct{
+	pat string
+	pos int32
 	prog []inst
-	err  string
+	err string
 }
 
 func (pa *parser) emit(in inst) (idx int32) {
@@ -94,25 +93,18 @@ func (pa *parser) emit(in inst) (idx int32) {
 	return idx
 }
 
-
 func (pa *parser) patchAll(outs []patch, target int32) {
 	for i := int32(0); i < int32(len(outs)); i++ {
-		if outs[i].field == 0 {
-			pa.prog[outs[i].idx].next = target
-		} else {
+		if outs[i].field == 0 { pa.prog[outs[i].idx].next = target } else {
 			pa.prog[outs[i].idx].b = target
 		}
 	}
 }
 
-func joinPatches(x, y []patch) (r []patch) {
+func joinPatches(x []patch, y []patch) (r []patch) {
 	r = []patch{:int32(len(x)) + int32(len(y))}
-	for i := int32(0); i < int32(len(x)); i++ {
-		r[i] = x[i]
-	}
-	for i := int32(0); i < int32(len(y)); i++ {
-		r[int32(len(x))+i] = y[i]
-	}
+	for i := int32(0); i < int32(len(x)); i++ { r[i] = x[i] }
+	for i := int32(0); i < int32(len(y)); i++ { r[int32(len(x)) + i] = y[i] }
 	return r
 }
 
@@ -136,13 +128,9 @@ func (pa *parser) parseConcat() (f frag) {
 	var sid int32
 	for pa.err == "" && pa.pos < int32(len(pa.pat)) {
 		ch = pa.pat[pa.pos]
-		if ch == '|' || ch == ')' {
-			break
-		}
+		if ch == '|' || ch == ')' { break }
 		r = pa.parseRepeat()
-		if pa.err != "" {
-			break
-		}
+		if pa.err != "" { break }
 		if empty {
 			f = r
 			empty = false
@@ -163,27 +151,21 @@ func (pa *parser) parseRepeat() (f frag) {
 	var ch byte
 	var sid int32
 	f = pa.parseAtom()
-	if pa.err != "" {
-		return f
-	}
+	if pa.err != "" { return f }
 	for pa.pos < int32(len(pa.pat)) {
 		ch = pa.pat[pa.pos]
 		// '{' only begins a repetition when a digit follows; Go treats any
-		// other '{' as an ordinary literal, so "a{" must stay a match for
-		// the text "a{" rather than an error.
-		if ch == '{' && pa.pos+1 < int32(len(pa.pat)) && pa.pat[pa.pos+1] >= '0' && pa.pat[pa.pos+1] <= '9' {
+		// other '{' as an ordinary literal, so "a{" must stay a match for the
+		// text "a{" rather than an error.
+		if ch == '{' && pa.pos + 1 < int32(len(pa.pat)) && pa.pat[pa.pos + 1] >= '0' && pa.pat[pa.pos + 1] <= '9' {
 			pa.err = "'{m,n}' repetition is not supported"
 			return f
 		}
-		if ch != '*' && ch != '+' && ch != '?' {
-			break
-		}
+		if ch != '*' && ch != '+' && ch != '?' { break }
 		pa.pos++
-		// A trailing '?' is the lazy form. Greediness cannot change whether
-		// a match exists, only which one is reported, so it is dropped.
-		if pa.pos < int32(len(pa.pat)) && pa.pat[pa.pos] == '?' {
-			pa.pos++
-		} else if pa.pos < int32(len(pa.pat)) && (pa.pat[pa.pos] == '*' || pa.pat[pa.pos] == '+') {
+		// A trailing '?' is the lazy form. Greediness cannot change whether a
+		// match exists, only which one is reported, so it is dropped.
+		if pa.pos < int32(len(pa.pat)) && pa.pat[pa.pos] == '?' { pa.pos++ } else if pa.pos < int32(len(pa.pat)) && (pa.pat[pa.pos] == '*' || pa.pat[pa.pos] == '+') {
 			pa.err = "nested repetition operator"
 			return f
 		}
@@ -206,9 +188,7 @@ func (pa *parser) parseRepeat() (f frag) {
 
 func (pa *parser) parseAtom() (f frag) {
 	var idx int32
-	if pa.pos >= int32(len(pa.pat)) {
-		return frag{start: -1, outs: []patch{}}
-	}
+	if pa.pos >= int32(len(pa.pat)) { return frag{start: -1, outs: []patch{}} }
 	ch := pa.pat[pa.pos]
 	switch ch {
 	case '(':
@@ -218,9 +198,7 @@ func (pa *parser) parseAtom() (f frag) {
 			return frag{start: -1, outs: []patch{}}
 		}
 		inner := pa.parseAlt()
-		if pa.err != "" {
-			return frag{start: -1, outs: []patch{}}
-		}
+		if pa.err != "" { return frag{start: -1, outs: []patch{}} }
 		if pa.pos >= int32(len(pa.pat)) || pa.pat[pa.pos] != ')' {
 			pa.err = "missing ')'"
 			return frag{start: -1, outs: []patch{}}
@@ -318,7 +296,7 @@ func (pa *parser) parseClass() (f frag) {
 		pa.pos++
 	}
 	first := true
-	for {
+	for  {
 		if pa.pos >= int32(len(pa.pat)) {
 			pa.err = "missing ']'"
 			return frag{start: -1, outs: []patch{}}
@@ -373,8 +351,8 @@ func (pa *parser) parseClass() (f frag) {
 			continue
 		}
 		pa.pos++
-		if pa.pos+1 < int32(len(pa.pat)) && pa.pat[pa.pos] == '-' && pa.pat[pa.pos+1] != ']' {
-			hi = pa.pat[pa.pos+1]
+		if pa.pos + 1 < int32(len(pa.pat)) && pa.pat[pa.pos] == '-' && pa.pat[pa.pos + 1] != ']' {
+			hi = pa.pat[pa.pos + 1]
 			pa.pos += 2
 			if hi < ch {
 				pa.err = "invalid character class range"
@@ -391,11 +369,7 @@ func (pa *parser) parseClass() (f frag) {
 	}
 	if negated {
 		for b = 0; b < 256; b++ {
-			if cls[b] == 1 {
-				cls[b] = 0
-			} else {
-				cls[b] = 1
-			}
+			if cls[b] == 1 { cls[b] = 0 } else { cls[b] = 1 }
 		}
 	}
 	return pa.classFrag(cls)
@@ -403,23 +377,15 @@ func (pa *parser) parseClass() (f frag) {
 
 func digitClass() (c []uint8) {
 	c = []uint8{:256}
-	for b := int32('0'); b <= int32('9'); b++ {
-		c[b] = 1
-	}
+	for b := int32('0'); b <= int32('9'); b++ { c[b] = 1 }
 	return c
 }
 
 func wordClass() (c []uint8) {
 	c = []uint8{:256}
-	for b := int32('0'); b <= int32('9'); b++ {
-		c[b] = 1
-	}
-	for b := int32('A'); b <= int32('Z'); b++ {
-		c[b] = 1
-	}
-	for b := int32('a'); b <= int32('z'); b++ {
-		c[b] = 1
-	}
+	for b := int32('0'); b <= int32('9'); b++ { c[b] = 1 }
+	for b := int32('A'); b <= int32('Z'); b++ { c[b] = 1 }
+	for b := int32('a'); b <= int32('z'); b++ { c[b] = 1 }
 	c['_'] = 1
 	return c
 }
@@ -435,30 +401,25 @@ func spaceClass() (c []uint8) {
 	return c
 }
 
-func unionClass(dst, src []uint8) {
+func unionClass(dst []uint8, src []uint8) {
 	for i := int32(0); i < 256; i++ {
-		if src[i] == 1 {
-			dst[i] = 1
-		}
+		if src[i] == 1 { dst[i] = 1 }
 	}
 }
 
 func invertClass(src []uint8) (c []uint8) {
 	c = []uint8{:256}
 	for i := int32(0); i < 256; i++ {
-		if src[i] != 1 {
-			c[i] = 1
-		}
+		if src[i] != 1 { c[i] = 1 }
 	}
 	return c
 }
 
 // --- simulation ---
-
-type vm struct {
-	p     *program
-	s     string
-	seen  []int32
+type vm struct{
+	p *program
+	s string
+	seen []int32
 	stack []int32
 }
 
@@ -469,9 +430,7 @@ type vm struct {
 func (p *program) match(s string) (ok bool) {
 	n := int32(len(p.insts))
 	v := &vm{p: p, s: s, seen: []int32{:n}, stack: []int32{:n}}
-	for i := int32(0); i < n; i++ {
-		v.seen[i] = -1
-	}
+	for i := int32(0); i < n; i++ { v.seen[i] = -1 }
 	clist := []int32{:n}
 	nlist := []int32{:n}
 	clen := int32(0)
@@ -482,13 +441,9 @@ func (p *program) match(s string) (ok bool) {
 		gen++
 		clen = v.add(clist, clen, p.start, pos, gen)
 		for i := int32(0); i < clen; i++ {
-			if p.insts[clist[i]].op == opMatch {
-				return true
-			}
+			if p.insts[clist[i]].op == opMatch { return true }
 		}
-		if pos >= textLen {
-			break
-		}
+		if pos >= textLen { break }
 		gen++
 		nlen = 0
 		c := s[pos]
@@ -503,9 +458,7 @@ func (p *program) match(s string) (ok bool) {
 			case opClass:
 				consumed = in.class[c] == 1
 			}
-			if consumed {
-				nlen = v.add(nlist, nlen, in.next, pos+1, gen)
-			}
+			if consumed { nlen = v.add(nlist, nlen, in.next, pos + 1, gen) }
 		}
 		clist, nlist = nlist, clist
 		clen, nlen = nlen, 0
@@ -515,9 +468,9 @@ func (p *program) match(s string) (ok bool) {
 
 // add follows pc through every zero-width instruction reachable without
 // consuming input, appending the resulting consuming-or-accepting states to
-// list from index len0 and returning the new length. States are marked in
-// seen on push, so the DFS stack never exceeds one entry per instruction.
-func (v *vm) add(list []int32, len0, pc, pos, gen int32) (out int32) {
+// list from index len0 and returning the new length. States are marked in seen
+// on push, so the DFS stack never exceeds one entry per instruction.
+func (v *vm) add(list []int32, len0 int32, pc int32, pos int32, gen int32) (out int32) {
 	sp := int32(0)
 	var cur int32
 	var in inst

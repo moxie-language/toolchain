@@ -1,37 +1,45 @@
 //:build !moxie.wasm
-
 package runtime
 
 // Netpoller for moxie on Linux using epoll.
 // Integrates with the cooperative scheduler via task.Pause()/scheduleTask().
 // Uses libc wrappers (not syscall package) to avoid circular imports.
-
 import (
 	"internal/task"
 	"unsafe"
 )
 
 // Error codes matching internal/poll constants.
-pollNoError        = 0
-pollErrClosing     = 1
-pollErrTimeout     = 2
+pollNoError = 0
+
+pollErrClosing = 1
+
+pollErrTimeout = 2
+
 pollErrNotPollable = 3
 
 // epoll constants (same on all linux arches).
-_EPOLLIN      uint32 = 0x1
-_EPOLLOUT     uint32 = 0x4
-_EPOLLERR     uint32 = 0x8
-_EPOLLHUP     uint32 = 0x10
+_EPOLLIN uint32 = 0x1
+
+_EPOLLOUT uint32 = 0x4
+
+_EPOLLERR uint32 = 0x8
+
+_EPOLLHUP uint32 = 0x10
+
 _EPOLL_CTL_ADD = 0x1
+
 _EPOLL_CTL_DEL = 0x2
+
 _EPOLL_CTL_MOD = 0x3
+
 _EPOLL_CLOEXEC = 0x80000
 
 // epollEvent matches the kernel struct for amd64.
-type epollEvent struct {
+type epollEvent struct{
 	events uint32
-	fd     int32
-	pad    int32
+	fd int32
+	pad int32
 }
 
 // libc wrappers for epoll syscalls.
@@ -46,33 +54,33 @@ func libc_epoll_ctl(epfdCtl int32, op int32, fd int32, event *epollEvent) (out i
 func libc_epoll_wait(epfdWait int32, events *epollEvent, maxevents int32, timeout int32) (out int32)
 
 // pollDesc tracks per-fd state for the netpoller.
-type pollDesc struct {
-	fd      int32
+type pollDesc struct{
+	fd int32
 	closing bool
-
-	// Tasks waiting for read/write readiness.
 	rg *task.Task
 	wg *task.Task
-
-	// Ready flags set by epoll results, cleared by reset.
 	rready bool
 	wready bool
-
-	// Deadline support (nanoseconds, 0 = no deadline, <0 = expired).
 	rd int64
 	wd int64
 }
 
-epfd     int32
-pdAlloc  []pollDesc
-pdCount  int32
-hasPoll  bool
+// Tasks waiting for read/write readiness.
+
+// Ready flags set by epoll results, cleared by reset.
+
+// Deadline support (nanoseconds, 0 = no deadline, <0 = expired).
+epfd int32
+
+pdAlloc []pollDesc
+
+pdCount int32
+
+hasPoll bool
 
 // init gives the descriptor pool its storage once: 512 entries in the root
 // arena, so no extent appears in the type and the array never grows on use.
-func init() {
-	pdAlloc = []pollDesc{:512}
-}
+func init() { pdAlloc = []pollDesc{:512} }
 
 func pdLookup(ctx uintptr) (out *pollDesc) {
 	return (*pollDesc)(unsafe.Pointer(ctx))
@@ -81,18 +89,14 @@ func pdLookup(ctx uintptr) (out *pollDesc) {
 //:linkname poll_runtime_pollServerInit internal/poll.runtime_pollServerInit
 func poll_runtime_pollServerInit() {
 	fd := libc_epoll_create1(int32(_EPOLL_CLOEXEC))
-	if fd < 0 {
-		runtimePanic("netpoll: epoll_create1 failed")
-	}
+	if fd < 0 { runtimePanic("netpoll: epoll_create1 failed") }
 	epfd = fd
 	hasPoll = true
 }
 
 //:linkname poll_runtime_pollOpen internal/poll.runtime_pollOpen
 func poll_runtime_pollOpen(fd uintptr) (out uintptr, res int32) {
-	if pdCount >= len(pdAlloc) {
-		runtimePanic("netpoll: too many fds")
-	}
+	if pdCount >= len(pdAlloc) { runtimePanic("netpoll: too many fds") }
 	pd := &pdAlloc[pdCount]
 	pdCount++
 	pd.fd = int32(fd)
@@ -103,15 +107,11 @@ func poll_runtime_pollOpen(fd uintptr) (out uintptr, res int32) {
 	pd.wready = false
 	pd.rd = 0
 	pd.wd = 0
-
-	// Do NOT register EPOLLOUT by default: a writable socket's send buffer
-	// is almost always below the low-water mark, so level-triggered EPOLLOUT
-	// fires on every epoll_wait and burns CPU when no task is writing.
+	// Do NOT register EPOLLOUT by default: a writable socket's send buffer is
+	// almost always below the low-water mark, so level-triggered EPOLLOUT fires
+	// on every epoll_wait and burns CPU when no task is writing.
 	// EPOLLOUT is added lazily in pollWait(mode='w').
-	ev := epollEvent{
-		events: _EPOLLIN | _EPOLLHUP | _EPOLLERR,
-		fd:     int32(fd),
-	}
+	ev := epollEvent{events: _EPOLLIN | _EPOLLHUP | _EPOLLERR, fd: int32(fd)}
 	if libc_epoll_ctl(epfd, int32(_EPOLL_CTL_ADD), int32(fd), &ev) < 0 {
 		pdCount--
 		return 0, 22 // EINVAL
@@ -129,12 +129,8 @@ func poll_runtime_pollClose(ctx uintptr) {
 //:linkname poll_runtime_pollReset internal/poll.runtime_pollReset
 func poll_runtime_pollReset(ctx uintptr, mode int32) (out int32) {
 	pd := pdLookup(ctx)
-	if pd.closing {
-		return pollErrClosing
-	}
-	if mode == 'r' {
-		pd.rready = false
-	} else if mode == 'w' {
+	if pd.closing { return pollErrClosing }
+	if mode == 'r' { pd.rready = false } else if mode == 'w' {
 		pd.wready = false
 	}
 	return pollNoError
@@ -143,10 +139,7 @@ func poll_runtime_pollReset(ctx uintptr, mode int32) (out int32) {
 //:linkname poll_runtime_pollWait internal/poll.runtime_pollWait
 func poll_runtime_pollWait(ctx uintptr, mode int32) (out int32) {
 	pd := pdLookup(ctx)
-	if pd.closing {
-		return pollErrClosing
-	}
-
+	if pd.closing { return pollErrClosing }
 	if mode == 'r' && pd.rready {
 		pd.rready = false
 		return pollNoError
@@ -155,59 +148,41 @@ func poll_runtime_pollWait(ctx uintptr, mode int32) (out int32) {
 		pd.wready = false
 		return pollNoError
 	}
-
-	if mode == 'r' && pd.rd < 0 {
-		return pollErrTimeout
-	}
-	if mode == 'w' && pd.wd < 0 {
-		return pollErrTimeout
-	}
-
+	if mode == 'r' && pd.rd < 0 { return pollErrTimeout }
+	if mode == 'w' && pd.wd < 0 { return pollErrTimeout }
 	// Single-threaded: block on epoll_wait until this fd is ready.
-	// For mode='w', temporarily add EPOLLOUT to the interest set; it is
-	// removed again on exit so an idle writable socket never re-fires.
-	// For mode='r', the default set already includes EPOLLIN so no MOD
-	// is needed.
+	// For mode='w', temporarily add EPOLLOUT to the interest set; it is removed
+	// again on exit so an idle writable socket never re-fires.
+	// For mode='r', the default set already includes EPOLLIN so no MOD is
+	// needed.
 	if mode == 'w' {
 		modEv := epollEvent{events: _EPOLLOUT | _EPOLLIN | _EPOLLHUP | _EPOLLERR, fd: pd.fd}
 		libc_epoll_ctl(epfd, int32(_EPOLL_CTL_MOD), pd.fd, &modEv)
 	}
-
 	// One event buffer for the whole wait. Declaring it inside the loop
 	// allocated 768 bytes on every epoll round, and the rounds ARE the wait:
 	// a read that had to wait filled the arena with dead buffers until the
 	// region table was full (round 34: "arena: region table full", size=768,
 	// 8.5 GB of 64 MB regions, every byte of it unread).
 	events := []epollEvent{:64}
-	for {
+	for  {
 		// Compute timeout from deadline.
 		timeoutMs := int32(-1) // infinite
 		if mode == 'r' && pd.rd > 0 {
 			ms := (pd.rd - nanotime()) / 1000000
-			if ms <= 0 {
-				break
-			}
+			if ms <= 0 { break }
 			timeoutMs = int32(ms)
 		} else if mode == 'w' && pd.wd > 0 {
 			ms := (pd.wd - nanotime()) / 1000000
-			if ms <= 0 {
-				break
-			}
+			if ms <= 0 { break }
 			timeoutMs = int32(ms)
 		}
-
 		// Clamp to 100ms so timers fire regularly.
-		if timeoutMs < 0 || timeoutMs > 100 {
-			timeoutMs = 100
-		}
-
+		if timeoutMs < 0 || timeoutMs > 100 { timeoutMs = 100 }
 		n := libc_epoll_wait(epfd, &events[0], 64, timeoutMs)
 		netpollProcess(events, int32(n))
 		fireTimers()
-
-		if pd.closing {
-			break
-		}
+		if pd.closing { break }
 		if mode == 'r' && pd.rready {
 			pd.rready = false
 			// Restore full interest set.
@@ -221,39 +196,29 @@ func poll_runtime_pollWait(ctx uintptr, mode int32) (out int32) {
 			libc_epoll_ctl(epfd, int32(_EPOLL_CTL_MOD), pd.fd, &restoreEvW)
 			return pollNoError
 		}
-		if mode == 'r' && pd.rd < 0 {
-			break
-		}
-		if mode == 'w' && pd.wd < 0 {
-			break
-		}
+		if mode == 'r' && pd.rd < 0 { break }
+		if mode == 'w' && pd.wd < 0 { break }
 	}
-
 	// Restore default interest set on exit (no EPOLLOUT - added lazily).
 	restoreEv := epollEvent{events: _EPOLLIN | _EPOLLHUP | _EPOLLERR, fd: pd.fd}
 	libc_epoll_ctl(epfd, int32(_EPOLL_CTL_MOD), pd.fd, &restoreEv)
-	if pd.closing {
-		return pollErrClosing
-	}
+	if pd.closing { return pollErrClosing }
 	return pollErrTimeout
 }
 
 //:linkname poll_runtime_pollWaitCanceled internal/poll.runtime_pollWaitCanceled
 func poll_runtime_pollWaitCanceled(ctx uintptr, mode int32) {
-	// In cooperative scheduler, goroutine is already running when this is called.
+	// In cooperative scheduler, goroutine is already running when this is
+	// called.
 }
 
 //:linkname poll_runtime_pollSetDeadline internal/poll.runtime_pollSetDeadline
 func poll_runtime_pollSetDeadline(ctx uintptr, d int64, mode int32) {
 	pd := pdLookup(ctx)
-
-	// Convert relative duration to absolute deadline so the wait loop
-	// can compare against nanotime() correctly.
-	if d > 0 {
-		d = nanotime() + d
-	}
-
-	if mode == 'r' || mode == 'r'+'w' {
+	// Convert relative duration to absolute deadline so the wait loop can
+	// compare against nanotime() correctly.
+	if d > 0 { d = nanotime() + d }
+	if mode == 'r' || mode == 'r' + 'w' {
 		pd.rd = d
 		if d < 0 && pd.rg != nil {
 			t := pd.rg
@@ -261,7 +226,7 @@ func poll_runtime_pollSetDeadline(ctx uintptr, d int64, mode int32) {
 			scheduleTask(t)
 		}
 	}
-	if mode == 'w' || mode == 'r'+'w' {
+	if mode == 'w' || mode == 'r' + 'w' {
 		pd.wd = d
 		if d < 0 && pd.wg != nil {
 			t := pd.wg
@@ -294,9 +259,7 @@ func poll_runtime_isPollServerDescriptor(fd uintptr) (out bool) {
 
 // netpollCheck does a non-blocking epoll_wait and wakes ready goroutines.
 func netpollCheck() {
-	if !hasPoll {
-		return
-	}
+	if !hasPoll { return }
 	events := []epollEvent{:64}
 	n := libc_epoll_wait(epfd, &events[0], 64, 0)
 	netpollProcess(events, int32(n))
@@ -304,9 +267,7 @@ func netpollCheck() {
 
 // netpollBlock does a blocking epoll_wait with timeout (ms).
 func netpollBlock(timeoutMs int32) {
-	if !hasPoll {
-		return
-	}
+	if !hasPoll { return }
 	events := []epollEvent{:64}
 	n := libc_epoll_wait(epfd, &events[0], 64, int32(timeoutMs))
 	netpollProcess(events, int32(n))
@@ -316,10 +277,8 @@ func netpollProcess(events []epollEvent, n int32) {
 	for i := 0; i < n; i++ {
 		ev := &events[i]
 		pd := netpollFindPD(ev.fd)
-		if pd == nil {
-			continue
-		}
-		if ev.events&(_EPOLLIN|_EPOLLHUP|_EPOLLERR) != 0 {
+		if pd == nil { continue }
+		if ev.events & (_EPOLLIN | _EPOLLHUP | _EPOLLERR) != 0 {
 			pd.rready = true
 			if pd.rg != nil {
 				t := pd.rg
@@ -327,7 +286,7 @@ func netpollProcess(events []epollEvent, n int32) {
 				scheduleTask(t)
 			}
 		}
-		if ev.events&(_EPOLLOUT|_EPOLLHUP|_EPOLLERR) != 0 {
+		if ev.events & (_EPOLLOUT | _EPOLLHUP | _EPOLLERR) != 0 {
 			pd.wready = true
 			if pd.wg != nil {
 				t := pd.wg
@@ -340,9 +299,7 @@ func netpollProcess(events []epollEvent, n int32) {
 
 func netpollFindPD(fd int32) (out *pollDesc) {
 	for i := 0; i < pdCount; i++ {
-		if pdAlloc[i].fd == fd {
-			return &pdAlloc[i]
-		}
+		if pdAlloc[i].fd == fd { return &pdAlloc[i] }
 	}
 	return nil
 }

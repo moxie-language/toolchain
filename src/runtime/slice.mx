@@ -1,23 +1,19 @@
 package runtime
 
-// This file implements compiler builtins for slices: copy(), push(),
-// and the | concatenation operator. push is the ONLY way to write
-// elements into a slice. It grows geometrically on overflow (see
-// slicePush); a slice that must not grow is presized with []T{:n} and
-// written through a cursor.
-
+// This file implements compiler builtins for slices: copy(), push(), and the |
+// concatenation operator. push is the ONLY way to write elements into a slice.
+// It grows geometrically on overflow (see slicePush); a slice that must not
+// grow is presized with []T{:n} and written through a cursor.
 import (
 	"unsafe"
 )
 
 // Builtin copy(dst, src) function: copy bytes from dst to src.
-func sliceCopy(dst, src unsafe.Pointer, dstLen, srcLen uintptr, elemSize uintptr) (out int32) {
+func sliceCopy(dst unsafe.Pointer, src unsafe.Pointer, dstLen uintptr, srcLen uintptr, elemSize uintptr) (out int32) {
 	// n = min(srcLen, dstLen)
 	n := srcLen
-	if n > dstLen {
-		n = dstLen
-	}
-	memmove(dst, src, n*elemSize)
+	if n > dstLen { n = dstLen }
+	memmove(dst, src, n * elemSize)
 	return int32(n)
 }
 
@@ -26,23 +22,22 @@ func sliceCopy(dst, src unsafe.Pointer, dstLen, srcLen uintptr, elemSize uintptr
 // Nil slice: lazy-init with capacity for the first push batch (min 4).
 // Non-nil overflow (len+n > cap): reallocate with geometric growth. The
 // abandoned backing stays in the arena that allocated it, and that arena
-// decides whether that is a leak: a function frame arena releases it at
-// return, and a sovereign receiver's arena records it as dead so the group's
-// compaction (codecSovereignCompact) reclaims it - which is why growth is
-// acceptable there. Only a bare package-level slice accumulates its abandoned
-// backings in the root arena, which is never reclaimed; an accumulator that
-// must survive many appends belongs in a self-mutating holder so its arena
-// compacts, or must be presized.
+// decides whether that is a leak: a function frame arena releases it at return,
+// and a sovereign receiver's arena records it as dead so the group's compaction
+// (codecSovereignCompact) reclaims it - which is why growth is acceptable
+// there. Only a bare package-level slice accumulates its abandoned backings in
+// the root arena, which is never reclaimed; an accumulator that must survive
+// many appends belongs in a self-mutating holder so its arena compacts, or must
+// be presized.
 //
-// Making overflow panic instead (c8fb6a2b, re-applied by d93685c1) turned
-// every dynamic accumulator in the app into a crash the moment its code path
-// ran: the browser client's signerCBs, the feed/notif/profile workers, and
-// nostr Tags.GetAll all push into lists whose size is unknowable at
-// declaration time.
+// Making overflow panic instead (c8fb6a2b, re-applied by d93685c1) turned every
+// dynamic accumulator in the app into a crash the moment its code path ran: the
+// browser client's signerCBs, the feed/notif/profile workers, and nostr
+// Tags.GetAll all push into lists whose size is unknowable at declaration time.
 // slicePut resizes and writes WITHOUT growing. It is push's write half only:
 // no lazy init and no doubling. A builder whose capacity is exceeded was not
 // presized, which is a declaration error, so it panics rather than allocating.
-func slicePut(ptr unsafe.Pointer, slen, scap, n, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
+func slicePut(ptr unsafe.Pointer, slen uintptr, scap uintptr, n uintptr, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
 	newLen := slen + n
 	if scap == 0 || sliceExternalCap(scap) || newLen > scap {
 		slicePutPanic(slen, scap, n)
@@ -50,16 +45,14 @@ func slicePut(ptr unsafe.Pointer, slen, scap, n, elemSize uintptr) (out unsafe.P
 	return ptr, newLen, scap
 }
 
-func slicePush(ptr unsafe.Pointer, slen, scap, n, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
+func slicePush(ptr unsafe.Pointer, slen uintptr, scap uintptr, n uintptr, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
 	// A spread of an empty slice appends nothing. It must be a no-op on the
 	// header too: without this, a nil destination takes the lazy-init path
 	// below and is handed capacity 4 for zero elements, so the first real push
 	// afterwards lands in a slice whose capacity no push asked for. It is also
-	// why an empty push on external storage is not an error: nothing is
-	// written past the symbol.
-	if n == 0 {
-		return ptr, slen, scap
-	}
+	// why an empty push on external storage is not an error: nothing is written
+	// past the symbol.
+	if n == 0 { return ptr, slen, scap }
 	newLen := slen + n
 	if sliceExternalCap(scap) {
 		// External storage (a //:linkdata binding): its length is fixed at
@@ -71,58 +64,46 @@ func slicePush(ptr unsafe.Pointer, slen, scap, n, elemSize uintptr) (out unsafe.
 	if scap == 0 {
 		// Lazy init: capacity for the first push batch.
 		scap = n
-		if scap < 4 {
-			scap = 4
-		}
-		ptr = alloc(scap*elemSize, nil, nil)
+		if scap < 4 { scap = 4 }
+		ptr = alloc(scap * elemSize, nil, nil)
 		return ptr, newLen, scap
 	}
-	if newLen <= scap {
-		return ptr, newLen, scap
-	}
+	if newLen <= scap { return ptr, newLen, scap }
 	for newLen > scap {
 		newCap := scap * 2
-		if newCap < 4 {
-			newCap = 4
-		}
+		if newCap < 4 { newCap = 4 }
 		scap = newCap
 	}
-	newPtr := alloc(scap*elemSize, nil, nil)
-	memmove(newPtr, ptr, slen*elemSize)
+	newPtr := alloc(scap * elemSize, nil, nil)
+	memmove(newPtr, ptr, slen * elemSize)
 	return newPtr, newLen, scap
 }
 
 // sliceConcat concatenates two slices (the | operator on arbitrary slice
-// types). When x is empty and has capacity, the result is written into
-// x's backing (the append-into-buffer idiom). Otherwise allocates a fresh
-// buffer of exactly len(x)+len(y) elements and copies both halves.
+// types). When x is empty and has capacity, the result is written into x's
+// backing (the append-into-buffer idiom). Otherwise allocates a fresh buffer of
+// exactly len(x)+len(y) elements and copies both halves.
 //
 // This is the TWO-segment case only. A statement with three or more segments
-// (`a|b|c`) is lowered to one allocation with a copy per segment - stage4
-// emits that inline in emitSliceConcatN and legacy calls runtime.bytesConcatN -
+// (`a|b|c`) is lowered to one allocation with a copy per segment - stage4 emits
+// that inline in emitSliceConcatN and legacy calls runtime.bytesConcatN -
 // because pairwise lowering allocated for the first pair and abandoned it when
 // the third segment arrived. The operator's contract stops at the statement
-// boundary: `x = x | part` inside a loop allocates on every iteration and
-// every abandoned buffer stays in the arena for the life of the frame, so
+// boundary: `x = x | part` inside a loop allocates on every iteration and every
+// abandoned buffer stays in the arena for the life of the frame, so
 // accumulation through `|` is forbidden. Bulk assembly belongs to bytes.Buffer
 // or to a presized slice written through a cursor.
-func sliceConcat(xPtr, yPtr unsafe.Pointer, xLen, yLen, xCap, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
+func sliceConcat(xPtr unsafe.Pointer, yPtr unsafe.Pointer, xLen uintptr, yLen uintptr, xCap uintptr, elemSize uintptr) (out unsafe.Pointer, res uintptr, ret uintptr) {
 	newLen := xLen + yLen
-	if newLen == 0 {
-		return nil, 0, 0
-	}
+	if newLen == 0 { return nil, 0, 0 }
 	if xLen == 0 && xCap >= newLen {
-		if yLen > 0 {
-			memmove(xPtr, yPtr, yLen*elemSize)
-		}
+		if yLen > 0 { memmove(xPtr, yPtr, yLen * elemSize) }
 		return xPtr, newLen, xCap
 	}
-	buf := alloc(newLen*elemSize, nil, nil)
-	if xLen > 0 {
-		memmove(buf, xPtr, xLen*elemSize)
-	}
+	buf := alloc(newLen * elemSize, nil, nil)
+	if xLen > 0 { memmove(buf, xPtr, xLen * elemSize) }
 	if yLen > 0 {
-		memmove(unsafe.Add(buf, xLen*elemSize), yPtr, yLen*elemSize)
+		memmove(unsafe.Add(buf, xLen * elemSize), yPtr, yLen * elemSize)
 	}
 	return buf, newLen, newLen
 }

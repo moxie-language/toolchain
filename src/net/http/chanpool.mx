@@ -8,10 +8,10 @@ package http
 // cost a thread per request (measured by tests/netsmoke/spawncost).
 //
 // The boundary carries a QUEUE-OWNED RING OF PREALLOCATED SLOTS, handed off by
-// index. The slot buffer is mapped MAP_SHARED before the workers are spawned, so
-// the parent writes one message into slot i and sends i; the worker reads the
-// bytes in place and answers in the same slot, sending i back. One message per
-// slot, one copy at a named site (chanSlotPutReq / chanSlotPutResp), and no
+// index. The slot buffer is mapped MAP_SHARED before the workers are spawned,
+// so the parent writes one message into slot i and sends i; the worker reads
+// the bytes in place and answers in the same slot, sending i back. One message
+// per slot, one copy at a named site (chanSlotPutReq / chanSlotPutResp), and no
 // allocation in the steady state - the shell reuses its own slot for every
 // request on a connection, so the request body costs no bytes after warm-up.
 //
@@ -33,22 +33,30 @@ package http
 // The router table is read by the workers through the address the shell passes
 // at spawn: it is built at startup and only read afterwards, so the sharing is
 // read-only and needs no copy.
-
 import (
 	"errors"
 	"runtime"
 	"unsafe"
 )
 
-// chanGlobalMux is the table the pool workers read. The shell assigns its own
-// copy; each worker installs the address it received at spawn.
-chanGlobalMux *ChanMux
+// chanPkg holds the state a pool worker installs for itself: the table it reads
+// and the shared ring it reconstructs from the addresses it received at spawn.
+// It is one object reached through a pointer, so installing is a field write
+// and never a rebinding of a package variable.
+type chanPkgState struct{
+	mux *ChanMux
+	buf []byte
+	flight int32
+	flightMax int32
+}
+
+chanPkg = &chanPkgState{}
 
 func chanRouteHandler(id int32) (h ChanHandler) {
-	if chanGlobalMux == nil || id < 0 || id >= int32(len(chanGlobalMux.routes)) {
+	if chanPkg.mux == nil || id < 0 || id >= int32(len(chanPkg.mux.routes)) {
 		return nil
 	}
-	return chanGlobalMux.routes[id].h
+	return chanPkg.mux.routes[id].h
 }
 
 // --- the slot ring ---
@@ -58,50 +66,40 @@ func chanRouteHandler(id int32) (h ChanHandler) {
 // mmap'd shared and lazily faulted, so the committed size is the whole mapping
 // and the resident size is only the pages a message actually touches.
 // Four slots, 64KB each. The slot count comes from the measured in-flight
-// concurrency (one: the shell is serial and blocks on the reply); the slot
-// SIZE comes from the measured message size - a fixture request is a few
-// hundred bytes, so 64KB is two orders of magnitude of headroom. It is
-// deliberately small: the ring is MAP_SHARED and its pages are resident, and
-// 4 x 1MB made the no-accumulation unit measure the mapping being faulted
-// rather than the steady state (+2096kB over 400 exchanges against a 2048kB
-// threshold). A frame that does not fit panics by name.
+// concurrency (one: the shell is serial and blocks on the reply); the slot SIZE
+// comes from the measured message size - a fixture request is a few hundred
+// bytes, so 64KB is two orders of magnitude of headroom. It is deliberately
+// small: the ring is MAP_SHARED and its pages are resident, and 4 x 1MB made
+// the no-accumulation unit measure the mapping being faulted rather than the
+// steady state (+2096kB over 400 exchanges against a 2048kB threshold). A frame
+// that does not fit panics by name.
 chanSlotCount = int32(4)
+
 chanSlotBytes = int32(64 << 10)
+
 chanSlotFrame = int32(32) // fixed header words: len, status, route, 3 lens, bodylen, nheaders
 
-// chanSlotBuf is the shared ring. The shell creates it; each worker
-// reconstructs the same view from the address it received at spawn.
-chanSlotBuf []byte
-
-// chanSlotInFlightMax records the largest number of pool calls in flight, the
-// measurement the slot count is sized from.
-chanSlotInFlight int32
-chanSlotInFlightMax int32
-
 // chanSlotBase returns the start offset of slot i.
-func chanSlotBase(i int32) (off int32) {
-	return i * chanSlotBytes
-}
+func chanSlotBase(i int32) (off int32) { return i * chanSlotBytes }
 
-func chanSlotPutI32(b []byte, off, v int32) {
+func chanSlotPutI32(b []byte, off int32, v int32) {
 	b[off] = byte(v)
-	b[off+1] = byte(v >> 8)
-	b[off+2] = byte(v >> 16)
-	b[off+3] = byte(v >> 24)
+	b[off + 1] = byte(v >> 8)
+	b[off + 2] = byte(v >> 16)
+	b[off + 3] = byte(v >> 24)
 }
 
 func chanSlotGetI32(b []byte, off int32) (v int32) {
-	return int32(b[off]) | int32(b[off+1])<<8 | int32(b[off+2])<<16 | int32(b[off+3])<<24
+	return int32(b[off]) | int32(b[off + 1]) << 8 | int32(b[off + 2]) << 16 | int32(b[off + 3]) << 24
 }
 
-// chanSlotPutRaw writes a length prefix and the bytes: one of the two copy sites.
+// chanSlotPutRaw writes a length prefix and the bytes: one of the two copy
+// sites.
 func chanSlotPutRaw(b []byte, off int32, s []byte) (next int32) {
 	n := int32(len(s))
 	chanSlotPutI32(b, off, n)
 	off = off + 4
-	for i := int32(0); i < n; i++ {
-		b[off+i] = s[i]
-	}
+	for i := int32(0); i < n; i++ { b[off + i] = s[i] }
 	return off + n
 }
 
@@ -111,18 +109,14 @@ func chanSlotGetRaw(b []byte, off int32) (s []byte, next int32) {
 	n := chanSlotGetI32(b, off)
 	off = off + 4
 	s = []byte{:n}
-	for i := int32(0); i < n; i++ {
-		s[i] = b[off+i]
-	}
+	for i := int32(0); i < n; i++ { s[i] = b[off + i] }
 	return s, off + n
 }
 
 func chanSlotPutHeaders(b []byte, off int32, h Header) (next int32) {
 	off = off
 	n := int32(0)
-	if h != nil {
-		n = int32(len(h))
-	}
+	if h != nil { n = int32(len(h)) }
 	chanSlotPutI32(b, off, n)
 	off = off + 4
 	for k, vv := range h {
@@ -139,9 +133,7 @@ func chanSlotPutHeaders(b []byte, off int32, h Header) (next int32) {
 func chanSlotGetHeaders(b []byte, off int32) (h Header, next int32) {
 	n := chanSlotGetI32(b, off)
 	off = off + 4
-	if n == 0 {
-		return nil, off
-	}
+	if n == 0 { return nil, off }
 	h = Header{}
 	for i := int32(0); i < n; i++ {
 		var k []byte
@@ -149,9 +141,7 @@ func chanSlotGetHeaders(b []byte, off int32) (h Header, next int32) {
 		vn := chanSlotGetI32(b, off)
 		off = off + 4
 		vv := [][]byte{:vn}
-		for j := int32(0); j < vn; j++ {
-			vv[j], off = chanSlotGetRaw(b, off)
-		}
+		for j := int32(0); j < vn; j++ { vv[j], off = chanSlotGetRaw(b, off) }
 		h[k] = vv
 	}
 	return h, off
@@ -168,10 +158,10 @@ func chanSlotGetHeaders(b []byte, off int32) (h Header, next int32) {
 // the four workers were alive and polling, and every frame arrived empty.
 // unsafe.Add is the only way to name the same bytes without copying them.
 func chanSlotWindow(base int32) (slot []byte) {
-	if base < 0 || base+chanSlotBytes > int32(len(chanSlotBuf)) {
+	if base < 0 || base + chanSlotBytes > int32(len(chanPkg.buf)) {
 		panic("chanpool: slot window out of range")
 	}
-	p := unsafe.Add(unsafe.Pointer(unsafe.SliceData(chanSlotBuf)), uintptr(base))
+	p := unsafe.Add(unsafe.Pointer(unsafe.SliceData(chanPkg.buf)), uintptr(base))
 	return unsafe.Slice((*byte)(p), chanSlotBytes)
 }
 
@@ -194,9 +184,7 @@ func chanSlotPutReq(slot []byte, routeID int32, rq *Req) (n int32) {
 // chanSlotGetReq decodes a request frame into the worker's request arena.
 func chanSlotGetReq(slot []byte) (routeID int32, rq *Req, ok bool) {
 	n := chanSlotGetI32(slot, 0)
-	if n <= chanSlotFrame || n > int32(len(slot)) {
-		return -1, nil, false
-	}
+	if n <= chanSlotFrame || n > int32(len(slot)) { return -1, nil, false }
 	routeID = chanSlotGetI32(slot, 8)
 	off := chanSlotFrame
 	rq = &Req{}
@@ -208,7 +196,8 @@ func chanSlotGetReq(slot []byte) (routeID int32, rq *Req, ok bool) {
 	return routeID, rq, true
 }
 
-// chanSlotPutResp is THE response copy: the worker's message into the same slot.
+// chanSlotPutResp is THE response copy: the worker's message into the same
+// slot.
 func chanSlotPutResp(slot []byte, resp *Resp) (n int32) {
 	off := chanSlotFrame
 	off = chanSlotPutRaw(slot, off, resp.Body)
@@ -235,9 +224,7 @@ func chanSlotPutAbort(slot []byte, reason []byte) (n int32) {
 // chanSlotGetResp decodes a response frame into the shell's request arena.
 func chanSlotGetResp(slot []byte) (resp *Resp, ok bool) {
 	n := chanSlotGetI32(slot, 0)
-	if n <= chanSlotFrame || n > int32(len(slot)) {
-		return nil, false
-	}
+	if n <= chanSlotFrame || n > int32(len(slot)) { return nil, false }
 	status := chanSlotGetI32(slot, 4)
 	off := chanSlotFrame
 	if status == 0 && chanSlotGetI32(slot, 8) == -1 {
@@ -254,98 +241,74 @@ func chanSlotGetResp(slot []byte) (resp *Resp, ok bool) {
 
 // chanWorkerLoop is one pool worker. It owns no socket and no connection state:
 // it decodes a request slot into ITS request arena, makes the route's one
-// handler call there, writes the response back into the same slot and resets the
-// arena, so a worker that served a million requests holds no more memory than
-// one that served one.
-func chanWorkerLoop(jobs chan int32, results chan int32, slotPtr, muxPtr uintptr) (closed chan struct{}) {
+// handler call there, writes the response back into the same slot and resets
+// the arena, so a worker that served a million requests holds no more memory
+// than one that served one.
+func chanWorkerLoop(jobs chan int32, results chan int32, slotPtr uintptr, muxPtr uintptr) (closed chan struct{}) {
 	// The shell's package globals are not this domain's: package variables are
 	// thread-local and a new domain starts with zeroed TLS. The two addresses
 	// travel as spawn arguments - the ring is process memory and the table is
 	// read-only after startup - and are installed before the first receive.
-	chanSlotBuf = unsafe.Slice((*byte)(unsafe.Pointer(slotPtr)), chanSlotCount*chanSlotBytes)
-	chanGlobalMux = (*ChanMux)(unsafe.Pointer(muxPtr))
-	prevScope := runtime.SetArenaScope(ArenaScopeRequest)
-	arena := runtime.ArenaAcquire(chanRequestArenaBytes)
-	runtime.SetArenaScope(prevScope)
-	done := false
-	for !done {
-		// EVERY allocation of an iteration belongs to the iteration, so the
-		// request arena is entered before the receive that starts it. The
-		// decode and the handler call were the visible half: with only those
-		// inside, the worker still grew the frame arena it inherited from
-		// spawn - which lives for the life of the process - at ~615B a request
-		// (measured: 50kB after 100 requests, 615kB after 800), and that
-		// overflowed into a chained 64MB region, which the phase-8
-		// no-accumulation unit saw as +2096kB over its 400 exchanges. The
-		// comment below is the rule: one iteration, one arena boundary.
-		runtime.ManualArenaEnter(arena)
-		// The worker serves its inbox and watches its termination breaker in
-		// the same select: a shutdown must not wait for the next request.
-		var i int32
-		select {
-		case <-closed:
-			runtime.ManualArenaExit(arena)
-			runtime.ArenaReset(arena)
-			return closed
-		case j := <-jobs:
-			i = j
-		}
-		if i < 0 {
-			runtime.ManualArenaExit(arena)
-			runtime.ArenaReset(arena)
-			break
-		}
-		if i >= chanSlotCount {
-			panic("chanpool: slot index out of range")
-		}
-		slot := chanSlotWindow(chanSlotBase(i))
-		routeID, rq, ok := chanSlotGetReq(slot)
-		h := chanRouteHandler(routeID)
-		var resp *Resp
-		if ok && h != nil {
-			resp = h.Handle(rq)
-		}
-		if resp == nil {
-			chanSlotPutAbort(slot, []byte("http: channel handler: no route"))
-		} else {
-			chanSlotPutResp(slot, resp)
-		}
-		// Answer before the reset: the shell only ever reads the slot, so it can
-		// take the reply while the worker's arena is still current, and nothing
-		// of the request outlives this line.
-		results <- i
-		runtime.ManualArenaExit(arena)
-		runtime.ArenaReset(arena)
+	chanPkg.buf = unsafe.Slice((*byte)(unsafe.Pointer(slotPtr)), chanSlotCount * chanSlotBytes)
+	chanPkg.mux = (*ChanMux)(unsafe.Pointer(muxPtr))
+	// One request is one call: chanWorkerStep has a frame of its own, so the
+	// request's decode, handler call and response die when it returns. A loop
+	// in one function would keep them for the life of the worker.
+	for  {
+		if !chanWorkerStep(jobs, results, closed) { break }
 		// The worker is a request-scope server: drain the deferred compaction
 		// of its own long-lived sovereign receivers at the same boundary the
 		// connection loop uses.
 		runtime.SovDrainCompactions(chanSovDrainBudget)
 	}
-	runtime.ArenaRelease(arena)
 	return closed
+}
+
+// chanWorkerStep serves one message: the receive, the decode, the route's one
+// handler call and the reply. It reports whether the worker should continue.
+func chanWorkerStep(jobs chan int32, results chan int32, closed chan struct{}) (keep bool) {
+	// The worker serves its inbox and watches its termination breaker in the
+	// same select: a shutdown must not wait for the next request.
+	var i int32
+	select {
+	case <-closed:
+		return false
+	case j := <-jobs:
+		i = j
+	}
+	if i < 0 { return false }
+	if i >= chanSlotCount { panic("chanpool: slot index out of range") }
+	slot := chanSlotWindow(chanSlotBase(i))
+	routeID, rq, ok := chanSlotGetReq(slot)
+	h := chanRouteHandler(routeID)
+	var resp *Resp
+	if ok && h != nil { resp = h.Handle(rq) }
+	if resp == nil {
+		chanSlotPutAbort(slot, []byte("http: channel handler: no route"))
+	} else { chanSlotPutResp(slot, resp) }
+	// Answer last: the shell only ever reads the slot, and nothing of the
+	// request outlives this call.
+	results <- i
+	return true
 }
 
 // chanPool is a fixed set of workers with their own queues, plus the slot ring
 // they share with the shell. next rotates so a connection does not always land
 // on the same worker.
-type chanPool struct {
-	mux      *ChanMux
-	jobs     []chan int32
-	results  []chan int32
+type chanPool struct{
+	mux *ChanMux
+	jobs []chan int32
+	results []chan int32
 	breakers []chan struct{}
-	next     int32
+	next int32
 }
 
 // closeBreakers ends every worker this pool started. The spawning frame owns
 // its children: a return from ChanServeTimeout must not leave a domain behind,
 // which is why the breakers are kept rather than dropped at spawn.
 func (p *chanPool) closeBreakers() {
-	if p == nil {
-		return
-	}
-	for i := int32(0); i < int32(len(p.breakers)); i++ {
-		close(p.breakers[i])
-	}
+	if p == nil { return }
+	for i := int32(0); i < int32(len(p.breakers)); i++ { close(p.breakers[i]) }
 	p.breakers = nil
 }
 
@@ -360,10 +323,8 @@ func (p *chanPool) pick() (i int32) {
 // CALLER's request arena, so the shell can write them and then free the arena.
 func (p *chanPool) call(routeID int32, rq *Req) (resp *Resp) {
 	i := p.pick()
-	chanSlotInFlight++
-	if chanSlotInFlight > chanSlotInFlightMax {
-		chanSlotInFlightMax = chanSlotInFlight
-	}
+	chanPkg.flight++
+	if chanPkg.flight > chanPkg.flightMax { chanPkg.flightMax = chanPkg.flight }
 	slot := chanSlotWindow(chanSlotBase(i))
 	chanSlotPutReq(slot, routeID, rq)
 	p.jobs[i] <- i
@@ -373,7 +334,7 @@ func (p *chanPool) call(routeID int32, rq *Req) (resp *Resp) {
 	}
 	out := chanSlotWindow(chanSlotBase(j))
 	resp, _ = chanSlotGetResp(out)
-	chanSlotInFlight--
+	chanPkg.flight--
 	return resp
 }
 
@@ -386,25 +347,19 @@ func (p *chanPool) call(routeID int32, rq *Req) (resp *Resp) {
 // be widened). A queue-owned ring is taken into service at startup, so its cost
 // belongs there, before the first request.
 func chanSlotPrefault() {
-	if len(chanSlotBuf) == 0 {
-		return
-	}
+	if len(chanPkg.buf) == 0 { return }
 	page := 4096
-	for off := 0; off < len(chanSlotBuf); off = off + page {
-		chanSlotBuf[off] = 0
+	for off := 0; off < len(chanPkg.buf); off = off + page {
+		chanPkg.buf[off] = 0
 	}
 }
 
-// ChanSlotMaxInFlight reports the largest number of pool calls that were ever in
-// flight, the measurement the slot count is sized from.
-func ChanSlotMaxInFlight() (n int32) {
-	return chanSlotInFlightMax
-}
+// ChanSlotMaxInFlight reports the largest number of pool calls that were ever
+// in flight, the measurement the slot count is sized from.
+func ChanSlotMaxInFlight() (n int32) { return chanPkg.flightMax }
 
-// ChanSlotCommittedBytes is what the slot ring reserves up front: the mapping is
-// MAP_SHARED and lazily faulted, so this is committed address space and the
+// ChanSlotCommittedBytes is what the slot ring reserves up front: the mapping
+// is MAP_SHARED and lazily faulted, so this is committed address space and the
 // resident part is only the pages the messages touch. It replaces the 32MB per
 // direction the spawn rings reserve - that is the transport slope this closes.
-func ChanSlotCommittedBytes() (n int32) {
-	return chanSlotCount * chanSlotBytes
-}
+func ChanSlotCommittedBytes() (n int32) { return chanSlotCount * chanSlotBytes }

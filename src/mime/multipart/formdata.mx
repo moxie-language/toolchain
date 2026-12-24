@@ -1,7 +1,6 @@
 // Copyright 2011 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package multipart
 
 import (
@@ -13,50 +12,44 @@ import (
 	"os"
 )
 
-// ErrMessageTooLarge is returned by ReadForm if the message form
-// data is too large to be processed.
+// ErrMessageTooLarge is returned by ReadForm if the message form data is too
+// large to be processed.
 ErrMessageTooLarge error
 
-// TODO(adg,bradfitz): find a way to unify the DoS-prevention strategy here
-// with that of the http package's ParseForm.
+// TODO(adg,bradfitz): find a way to unify the DoS-prevention strategy here with
+// that of the http package's ParseForm.
 
 // formCleanup carries the state readForm must release on every exit. It is a
-// sovereign self-mutating value so the deferred release is an explicit
-// argument instead of a capturing closure.
-type formCleanup struct {
-	form         *Form
-	file         *os.File
+// sovereign self-mutating value so the deferred release is an explicit argument
+// instead of a capturing closure.
+type formCleanup struct{
+	form *Form
+	file *os.File
 	combineFiles bool
 	numDiskFiles int32
-	err          *error
+	err *error
 }
 
 func formCleanupRun(c *formCleanup) {
 	if c.file != nil {
-		if cerr := c.file.Close(); *c.err == nil {
-			*c.err = cerr
-		}
+		if cerr := c.file.Close(); *c.err == nil { *c.err = cerr }
 	}
 	if c.combineFiles && c.numDiskFiles > 1 {
 		for _, fhs := range c.form.File {
-			for _, fh := range fhs {
-				fh.tmpshared = true
-			}
+			for _, fh := range fhs { fh.tmpshared = true }
 		}
 	}
 	if *c.err != nil {
 		c.form.RemoveAll()
-		if c.file != nil {
-			os.Remove(c.file.Name())
-		}
+		if c.file != nil { os.Remove(c.file.Name()) }
 	}
 }
 
-// ReadForm parses an entire multipart message whose parts have
-// a Content-Disposition of "form-data".
-// It stores up to maxMemory bytes + 10MB (reserved for non-file parts)
-// in memory. File parts which can't be stored in memory will be stored on
-// disk in temporary files.
+// ReadForm parses an entire multipart message whose parts have a
+// Content-Disposition of "form-data".
+// It stores up to maxMemory bytes + 10MB (reserved for non-file parts) in
+// memory. File parts which can't be stored in memory will be stored on disk in
+// temporary files.
 // It returns [ErrMessageTooLarge] if all non-file parts can't be stored in
 // memory.
 func (r *Reader) ReadForm(maxMemory int64) (rform *Form, rerr error) {
@@ -69,127 +62,96 @@ func (r *Reader) readForm(maxMemory int64) (_ *Form, rerr error) {
 	cleanup := &formCleanup{form: form, combineFiles: true, err: &rerr}
 	maxParts := 1000
 	maxHeaders := defaultMaxMIMEHeaders()
-
 	defer formCleanupRun(cleanup)
-
-	// maxFileMemoryBytes is the maximum bytes of file data we will store in memory.
+	// maxFileMemoryBytes is the maximum bytes of file data we will store in
+	// memory.
 	// Data past this limit is written to disk.
-	// This limit strictly applies to content, not metadata (filenames, MIME headers, etc.),
-	// since metadata is always stored in memory, not disk.
+	// This limit strictly applies to content, not metadata (filenames, MIME
+	// headers, etc.), since metadata is always stored in memory, not disk.
 	//
-	// maxMemoryBytes is the maximum bytes we will store in memory, including file content,
-	// non-file part values, metadata, and map entry overhead.
+	// maxMemoryBytes is the maximum bytes we will store in memory, including
+	// file content, non-file part values, metadata, and map entry overhead.
 	//
 	// We reserve an additional 10 MB in maxMemoryBytes for non-file data.
 	//
-	// The relationship between these parameters, as well as the overly-large and
-	// unconfigurable 10 MB added on to maxMemory, is unfortunate but difficult to change
-	// within the constraints of the API as documented.
+	// The relationship between these parameters, as well as the overly-large
+	// and unconfigurable 10 MB added on to maxMemory, is unfortunate but
+	// difficult to change within the constraints of the API as documented.
 	maxFileMemoryBytes := maxMemory
-	if maxFileMemoryBytes == math.MaxInt64 {
-		maxFileMemoryBytes--
-	}
-	maxMemoryBytes := maxMemory + int64(10<<20)
+	if maxFileMemoryBytes == math.MaxInt64 { maxFileMemoryBytes-- }
+	maxMemoryBytes := maxMemory + int64(10 << 20)
 	if maxMemoryBytes <= 0 {
-		if maxMemory < 0 {
-			maxMemoryBytes = 0
-		} else {
+		if maxMemory < 0 { maxMemoryBytes = 0 } else {
 			maxMemoryBytes = math.MaxInt64
 		}
 	}
 	var copyBuf []byte
-	// The per-part header is declared once and ASSIGNED inside the loop: a
-	// ':=' of a struct literal inside a loop of a self-mutating method puts the
+	// The per-part header is declared once and ASSIGNED inside the loop: a ':='
+	// of a struct literal inside a loop of a self-mutating method puts the
 	// scratch in the receiver's sovereign arena on every iteration, and the
 	// compiler refuses the form outright (claude.md, "helper functions for
 	// scratch"). It is the only struct literal in this loop.
 	var fh *FileHeader
-	for {
+	for  {
 		p, err := r.nextPart(false, maxMemoryBytes, maxHeaders)
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if maxParts <= 0 {
-			return nil, ErrMessageTooLarge
-		}
+		if err == io.EOF { break }
+		if err != nil { return nil, err }
+		if maxParts <= 0 { return nil, ErrMessageTooLarge }
 		maxParts--
-
 		name := p.FormName()
-		if name == "" {
-			continue
-		}
+		if name == "" { continue }
 		filename := p.FileName()
-
-		// Multiple values for the same key (one map entry, longer slice) are cheaper
-		// than the same number of values for different keys (many map entries), but
-		// using a consistent per-value cost for overhead is simpler.
+		// Multiple values for the same key (one map entry, longer slice) are
+		// cheaper than the same number of values for different keys (many map
+		// entries), but using a consistent per-value cost for overhead is
+		// simpler.
 		var mapEntryOverhead int64 = 200
 		maxMemoryBytes -= int64(len(name))
 		maxMemoryBytes -= mapEntryOverhead
 		if maxMemoryBytes < 0 {
-			// We can't actually take this path, since nextPart would already have
-			// rejected the MIME headers for being too large. Check anyway.
+			// We can't actually take this path, since nextPart would already
+			// have rejected the MIME headers for being too large. Check anyway.
 			return nil, ErrMessageTooLarge
 		}
-
 		var b bytes.Buffer
-
 		if filename == "" {
 			// value, store as string in memory
-			valN, perr := io.CopyN(&b, p, maxMemoryBytes+1)
-			if perr != nil && perr != io.EOF {
-				return nil, perr
-			}
+			valN, perr := io.CopyN(&b, p, maxMemoryBytes + 1)
+			if perr != nil && perr != io.EOF { return nil, perr }
 			maxMemoryBytes -= valN
-			if maxMemoryBytes < 0 {
-				return nil, ErrMessageTooLarge
-			}
+			if maxMemoryBytes < 0 { return nil, ErrMessageTooLarge }
 			form.Value[name] = push(form.Value[name], b.String())
 			continue
 		}
-
 		// file, store in memory or on disk
 		var fileHeaderSize int64 = 100
 		maxMemoryBytes -= mimeHeaderSize(p.Header)
 		maxMemoryBytes -= mapEntryOverhead
 		maxMemoryBytes -= fileHeaderSize
-		if maxMemoryBytes < 0 {
-			return nil, ErrMessageTooLarge
-		}
-		for _, v := range p.Header {
-			maxHeaders -= int64(len(v))
-		}
-		fh = &FileHeader{
-			Filename: filename,
-			Header:   p.Header,
-		}
-		n, err := io.CopyN(&b, p, maxFileMemoryBytes+1)
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
+		if maxMemoryBytes < 0 { return nil, ErrMessageTooLarge }
+		for _, v := range p.Header { maxHeaders -= int64(len(v)) }
+		fh = &FileHeader{Filename: filename, Header: p.Header}
+		n, err := io.CopyN(&b, p, maxFileMemoryBytes + 1)
+		if err != nil && err != io.EOF { return nil, err }
 		if n > maxFileMemoryBytes {
 			if cleanup.file == nil {
 				cleanup.file, err = os.CreateTemp(r.tempDir, "multipart-")
-				if err != nil {
-					return nil, err
-				}
+				if err != nil { return nil, err }
 			}
 			cleanup.numDiskFiles++
 			if _, qerr := cleanup.file.Write(b.Bytes()); qerr != nil {
 				return nil, qerr
 			}
 			if copyBuf == nil {
-				copyBuf = []byte{:32*1024} // same buffer size as io.Copy uses
+				copyBuf = []byte{:32 * 1024} // same buffer size as io.Copy uses
 			}
-			// os.File.ReadFrom will allocate its own copy buffer if we let io.Copy use it.
-			type writerOnly struct{ io.Writer }
+			// os.File.ReadFrom will allocate its own copy buffer if we let
+			// io.Copy use it.
+			type writerOnly struct{
+				io.Writer
+			}
 			remainingSize, serr := io.CopyBuffer(writerOnly{cleanup.file}, p, copyBuf)
-			if serr != nil {
-				return nil, serr
-			}
+			if serr != nil { return nil, serr }
 			fh.tmpfile = cleanup.file.Name()
 			fh.Size = int64(b.Len()) + remainingSize
 			fh.tmpoff = fileOff
@@ -208,7 +170,6 @@ func (r *Reader) readForm(maxMemory int64) (_ *Form, rerr error) {
 		}
 		form.File[name] = push(form.File[name], fh)
 	}
-
 	return form, nil
 }
 
@@ -217,21 +178,19 @@ func mimeHeaderSize(h textproto.MIMEHeader) (size int64) {
 	for k, vs := range h {
 		size += int64(len(k))
 		size += 200 // map entry overhead
-		for _, v := range vs {
-			size += int64(len(v))
-		}
+		for _, v := range vs { size += int64(len(v)) }
 	}
 	return size
 }
 
 // Form is a parsed multipart form.
-// Its File parts are stored either in memory or on disk,
-// and are accessible via the [*FileHeader]'s Open method.
+// Its File parts are stored either in memory or on disk, and are accessible via
+// the [*FileHeader]'s Open method.
 // Its Value parts are stored as strings.
 // Both are keyed by field name.
-type Form struct {
+type Form struct{
 	Value map[string][][]byte
-	File  map[string][]*FileHeader
+	File map[string][]*FileHeader
 }
 
 // RemoveAll removes any temporary files associated with a [Form].
@@ -251,14 +210,13 @@ func (f *Form) RemoveAll() (rerr error) {
 }
 
 // A FileHeader describes a file part of a multipart request.
-type FileHeader struct {
+type FileHeader struct{
 	Filename string
-	Header   textproto.MIMEHeader
-	Size     int64
-
-	content   []byte
-	tmpfile   string
-	tmpoff    int64
+	Header textproto.MIMEHeader
+	Size int64
+	content []byte
+	tmpfile string
+	tmpoff int64
 	tmpshared bool
 }
 
@@ -270,9 +228,7 @@ func (fh *FileHeader) Open() (rfile File, rerr error) {
 	}
 	if fh.tmpshared {
 		f, err := os.Open(fh.tmpfile)
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		r := io.NewSectionReader(f, fh.tmpoff, fh.Size)
 		return &sectionReadCloser{r, f}, nil
 	}
@@ -282,7 +238,7 @@ func (fh *FileHeader) Open() (rfile File, rerr error) {
 // File is an interface to access the file part of a multipart message.
 // Its contents may be either stored in memory or on disk.
 // If stored on disk, the File's underlying concrete type will be an *os.File.
-type File interface {
+type File interface{
 	io.Reader
 	io.ReaderAt
 	io.Seeker
@@ -290,19 +246,14 @@ type File interface {
 }
 
 // helper types to turn a []byte into a File
-
-type sectionReadCloser struct {
+type sectionReadCloser struct{
 	*io.SectionReader
 	io.Closer
 }
 
 func (rc *sectionReadCloser) Close() (rerr error) {
-	if rc.Closer != nil {
-		return rc.Closer.Close()
-	}
+	if rc.Closer != nil { return rc.Closer.Close() }
 	return nil
 }
 
-func init() {
-	ErrMessageTooLarge = errors.New("multipart: message too large")
-}
+func init() { ErrMessageTooLarge = errors.New("multipart: message too large") }

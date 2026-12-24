@@ -1,6 +1,8 @@
-// Package evloop provides a non-blocking event loop for single-threaded
-// moxie servers. It is NOT a framework: it provides buffered I/O primitives
-// and an epoll dispatch loop. Protocol parsing is the caller's concern.
+//:build linux
+
+// Package evloop provides a non-blocking event loop for single-threaded moxie
+// servers. It is NOT a framework: it provides buffered I/O primitives and an
+// epoll dispatch loop. Protocol parsing is the caller's concern.
 //
 // Core invariant: no write anywhere in this package ever blocks.
 // All writes are: attempt once, buffer remainder, drain via EPOLLOUT.
@@ -15,56 +17,54 @@ import (
 )
 
 // Handler is implemented by the server layer above evloop.
-type Handler interface {
-	// OnAccept is called for each new accepted connection.
-	// Return false to reject (evloop closes the fd immediately).
-	OnAccept(c *Conn) bool
-	// OnRead is called when data is available on c. Data is in c.Read().
-	// The handler must call c.Consume(n) for data it processes.
-	// Called once per EPOLLIN event - process at most one logical message
-	// per call to keep fair scheduling across connections.
+type Handler interface{
+	OnAccept(c *Conn) (bool)
 	OnRead(c *Conn)
-	// OnClose is called just before the fd is closed.
 	OnClose(c *Conn)
-	// OnFD is called for non-connection fds (e.g. worker pipes) registered
-	// via AddFD. The loop calls this on EPOLLIN for those fds.
 	OnFD(fd int32)
-	// OnTick is called periodically when epoll_wait times out (~5s).
 	OnTick()
 }
 
+// OnAccept is called for each new accepted connection.
+// Return false to reject (evloop closes the fd immediately).
+
+// OnRead is called when data is available on c. Data is in c.Read().
+// The handler must call c.Consume(n) for data it processes.
+// Called once per EPOLLIN event - process at most one logical message per call
+// to keep fair scheduling across connections.
+
+// OnClose is called just before the fd is closed.
+
+// OnFD is called for non-connection fds (e.g. worker pipes) registered via
+// AddFD. The loop calls this on EPOLLIN for those fds.
+
+// OnTick is called periodically when epoll_wait times out (~5s).
+
 // Loop is a single-threaded epoll event loop.
-type Loop struct {
-	epfd    int32
-	lnFD    int32
-	conns   map[int32]*Conn
-	extraFDs map[int32]bool // fds registered via AddFD (not connections)
+type Loop struct{
+	epfd int32
+	lnFD int32
+	conns map[int32]*Conn
+	extraFDs map[int32]bool
 	handler Handler
 	readBuf []byte
 }
 
+// fds registered via AddFD (not connections)
+
 // New creates a Loop with the given handler.
 func New(h Handler) (out *Loop) {
-	return &Loop{
-		epfd:     -1,
-		lnFD:     -1,
-		conns:    map[int32]*Conn{},
-		extraFDs: map[int32]bool{},
-		handler:  h,
-		readBuf:  []byte{:32768},
-	}
+	return &Loop{epfd: -1, lnFD: -1, conns: map[int32]*Conn{}, extraFDs: map[int32]bool{}, handler: h, readBuf: []byte{:32768}}
 }
 
-// Run starts the event loop listening on lnFD (a non-blocking TCP listen socket).
+// Run starts the event loop listening on lnFD (a non-blocking TCP listen
+// socket).
 // Blocks until SIGTERM/SIGINT or a fatal epoll error.
 func (l *Loop) Run(lnFD int32) (rerr error) {
 	epfd, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
-	if err != nil {
-		return fmt.Errorf("evloop: epoll_create1: %w", err)
-	}
+	if err != nil { return fmt.Errorf("evloop: epoll_create1: %w", err) }
 	l.epfd = epfd
 	l.lnFD = lnFD
-
 	// Register listen fd.
 	if listenErr := l.epollAdd(lnFD, uint32(syscall.EPOLLIN)); listenErr != nil {
 		return fmt.Errorf("evloop: epoll add listen: %w", listenErr)
@@ -75,23 +75,20 @@ func (l *Loop) Run(lnFD int32) (rerr error) {
 			return fmt.Errorf("evloop: epoll add fd %d: %w", fd, addErr)
 		}
 	}
-
 	events := []syscall.EpollEvent{:64}
 	// Declared once, outside the loop: declarations in a loop in a
 	// self-mutating method are rejected, and the scratch would otherwise be
-	// allocated into the sovereign arena on every iteration. `efd` rather
-	// than `fd` because the extra-fd range loop above binds `fd`.
+	// allocated into the sovereign arena on every iteration. `efd` rather than
+	// `fd` because the extra-fd range loop above binds `fd`.
 	var n int32
 	var werr error
 	var ev syscall.EpollEvent
 	var efd int32
 	var c *Conn
-	for {
+	for  {
 		n, werr = syscall.EpollWait(l.epfd, events, 5000)
 		if werr != nil {
-			if werr == syscall.EINTR {
-				return nil
-			}
+			if werr == syscall.EINTR { return nil }
 			return fmt.Errorf("evloop: epoll_wait: %w", werr)
 		}
 		if n == 0 {
@@ -110,17 +107,15 @@ func (l *Loop) Run(lnFD int32) (rerr error) {
 				continue
 			}
 			c = l.conns[efd]
-			if c == nil {
-				continue
-			}
-			if ev.Events&(syscall.EPOLLERR|syscall.EPOLLHUP) != 0 {
+			if c == nil { continue }
+			if ev.Events & uint32(syscall.EPOLLERR | syscall.EPOLLHUP) != 0 {
 				l.closeConn(c)
 				continue
 			}
-			if ev.Events&syscall.EPOLLOUT != 0 {
+			if ev.Events & uint32(syscall.EPOLLOUT) != 0 {
 				c.drainWrite()
 				// If conn still alive and EPOLLIN also set, read too.
-				if l.conns[efd] != nil && ev.Events&syscall.EPOLLIN != 0 {
+				if l.conns[efd] != nil && ev.Events & uint32(syscall.EPOLLIN) != 0 {
 					l.readConn(c)
 				}
 				continue
@@ -130,14 +125,12 @@ func (l *Loop) Run(lnFD int32) (rerr error) {
 	}
 }
 
-// AddFD registers an existing fd (e.g. a worker pipe) for EPOLLIN dispatch
-// via Handler.OnFD. The fd is set non-blocking.
+// AddFD registers an existing fd (e.g. a worker pipe) for EPOLLIN dispatch via
+// Handler.OnFD. The fd is set non-blocking.
 func (l *Loop) AddFD(fd int32) {
 	syscall.SetNonblock(int32(fd), true)
 	l.extraFDs[fd] = true
-	if l.epfd >= 0 {
-		l.epollAdd(int32(fd), uint32(syscall.EPOLLIN))
-	}
+	if l.epfd >= 0 { l.epollAdd(int32(fd), uint32(syscall.EPOLLIN)) }
 }
 
 // RemoveFD removes a previously registered extra fd.
@@ -149,23 +142,18 @@ func (l *Loop) RemoveFD(fd int32) {
 }
 
 // Conn returns the Conn for a given fd, or nil.
-func (l *Loop) Conn(fd int32) (out *Conn) {
-	return l.conns[fd]
-}
+func (l *Loop) Conn(fd int32) (out *Conn) { return l.conns[fd] }
 
 func (l *Loop) acceptAll() {
 	var nfd int32
 	var err error
 	var c *Conn
-	for {
-		nfd, _, err = syscall.Accept4(l.lnFD, syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC)
+	for  {
+		nfd, _, err = syscall.Accept4(l.lnFD, syscall.SOCK_NONBLOCK | syscall.SOCK_CLOEXEC)
 		if err != nil {
 			return // EAGAIN = no more pending connections
 		}
-		c = &Conn{
-			FD:   nfd,
-			loop: l,
-		}
+		c = &Conn{FD: nfd, loop: l}
 		if !l.handler.OnAccept(c) {
 			syscall.Close(nfd)
 			continue

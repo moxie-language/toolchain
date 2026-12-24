@@ -1,7 +1,6 @@
 // Copyright 2015 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package mime
 
 import (
@@ -22,56 +21,50 @@ BEncoding WordEncoder = 'b'
 // QEncoding represents the Q-encoding scheme as defined by RFC 2047.
 QEncoding WordEncoder = 'q'
 
-
 // Encode returns the encoded-word form of s. If s is ASCII without special
 // characters, it is returned unchanged. The provided charset is the IANA
 // charset name of s. It is case insensitive.
-func (e *WordEncoder) Encode(charset, s string) (rs string) {
-	if !needsEncoding(s) {
-		return s
-	}
+func (e *WordEncoder) Encode(charset string, s string) (rs string) {
+	if !needsEncoding(s) { return s }
 	return e.encodeWord(charset, s)
 }
 
 func needsEncoding(s string) (rok bool) {
 	for _, b := range s {
-		if (b < ' ' || b > '~') && b != '\t' {
-			return true
-		}
+		if (b < ' ' || b > '~') && b != '\t' { return true }
 	}
 	return false
 }
 
 // encodeWord encodes a string into an encoded-word.
-func (e *WordEncoder) encodeWord(charset, s string) (rs string) {
+func (e *WordEncoder) encodeWord(charset string, s string) (rs string) {
 	var buf bytes.Buffer
-	// Could use a hint like len(s)*3, but that's not enough for cases
-	// with word splits and too much for simpler inputs.
+	// Could use a hint like len(s)*3, but that's not enough for cases with word
+	// splits and too much for simpler inputs.
 	// 48 is close to maxEncodedWordLen/2, but adjusted to allocator size class.
 	buf.Grow(48)
-
 	e.openWord(&buf, charset)
-	if *e == BEncoding {
-		e.bEncode(&buf, charset, s)
-	} else {
+	if *e == BEncoding { e.bEncode(&buf, charset, s) } else {
 		e.qEncode(&buf, charset, s)
 	}
 	closeWord(&buf)
-
 	return buf.String()
 }
 
 // The maximum length of an encoded-word is 75 characters.
 // See RFC 2047, section 2.
 maxEncodedWordLen = 75
+
 // maxContentLen is how much content can be encoded, ignoring the header and
 // 2-byte footer.
 maxContentLen = maxEncodedWordLen - len("=?UTF-8?q?") - len("?=")
 
-func _maxBase64Len() (rn int32) { return base64.StdEncoding().DecodedLen(maxContentLen) }
+func _maxBase64Len() (rn int32) {
+	return base64.StdEncoding().DecodedLen(maxContentLen)
+}
 
 // bEncode encodes s using base64 encoding and writes it to buf.
-func (e *WordEncoder) bEncode(buf *bytes.Buffer, charset, s string) {
+func (e *WordEncoder) bEncode(buf *bytes.Buffer, charset string, s string) {
 	w := base64.NewEncoder(base64.StdEncoding(), buf)
 	// If the charset is not UTF-8 or if the content is short, do not bother
 	// splitting the encoded-word.
@@ -80,16 +73,12 @@ func (e *WordEncoder) bEncode(buf *bytes.Buffer, charset, s string) {
 		w.Close()
 		return
 	}
-
 	var currentLen, last, runeLen int32
 	for i := 0; i < len(s); i += runeLen {
 		// Multi-byte characters must not be split across encoded-words.
 		// See RFC 2047, section 5.3.
 		_, runeLen = utf8.DecodeRuneInString(s[i:])
-
-		if currentLen+runeLen <= _maxBase64Len() {
-			currentLen += runeLen
-		} else {
+		if currentLen + runeLen <= _maxBase64Len() { currentLen += runeLen } else {
 			io.WriteString(w, s[last:i])
 			w.Close()
 			e.splitWord(buf, charset)
@@ -103,13 +92,12 @@ func (e *WordEncoder) bEncode(buf *bytes.Buffer, charset, s string) {
 
 // qEncode encodes s using Q encoding and writes it to buf. It splits the
 // encoded-words when necessary.
-func (e *WordEncoder) qEncode(buf *bytes.Buffer, charset, s string) {
+func (e *WordEncoder) qEncode(buf *bytes.Buffer, charset string, s string) {
 	// We only split encoded-words when the charset is UTF-8.
 	if !isUTF8(charset) {
 		writeQString(buf, s)
 		return
 	}
-
 	var currentLen, runeLen int32
 	for i := 0; i < len(s); i += runeLen {
 		b := s[i]
@@ -122,12 +110,11 @@ func (e *WordEncoder) qEncode(buf *bytes.Buffer, charset, s string) {
 			_, runeLen = utf8.DecodeRuneInString(s[i:])
 			encLen = 3 * runeLen
 		}
-
-		if currentLen+encLen > maxContentLen {
+		if currentLen + encLen > maxContentLen {
 			e.splitWord(buf, charset)
 			currentLen = 0
 		}
-		writeQString(buf, s[i:i+runeLen])
+		writeQString(buf, s[i:i + runeLen])
 		currentLen += encLen
 	}
 }
@@ -142,8 +129,8 @@ func writeQString(buf *bytes.Buffer, s string) {
 			buf.WriteByte(b)
 		default:
 			buf.WriteByte('=')
-			buf.WriteByte(upperhex[b>>4])
-			buf.WriteByte(upperhex[b&0x0f])
+			buf.WriteByte(upperhex[b >> 4])
+			buf.WriteByte(upperhex[b & 0x0f])
 		}
 	}
 }
@@ -158,9 +145,7 @@ func (e *WordEncoder) openWord(buf *bytes.Buffer, charset string) {
 }
 
 // closeWord writes the end of an encoded-word into buf.
-func closeWord(buf *bytes.Buffer) {
-	buf.WriteString("?=")
-}
+func closeWord(buf *bytes.Buffer) { buf.WriteString("?=") }
 
 // splitWord closes the current encoded-word and opens a new one.
 func (e *WordEncoder) splitWord(buf *bytes.Buffer, charset string) {
@@ -176,15 +161,15 @@ func isUTF8(charset string) (rok bool) {
 upperhex = "0123456789ABCDEF"
 
 // A WordDecoder decodes MIME headers containing RFC 2047 encoded-words.
-type WordDecoder struct {
-	// CharsetReader, if non-nil, defines a function to generate
-	// charset-conversion readers, converting from the provided
-	// charset into UTF-8.
-	// Charsets are always lower-case. utf-8, iso-8859-1 and us-ascii charsets
-	// are handled by default.
-	// One of the CharsetReader's result values must be non-nil.
+type WordDecoder struct{
 	CharsetReader func(charset string, input io.Reader) (io.Reader, error)
 }
+
+// CharsetReader, if non-nil, defines a function to generate charset-conversion
+// readers, converting from the provided charset into UTF-8.
+// Charsets are always lower-case. utf-8, iso-8859-1 and us-ascii charsets are
+// handled by default.
+// One of the CharsetReader's result values must be non-nil.
 
 // Decode decodes an RFC 2047 encoded-word.
 func (d *WordDecoder) Decode(word string) (rs string, rerr error) {
@@ -193,23 +178,14 @@ func (d *WordDecoder) Decode(word string) (rs string, rerr error) {
 	if len(word) < 8 || !bytes.HasPrefix(word, "=?") || !bytes.HasSuffix(word, "?=") || bytes.Count(word, "?") != 4 {
 		return "", errInvalidWord
 	}
-	word = word[2 : len(word)-2]
-
+	word = word[2:len(word) - 2]
 	// split word "UTF-8?q?text" into "UTF-8", 'q', and "text"
 	charset, text, _ := bytes.Cut(word, "?")
-	if charset == "" {
-		return "", errInvalidWord
-	}
+	if charset == "" { return "", errInvalidWord }
 	encoding, text, _ := bytes.Cut(text, "?")
-	if len(encoding) != 1 {
-		return "", errInvalidWord
-	}
-
+	if len(encoding) != 1 { return "", errInvalidWord }
 	content, err := decode(encoding[0], text)
-	if err != nil {
-		return "", err
-	}
-
+	if err != nil { return "", err }
 	var buf bytes.Buffer
 	if verr := d.convert(&buf, charset, content); verr != nil {
 		return "", verr
@@ -222,48 +198,28 @@ func (d *WordDecoder) Decode(word string) (rs string, rerr error) {
 func (d *WordDecoder) DecodeHeader(header string) (rs string, rerr error) {
 	// If there is no encoded-word, returns before creating a buffer.
 	i := bytes.Index(header, "=?")
-	if i == -1 {
-		return header, nil
-	}
-
+	if i == -1 { return header, nil }
 	var buf bytes.Buffer
-
 	buf.WriteString(header[:i])
 	header = header[i:]
-
 	betweenWords := false
-	for {
+	for  {
 		start := bytes.Index(header, "=?")
-		if start == -1 {
-			break
-		}
+		if start == -1 { break }
 		cur := start + len("=?")
-
 		qi := bytes.Index(header[cur:], "?")
-		if qi == -1 {
-			break
-		}
-		charset := header[cur : cur+qi]
+		if qi == -1 { break }
+		charset := header[cur:cur + qi]
 		cur += qi + len("?")
-
-		if len(header) < cur+len("Q??=") {
-			break
-		}
+		if len(header) < cur + len("Q??=") { break }
 		encoding := header[cur]
 		cur++
-
-		if header[cur] != '?' {
-			break
-		}
+		if header[cur] != '?' { break }
 		cur++
-
 		j := bytes.Index(header[cur:], "?=")
-		if j == -1 {
-			break
-		}
-		text := header[cur : cur+j]
+		if j == -1 { break }
+		text := header[cur:cur + j]
 		end := cur + j + len("?=")
-
 		content, err := decode(encoding, text)
 		if err != nil {
 			// Skip the ENTIRE word, not just the leading "=?": advancing two
@@ -275,25 +231,18 @@ func (d *WordDecoder) DecodeHeader(header string) (rs string, rerr error) {
 			header = header[end:]
 			continue
 		}
-
 		// Write characters before the encoded-word. White-space and newline
 		// characters separating two encoded-words must be deleted.
 		if start > 0 && (!betweenWords || hasNonWhitespace(header[:start])) {
 			buf.WriteString(header[:start])
 		}
-
 		if cerr := d.convert(&buf, charset, content); cerr != nil {
 			return "", cerr
 		}
-
 		header = header[end:]
 		betweenWords = true
 	}
-
-	if len(header) > 0 {
-		buf.WriteString(header)
-	}
-
+	if len(header) > 0 { buf.WriteString(header) }
 	return buf.String(), nil
 }
 
@@ -313,14 +262,10 @@ func (d *WordDecoder) convert(buf *bytes.Buffer, charset string, content []byte)
 	case bytes.EqualFold("utf-8", charset):
 		buf.Write(content)
 	case bytes.EqualFold("iso-8859-1", charset):
-		for _, c := range content {
-			buf.WriteRune(rune(c))
-		}
+		for _, c := range content { buf.WriteRune(rune(c)) }
 	case bytes.EqualFold("us-ascii", charset):
 		for _, c := range content {
-			if c >= utf8.RuneSelf {
-				buf.WriteRune(unicode.ReplacementChar)
-			} else {
+			if c >= utf8.RuneSelf { buf.WriteRune(unicode.ReplacementChar) } else {
 				buf.WriteByte(c)
 			}
 		}
@@ -329,12 +274,8 @@ func (d *WordDecoder) convert(buf *bytes.Buffer, charset string, content []byte)
 			return fmt.Errorf("mime: unhandled charset %q", charset)
 		}
 		r, err := d.CharsetReader(bytes.ToLower(charset), bytes.NewReader(content))
-		if err != nil {
-			return err
-		}
-		if _, err = io.Copy(buf, r); err != nil {
-			return err
-		}
+		if err != nil { return err }
+		if _, err = io.Copy(buf, r); err != nil { return err }
 	}
 	return nil
 }
@@ -363,13 +304,9 @@ func qDecode(s string) (rb []byte, rerr error) {
 		case c == '_':
 			dec[n] = ' '
 		case c == '=':
-			if i+2 >= len(s) {
-				return nil, errInvalidWord
-			}
-			b, err := readHexByte(s[i+1], s[i+2])
-			if err != nil {
-				return nil, err
-			}
+			if i + 2 >= len(s) { return nil, errInvalidWord }
+			b, err := readHexByte(s[i + 1], s[i + 2])
+			if err != nil { return nil, err }
 			dec[n] = b
 			i += 2
 		case (c <= '~' && c >= ' ') || c == '\n' || c == '\r' || c == '\t':
@@ -379,21 +316,16 @@ func qDecode(s string) (rb []byte, rerr error) {
 		}
 		n++
 	}
-
 	return dec[:n], nil
 }
 
 // readHexByte returns the byte from its quoted-printable representation.
-func readHexByte(a, b byte) (rn byte, rerr error) {
+func readHexByte(a byte, b byte) (rn byte, rerr error) {
 	var hb, lb byte
 	var err error
-	if hb, err = fromHex(a); err != nil {
-		return 0, err
-	}
-	if lb, err = fromHex(b); err != nil {
-		return 0, err
-	}
-	return hb<<4 | lb, nil
+	if hb, err = fromHex(a); err != nil { return 0, err }
+	if lb, err = fromHex(b); err != nil { return 0, err }
+	return hb << 4 | lb, nil
 }
 
 func fromHex(b byte) (rn byte, rerr error) {

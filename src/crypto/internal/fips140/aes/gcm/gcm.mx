@@ -1,7 +1,6 @@
 // Copyright 2013 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package gcm
 
 import (
@@ -11,15 +10,16 @@ import (
 )
 
 // GCM represents a Galois Counter Mode with a specific key.
-type GCM struct {
-	cipher    aes.Block
+type GCM struct{
+	cipher aes.Block
 	nonceSize int32
-	tagSize   int32
+	tagSize int32
 	gcmPlatformData
 }
 
-func New(cipher *aes.Block, nonceSize, tagSize int32) (ret0 *GCM, ret1 error) {
-	// This function is outlined to let the allocation happen on the parent stack.
+func New(cipher *aes.Block, nonceSize int32, tagSize int32) (ret0 *GCM, ret1 error) {
+	// This function is outlined to let the allocation happen on the parent
+	// stack.
 	return newGCM(&GCM{}, cipher, nonceSize, tagSize)
 }
 
@@ -27,7 +27,7 @@ func New(cipher *aes.Block, nonceSize, tagSize int32) (ret0 *GCM, ret1 error) {
 // too complex to inline itself.
 //
 //:noinline
-func newGCM(g *GCM, cipher *aes.Block, nonceSize, tagSize int32) (ret0 *GCM, ret1 error) {
+func newGCM(g *GCM, cipher *aes.Block, nonceSize int32, tagSize int32) (ret0 *GCM, ret1 error) {
 	if tagSize < gcmMinimumTagSize || tagSize > gcmBlockSize {
 		return nil, errors.New("cipher: incorrect tag size given to GCM")
 	}
@@ -44,35 +44,31 @@ func newGCM(g *GCM, cipher *aes.Block, nonceSize, tagSize int32) (ret0 *GCM, ret
 	return g, nil
 }
 
-gcmBlockSize         = 16
-gcmTagSize           = 16
-gcmMinimumTagSize    = 12 // NIST SP 800-38D recommends tags with 12 or more bytes.
+gcmBlockSize = 16
+
+gcmTagSize = 16
+
+gcmMinimumTagSize = 12 // NIST SP 800-38D recommends tags with 12 or more bytes.
+
 gcmStandardNonceSize = 12
 
-func (g *GCM) NonceSize() (ret0 int32) {
-	return g.nonceSize
-}
+func (g *GCM) NonceSize() (ret0 int32) { return g.nonceSize }
 
-func (g *GCM) Overhead() (ret0 int32) {
-	return g.tagSize
-}
+func (g *GCM) Overhead() (ret0 int32) { return g.tagSize }
 
-func (g *GCM) Seal(dst, nonce, plaintext, data []byte) (ret0 []byte) {
+func (g *GCM) Seal(dst []byte, nonce []byte, plaintext []byte, data []byte) (ret0 []byte) {
 	fips140.RecordNonApproved()
 	return g.sealAfterIndicator(dst, nonce, plaintext, data)
 }
 
-func (g *GCM) sealAfterIndicator(dst, nonce, plaintext, data []byte) (ret0 []byte) {
+func (g *GCM) sealAfterIndicator(dst []byte, nonce []byte, plaintext []byte, data []byte) (ret0 []byte) {
 	if len(nonce) != g.nonceSize {
 		panic("crypto/cipher: incorrect nonce length given to GCM")
 	}
-	if g.nonceSize == 0 {
-		panic("crypto/cipher: incorrect GCM nonce size")
-	}
+	if g.nonceSize == 0 { panic("crypto/cipher: incorrect GCM nonce size") }
 	if uint64(len(plaintext)) > uint64((1 << 32) - 2) * uint64(gcmBlockSize) {
 		panic("crypto/cipher: message too large for GCM")
 	}
-
 	sealed := seal(g, nonce, plaintext, data)
 	out := growFor(dst, len(sealed))
 	gcmCopyAt(out, int32(len(dst)), sealed)
@@ -81,7 +77,7 @@ func (g *GCM) sealAfterIndicator(dst, nonce, plaintext, data []byte) (ret0 []byt
 
 errOpen error
 
-func (g *GCM) Open(dst, nonce, ciphertext, data []byte) (ret0 []byte, ret1 error) {
+func (g *GCM) Open(dst []byte, nonce []byte, ciphertext []byte, data []byte) (ret0 []byte, ret1 error) {
 	if len(nonce) != g.nonceSize {
 		panic("crypto/cipher: incorrect nonce length given to GCM")
 	}
@@ -90,24 +86,18 @@ func (g *GCM) Open(dst, nonce, ciphertext, data []byte) (ret0 []byte, ret1 error
 	if g.tagSize < gcmMinimumTagSize {
 		panic("crypto/cipher: incorrect GCM tag size")
 	}
-
-	if len(ciphertext) < g.tagSize {
+	if len(ciphertext) < g.tagSize { return nil, errOpen }
+	if uint64(len(ciphertext)) > uint64((1 << 32) - 2) * uint64(gcmBlockSize) + uint64(g.tagSize) {
 		return nil, errOpen
 	}
-	if uint64(len(ciphertext)) > uint64((1 << 32) - 2) * uint64(gcmBlockSize)+uint64(g.tagSize) {
-		return nil, errOpen
-	}
-
 	pt, err := open(g, nonce, ciphertext, data)
 	if err != nil {
 		// We sometimes decrypt and authenticate concurrently, so we overwrite
 		// dst in the event of a tag mismatch. To be consistent across platforms
 		// and to avoid releasing unauthenticated plaintext, we clear the
 		// destination in the event of an error.
-		zeroed := growFor(dst, len(ciphertext)-g.tagSize)
-		for i := int32(len(dst)); i < len(zeroed); i++ {
-			zeroed[i] = 0
-		}
+		zeroed := growFor(dst, len(ciphertext) - g.tagSize)
+		for i := int32(len(dst)); i < len(zeroed); i++ { zeroed[i] = 0 }
 		return nil, err
 	}
 	out := growFor(dst, len(pt))
@@ -124,9 +114,7 @@ func growFor(in []byte, n int32) (out []byte) {
 	out = in
 	if cap(in) < total {
 		out = []byte{:total}
-		for i := int32(0); i < len(in); i++ {
-			out[i] = in[i]
-		}
+		for i := int32(0); i < len(in); i++ { out[i] = in[i] }
 	}
 	return resize(out, total)
 }
@@ -134,9 +122,7 @@ func growFor(in []byte, n int32) (out []byte) {
 // gcmCopyAt stores src into dst at off. A loop, not copy(dst[off:], src): a
 // sub-slice is a copy, so the write would land in the copy.
 func gcmCopyAt(dst []byte, off int32, src []byte) {
-	for i := int32(0); i < len(src); i++ {
-		dst[off+i] = src[i]
-	}
+	for i := int32(0); i < len(src); i++ { dst[off + i] = src[i] }
 }
 
 func init() {

@@ -36,14 +36,17 @@ func PrintFDValue() (fd int32) { return printFD }
 // keyword.
 // The compiler knows about the JumpPC struct offset, so it should not be moved
 // without also updating compiler/defer.go.
-type deferFrame struct {
-	JumpSP     unsafe.Pointer                 // stack pointer to return to
-	JumpPC     unsafe.Pointer                 // pc to return to
-	Previous   *deferFrame                    // previous recover buffer pointer
-	Panicking  panicState                     // not panicking, panicking, or in Goexit
-	PanicValue string                         // panic value, might be "" for panic(nil) for example
+type deferFrame struct{
+	JumpSP unsafe.Pointer
+	JumpPC unsafe.Pointer
+	Previous *deferFrame
+	Panicking panicState
+	PanicValue string
 }
 
+// stack pointer to return to pc to return to previous recover buffer pointer
+// not panicking, panicking, or in Goexit panic value, might be "" for
+// panic(nil) for example
 type panicState uint8
 
 enum (
@@ -53,20 +56,17 @@ enum (
 )
 
 // Builtin function panic(msg), used as a compiler intrinsic.
-func _panic(message string) {
-	panicOrGoexit(message, panicTrue)
-}
+func _panic(message string) { panicOrGoexit(message, panicTrue) }
 
 // _panicIface raises a panic whose operand the type checker boxed into the
-// empty interface. A deferred builtin call is checked against panic's
-// signature `func(any)`, so `defer panic("literal")` reaches the compiler as
-// an interface value and the defer record stores the box; replaying
-// `_panic(typecode, value)` then hands two pointers to a function that takes a
-// string, which the verifier rejects. The only operand that can arrive here is
-// a string (the language has no other printable panic reason), so unwrap it;
-// anything else is named as a non-string panic rather than reported as the
-// wrong text.
-func _panicIface(typecode, value unsafe.Pointer) {
+// empty interface. A deferred builtin call is checked against panic's signature
+// `func(any)`, so `defer panic("literal")` reaches the compiler as an interface
+// value and the defer record stores the box; replaying `_panic(typecode,
+// value)` then hands two pointers to a function that takes a string, which the
+// verifier rejects. The only operand that can arrive here is a string (the
+// language has no other printable panic reason), so unwrap it; anything else is
+// named as a non-string panic rather than reported as the wrong text.
+func _panicIface(typecode unsafe.Pointer, value unsafe.Pointer) {
 	if typecode != nil && value != nil {
 		if (*RawType)(typecode).Kind() == KindBytes {
 			_panic(*(*string)(value))
@@ -77,9 +77,7 @@ func _panicIface(typecode, value unsafe.Pointer) {
 }
 
 func panicOrGoexit(message string, panicking panicState) {
-	if panicStrategy() == moxie.PanicStrategyTrap {
-		trap()
-	}
+	if panicStrategy() == moxie.PanicStrategyTrap { trap() }
 	// Panic is FATAL: Moxie has no recover, so there is no unwinding jump to a
 	// deferred function. The defer frames still exist for ordinary deferred
 	// calls, but nothing here longjmps into a landing pad.
@@ -97,9 +95,7 @@ func panicOrGoexit(message string, panicking panicState) {
 
 // _panicstr is the compiler-visible panic entry point.
 // Called by generated panic code and by internal/task.
-func _panicstr(msg string) {
-	runtimePanicAt(returnAddress(0), msg)
-}
+func _panicstr(msg string) { runtimePanicAt(returnAddress(0), msg) }
 
 // Cause a runtime panic, which is (currently) always a string.
 func runtimePanic(msg string) {
@@ -113,9 +109,7 @@ func runtimePanic(msg string) {
 }
 
 func runtimePanicAt(addr unsafe.Pointer, msg string) {
-	if panicStrategy() == moxie.PanicStrategyTrap {
-		trap()
-	}
+	if panicStrategy() == moxie.PanicStrategyTrap { trap() }
 	printFD = 2
 	if hasReturnAddr {
 		// Note: the string "panic: runtime error at " is also used in
@@ -124,9 +118,7 @@ func runtimePanicAt(addr unsafe.Pointer, msg string) {
 		printstring("panic: runtime error at ")
 		printptr(uintptr(addr) - callInstSize)
 		printstring(": ")
-	} else {
-		printstring("panic: runtime error: ")
-	}
+	} else { printstring("panic: runtime error: ") }
 	printstring(msg)
 	printnl()
 	abort()
@@ -168,11 +160,8 @@ func destroyDeferFrame(frame *deferFrame) {
 	}
 }
 
-
 // Panic when trying to dereference a nil pointer.
-func nilPanic() {
-	runtimePanicAt(returnAddress(0), "nil pointer dereference")
-}
+func nilPanic() { runtimePanicAt(returnAddress(0), "nil pointer dereference") }
 
 // nilReceiverPanic names the method a call reached through a nil receiver.
 //
@@ -184,9 +173,7 @@ func nilPanic() {
 // running into the int3 padding as SIGTRAP, exit 133, with nothing on stderr
 // (R34).
 func nilReceiverPanic(recv unsafe.Pointer, msg string) {
-	if recv == nil {
-		runtimePanicAt(returnAddress(0), msg)
-	}
+	if recv == nil { runtimePanicAt(returnAddress(0), msg) }
 }
 
 // Panic when trying to add an entry to a nil map
@@ -195,20 +182,16 @@ func nilMapPanic() {
 }
 
 // Panic when trying to access an array or slice out of bounds.
-func lookupPanic() {
-	runtimePanicAt(returnAddress(0), "index out of range")
-}
+func lookupPanic() { runtimePanicAt(returnAddress(0), "index out of range") }
 
 // lookupCheck traps when an element index is not below the collection length.
 // Moxie carries no inline branch for index checks: a store past len used to
 // write into spare capacity and leave len unchanged, so the value silently
-// vanished at the next push. The compilers call this for every index that
-// loads or stores an element; an address formed from an index is pointer
-// arithmetic and is not checked.
-func lookupCheck(idx, length uintptr) {
-	if idx >= length {
-		lookupPanic()
-	}
+// vanished at the next push. The compilers call this for every index that loads
+// or stores an element; an address formed from an index is pointer arithmetic
+// and is not checked.
+func lookupCheck(idx uintptr, length uintptr) {
+	if idx >= length { lookupPanic() }
 }
 
 // lookupCheck64 is lookupCheck for an index wider than uintptr (a 64-bit index
@@ -217,16 +200,12 @@ func lookupCheck(idx, length uintptr) {
 // because a call whose argument types do not match the declaration is not a
 // diagnostic: the wasm link replaces it with a trap stub that fires even when
 // the index is in bounds.
-func lookupCheck64(idx, length uint64) {
-	if idx >= length {
-		lookupPanic()
-	}
+func lookupCheck64(idx uint64, length uint64) {
+	if idx >= length { lookupPanic() }
 }
 
 // Panic when trying to slice a slice out of bounds.
-func slicePanic() {
-	runtimePanicAt(returnAddress(0), "slice out of range")
-}
+func slicePanic() { runtimePanicAt(returnAddress(0), "slice out of range") }
 
 // capExternal is the capacity sentinel for slice storage this program does not
 // own: a //:linkdata binding, whose bytes are an external symbol with a length
@@ -238,7 +217,7 @@ func sliceExternalCap(capacity uintptr) (ok bool) {
 }
 
 // slicePutPanic names the fix rather than the growth: put does not allocate.
-func slicePutPanic(slen, scap, n uintptr) {
+func slicePutPanic(slen uintptr, scap uintptr, n uintptr) {
 	runtimePanicAt(returnAddress(0), "put: capacity exceeded; presize with []T{:n} - put does not grow")
 }
 
@@ -246,31 +225,22 @@ func sliceFixedPanic() {
 	runtimePanicAt(returnAddress(0), "linkdata slice: cap is foreign (copy it first)")
 }
 
-
 // sliceCheckPop traps when a pop is attempted on an empty slice, or on a slice
 // whose storage is external and therefore has a fixed length. The pop and
 // resize builtins used to emit the panic call inline behind an icmp, which
 // panics on every execution: the runtime panic entries are unconditional, so
 // the test has to run inside the entry, not at the call site.
-func sliceCheckPop(length, capacity uintptr) {
-	if sliceExternalCap(capacity) {
-		sliceFixedPanic()
-	}
-	if length == 0 {
-		slicePanic()
-	}
+func sliceCheckPop(length uintptr, capacity uintptr) {
+	if sliceExternalCap(capacity) { sliceFixedPanic() }
+	if length == 0 { slicePanic() }
 }
 
 // sliceCheckResize traps when a resize would exceed the slice capacity, or when
 // the slice's storage is external: its length is fixed at build time, so no
 // resize - not even a shrinking one - is allowed.
-func sliceCheckResize(newLen, length, capacity uintptr) {
-	if sliceExternalCap(capacity) {
-		sliceFixedPanic()
-	}
-	if newLen > capacity {
-		slicePanic()
-	}
+func sliceCheckResize(newLen uintptr, length uintptr, capacity uintptr) {
+	if sliceExternalCap(capacity) { sliceFixedPanic() }
+	if newLen > capacity { slicePanic() }
 }
 
 // Panic when trying to convert a slice to an array pointer (Go 1.17+) and the
@@ -292,20 +262,14 @@ func chanMakePanic() {
 }
 
 // Panic when a shift value is negative.
-func negativeShiftPanic() {
-	runtimePanicAt(returnAddress(0), "negative shift")
-}
+func negativeShiftPanic() { runtimePanicAt(returnAddress(0), "negative shift") }
 
 // Panic when there is a divide by zero.
-func divideByZeroPanic() {
-	runtimePanicAt(returnAddress(0), "divide by zero")
-}
+func divideByZeroPanic() { runtimePanicAt(returnAddress(0), "divide by zero") }
 
 func blockingPanic() {
 	runtimePanicAt(returnAddress(0), "trying to do blocking operation in exported function")
 }
 
 //:linkname fips_fatal crypto/internal/fips140.fatal
-func fips_fatal(msg string) {
-	runtimePanic(msg)
-}
+func fips_fatal(msg string) { runtimePanic(msg) }

@@ -1,26 +1,30 @@
-// Package siphash implements SipHash-2-4, a fast short-input PRF designed
-// by Jean-Philippe Aumasson and Daniel J. Bernstein.
+// Package siphash implements SipHash-2-4, a fast short-input PRF designed by
+// Jean-Philippe Aumasson and Daniel J. Bernstein.
 //
 // Reference: https://131002.net/siphash/siphash.pdf
 //
-// Sum64 produces a 64-bit MAC. Sum128 produces a 128-bit MAC suitable for
-// use as a collision-resistant hash key where truncation would reduce safety
-// margins. For hash table use where DoS resistance is not required, a fixed
-// or zero key is acceptable.
+// Sum64 produces a 64-bit MAC. Sum128 produces a 128-bit MAC suitable for use
+// as a collision-resistant hash key where truncation would reduce safety
+// margins. For hash table use where DoS resistance is not required, a fixed or
+// zero key is acceptable.
 package siphash
 
 import "math/bits"
 
-// Key is a 128-bit SipHash key. Two named words rather than an extent: the
-// key is a value that gets copied into every call, and a fixed extent in a
-// value type is exactly what the language is shedding.
-type Key struct {
-	k0, k1 uint64
+// Key is a 128-bit SipHash key. Two named words rather than an extent: the key
+// is a value that gets copied into every call, and a fixed extent in a value
+// type is exactly what the language is shedding.
+type Key struct{
+	k0 uint64
+	k1 uint64
 }
 
 // DefaultKey returns a non-secret fixed key for deterministic hash-table use.
 // It uses the SipHash initialization constants so it is well-tested.
-func DefaultKey() (k Key) { k = Key{0x736f6d6570736575, 0x646f72616e646f6d}; return }
+func DefaultKey() (k Key) {
+	k = Key{0x736f6d6570736575, 0x646f72616e646f6d}
+	return
+}
 
 // Sum64 computes SipHash-2-4 with 64-bit output.
 func Sum64(key Key, p []byte) (sum uint64) {
@@ -28,20 +32,18 @@ func Sum64(key Key, p []byte) (sum uint64) {
 	v1 := key.k1 ^ 0x646f72616e646f6d
 	v2 := key.k0 ^ 0x6c7967656e657261
 	v3 := key.k1 ^ 0x7465646279746573
-
 	length := len(p)
 	blocks := length / 8
 	for i := 0; i < blocks; i++ {
-		m := leUint64(p[i*8:])
+		m := leUint64(p[i * 8:])
 		v3 ^= m
 		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 		v0 ^= m
 	}
-
 	// Last block: remaining bytes + length in top byte.
 	last := uint64(length) << 56
-	tail := p[blocks*8:]
+	tail := p[blocks * 8:]
 	for i := len(tail) - 1; i >= 0; i-- {
 		last |= uint64(tail[i]) << (uint32(i) * 8)
 	}
@@ -49,41 +51,35 @@ func Sum64(key Key, p []byte) (sum uint64) {
 	v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 	v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 	v0 ^= last
-
 	v2 ^= 0xff
-	for i := 0; i < 4; i++ {
-		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
-	}
-	sum = v0 ^ v1 ^ v2 ^ v3; return
+	for i := 0; i < 4; i++ { v0, v1, v2, v3 = sipRound(v0, v1, v2, v3) }
+	sum = v0 ^ v1 ^ v2 ^ v3
+	return
 }
 
 // Sum128 computes SipHash-2-4 with 128-bit output.
 // The 128-bit variant is identical to Sum64 except:
-//   - v1 is XORed with 0xee at initialization
-//   - Finalization runs twice: once for the low 64 bits, then with
-//     v1 XORed by 0xdd for the high 64 bits
-func Sum128(key Key, p []byte) (lo, hi uint64) {
+// - v1 is XORed with 0xee at initialization - Finalization runs twice: once for
+// the low 64 bits, then with v1 XORed by 0xdd for the high 64 bits
+func Sum128(key Key, p []byte) (lo uint64, hi uint64) {
 	v0 := key.k0 ^ 0x736f6d6570736575
 	v1 := key.k1 ^ 0x646f72616e646f6d
 	v2 := key.k0 ^ 0x6c7967656e657261
 	v3 := key.k1 ^ 0x7465646279746573
-
 	// 128-bit output mode marker.
 	v1 ^= 0xee
-
 	length := len(p)
 	blocks := length / 8
 	for i := 0; i < blocks; i++ {
-		m := leUint64(p[i*8:])
+		m := leUint64(p[i * 8:])
 		v3 ^= m
 		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 		v0 ^= m
 	}
-
 	// Last block.
 	last := uint64(length) << 56
-	tail := p[blocks*8:]
+	tail := p[blocks * 8:]
 	for i := len(tail) - 1; i >= 0; i-- {
 		last |= uint64(tail[i]) << (uint32(i) * 8)
 	}
@@ -91,25 +87,18 @@ func Sum128(key Key, p []byte) (lo, hi uint64) {
 	v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 	v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
 	v0 ^= last
-
 	// First finalization: low 64 bits.
 	v2 ^= 0xee
-	for i := 0; i < 4; i++ {
-		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
-	}
+	for i := 0; i < 4; i++ { v0, v1, v2, v3 = sipRound(v0, v1, v2, v3) }
 	lo = v0 ^ v1 ^ v2 ^ v3
-
 	// Second finalization: high 64 bits.
 	v1 ^= 0xdd
-	for i := 0; i < 4; i++ {
-		v0, v1, v2, v3 = sipRound(v0, v1, v2, v3)
-	}
+	for i := 0; i < 4; i++ { v0, v1, v2, v3 = sipRound(v0, v1, v2, v3) }
 	hi = v0 ^ v1 ^ v2 ^ v3
-
 	return
 }
 
-func sipRound(v0, v1, v2, v3 uint64) (r0, r1, r2, r3 uint64) {
+func sipRound(v0 uint64, v1 uint64, v2 uint64, v3 uint64) (r0 uint64, r1 uint64, r2 uint64, r3 uint64) {
 	v0 += v1
 	v1 = bits.RotateLeft64(v1, 13)
 	v1 ^= v0
@@ -124,11 +113,12 @@ func sipRound(v0, v1, v2, v3 uint64) (r0, r1, r2, r3 uint64) {
 	v1 = bits.RotateLeft64(v1, 17)
 	v1 ^= v2
 	v2 = bits.RotateLeft64(v2, 32)
-	r0, r1, r2, r3 = v0, v1, v2, v3; return
+	r0, r1, r2, r3 = v0, v1, v2, v3
+	return
 }
 
 // leUint64 reads a little-endian uint64 from b (must be at least 8 bytes).
 func leUint64(b []byte) (val uint64) {
-	val = uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
-		uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56; return
+	val = uint64(b[0]) | uint64(b[1]) << 8 | uint64(b[2]) << 16 | uint64(b[3]) << 24 | uint64(b[4]) << 32 | uint64(b[5]) << 40 | uint64(b[6]) << 48 | uint64(b[7]) << 56
+	return
 }

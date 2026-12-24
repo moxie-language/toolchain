@@ -118,7 +118,7 @@ copies a value; nothing else crosses.
 - **A type carrying `unsafe.Pointer` cannot cross a domain boundary.** A channel
   element, an edge endpoint and a spawn value parameter are refused when the
   type carries an `unsafe.Pointer` anywhere the codec will reach - a struct
-  field, a slice or array element, a pointer's target:
+  field, a slice element, a pointer's target:
 
   ```
   channel element type main.Msg carries raw.unsafe.Pointer: unsafe.Pointer cannot

@@ -1,5 +1,4 @@
 //:build linux && !baremetal
-
 package runtime
 
 import (
@@ -8,7 +7,7 @@ import (
 	"unsafe"
 )
 
-type futex struct {
+type futex struct{
 	v uint32
 }
 
@@ -31,9 +30,9 @@ func (f *futex) WakeAll() {
 }
 
 // WaitUntilShared parks on a word inside MAP_SHARED memory. The private
-// variants above carry FUTEX_PRIVATE_FLAG, which keys the wait queue per mm,
-// so a wake from a forked child can never reach a parent's wait (and vice
-// versa). Every word that crosses a spawn boundary must use these.
+// variants above carry FUTEX_PRIVATE_FLAG, which keys the wait queue per mm, so
+// a wake from a forked child can never reach a parent's wait (and vice versa).
+// Every word that crosses a spawn boundary must use these.
 func (f *futex) WaitUntilShared(cmp uint32, timeout uint64) {
 	moxie_futex_wait_timeout_shared((*uint32)(unsafe.Pointer(&f.v)), cmp, timeout)
 }
@@ -66,13 +65,13 @@ func libc_getrlimit(resource int32, rlim *uint64) (r0 int32)
 //export setrlimit
 func libc_setrlimit(resource int32, rlim *uint64) (r0 int32)
 
-// void *mmap(void *addr, size_t length, int32 prot, int32 flags, int32 fd, off_t offset);
-// Note: off_t is defined as int64 because:
-//   - musl (used on Linux) always defines it as int64
-//   - darwin is practically always 64-bit anyway
+// void *mmap(void *addr, size_t length, int32 prot, int32 flags, int32 fd,
+// off_t offset); Note: off_t is defined as int64 because:
+// - musl (used on Linux) always defines it as int64 - darwin is practically
+// always 64-bit anyway
 //
 //export mmap
-func mmap(addr unsafe.Pointer, length uintptr, prot, flags, fd int32, offset int64) (r0 unsafe.Pointer)
+func mmap(addr unsafe.Pointer, length uintptr, prot int32, flags int32, fd int32, offset int64) (r0 unsafe.Pointer)
 
 // int32 mprotect(void *addr, size_t len, int32 prot);
 //
@@ -115,27 +114,27 @@ func clock_gettime(clk_id int32, ts *timespec) {
 // same between 32-bit and 64-bit architectures.
 // There is one issue though: on big-endian systems, tv_nsec would be incorrect.
 // But we don't support big-endian systems yet (as of 2021) so this is fine.
-type timespec struct {
-	tv_sec  int64 // time_t with time64 support (always 64-bit)
-	tv_nsec int64 // unsigned 64-bit integer on all time64 platforms
+type timespec struct{
+	tv_sec int64
+	tv_nsec int64
 }
+
+// time_t with time64 support (always 64-bit) unsigned 64-bit integer on all
+// time64 platforms
 
 // Highest address of the stack of the main thread.
 stackTop uintptr
 
 // RefreshStackTop captures the current stack pointer as the stack top.
-func RefreshStackTop() {
-	stackTop = getCurrentStackPointer()
-}
+func RefreshStackTop() { stackTop = getCurrentStackPointer() }
 
 csharedInitDone bool
 
-// InitCShared initializes the runtime for c-shared mode where main() never runs.
+// InitCShared initializes the runtime for c-shared mode where main() never
+// runs.
 // Call once at the start of the first exported function.
 func InitCShared() {
-	if csharedInitDone {
-		return
-	}
+	if csharedInitDone { return }
 	csharedInitDone = true
 	ensureDomainVars()
 	epfd = -1
@@ -154,49 +153,41 @@ func main(argc int32, argv *unsafe.Pointer) (r0 int32) {
 	// any of them. The compiler emits them into __varinit and injects the call
 	// into domainVarsHook; see ensureDomainVars.
 	ensureDomainVars()
-
 	// Initialize sentinel values that must differ from zero.
 	epfd = -1
 	secLockdownFd = 2
-
 	allocateHeap()
 	initDomain(arenaDomainSegCap())
-
 	rl := []uint64{:2}
 	libc_getrlimit(3, &rl[0])
 	if rl[0] < 268435456 {
 		rl[0] = 268435456
-		if rl[1] != 0xFFFFFFFFFFFFFFFF && rl[0] > rl[1] {
-			rl[0] = rl[1]
-		}
+		if rl[1] != 0xFFFFFFFFFFFFFFFF && rl[0] > rl[1] { rl[0] = rl[1] }
 		libc_setrlimit(3, &rl[0])
 	}
-
 	// Store argc and argv for later use.
 	main_argc = argc
 	main_argv = argv
-
 	// Register some fatal signals, so that we can print slightly better error
 	// messages.
 	moxie_register_fatal_signals()
-
-	// The signals that mean "stop" raise a flag the domain polls; it closes
-	// its termination channel there, so `shutdown` fires in normal context.
+	// The signals that mean "stop" raise a flag the domain polls; it closes its
+	// termination channel there, so `shutdown` fires in normal context.
 	moxie_shutdown_install()
-
 	// Obtain the initial stack pointer right before calling the run() function.
 	// The run function has been moved to a separate (non-inlined) function so
 	// that the correct stack pointer is read.
 	stackTop = getCurrentStackPointer()
 	runMain()
-
 	// For libc compatibility.
 	return 0
 }
 
 main_argc int32
+
 main_argv *unsafe.Pointer
-args      []string
+
+args []string
 
 //:linkname os_runtime_args os.runtime_args
 func os_runtime_args() (r0 []string) {
@@ -217,9 +208,7 @@ func os_runtime_args() (r0 []string) {
 // Must be a separate function to get the correct stack pointer.
 //
 //:noinline
-func runMain() {
-	run()
-}
+func runMain() { run() }
 
 //export moxie_register_fatal_signals
 func moxie_register_fatal_signals()
@@ -241,17 +230,12 @@ func shutdownPending() (ok bool) { return moxie_shutdown_pending() != 0 }
 //
 //export moxie_handle_fatal_signal
 func moxie_handle_fatal_signal(sig int32, addr uintptr) {
-	if panicStrategy() == moxie.PanicStrategyTrap {
-		trap()
-	}
-
+	if panicStrategy() == moxie.PanicStrategyTrap { trap() }
 	// Print signal including the faulting instruction.
 	if addr != 0 {
 		printstring("panic: runtime error at ")
 		printptr(addr)
-	} else {
-		printstring("panic: runtime error")
-	}
+	} else { printstring("panic: runtime error") }
 	printstring(": caught signal ")
 	switch sig {
 	case sig_SIGBUS:
@@ -263,13 +247,11 @@ func moxie_handle_fatal_signal(sig int32, addr uintptr) {
 	default:
 		println(sig)
 	}
-
 	// The faulting stack, so a crash names its callers instead of only an
-	// instruction address. Best effort: the handler runs on the faulting
-	// stack, and what it prints is whatever words the program left below it.
+	// instruction address. Best effort: the handler runs on the faulting stack,
+	// and what it prints is whatever words the program left below it.
 	printstring("  from:")
 	SovPrintStackWords(16)
-
 	// TODO: it might be interesting to also print the invalid address for
 	// SIGSEGV and SIGBUS.
 
@@ -289,23 +271,15 @@ func syscall_runtime_envs() (r0 []string) {
 	// Count how many environment variables there are.
 	envArr := array.At(unsafe.Pointer(environ), unsafe.Sizeof(uintptr(0)), 0)
 	numEnvs := 0
-	for *(*unsafe.Pointer)(envArr.Ptr(numEnvs)) != nil {
-		numEnvs++
-	}
-
+	for *(*unsafe.Pointer)(envArr.Ptr(numEnvs)) != nil { numEnvs++ }
 	// Create a string slice of all environment variables.
 	envs := []string{:0:numEnvs}
 	for i := 0; i < numEnvs; i++ {
 		ptr := *(*unsafe.Pointer)(envArr.Ptr(i))
 		length := strlen(ptr)
-		s := _string{
-			ptr:    (*byte)(ptr),
-			length: length,
-			cap:    length,
-		}
+		s := _string{ptr: (*byte)(ptr), length: length, cap: length}
 		push(envs, *(*string)(unsafe.Pointer(&s)))
 	}
-
 	return envs
 }
 
@@ -330,26 +304,20 @@ func nanosecondsToTicks(ns int64) (r0 timeUnit) {
 
 func sleepTicks(d timeUnit) {
 	until := ticks() + d
-
-	for {
+	for  {
 		if hasPoll {
-			// Use epoll_wait instead of futex so I/O-parked goroutines
-			// (e.g. Accept) get woken during timer sleeps.
+			// Use epoll_wait instead of futex so I/O-parked goroutines (e.g.
+			// Accept) get woken during timer sleeps.
 			ms := int32(ticksToNanoseconds(d) / 1000000)
-			if ms < 1 {
-				ms = 1
-			}
+			if ms < 1 { ms = 1 }
 			netpollBlock(ms)
 		} else {
 			// No netpoller: sleep on a futex nobody wakes - it is a timer.
 			sleepFutex.WaitUntil(0, uint64(ticksToNanoseconds(d)))
 		}
-
 		// Set duration (in next loop iteration) to the remaining time.
 		d = until - ticks()
-		if d <= 0 {
-			return
-		}
+		if d <= 0 { return }
 	}
 }
 
@@ -358,23 +326,19 @@ func sleepTicks(d timeUnit) {
 // A local `timespec{}` whose address is passed to clock_gettime has an escaping
 // address, so the compiler allocates it through runtime.alloc on every clock
 // read - two arena allocations per time.Now (wall and monotonic). One domain is
-// one thread, so a package-level scratch cannot be raced; it is per-process, and
-// spawn forks.
+// one thread, so a package-level scratch cannot be raced; it is per-process,
+// and spawn forks.
 clockScratch timespec
 
 func getTime(clock int32) (r0 uint64) {
 	clock_gettime(clock, &clockScratch)
-	return uint64(clockScratch.tv_sec)*1000*1000*1000 + uint64(clockScratch.tv_nsec)
+	return uint64(clockScratch.tv_sec) * 1000 * 1000 * 1000 + uint64(clockScratch.tv_nsec)
 }
 
 // Return monotonic time in nanoseconds.
-func monotime() (r0 uint64) {
-	return getTime(clock_MONOTONIC_RAW)
-}
+func monotime() (r0 uint64) { return getTime(clock_MONOTONIC_RAW) }
 
-func ticks() (r0 timeUnit) {
-	return timeUnit(monotime())
-}
+func ticks() (r0 timeUnit) { return timeUnit(monotime()) }
 
 //:linkname now time.now
 func now() (sec int64, nsec int32, mono int64) {
@@ -393,10 +357,10 @@ func syscall_Exit(code int32) {
 }
 
 // procPin/procUnpin: no-ops, defined directly in sync/atomic.
-
 func allocateHeap() {
 	// No-op: heap is removed. Arena only.
 }
+
 // sleepFutex is the no-netpoller timer: WaitUntil times it out and nothing
 // wakes it, so it is a sleep with a deadline.
 sleepFutex futex
@@ -415,29 +379,24 @@ func waitForEvents() {
 // arenaRootSegCap is the capacity of one ROOT segment. The root heap grows in
 // segments of this size and never reserves its worst case up front; native maps
 // are virtual and overcommitted, and cleaning granularity is what sets 1 MiB.
-func arenaRootSegCap() (n uintptr) {
-	return uintptr(1) * 1024 * 1024
-}
+func arenaRootSegCap() (n uintptr) { return uintptr(1) * 1024 * 1024 }
 
 // arenaDomainSegCap is the DOMAIN segment: DomainRoot, the carved tables and
 // the first root data. One MiB leaves almost all of it as usable root space.
-func arenaDomainSegCap() (n uintptr) {
-	return uintptr(1) * 1024 * 1024
-}
+func arenaDomainSegCap() (n uintptr) { return uintptr(1) * 1024 * 1024 }
 
 // arenaPhaseChainCap is the overflow class of a phase scope, a request arena or
 // a sovereign data arena: long-lived arenas that are still released at a
 // boundary. Their chains are large because they are few and their capacity is
-// their point; native mappings are virtual, so the cap costs address space only.
-func arenaPhaseChainCap() (n uintptr) {
-	return uintptr(64) * 1024 * 1024
-}
+// their point; native mappings are virtual, so the cap costs address space
+// only.
+func arenaPhaseChainCap() (n uintptr) { return uintptr(64) * 1024 * 1024 }
 
 // sysMemCeiling is the live mapped-bytes limit this program asked for, or 0 for
-// none. Under a cgroup limit the kernel's OOM killer sends SIGKILL, which leaves
-// no stack and names no allocation; a ceiling below the cgroup's turns that into
-// a panic at the request that crossed it. The runtime supplies the mechanism,
-// the program sets the number.
+// none. Under a cgroup limit the kernel's OOM killer sends SIGKILL, which
+// leaves no stack and names no allocation; a ceiling below the cgroup's turns
+// that into a panic at the request that crossed it. The runtime supplies the
+// mechanism, the program sets the number.
 sysMemCeiling uint64
 
 // sysMapTrace is the size at or above which sysMap names the mapping it makes,
@@ -446,15 +405,11 @@ sysMemCeiling uint64
 // which request did it.
 
 // SysSetMapTrace sets that threshold. 0 disables it.
-func SysSetMapTrace(n uintptr) {
-	sysMapTrace = n
-}
+func SysSetMapTrace(n uintptr) { sysMapTrace = n }
 
 // sysMapTraceOne reports one mapping, with the live total and the requesters.
 func sysMapTraceOne(size uintptr) {
-	if sysMapTrace == 0 || size < sysMapTrace {
-		return
-	}
+	if sysMapTrace == 0 || size < sysMapTrace { return }
 	printFD = 2
 	printstring("sysMap ")
 	printuint64(uint64(size))
@@ -468,9 +423,7 @@ func sysMapTraceOne(size uintptr) {
 
 // SysSetMemoryCeiling makes every mapping past n live bytes die with a stack.
 // n == 0 disables it. Call it once at startup, before the work begins.
-func SysSetMemoryCeiling(n uint64) {
-	sysMemCeiling = n
-}
+func SysSetMemoryCeiling(n uint64) { sysMemCeiling = n }
 
 // sysMapDie reports a mapping the program cannot have and dies.
 //
@@ -493,29 +446,26 @@ func sysMapDie(size uintptr) {
 // sysMap returns a zeroed, page-aligned region of size bytes, and dies rather
 // than returning nil. Anonymous private memory: the caller owns it outright.
 //
-// The arena allocator needs a single primitive that both platforms can
-// provide. Native pages come from mmap; wasm derives them from linear
-// memory growth.
+// The arena allocator needs a single primitive that both platforms can provide.
+// Native pages come from mmap; wasm derives them from linear memory growth.
 func sysMap(size uintptr) (out unsafe.Pointer) {
-	p := mmap(nil, size, flag_PROT_READ|flag_PROT_WRITE,
-		flag_MAP_PRIVATE|flag_MAP_ANONYMOUS, -1, 0)
+	p := mmap(nil, size, flag_PROT_READ | flag_PROT_WRITE, flag_MAP_PRIVATE | flag_MAP_ANONYMOUS, -1, 0)
 	if uintptr(p) == ^uintptr(0) {
 		sysMapDie(size)
 		return nil
 	}
 	RecordSysMap(size)
 	sysMapTraceOne(size)
-	if sysMemCeiling != 0 && sysMapBytes-sysUnmapBytes > sysMemCeiling {
+	if sysMemCeiling != 0 && sysMapBytes - sysUnmapBytes > sysMemCeiling {
 		sysMapDie(size)
 	}
 	return p
 }
 
-// sysMapShared is sysMap with MAP_SHARED, for memory both sides of a
-// process boundary write to. Only meaningful where fork exists.
+// sysMapShared is sysMap with MAP_SHARED, for memory both sides of a process
+// boundary write to. Only meaningful where fork exists.
 func sysMapShared(size uintptr) (out unsafe.Pointer) {
-	p := mmap(nil, size, flag_PROT_READ|flag_PROT_WRITE,
-		flag_MAP_SHARED|flag_MAP_ANONYMOUS, -1, 0)
+	p := mmap(nil, size, flag_PROT_READ | flag_PROT_WRITE, flag_MAP_SHARED | flag_MAP_ANONYMOUS, -1, 0)
 	if uintptr(p) == ^uintptr(0) {
 		sysMapDie(size)
 		return nil
@@ -531,9 +481,7 @@ func sysMapShared(size uintptr) (out unsafe.Pointer) {
 protectFreeArmed bool
 
 // SetProtectFree arms the inaccessible-free mode.
-func SetProtectFree(on bool) {
-	protectFreeArmed = on
-}
+func SetProtectFree(on bool) { protectFreeArmed = on }
 
 // int32 moxie_addr_mapped(void *p);
 //
@@ -545,15 +493,11 @@ func sysUnmap(p unsafe.Pointer, size uintptr) {
 	// Only large regions: reserving the address space of every freed frame
 	// exhausts it, and the compiler frees millions of frames. A megabyte and up
 	// is where a use-after-free is worth an address.
-	if protectFreeArmed && size >= (1<<20) {
-		if mprotect(p, size, flag_PROT_NONE) == 0 {
-			return
-		}
+	if protectFreeArmed && size >= (1 << 20) {
+		if mprotect(p, size, flag_PROT_NONE) == 0 { return }
 	}
 	munmap(p, size)
 }
 
 // codeAddrLimit is the upper bound of a plausible TEXT address on this target.
-func codeAddrLimit() (n uintptr) {
-	return 0x00007f0000000000
-}
+func codeAddrLimit() (n uintptr) { return 0x00007f0000000000 }

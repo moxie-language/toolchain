@@ -1,5 +1,4 @@
 //:build js && wasm
-
 package runtime
 
 import (
@@ -12,7 +11,7 @@ import (
 // page and for every domain Worker.
 
 //:wasmimport bridge channel_create
-func bridgeChannelCreate(slotSize, slotCount int32) (out int32)
+func bridgeChannelCreate(slotSize int32, slotCount int32) (out int32)
 
 //:wasmimport bridge channel_send
 func bridgeChannelSend(handle int32, srcPtr *byte, srcLen int32)
@@ -33,9 +32,9 @@ func bridgeSpawnDomain(fnIdx int32, argPtr *byte, argLen int32, chanHandlesPtr *
 func bridgeIsWorkerContext() (out int32)
 
 // SpawnChannelCreate creates a SAB-backed channel for use across a spawn
-// boundary. slotSize and slotCount must both be powers of two; slotSize
-// >= 64. Returns an opaque int32 handle stored as a uintptr.
-func SpawnChannelCreate(slotSize, slotCount int32) (out uintptr) {
+// boundary. slotSize and slotCount must both be powers of two; slotSize >= 64.
+// Returns an opaque int32 handle stored as a uintptr.
+func SpawnChannelCreate(slotSize int32, slotCount int32) (out uintptr) {
 	return uintptr(bridgeChannelCreate(slotSize, slotCount))
 }
 
@@ -44,30 +43,29 @@ func SpawnChannelSend(handle uintptr, data unsafe.Pointer, n int32) {
 	bridgeChannelSend(int32(handle), (*byte)(data), n)
 }
 
-// SpawnChannelRecv receives into dst from a SAB channel. Returns byte count
-// or -1 if the channel is closed.
+// SpawnChannelRecv receives into dst from a SAB channel. Returns byte count or
+// -1 if the channel is closed.
 func SpawnChannelRecv(handle uintptr, dst unsafe.Pointer, nbytes int32) (out int32) {
 	return bridgeChannelRecv(int32(handle), (*byte)(dst), nbytes)
 }
 
-// SpawnChannelTryRecv is the non-blocking probe: -2 means nothing is queued,
-// -1 means closed. A select arm uses it, because a domain has one thread and
+// SpawnChannelTryRecv is the non-blocking probe: -2 means nothing is queued, -1
+// means closed. A select arm uses it, because a domain has one thread and
 // blocking on one arm would stop it from ever looking at the others.
 func SpawnChannelTryRecv(handle uintptr, dst unsafe.Pointer, nbytes int32) (out int32) {
 	return bridgeChannelTryRecv(int32(handle), (*byte)(dst), nbytes)
 }
 
 // SpawnChannelClose marks a SAB channel as closed.
-func SpawnChannelClose(handle uintptr) {
-	bridgeChannelClose(int32(handle))
-}
+func SpawnChannelClose(handle uintptr) { bridgeChannelClose(int32(handle)) }
 
 // SpawnDomain creates a new Worker running the spawned function at fnIdx.
-// argPtr/argLen carry serialized scalar args; chanHandlesPtr/nChans carry
-// int32 SAB handles. Called by compiler-emitted spawn site code.
+// argPtr/argLen carry serialized scalar args; chanHandlesPtr/nChans carry int32
+// SAB handles. Called by compiler-emitted spawn site code.
 //
 // Panics if not running inside a Web Worker: channel_recv uses Atomics.wait
-// which is forbidden on the main browser thread. See moxie/wasm deployment docs.
+// which is forbidden on the main browser thread. See moxie/wasm deployment
+// docs.
 func SpawnDomain(fnIdx int32, argPtr unsafe.Pointer, argLen int32, chanHandlesPtr unsafe.Pointer, nChans int32, breakerHandle int32) {
 	if bridgeIsWorkerContext() == 0 {
 		runtimePanic("moxie/spawn: wasm binary must be loaded inside a Web Worker - channel_recv uses Atomics.wait which is blocked on the main thread")
@@ -81,14 +79,12 @@ func SpawnDomain(fnIdx int32, argPtr unsafe.Pointer, argLen int32, chanHandlesPt
 // tryPipeSend/tryPipeRecv/PipeChanCloseSignal instead of the in-runtime queue.
 // On native those move bytes through mmap'd SPSC rings; on wasm the same rings
 // live in JavaScript behind an opaque int32 handle, so this file supplies the
-// wasm implementation of that same seam. Nothing in chan.mx changes per
-// target - only these three symbols differ.
+// wasm implementation of that same seam. Nothing in chan.mx changes per target
+// - only these three symbols differ.
 
 // sabHandleOf returns the boundary handle for a channel, or 0 if it is local.
 func sabHandleOf(ch *channel) (out uintptr) {
-	if ch == nil || ch.class != chanClassShared {
-		return 0
-	}
+	if ch == nil || ch.class != chanClassShared { return 0 }
 	return ch.sabHandle
 }
 
@@ -100,9 +96,7 @@ func sabHandleOf(ch *channel) (out uintptr) {
 // never crossed a boundary gets one created here, from the compiler's element
 // size.
 func SpawnChannelHandle(ch *channel, slotSize int32, slotCount int32) (out int32) {
-	if ch == nil {
-		return 0
-	}
+	if ch == nil { return 0 }
 	if ch.class == chanClassShared && ch.sabHandle != 0 {
 		return int32(ch.sabHandle)
 	}
@@ -111,15 +105,13 @@ func SpawnChannelHandle(ch *channel, slotSize int32, slotCount int32) (out int32
 	return int32(h)
 }
 
-// MarkChannelSAB tags a channel as sitting on a wasm spawn boundary and
-// records the ring handle the host created for it. The parent calls this for
-// each channel it passes to spawn(); afterwards send and receive on that
-// channel reach the far side without the compiler having to track the value
-// through every copy and reload.
+// MarkChannelSAB tags a channel as sitting on a wasm spawn boundary and records
+// the ring handle the host created for it. The parent calls this for each
+// channel it passes to spawn(); afterwards send and receive on that channel
+// reach the far side without the compiler having to track the value through
+// every copy and reload.
 func MarkChannelSAB(ch *channel, handle uintptr) {
-	if ch == nil {
-		return
-	}
+	if ch == nil { return }
 	ch.class = chanClassShared
 	ch.sabHandle = handle
 }
@@ -138,15 +130,12 @@ func breakerFallback() (out *channel) {
 // compiles and simply never takes that arm.
 func shutdownPending() (ok bool) { return false }
 
-
 // SpawnChannelWrap builds the child's view of a boundary channel from the
-// handle that arrived in the spawn argument list. __spawn_entry calls it so
-// the target function receives an ordinary channel it can send, receive and
-// close on; the handle inside routes those operations to the same ring.
+// handle that arrived in the spawn argument list. __spawn_entry calls it so the
+// target function receives an ordinary channel it can send, receive and close
+// on; the handle inside routes those operations to the same ring.
 func SpawnChannelWrap(handle uintptr, elementSize uintptr) (ch *channel) {
-	if handle == 0 {
-		return nil
-	}
+	if handle == 0 { return nil }
 	// A boundary channel is a mailbox with at least one slot; the host owns the
 	// ring's depth, so the wrapper reports the minimum capacity rather than the
 	// parent's declared size, which the handle does not carry.
@@ -167,9 +156,7 @@ wasmBreakerHandle uintptr
 // __spawn_entry before the target runs, so the target's `closed` result is the
 // shared ring from its first instruction.
 func WasmBreakerSet(handle uintptr) {
-	if handle == 0 {
-		return
-	}
+	if handle == 0 { return }
 	wasmBreakerHandle = handle
 	DomainClosed = SpawnChannelWrap(handle, 0)
 }
@@ -178,9 +165,7 @@ func WasmBreakerSet(handle uintptr) {
 // parent's `<-done` and every other holder of the breaker. Idempotent, because
 // the target may already have closed it with close(closed).
 func WasmBreakerClose() {
-	if wasmBreakerHandle == 0 {
-		return
-	}
+	if wasmBreakerHandle == 0 { return }
 	SpawnChannelClose(wasmBreakerHandle)
 }
 
@@ -190,17 +175,13 @@ func WasmBreakerClose() {
 // codecFrameDecode) because the select ABI needs them on both targets.
 func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType) (out bool) {
 	h := sabHandleOf(ch)
-	if h == 0 {
-		return false
-	}
+	if h == 0 { return false }
 	if c == nil && td == nil {
 		SpawnChannelSend(h, value, int32(ch.elementSize))
 		return true
 	}
 	frame, ok := codecFrameEncode(c, td, value, ch.elementSize)
-	if !ok {
-		return false
-	}
+	if !ok { return false }
 	if len(frame) == 0 {
 		SpawnChannelSend(h, nil, 0)
 		return true
@@ -212,33 +193,25 @@ func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType)
 // tryPipeRecv reads one value from the boundary ring. A closed ring (-1)
 // reports ok=false, matching the local receiver's behaviour on a closed
 // channel.
-func (ch *channel) tryPipeRecv(value unsafe.Pointer, c moxie.Codec, td *RawType) (received, ok bool) {
+func (ch *channel) tryPipeRecv(value unsafe.Pointer, c moxie.Codec, td *RawType) (received bool, ok bool) {
 	h := sabHandleOf(ch)
-	if h == 0 {
-		return false, false
-	}
+	if h == 0 { return false, false }
 	if c == nil && td == nil {
 		// `got`, not `n`: the no-shadowing rule takes a name for the whole
 		// block, so a nested `n` here would shadow the function-body `n` below.
 		// Non-blocking: this is the select path. A direct receive goes through
 		// PipeChanRecvRaw, which waits.
 		got := SpawnChannelTryRecv(h, value, int32(ch.elementSize))
-		if got < 0 {
-			return false, false
-		}
+		if got < 0 { return false, false }
 		return true, true
 	}
 	buf := []byte{:sabFrameMax}
 	n := SpawnChannelTryRecv(h, unsafe.Pointer(&buf[0]), int32(len(buf)))
-	if n < 0 {
-		return false, false
-	}
+	if n < 0 { return false, false }
 	if n > int32(len(buf)) {
 		runtimePanic("moxie/spawn: boundary frame exceeds the receive buffer")
 	}
-	if value == nil {
-		return true, true
-	}
+	if value == nil { return true, true }
 	if !codecFrameDecode(c, td, value, ch.elementSize, buf[:n]) {
 		return true, false
 	}
@@ -250,13 +223,12 @@ func (ch *channel) tryPipeRecv(value unsafe.Pointer, c moxie.Codec, td *RawType)
 // owned by the JS bridge (spawn_wasm.mx passes an opaque handle), so there is
 // no mapping of this address space to refcount. The worker's memory is the
 // lifetime, and it is reclaimed with the worker.
-func channelDropRings(ch *channel) {}
+func channelDropRings(ch *channel) {
+}
 
 func PipeChanCloseSignal(ch *channel) {
 	h := sabHandleOf(ch)
-	if h == 0 {
-		return
-	}
+	if h == 0 { return }
 	SpawnChannelClose(h)
 }
 
@@ -273,30 +245,24 @@ func PipeChanCloseSignal(ch *channel) {
 // is a fail-loud panic, not a silent truncation.
 sabFrameMax = 1 << 20
 
-// PipeChanSendRaw / PipeChanRecvRaw are the routes chanSend/chanRecv take for
-// a spawn-bound channel whose element holds no references: the element's bytes
+// PipeChanSendRaw / PipeChanRecvRaw are the routes chanSend/chanRecv take for a
+// spawn-bound channel whose element holds no references: the element's bytes
 // ARE the message. On native they use the mmap rings; on wasm the same message
 // goes over the SAB bridge. They must NOT be stubs - a false return drops the
 // value silently, which is how every wasm spawn channel sent into the void
 // while its receiver waited on an empty ring.
 func PipeChanSendRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
-	if ch == nil || ch.class != chanClassShared {
-		return false
-	}
+	if ch == nil || ch.class != chanClassShared { return false }
 	return ch.tryPipeSend(ptr, nil, nil)
 }
 
 func PipeChanRecvRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
-	if ch == nil || ch.class != chanClassShared {
-		return false
-	}
+	if ch == nil || ch.class != chanClassShared { return false }
 	// The direct receive waits: the ring blocks in Atomics.wait until a frame
 	// arrives or the peer closes, which is what `<-ch` means. The select path
 	// uses tryPipeRecv, which never waits.
 	h := sabHandleOf(ch)
-	if h == 0 {
-		return false
-	}
+	if h == 0 { return false }
 	return SpawnChannelRecv(h, ptr, int32(ch.elementSize)) >= 0
 }
 
@@ -318,9 +284,7 @@ func SharedBuffer(n int32) (b []byte) {
 func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) {
 	if ch != nil && ch.class == chanClassShared && ch.sabHandle != 0 {
 		frame, ok := codecFrameEncode(nil, td, value, ch.elementSize)
-		if !ok {
-			return
-		}
+		if !ok { return }
 		if len(frame) == 0 {
 			SpawnChannelSend(ch.sabHandle, nil, 0)
 			return
@@ -335,9 +299,7 @@ func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 	if ch != nil && ch.class == chanClassShared && ch.sabHandle != 0 {
 		buf := []byte{:sabFrameMax}
 		n := SpawnChannelRecv(ch.sabHandle, unsafe.Pointer(&buf[0]), int32(len(buf)))
-		if n <= 0 {
-			return false
-		}
+		if n <= 0 { return false }
 		if n > int32(len(buf)) {
 			runtimePanic("moxie/spawn: boundary frame exceeds the receive buffer")
 		}
@@ -347,13 +309,10 @@ func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 }
 
 // ChanSendDual is declared below.
-
 func ChanSendDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) {
 	if ch != nil && ch.class == chanClassShared && ch.sabHandle != 0 {
 		frame, ok := codecFrameEncode(c, nil, value, ch.elementSize)
-		if !ok {
-			return
-		}
+		if !ok { return }
 		if len(frame) == 0 {
 			SpawnChannelSend(ch.sabHandle, nil, 0)
 			return
@@ -368,9 +327,7 @@ func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelO
 	if ch != nil && ch.class == chanClassShared && ch.sabHandle != 0 {
 		buf := []byte{:sabFrameMax}
 		n := SpawnChannelRecv(ch.sabHandle, unsafe.Pointer(&buf[0]), int32(len(buf)))
-		if n <= 0 {
-			return false
-		}
+		if n <= 0 { return false }
 		if n > int32(len(buf)) {
 			runtimePanic("moxie/spawn: boundary frame exceeds the receive buffer")
 		}

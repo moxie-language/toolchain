@@ -1,7 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package flate
 
 import (
@@ -11,40 +10,42 @@ import (
 )
 
 // hcode is a huffman code with a bit code and bit length.
-type hcode struct {
-	code, len uint16
+type hcode struct{
+	code uint16
+	len uint16
 }
 
-type huffmanEncoder struct {
-	codes     []hcode
+type huffmanEncoder struct{
+	codes []hcode
 	freqcache []literalNode
-	bitCount  []int32
+	bitCount []int32
 }
 
-type literalNode struct {
+type literalNode struct{
 	literal uint16
-	freq    int32
+	freq int32
 }
 
 // A levelInfo describes the state of the constructed tree for a given depth.
-type levelInfo struct {
-	// Our level.  for better printing
+type levelInfo struct{
 	level int32
-
-	// The frequency of the last node at this level
 	lastFreq int32
-
-	// The frequency of the next character to add to this level
 	nextCharFreq int32
-
-	// The frequency of the next pair (from level below) to add to this level.
-	// Only valid if the "needed" value of the next lower level is 0.
 	nextPairFreq int32
-
-	// The number of chains remaining to generate for this level before moving
-	// up to the next level
 	needed int32
 }
+
+// Our level. for better printing
+
+// The frequency of the last node at this level
+
+// The frequency of the next character to add to this level
+
+// The frequency of the next pair (from level below) to add to this level.
+// Only valid if the "needed" value of the next lower level is 0.
+
+// The number of chains remaining to generate for this level before moving up to
+// the next level
 
 // set sets the code and length of an hcode.
 func (h *hcode) set(code uint16, length uint16) {
@@ -52,7 +53,9 @@ func (h *hcode) set(code uint16, length uint16) {
 	h.code = code
 }
 
-func maxNode() (n literalNode) { return literalNode{uint16(math.MaxUint16), math.MaxInt32} }
+func maxNode() (n literalNode) {
+	return literalNode{uint16(math.MaxUint16), math.MaxInt32}
+}
 
 func newHuffmanEncoder(size int32) (h *huffmanEncoder) {
 	return &huffmanEncoder{codes: []hcode{:size}, bitCount: []int32{:17}}
@@ -68,7 +71,7 @@ func generateFixedLiteralEncoding() (enc *huffmanEncoder) {
 		var size uint16
 		switch {
 		case ch < 144:
-			// size 8, 000110000  .. 10111111
+			// size 8, 000110000 .. 10111111
 			code = ch + 48
 			size = 8
 		case ch < 256:
@@ -101,77 +104,61 @@ func generateFixedOffsetEncoding() (enc *huffmanEncoder) {
 func (h *huffmanEncoder) bitLength(freq []int32) (totalBits int32) {
 	var total int32
 	for i, f := range freq {
-		if f != 0 {
-			total += int32(f) * int32(h.codes[i].len)
-		}
+		if f != 0 { total += int32(f) * int32(h.codes[i].len) }
 	}
 	return total
 }
 
 maxBitsLimit = 16
 
-// bitCounts computes the number of literals assigned to each bit size in the Huffman encoding.
+// bitCounts computes the number of literals assigned to each bit size in the
+// Huffman encoding.
 // It is only called when list.length >= 3.
 // The cases of 0, 1, and 2 literals are handled by special case code.
 //
-// list is an array of the literals with non-zero frequencies
-// and their associated frequencies. The array is in order of increasing
-// frequency and has as its last element a special element with frequency
-// MaxInt32.
+// list is an array of the literals with non-zero frequencies and their
+// associated frequencies. The array is in order of increasing frequency and has
+// as its last element a special element with frequency MaxInt32.
 //
-// maxBits is the maximum number of bits that should be used to encode any literal.
+// maxBits is the maximum number of bits that should be used to encode any
+// literal.
 // It must be less than 16.
 //
-// bitCounts returns an integer slice in which slice[i] indicates the number of literals
-// that should be encoded in i bits.
+// bitCounts returns an integer slice in which slice[i] indicates the number of
+// literals that should be encoded in i bits.
 func (h *huffmanEncoder) bitCounts(list []literalNode, maxBits int32) (out []int32) {
-	if maxBits >= maxBitsLimit {
-		panic("flate: maxBits too large")
-	}
+	if maxBits >= maxBitsLimit { panic("flate: maxBits too large") }
 	n := int32(len(list))
 	// resize, not list[0:n+1]: a sub-slice is a copy, so the sentinel store
 	// below would land in the copy and the encoder would be built without it.
-	list = resize(list, n+1)
+	list = resize(list, n + 1)
 	list[n] = maxNode()
-
-	// The tree can't have greater depth than n - 1, no matter what. This
-	// saves a little bit of work in some small cases
-	if maxBits > n-1 {
-		maxBits = n - 1
-	}
-
+	// The tree can't have greater depth than n - 1, no matter what. This saves
+	// a little bit of work in some small cases
+	if maxBits > n - 1 { maxBits = n - 1 }
 	// Create information about each of the levels.
-	// A bogus "Level 0" whose sole purpose is so that
-	// level1.prev.needed==0.  This makes level1.nextPairFreq
-	// be a legitimate value that never gets chosen.
+	// A bogus "Level 0" whose sole purpose is so that level1.prev.needed==0.
+	// This makes level1.nextPairFreq be a legitimate value that never gets
+	// chosen.
 	levels := []levelInfo{:maxBitsLimit}
-	// leafCounts[i] counts the number of literals at the left
-	// of ancestors of the rightmost node at level i.
-	// leafCounts[i][j] is the number of literals at the left
-	// of the level j ancestor.
+	// leafCounts[i] counts the number of literals at the left of ancestors of
+	// the rightmost node at level i.
+	// leafCounts[i][j] is the number of literals at the left of the level j
+	// ancestor.
 	leafCounts := [][]int32{:maxBitsLimit}
 	for i := int32(0); i < maxBitsLimit; i++ {
 		leafCounts[i] = []int32{:maxBitsLimit}
 	}
-
 	for lv := int32(1); lv <= maxBits; lv++ {
 		// For every level, the first two items are the first two characters.
 		// We initialize the levels as if we had already figured this out.
-		levels[lv] = levelInfo{
-			level:        lv,
-			lastFreq:     list[1].freq,
-			nextCharFreq: list[2].freq,
-			nextPairFreq: list[0].freq + list[1].freq,
-		}
+		levels[lv] = levelInfo{level: lv, lastFreq: list[1].freq, nextCharFreq: list[2].freq, nextPairFreq: list[0].freq + list[1].freq}
 		leafCounts[lv][lv] = 2
-		if lv == 1 {
-			levels[lv].nextPairFreq = math.MaxInt32
-		}
+		if lv == 1 { levels[lv].nextPairFreq = math.MaxInt32 }
 	}
-
-	// We need a total of 2*n - 2 items at top level and have already generated 2.
-	levels[maxBits].needed = 2*n - 4
-
+	// We need a total of 2*n - 2 items at top level and have already generated
+	// 2.
+	levels[maxBits].needed = 2 * n - 4
 	level := maxBits
 	// Declared once, outside the loop: declarations in a loop in a
 	// self-mutating method are rejected, and the scratch would otherwise be
@@ -179,7 +166,7 @@ func (h *huffmanEncoder) bitCounts(list []literalNode, maxBits int32) (out []int
 	var l *levelInfo
 	var prevFreq int32
 	var cnt int32
-	for {
+	for  {
 		l = &levels[level]
 		if l.nextPairFreq == math.MaxInt32 && l.nextCharFreq == math.MaxInt32 {
 			// We've run out of both leaves and pairs.
@@ -187,11 +174,10 @@ func (h *huffmanEncoder) bitCounts(list []literalNode, maxBits int32) (out []int
 			// To make sure we never come back to this level or any lower level,
 			// set nextPairFreq impossibly large.
 			l.needed = 0
-			levels[level+1].nextPairFreq = math.MaxInt32
+			levels[level + 1].nextPairFreq = math.MaxInt32
 			level++
 			continue
 		}
-
 		prevFreq = l.lastFreq
 		if l.nextCharFreq < l.nextPairFreq {
 			// The next item on this row is a leaf node.
@@ -202,55 +188,50 @@ func (h *huffmanEncoder) bitCounts(list []literalNode, maxBits int32) (out []int
 			l.nextCharFreq = list[cnt].freq
 		} else {
 			// The next item on this row is a pair from the previous row.
-			// nextPairFreq isn't valid until we generate two
-			// more values in the level below
+			// nextPairFreq isn't valid until we generate two more values in the
+			// level below
 			l.lastFreq = l.nextPairFreq
-			// Take leaf counts from the lower level, except counts[level] remains
-			// the same. By INDEX: `leafCounts[level][:level]` is a COPY in Moxie
-			// (there is no aliasing), so `copy` into it wrote into a temporary and
-			// the row was never updated - every literal ended up at maxBits and
-			// the code-length table came out as five one-bit codes, which a
-			// reference inflater rejects.
+			// Take leaf counts from the lower level, except counts[level]
+			// remains the same. By INDEX: `leafCounts[level][:level]` is a COPY
+			// in Moxie (there is no aliasing), so `copy` into it wrote into a
+			// temporary and the row was never updated - every literal ended up
+			// at maxBits and the code-length table came out as five one-bit
+			// codes, which a reference inflater rejects.
 			for lc := int32(0); lc < level; lc++ {
-				leafCounts[level][lc] = leafCounts[level-1][lc]
+				leafCounts[level][lc] = leafCounts[level - 1][lc]
 			}
-			levels[l.level-1].needed = 2
+			levels[l.level - 1].needed = 2
 		}
-
 		if l.needed--; l.needed == 0 {
 			// We've done everything we need to do for this level.
-			// Continue calculating one level up. Fill in nextPairFreq
-			// of that level with the sum of the two nodes we've just calculated on
-			// this level.
+			// Continue calculating one level up. Fill in nextPairFreq of that
+			// level with the sum of the two nodes we've just calculated on this
+			// level.
 			if l.level == maxBits {
 				// All done!
 				break
 			}
-			levels[l.level+1].nextPairFreq = prevFreq + l.lastFreq
+			levels[l.level + 1].nextPairFreq = prevFreq + l.lastFreq
 			level++
 		} else {
 			// If we stole from below, move down temporarily to replenish it.
-			for levels[level-1].needed > 0 {
-				level--
-			}
+			for levels[level - 1].needed > 0 { level-- }
 		}
 	}
-
 	// Somethings is wrong if at the end, the top level is null or hasn't used
 	// all of the leaves.
 	if leafCounts[maxBits][maxBits] != n {
 		panic("leafCounts[maxBits][maxBits] != n")
 	}
-
 	// resize, not h.bitCount[:...]: a sub-slice is a copy, so the counts were
 	// written into one and the returned slice was zeros.
-	bitCount := resize(h.bitCount, maxBits+1)
+	bitCount := resize(h.bitCount, maxBits + 1)
 	nb := 1
 	counts := leafCounts[maxBits]
 	for lv := maxBits; lv > 0; lv-- {
-		// chain.leafCount gives the number of literals requiring at least "bits"
-		// bits to encode.
-		bitCount[nb] = counts[lv] - counts[lv-1]
+		// chain.leafCount gives the number of literals requiring at least
+		// "bits" bits to encode.
+		bitCount[nb] = counts[lv] - counts[lv - 1]
 		nb++
 	}
 	return bitCount
@@ -266,38 +247,36 @@ func (h *huffmanEncoder) assignEncodingAndSize(bitCount []int32, list []literalN
 	var chunk []literalNode
 	for n, nb := range bitCount {
 		code <<= 1
-		if n == 0 || nb == 0 {
-			continue
-		}
-		// The literals list[len(list)-bits] .. list[len(list)-bits]
-		// are encoded using "bits" bits, and get the values
-		// code, code + 1, ....  The code values are
-		// assigned in literal order (not frequency order).
-		chunk = list[len(list)-int32(nb):]
-
+		if n == 0 || nb == 0 { continue }
+		// The literals list[len(list)-bits] .. list[len(list)-bits] are encoded
+		// using "bits" bits, and get the values code, code + 1, .... The code
+		// values are assigned in literal order (not frequency order).
+		chunk = list[len(list) - int32(nb):]
 		h.sortByLiteral(chunk)
 		for _, node := range chunk {
 			h.codes[node.literal] = hcode{code: reverseBits(code, uint8(n)), len: uint16(n)}
 			code++
 		}
-		list = list[0 : len(list)-int32(nb)]
+		list = list[0:len(list) - int32(nb)]
 	}
 }
 
-// Update this Huffman Code object to be the minimum code for the specified frequency count.
+// Update this Huffman Code object to be the minimum code for the specified
+// frequency count.
 //
-// freq is an array of frequencies, in which freq[i] gives the frequency of literal i.
-// maxBits  The maximum number of bits to use for any literal.
+// freq is an array of frequencies, in which freq[i] gives the frequency of
+// literal i.
+// maxBits The maximum number of bits to use for any literal.
 func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 	if h.freqcache == nil {
 		// Allocate a reusable buffer with the longest possible frequency table.
 		// Possible lengths are codegenCodeCount, offsetCodeCount and maxNumLit.
 		// The largest of these is maxNumLit, so we allocate for that case.
-		h.freqcache = []literalNode{:maxNumLit+1}
+		h.freqcache = []literalNode{:maxNumLit + 1}
 	}
 	// resize, not h.freqcache[:...]: the list is built by writing into it, and
 	// a sub-slice is a copy, so every code came out zero-length.
-	list := resize(h.freqcache, int32(len(freq))+1)
+	list := resize(h.freqcache, int32(len(freq)) + 1)
 	// Number of non-zero literals
 	count := 0
 	// Set list to be the set of all non-zero literals and their frequencies
@@ -305,15 +284,12 @@ func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 		if f != 0 {
 			list[count] = literalNode{uint16(i), f}
 			count++
-		} else {
-			h.codes[i].len = 0
-		}
+		} else { h.codes[i].len = 0 }
 	}
-
 	list = resize(list, count)
 	if count <= 2 {
-		// Handle the small cases here, because they are awkward for the general case code. With
-		// two or fewer literals, everything has bit length 1.
+		// Handle the small cases here, because they are awkward for the general
+		// case code. With two or fewer literals, everything has bit length 1.
 		for i, node := range list {
 			// "list" is in order of increasing literal value.
 			h.codes[node.literal].set(uint16(i), 1)
@@ -321,7 +297,6 @@ func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 		return
 	}
 	h.sortByFreq(list)
-
 	// Get the number of literals for each bit count
 	bitCount := h.bitCounts(list, maxBits)
 	// And do the assignment
@@ -340,23 +315,15 @@ func (h *huffmanEncoder) sortByFreq(a []literalNode) {
 	slices.SortFunc(a, cmpLiteralNodeFreq)
 }
 
-func cmpLiteralNode(a, b literalNode) (r int32) {
-	if a.literal < b.literal {
-		return -1
-	}
-	if a.literal > b.literal {
-		return 1
-	}
+func cmpLiteralNode(a literalNode, b literalNode) (r int32) {
+	if a.literal < b.literal { return -1 }
+	if a.literal > b.literal { return 1 }
 	return 0
 }
 
-func cmpLiteralNodeFreq(a, b literalNode) (r int32) {
-	if a.freq == b.freq {
-		return cmpLiteralNode(a, b)
-	}
-	if a.freq < b.freq {
-		return -1
-	}
+func cmpLiteralNodeFreq(a literalNode, b literalNode) (r int32) {
+	if a.freq == b.freq { return cmpLiteralNode(a, b) }
+	if a.freq < b.freq { return -1 }
 	return 1
 }
 

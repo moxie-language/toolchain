@@ -1,21 +1,20 @@
 //:build linux && !baremetal
-
 package runtime
 
-// ChaCha12 keystream generator used by the secure allocator to fill its
-// noise buffer once at process init.
+// ChaCha12 keystream generator used by the secure allocator to fill its noise
+// buffer once at process init.
 //
 // This is a minimal port of github.com/aead/chacha20/chacha (generic path
-// only). It lives inside the runtime package because importing a separate
-// frand package would create a cycle: runtime → frand → encoding/binary
-// → errors → runtime. The chacha primitive has no external dependencies,
-// so it sits next to the secure allocator with no fan-out.
+// only). It lives inside the runtime package because importing a separate frand
+// package would create a cycle: runtime → frand → encoding/binary →
+// errors → runtime. The chacha primitive has no external dependencies, so it
+// sits next to the secure allocator with no fan-out.
 //
 // Only the bare-minimum surface is exposed to secalloc.mx:
-//   - secChachaXORKeyStream(dst, src, nonce, key, rounds)
-// 8-byte nonce only, no XChaCha20, no IETF 96-bit nonce, no Cipher struct.
+// - secChachaXORKeyStream(dst, src, nonce, key, rounds) 8-byte nonce only, no
+// XChaCha20, no IETF 96-bit nonce, no Cipher struct.
+secChachaKeySize = 32
 
-secChachaKeySize   = 32
 secChachaNonceSize int32 = 8
 
 func _secChachaSigma() (out []uint32) {
@@ -27,7 +26,7 @@ func _secChachaSigma() (out []uint32) {
 	return
 }
 
-func secChachaXORKeyStream(dst, src, nonce, key []byte, rounds int32) {
+func secChachaXORKeyStream(dst []byte, src []byte, nonce []byte, key []byte, rounds int32) {
 	if rounds != 20 && rounds != 12 && rounds != 8 {
 		runtimePanic("secalloc: bad chacha rounds")
 	}
@@ -37,46 +36,35 @@ func secChachaXORKeyStream(dst, src, nonce, key []byte, rounds int32) {
 	if len(nonce) != secChachaNonceSize {
 		runtimePanic("secalloc: bad chacha nonce length")
 	}
-	if len(dst) < len(src) {
-		runtimePanic("secalloc: chacha dst too small")
-	}
-
+	if len(dst) < len(src) { runtimePanic("secalloc: chacha dst too small") }
 	state := []byte{:64}
 	block := []byte{:64}
-
 	sigma := _secChachaSigma()
 	secPutUint32LEAt(state, 0, sigma[0])
 	secPutUint32LEAt(state, 4, sigma[1])
 	secPutUint32LEAt(state, 8, sigma[2])
 	secPutUint32LEAt(state, 12, sigma[3])
-	for i := int32(0); i < 32; i++ {
-		state[16+i] = key[i]
-	}
-	for i := int32(0); i < 8; i++ {
-		state[56+i] = nonce[i]
-	}
-
+	for i := int32(0); i < 32; i++ { state[16 + i] = key[i] }
+	for i := int32(0); i < 8; i++ { state[56 + i] = nonce[i] }
 	// The walk keeps offsets: a sub-slice of dst is a copy, so advancing with
 	// dst = dst[64:] would XOR every block after the first into a throwaway.
 	pos := int32(0)
-	for int32(len(src))-pos >= 64 {
+	for int32(len(src)) - pos >= 64 {
 		secChachaBlock(block, state, rounds)
 		for i := int32(0); i < 64; i++ {
-			dst[pos+i] = src[pos+i] ^ block[i]
+			dst[pos + i] = src[pos + i] ^ block[i]
 		}
 		pos += 64
 	}
 	if n := int32(len(src)) - pos; n > 0 {
 		secChachaBlock(block, state, rounds)
-		for i := int32(0); i < n; i++ {
-			dst[pos+i] = src[pos+i] ^ block[i]
-		}
+		for i := int32(0); i < n; i++ { dst[pos + i] = src[pos + i] ^ block[i] }
 	}
 }
 
-// secChachaBlock runs the ChaCha core on state, writes 64 bytes of
-// keystream to dst, and increments the 64-bit counter at state[48:56].
-func secChachaBlock(dst, state []byte, rounds int32) {
+// secChachaBlock runs the ChaCha core on state, writes 64 bytes of keystream to
+// dst, and increments the 64-bit counter at state[48:56].
+func secChachaBlock(dst []byte, state []byte, rounds int32) {
 	v00 := secLoadUint32LE(state[0:])
 	v01 := secLoadUint32LE(state[4:])
 	v02 := secLoadUint32LE(state[8:])
@@ -93,10 +81,8 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 	v13 := secLoadUint32LE(state[52:])
 	v14 := secLoadUint32LE(state[56:])
 	v15 := secLoadUint32LE(state[60:])
-
 	s00, s01, s02, s03, s04, s05, s06, s07 := v00, v01, v02, v03, v04, v05, v06, v07
 	s08, s09, s10, s11, s12, s13, s14, s15 := v08, v09, v10, v11, v12, v13, v14, v15
-
 	for i := 0; i < rounds; i += 2 {
 		// Column round.
 		v00 += v04
@@ -111,7 +97,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v08 += v12
 		v04 ^= v08
 		v04 = (v04 << 7) | (v04 >> 25)
-
 		v01 += v05
 		v13 ^= v01
 		v13 = (v13 << 16) | (v13 >> 16)
@@ -124,7 +109,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v09 += v13
 		v05 ^= v09
 		v05 = (v05 << 7) | (v05 >> 25)
-
 		v02 += v06
 		v14 ^= v02
 		v14 = (v14 << 16) | (v14 >> 16)
@@ -137,7 +121,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v10 += v14
 		v06 ^= v10
 		v06 = (v06 << 7) | (v06 >> 25)
-
 		v03 += v07
 		v15 ^= v03
 		v15 = (v15 << 16) | (v15 >> 16)
@@ -150,7 +133,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v11 += v15
 		v07 ^= v11
 		v07 = (v07 << 7) | (v07 >> 25)
-
 		// Diagonal round.
 		v00 += v05
 		v15 ^= v00
@@ -164,7 +146,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v10 += v15
 		v05 ^= v10
 		v05 = (v05 << 7) | (v05 >> 25)
-
 		v01 += v06
 		v12 ^= v01
 		v12 = (v12 << 16) | (v12 >> 16)
@@ -177,7 +158,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v11 += v12
 		v06 ^= v11
 		v06 = (v06 << 7) | (v06 >> 25)
-
 		v02 += v07
 		v13 ^= v02
 		v13 = (v13 << 16) | (v13 >> 16)
@@ -190,7 +170,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v08 += v13
 		v07 ^= v08
 		v07 = (v07 << 7) | (v07 >> 25)
-
 		v03 += v04
 		v14 ^= v03
 		v14 = (v14 << 16) | (v14 >> 16)
@@ -204,7 +183,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		v04 ^= v09
 		v04 = (v04 << 7) | (v04 >> 25)
 	}
-
 	v00 += s00
 	v01 += s01
 	v02 += s02
@@ -221,7 +199,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 	v13 += s13
 	v14 += s14
 	v15 += s15
-
 	// Increment 64-bit counter at state[48:56].
 	s12++
 	secPutUint32LEAt(state, 48, s12)
@@ -229,7 +206,6 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 		s13++
 		secPutUint32LEAt(state, 52, s13)
 	}
-
 	secPutUint32LEAt(dst, 0, v00)
 	secPutUint32LEAt(dst, 4, v01)
 	secPutUint32LEAt(dst, 8, v02)
@@ -249,14 +225,14 @@ func secChachaBlock(dst, state []byte, rounds int32) {
 }
 
 func secLoadUint32LE(b []byte) (out uint32) {
-	return uint32(b[0]) | uint32(b[1])<<8 | uint32(b[2])<<16 | uint32(b[3])<<24
+	return uint32(b[0]) | uint32(b[1]) << 8 | uint32(b[2]) << 16 | uint32(b[3]) << 24
 }
 
 // secPutUint32LEAt writes v little-endian at off. It takes the parent and an
 // offset because a subslice is a copy: state[4:] would be a throwaway.
 func secPutUint32LEAt(b []byte, off int32, v uint32) {
 	b[off] = byte(v)
-	b[off+1] = byte(v >> 8)
-	b[off+2] = byte(v >> 16)
-	b[off+3] = byte(v >> 24)
+	b[off + 1] = byte(v >> 8)
+	b[off + 2] = byte(v >> 16)
+	b[off + 3] = byte(v >> 24)
 }

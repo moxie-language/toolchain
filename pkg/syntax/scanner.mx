@@ -7,7 +7,7 @@ import (
 )
 
 enum (
-	comments   uint32 = 1 << iota
+	comments uint32 = 1 << iota
 	directives
 )
 
@@ -21,28 +21,24 @@ func isLetter(ch rune) (ok bool) {
 }
 
 func isDigit(ch rune) (ok bool) {
-	if ch < 0x80 {
-		return ch >= '0' && ch <= '9'
-	}
+	if ch < 0x80 { return ch >= '0' && ch <= '9' }
 	return false
 }
 
-
-type Scanner struct {
+type Scanner struct{
 	Source
-	mode   uint32
+	mode uint32
 	nlsemi bool
-
-	Line, Col uint32
-	Blank     bool
-	Tok       token.Token
-	Lit       string
-	Bad       bool
-	Kind      token.LitKind
-	Op        token.Operator
-	Prec      int32
-
-	keywordMap   []token.Token
+	Line uint32
+	Col uint32
+	Blank bool
+	Tok token.Token
+	Lit string
+	Bad bool
+	Kind token.LitKind
+	Op token.Operator
+	Prec int32
+	keywordMap []token.Token
 	keywordsReady bool
 }
 
@@ -55,17 +51,21 @@ func (s *Scanner) Init(src io.Reader, owner *Parser, mode uint32) {
 
 func (s *Scanner) InitBytes(src []byte, owner *Parser, mode uint32) {
 	s.Source.initBytes(src, owner)
-	s.mode = 0
+	s.mode = mode // the bytes path used to drop the mode, so //:directives and
+	// comments were never reported when a caller parsed a byte slice
 	s.nlsemi = false
 	s.initKeywords()
 }
 
-func (s *Scanner) Errorf(msg string) {
-	s.error(msg)
-}
+func (s *Scanner) Errorf(msg string) { s.error(msg) }
 
 func (s *Scanner) ErrorAtf(offset int32, msg string) {
-	s.Source.owner.scanError(s.line, s.col+uint32(offset), msg)
+	// Token positions are built from Source.pos(), which is 1-based, and the
+	// handler that receives an error or a comment turns this pair into a Pos.
+	// Passing the raw 0-based counters here put every comment and every
+	// diagnostic one line and one column early.
+	line, col := s.Source.pos()
+	s.Source.owner.scanError(line, col + uint32(offset), msg)
 }
 
 func (s *Scanner) SetLit(kind token.LitKind, ok bool) {
@@ -79,14 +79,11 @@ func (s *Scanner) SetLit(kind token.LitKind, ok bool) {
 func (s *Scanner) Next() {
 	nlsemi := s.nlsemi
 	s.nlsemi = false
-
-redo:
-	s.stop()
+	redo: s.stop()
 	startLine, startCol := s.pos()
 	for s.ch == ' ' || s.ch == '\t' || s.ch == '\n' && !nlsemi || s.ch == '\r' {
 		s.nextch()
 	}
-
 	s.Line, s.Col = s.pos()
 	s.Blank = s.line > startLine || startCol == Colbase
 	s.start()
@@ -95,7 +92,6 @@ redo:
 		s.Ident()
 		return
 	}
-
 	switch s.ch {
 	case -1:
 		if nlsemi {
@@ -104,60 +100,46 @@ redo:
 			break
 		}
 		s.Tok = token.EOF
-
 	case '\n':
 		s.nextch()
 		s.Lit = "newline"
 		s.Tok = token.Semi
-
 	case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
 		s.Number(false)
-
 	case '"':
 		s.stdString()
-
 	case '`':
 		s.rawString()
-
 	case '\'':
 		s.rune()
-
 	case '(':
 		s.nextch()
 		s.Tok = token.Lparen
-
 	case '[':
 		s.nextch()
 		s.Tok = token.Lbrack
-
 	case '{':
 		s.nextch()
 		s.Tok = token.Lbrace
-
 	case ',':
 		s.nextch()
 		s.Tok = token.Comma
-
 	case ';':
 		s.nextch()
 		s.Lit = "semicolon"
 		s.Tok = token.Semi
-
 	case ')':
 		s.nextch()
 		s.nlsemi = true
 		s.Tok = token.Rparen
-
 	case ']':
 		s.nextch()
 		s.nlsemi = true
 		s.Tok = token.Rbrack
-
 	case '}':
 		s.nextch()
 		s.nlsemi = true
 		s.Tok = token.Rbrace
-
 	case ':':
 		s.nextch()
 		if s.ch == '=' {
@@ -166,7 +148,6 @@ redo:
 			break
 		}
 		s.Tok = token.Colon
-
 	case '.':
 		s.nextch()
 		if IsDecimal(s.ch) {
@@ -184,7 +165,6 @@ redo:
 			s.nextch()
 		}
 		s.Tok = token.Dot
-
 	case '+':
 		s.nextch()
 		s.Op, s.Prec = token.Add, token.PrecAdd
@@ -195,7 +175,6 @@ redo:
 		s.nextch()
 		s.nlsemi = true
 		s.Tok = token.IncOp
-
 	case '-':
 		s.nextch()
 		s.Op, s.Prec = token.Sub, token.PrecAdd
@@ -206,7 +185,6 @@ redo:
 		s.nextch()
 		s.nlsemi = true
 		s.Tok = token.IncOp
-
 	case '*':
 		s.nextch()
 		s.Op, s.Prec = token.Mul, token.PrecMul
@@ -216,7 +194,6 @@ redo:
 			break
 		}
 		s.Tok = token.Star
-
 	case '/':
 		s.nextch()
 		if s.ch == '/' {
@@ -238,20 +215,14 @@ redo:
 		if s.ch == '=' {
 			s.nextch()
 			s.Tok = token.AssignOp
-		} else {
-			s.Tok = token.OperatorType
-		}
-
+		} else { s.Tok = token.OperatorType }
 	case '%':
 		s.nextch()
 		s.Op, s.Prec = token.Rem, token.PrecMul
 		if s.ch == '=' {
 			s.nextch()
 			s.Tok = token.AssignOp
-		} else {
-			s.Tok = token.OperatorType
-		}
-
+		} else { s.Tok = token.OperatorType }
 	case '&':
 		s.nextch()
 		if s.ch == '&' {
@@ -268,10 +239,7 @@ redo:
 		if s.ch == '=' {
 			s.nextch()
 			s.Tok = token.AssignOp
-		} else {
-			s.Tok = token.OperatorType
-		}
-
+		} else { s.Tok = token.OperatorType }
 	case '|':
 		s.nextch()
 		if s.ch == '|' {
@@ -284,20 +252,14 @@ redo:
 		if s.ch == '=' {
 			s.nextch()
 			s.Tok = token.AssignOp
-		} else {
-			s.Tok = token.OperatorType
-		}
-
+		} else { s.Tok = token.OperatorType }
 	case '^':
 		s.nextch()
 		s.Op, s.Prec = token.Xor, token.PrecAdd
 		if s.ch == '=' {
 			s.nextch()
 			s.Tok = token.AssignOp
-		} else {
-			s.Tok = token.OperatorType
-		}
-
+		} else { s.Tok = token.OperatorType }
 	case '<':
 		s.nextch()
 		if s.ch == '=' {
@@ -319,7 +281,6 @@ redo:
 		}
 		s.Op, s.Prec = token.Lss, token.PrecCmp
 		s.Tok = token.OperatorType
-
 	case '>':
 		s.nextch()
 		if s.ch == '=' {
@@ -336,7 +297,6 @@ redo:
 		}
 		s.Op, s.Prec = token.Gtr, token.PrecCmp
 		s.Tok = token.OperatorType
-
 	case '=':
 		s.nextch()
 		if s.ch == '=' {
@@ -346,7 +306,6 @@ redo:
 			break
 		}
 		s.Tok = token.Assign
-
 	case '!':
 		s.nextch()
 		if s.ch == '=' {
@@ -357,18 +316,15 @@ redo:
 		}
 		s.Op, s.Prec = token.Not, 0
 		s.Tok = token.OperatorType
-
 	case '~':
 		s.nextch()
 		s.Op, s.Prec = token.Tilde, 0
 		s.Tok = token.OperatorType
-
 	default:
 		s.Errorf("invalid character " | fmtRuneU(s.ch))
 		s.nextch()
 		goto redo
 	}
-
 	return
 }
 
@@ -382,30 +338,23 @@ func (s *Scanner) assignOp() {
 }
 
 func (s *Scanner) Ident() {
-	for IsLetter(s.ch) || IsDecimal(s.ch) {
-		s.nextch()
-	}
-
+	for IsLetter(s.ch) || IsDecimal(s.ch) { s.nextch() }
 	if s.ch >= rune(mxutil.RuneSelf) {
-		for s.AtIdentChar(false) {
-			s.nextch()
-		}
+		for s.AtIdentChar(false) { s.nextch() }
 	}
-
 	lit := s.segmentCopy()
 	if len(lit) >= 2 {
-		h := (uint32(lit[0]) ^ (uint32(lit[1]) + uint32(len(lit))*41)) & 127
+		h := (uint32(lit[0]) ^ (uint32(lit[1]) + uint32(len(lit)) * 41)) & 127
 		if tok := s.keywordMap[h]; tok != 0 && tokStrFast(tok) == string(lit) {
-			// A newline ends the statement after a keyword only for the words that can
-			// end one. `iota` is a keyword and it ends the expression on its line,
-			// so without it here the next enum spec's name reads as a
-			// continuation of the declaration.
-			s.nlsemi = token.Contains(1<<token.Break|1<<token.Continue|1<<token.Return|1<<token.Iota, tok)
+			// A newline ends the statement after a keyword only for the words
+			// that can end one. `iota` is a keyword and it ends the expression
+			// on its line, so without it here the next enum spec's name reads
+			// as a continuation of the declaration.
+			s.nlsemi = token.Contains(1 << token.Break | 1 << token.Continue | 1 << token.Return | 1 << token.Iota, tok)
 			s.Tok = tok
 			return
 		}
 	}
-
 	s.nlsemi = true
 	// lit is already a stable copy (segmentCopy allocates in the parser arena).
 	// Copying it again into a frame-local buffer and storing that left every
@@ -416,7 +365,7 @@ func (s *Scanner) Ident() {
 
 func tokStrFast(tok token.Token) (s string) {
 	idx := []uint8{0, 3, 7, 14, 16, 19, 23, 24, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 42, 47, 51, 55, 60, 68, 75, 80, 84, 88, 91, 95, 99, 101, 107, 116, 120, 123, 130, 135, 141, 147, 153, 159, 163, 166}
-	return token.Token_name[idx[tok-1]:idx[tok]]
+	return token.Token_name[idx[tok - 1]:idx[tok]]
 }
 
 func (s *Scanner) AtIdentChar(first bool) (ok bool) {
@@ -435,9 +384,7 @@ func (s *Scanner) AtIdentChar(first bool) (ok bool) {
 }
 
 func (s *Scanner) initKeywords() {
-	if s.keywordsReady {
-		return
-	}
+	if s.keywordsReady { return }
 	s.keywordsReady = true
 	// The table was a fixed-extent array; the extent is stated here instead,
 	// once, and the slice is the same perfect hash it was.
@@ -450,27 +397,30 @@ func (s *Scanner) initKeywords() {
 	// collided with `select` under the previous one.
 	for tok := token.Break; tok <= token.Var; tok++ {
 		b = []byte(tok.String())
-		h = (uint32(b[0]) ^ (uint32(b[1]) + uint32(len(b))*41)) & 127
-		if s.keywordMap[h] != 0 {
-			panic("imperfect hash")
-		}
+		h = (uint32(b[0]) ^ (uint32(b[1]) + uint32(len(b)) * 41)) & 127
+		if s.keywordMap[h] != 0 { panic("imperfect hash") }
 		s.keywordMap[h] = tok
 	}
 }
 
 func Lower(ch rune) (r rune) { return ('a' - 'A') | ch }
-func IsLetter(ch rune) (ok bool) { return 'a' <= Lower(ch) && Lower(ch) <= 'z' || ch == '_' }
+
+func IsLetter(ch rune) (ok bool) {
+	return 'a' <= Lower(ch) && Lower(ch) <= 'z' || ch == '_'
+}
+
 func IsDecimal(ch rune) (ok bool) { return '0' <= ch && ch <= '9' }
-func IsHex(ch rune) (ok bool) { return '0' <= ch && ch <= '9' || 'a' <= Lower(ch) && Lower(ch) <= 'f' }
+
+func IsHex(ch rune) (ok bool) {
+	return '0' <= ch && ch <= '9' || 'a' <= Lower(ch) && Lower(ch) <= 'f'
+}
 
 func (s *Scanner) Digits(base int32, invalid *int32) (digsep int32) {
 	if base <= 10 {
 		hi := rune('0' + base)
 		for IsDecimal(s.ch) || s.ch == '_' {
 			ds := int32(1)
-			if s.ch == '_' {
-				ds = 2
-			} else if s.ch >= hi && *invalid < 0 {
+			if s.ch == '_' { ds = 2 } else if s.ch >= hi && *invalid < 0 {
 				_, col := s.pos()
 				*invalid = int32(col - s.col)
 			}
@@ -480,9 +430,7 @@ func (s *Scanner) Digits(base int32, invalid *int32) (digsep int32) {
 	} else {
 		for IsHex(s.ch) || s.ch == '_' {
 			ds := int32(1)
-			if s.ch == '_' {
-				ds = 2
-			}
+			if s.ch == '_' { ds = 2 }
 			digsep |= ds
 			s.nextch()
 		}
@@ -497,7 +445,6 @@ func (s *Scanner) Number(seenPoint bool) {
 	prefix := rune(0)
 	digsep := int32(0)
 	invalid := int32(-1)
-
 	if !seenPoint {
 		if s.ch == '0' {
 			s.nextch()
@@ -526,17 +473,14 @@ func (s *Scanner) Number(seenPoint bool) {
 			seenPoint = true
 		}
 	}
-
 	if seenPoint {
 		kind = token.FloatLit
 		digsep |= s.Digits(base, &invalid)
 	}
-
-	if digsep&1 == 0 && ok {
+	if digsep & 1 == 0 && ok {
 		s.Errorf(baseName(base) | " literal has no digits")
 		ok = false
 	}
-
 	if e := Lower(s.ch); e == 'e' || e == 'p' {
 		if ok {
 			switch {
@@ -550,11 +494,9 @@ func (s *Scanner) Number(seenPoint bool) {
 		}
 		s.nextch()
 		kind = token.FloatLit
-		if s.ch == '+' || s.ch == '-' {
-			s.nextch()
-		}
-		digsep = s.Digits(10, nil) | digsep&2
-		if digsep&1 == 0 && ok {
+		if s.ch == '+' || s.ch == '-' { s.nextch() }
+		digsep = s.Digits(10, nil) | digsep & 2
+		if digsep & 1 == 0 && ok {
 			s.Errorf("exponent has no digits")
 			ok = false
 		}
@@ -562,26 +504,21 @@ func (s *Scanner) Number(seenPoint bool) {
 		s.Errorf("hexadecimal mantissa requires a 'p' exponent")
 		ok = false
 	}
-
 	if s.ch == 'i' {
 		kind = token.ImagLit
 		s.nextch()
 	}
-
 	s.SetLit(kind, ok)
-
 	if kind == token.IntLit && invalid >= 0 && ok {
 		s.ErrorAtf(invalid, "invalid digit " | fmtQuoteRune(rune(s.Lit[invalid])) | " in " | baseName(base) | " literal")
 		ok = false
 	}
-
-	if digsep&2 != 0 && ok {
+	if digsep & 2 != 0 && ok {
 		if i := invalidSep(s.Lit); i >= 0 {
 			s.ErrorAtf(i, "'_' must separate successive digits")
 			ok = false
 		}
 	}
-
 	s.Bad = !ok
 }
 
@@ -603,7 +540,6 @@ func invalidSep(x string) (n int32) {
 	x1 := ' '
 	d := '.'
 	i := int32(0)
-
 	if len(x) >= 2 && x[0] == '0' {
 		x1 = Lower(rune(x[1]))
 		if x1 == 'x' || x1 == 'o' || x1 == 'b' {
@@ -611,35 +547,26 @@ func invalidSep(x string) (n int32) {
 			i = 2
 		}
 	}
-
 	for ; i < int32(len(x)); i++ {
 		p := d
 		d = rune(x[i])
 		switch {
 		case d == '_':
-			if p != '0' {
-				return i
-			}
+			if p != '0' { return i }
 		case IsDecimal(d) || x1 == 'x' && IsHex(d):
 			d = '0'
 		default:
-			if p == '_' {
-				return i - 1
-			}
+			if p == '_' { return i - 1 }
 			d = '.'
 		}
 	}
-	if d == '_' {
-		return int32(len(x)) - 1
-	}
-
+	if d == '_' { return int32(len(x)) - 1 }
 	return -1
 }
 
 func (s *Scanner) rune() {
 	ok := true
 	s.nextch()
-
 	n := 0
 	for ; ; n++ {
 		if s.ch == '\'' {
@@ -657,9 +584,7 @@ func (s *Scanner) rune() {
 		}
 		if s.ch == '\\' {
 			s.nextch()
-			if !s.escape('\'') {
-				ok = false
-			}
+			if !s.escape('\'') { ok = false }
 			continue
 		}
 		if s.ch == '\n' {
@@ -678,24 +603,20 @@ func (s *Scanner) rune() {
 		}
 		s.nextch()
 	}
-
 	s.SetLit(token.RuneLit, ok)
 }
 
 func (s *Scanner) stdString() {
 	ok := true
 	s.nextch()
-
-	for {
+	for  {
 		if s.ch == '"' {
 			s.nextch()
 			break
 		}
 		if s.ch == '\\' {
 			s.nextch()
-			if !s.escape('"') {
-				ok = false
-			}
+			if !s.escape('"') { ok = false }
 			continue
 		}
 		if s.ch == '\n' {
@@ -710,15 +631,13 @@ func (s *Scanner) stdString() {
 		}
 		s.nextch()
 	}
-
 	s.SetLit(token.StringLit, ok)
 }
 
 func (s *Scanner) rawString() {
 	ok := true
 	s.nextch()
-
-	for {
+	for  {
 		if s.ch == '`' {
 			s.nextch()
 			break
@@ -730,38 +649,28 @@ func (s *Scanner) rawString() {
 		}
 		s.nextch()
 	}
-
 	s.SetLit(token.StringLit, ok)
 }
 
-func (s *Scanner) comment(text string) {
-	s.ErrorAtf(0, text)
-}
+func (s *Scanner) comment(text string) { s.ErrorAtf(0, text) }
 
 func (s *Scanner) skipLine() {
-	for s.ch >= 0 && s.ch != '\n' {
-		s.nextch()
-	}
+	for s.ch >= 0 && s.ch != '\n' { s.nextch() }
 }
 
 func (s *Scanner) lineComment() {
-	if s.mode&comments != 0 {
+	if s.mode & comments != 0 {
 		s.skipLine()
 		s.comment(string(s.segmentCopy()))
 		return
 	}
-
-	if s.mode&directives == 0 || (s.ch != 'g' && s.ch != 'l') {
+	if s.mode & directives == 0 || (s.ch != 'g' && s.ch != 'l') {
 		s.stop()
 		s.skipLine()
 		return
 	}
-
 	prefix := "go:"
-	if s.ch == 'l' {
-		prefix = "line "
-	}
-
+	if s.ch == 'l' { prefix = "line " }
 	for _, r := range prefix {
 		if s.ch != rune(r) {
 			s.stop()
@@ -790,21 +699,16 @@ func (s *Scanner) skipComment() (ok bool) {
 }
 
 func (s *Scanner) fullComment() {
-	if s.mode&comments != 0 {
-		if s.skipComment() {
-			s.comment(string(s.segmentCopy()))
-		}
+	if s.mode & comments != 0 {
+		if s.skipComment() { s.comment(string(s.segmentCopy())) }
 		return
 	}
-
-	if s.mode&directives == 0 || s.ch != 'l' {
+	if s.mode & directives == 0 || s.ch != 'l' {
 		s.stop()
 		s.skipComment()
 		return
 	}
-
 	var prefix = "line "
-
 	for _, r := range prefix {
 		if s.ch != rune(r) {
 			s.stop()
@@ -813,15 +717,12 @@ func (s *Scanner) fullComment() {
 		}
 		s.nextch()
 	}
-	if s.skipComment() {
-		s.comment(string(s.segmentCopy()))
-	}
+	if s.skipComment() { s.comment(string(s.segmentCopy())) }
 }
 
 func (s *Scanner) escape(quote rune) (ok bool) {
 	var n int32
 	var base, maxVal uint32
-
 	switch s.ch {
 	case quote, 'a', 'b', 'f', 'n', 'r', 't', 'v', '\\':
 		s.nextch()
@@ -838,42 +739,32 @@ func (s *Scanner) escape(quote rune) (ok bool) {
 		s.nextch()
 		n, base, maxVal = 8, 16, maxRune
 	default:
-		if s.ch < 0 {
-			return true
-		}
+		if s.ch < 0 { return true }
 		s.Errorf("unknown escape")
 		return false
 	}
-
 	var x uint32
 	for i := n; i > 0; i-- {
-		if s.ch < 0 {
-			return true
-		}
+		if s.ch < 0 { return true }
 		d := base
-		if IsDecimal(s.ch) {
-			d = uint32(s.ch) - '0'
-		} else if 'a' <= Lower(s.ch) && Lower(s.ch) <= 'f' {
+		if IsDecimal(s.ch) { d = uint32(s.ch) - '0' } else if 'a' <= Lower(s.ch) && Lower(s.ch) <= 'f' {
 			d = uint32(Lower(s.ch)) - 'a' + 10
 		}
 		if d >= base {
 			s.Errorf("invalid character " | fmtQuoteRune(s.ch) | " in " | baseName(int32(base)) | " escape")
 			return false
 		}
-		x = x*base + d
+		x = x * base + d
 		s.nextch()
 	}
-
 	if x > maxVal && base == 8 {
 		s.Errorf("octal escape value " | token.SimpleItoaU32(x) | " > 255")
 		return false
 	}
-
 	if x > maxVal || 0xD800 <= x && x < 0xE000 {
 		s.Errorf("escape is invalid Unicode code point " | fmtRuneU(rune(x)))
 		return false
 	}
-
 	return true
 }
 
@@ -881,17 +772,13 @@ func (s *Scanner) escape(quote rune) (ok bool) {
 func fmtRuneU(r rune) (s string) {
 	hex := fmtHex32(uint32(r))
 	s = "U+" | hex
-	if r >= 0x20 && r < 0x7f {
-		s = s | " '" | string([]byte{byte(r)}) | "'"
-	}
+	if r >= 0x20 && r < 0x7f { s = s | " '" | string([]byte{byte(r)}) | "'" }
 	return s
 }
 
 // fmtQuoteRune formats a rune as 'c' (like %q for rune).
 func fmtQuoteRune(r rune) (s string) {
-	if r >= 0x20 && r < 0x7f {
-		return "'" | string([]byte{byte(r)}) | "'"
-	}
+	if r >= 0x20 && r < 0x7f { return "'" | string([]byte{byte(r)}) | "'" }
 	return "U+" | fmtHex32(uint32(r))
 }
 
@@ -899,17 +786,13 @@ func fmtQuoteRune(r rune) (s string) {
 func fmtHex32(v uint32) (s string) {
 	var digits = "0123456789ABCDEF"
 	buf := []byte{:0:8}
-	if v == 0 {
-		return "0000"
-	}
+	if v == 0 { return "0000" }
 	for v > 0 {
-		growU8s(&buf, digits[v&0xf])
+		growU8s(&buf, digits[v & 0xf])
 		v >>= 4
 	}
-	for len(buf) < 4 {
-		growU8s(&buf, '0')
-	}
-	for i, j := int32(0), len(buf)-1; i < j; i, j = i+1, j-1 {
+	for len(buf) < 4 { growU8s(&buf, '0') }
+	for i, j := int32(0), len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)

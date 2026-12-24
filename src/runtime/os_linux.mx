@@ -1,10 +1,8 @@
 //:build linux && !baremetal
-
 package runtime
 
 // This file is for systems that are _actually_ Linux (not systems that pretend
 // to be Linux, like baremetal systems).
-
 import (
 	"array"
 	"unsafe"
@@ -12,41 +10,48 @@ import (
 
 GOOS = "linux"
 
-// See https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/mman-common.h
-flag_PROT_NONE     = 0x0
-flag_PROT_READ     = 0x1
-flag_PROT_WRITE    = 0x2
-flag_MAP_PRIVATE    = 0x2
-flag_MAP_ANONYMOUS  = linux_MAP_ANONYMOUS // different on alpha, hppa, mips, xtensa
-flag_MAP_NORESERVE  = 0x4000
+// See
+// https://github.com/torvalds/linux/blob/master/include/uapi/asm-generic/mman-common.h
+flag_PROT_NONE = 0x0
+
+flag_PROT_READ = 0x1
+
+flag_PROT_WRITE = 0x2
+
+flag_MAP_PRIVATE = 0x2
+
+flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS // different on alpha, hppa, mips, xtensa
+
+flag_MAP_NORESERVE = 0x4000
 
 // madvise flags used by secure allocation to exclude secret memory from core
 // dumps and prevent inheritance across fork.
 flag_MADV_DONTFORK = 10
+
 flag_MADV_DONTDUMP = 16
 
-// Source: https://github.com/torvalds/linux/blob/master/include/uapi/linux/time.h
-clock_REALTIME      = 0
+// Source:
+// https://github.com/torvalds/linux/blob/master/include/uapi/linux/time.h
+clock_REALTIME = 0
+
 clock_MONOTONIC_RAW = 4
 
-sig_SIGBUS  = linux_SIGBUS
-sig_SIGILL  = linux_SIGILL
+sig_SIGBUS = linux_SIGBUS
+
+sig_SIGILL = linux_SIGILL
+
 sig_SIGSEGV = linux_SIGSEGV
 
 // For the definition of the various header structs, see:
-// https://refspecs.linuxfoundation.org/elf/elf.pdf
-// Also useful:
+// https://refspecs.linuxfoundation.org/elf/elf.pdf Also useful:
 // https://en.wikipedia.org/wiki/Executable_and_Linkable_Format
-type elfHeader struct {
-	ident_magic      uint32
-	ident_class      uint8
-	ident_data       uint8
-	ident_version    uint8
-	ident_osabi      uint8
+type elfHeader struct{
+	ident_magic uint32
+	ident_class uint8
+	ident_data uint8
+	ident_version uint8
+	ident_osabi uint8
 	ident_abiversion uint8
-	// e_ident bytes 9..15 are reserved and must be present for the offsets that
-	// follow: the header is foreign memory (the program's own ELF header), so the
-	// bytes are named rather than carried as an extent.
 	ident_pad0 uint8
 	ident_pad1 uint8
 	ident_pad2 uint8
@@ -54,41 +59,44 @@ type elfHeader struct {
 	ident_pad4 uint8
 	ident_pad5 uint8
 	ident_pad6 uint8
-	filetype         uint16
-	machine          uint16
-	version          uint32
-	entry            uintptr
-	phoff            uintptr
-	shoff            uintptr
-	flags            uint32
-	ehsize           uint16
-	phentsize        uint16
-	phnum            uint16
-	shentsize        uint16
-	shnum            uint16
-	shstrndx         uint16
+	filetype uint16
+	machine uint16
+	version uint32
+	entry uintptr
+	phoff uintptr
+	shoff uintptr
+	flags uint32
+	ehsize uint16
+	phentsize uint16
+	phnum uint16
+	shentsize uint16
+	shnum uint16
+	shstrndx uint16
 }
 
-type elfProgramHeader64 struct {
-	_type  uint32
-	flags  uint32
+// e_ident bytes 9..15 are reserved and must be present for the offsets that
+// follow: the header is foreign memory (the program's own ELF header), so the
+// bytes are named rather than carried as an extent.
+type elfProgramHeader64 struct{
+	_type uint32
+	flags uint32
 	offset uintptr
-	vaddr  uintptr
-	paddr  uintptr
+	vaddr uintptr
+	paddr uintptr
 	filesz uintptr
-	memsz  uintptr
-	align  uintptr
+	memsz uintptr
+	align uintptr
 }
 
-type elfProgramHeader32 struct {
-	_type  uint32
+type elfProgramHeader32 struct{
+	_type uint32
 	offset uintptr
-	vaddr  uintptr
-	paddr  uintptr
+	vaddr uintptr
+	paddr uintptr
 	filesz uintptr
-	memsz  uintptr
-	flags  uint32
-	align  uintptr
+	memsz uintptr
+	flags uint32
+	align uintptr
 }
 
 // ELF header of the currently running process.
@@ -103,20 +111,19 @@ func libc_errno_location() (r0 *int32)
 
 // findGlobals finds globals in the .data/.bss sections.
 // It parses the ELF program header to find writable segments.
-func findGlobals(found func(start, end uintptr)) {
+func findGlobals(found func(start uintptr, end uintptr)) {
 	var (
 		PT_LOAD uint32 = 1
-		PF_W    uint32 = 0x2
+		PF_W uint32 = 0x2
 	)
-
 	base := unsafe.Pointer(uintptr(unsafe.Pointer(&ehdr_start)) + ehdr_start.phoff)
 	n := int32(ehdr_start.phnum)
 	if TargetBits == 64 {
 		hdrs := array.At(base, unsafe.Sizeof(elfProgramHeader64{}), n)
 		for hdrs.More() {
 			h := (*elfProgramHeader64)(hdrs.Current())
-			if h._type == PT_LOAD && h.flags&PF_W != 0 {
-				found(h.vaddr, h.vaddr+h.memsz)
+			if h._type == PT_LOAD && h.flags & PF_W != 0 {
+				found(h.vaddr, h.vaddr + h.memsz)
 			}
 			hdrs.Next()
 		}
@@ -124,8 +131,8 @@ func findGlobals(found func(start, end uintptr)) {
 		hdrs := array.At(base, unsafe.Sizeof(elfProgramHeader32{}), n)
 		for hdrs.More() {
 			h := (*elfProgramHeader32)(hdrs.Current())
-			if h._type == PT_LOAD && h.flags&PF_W != 0 {
-				found(h.vaddr, h.vaddr+h.memsz)
+			if h._type == PT_LOAD && h.flags & PF_W != 0 {
+				found(h.vaddr, h.vaddr + h.memsz)
 			}
 			hdrs.Next()
 		}
@@ -136,15 +143,11 @@ func findGlobals(found func(start, end uintptr)) {
 func libc_getpagesize() (r0 int32)
 
 //:linkname syscall_Getpagesize syscall.Getpagesize
-func syscall_Getpagesize() (r0 int32) {
-	return libc_getpagesize()
-}
+func syscall_Getpagesize() (r0 int32) { return libc_getpagesize() }
 
 func hardwareRand() (n uint64, ok bool) {
 	read := libc_getrandom(unsafe.Pointer(&n), 8, 0)
-	if read != 8 {
-		return 0, false
-	}
+	if read != 8 { return 0, false }
 	return n, true
 }
 

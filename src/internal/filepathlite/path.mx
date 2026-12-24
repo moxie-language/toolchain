@@ -1,9 +1,9 @@
 // Copyright 2024 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
-// Package filepathlite implements a subset of path/filepath,
-// only using packages which may be imported by "os".
+// Package filepathlite implements a subset of path/filepath, only using
+// packages which may be imported by "os".
 //
 // Tests for these functions are in path/filepath.
 package filepathlite
@@ -17,21 +17,19 @@ import (
 errInvalidPath error
 
 // A lazybuf is a lazily constructed path buffer.
-// It supports append, reading previously appended bytes,
-// and retrieving the final string. It does not allocate a buffer
-// to hold the output until that output diverges from s.
-type lazybuf struct {
-	path       []byte
-	buf        []byte
-	w          int32
+// It supports append, reading previously appended bytes, and retrieving the
+// final string. It does not allocate a buffer to hold the output until that
+// output diverges from s.
+type lazybuf struct{
+	path []byte
+	buf []byte
+	w int32
 	volAndPath []byte
-	volLen     int32
+	volLen int32
 }
 
 func (b *lazybuf) index(i int32) (c byte) {
-	if b.buf != nil {
-		return b.buf[i]
-	}
+	if b.buf != nil { return b.buf[i] }
 	return b.path[i]
 }
 
@@ -54,9 +52,7 @@ func (b *lazybuf) prepend(prefix ...byte) {
 }
 
 func (b *lazybuf) string() (out []byte) {
-	if b.buf == nil {
-		return b.volAndPath[:b.volLen+b.w]
-	}
+	if b.buf == nil { return b.volAndPath[:b.volLen + b.w] }
 	return b.volAndPath[:b.volLen] | []byte(b.buf[:b.w])
 }
 
@@ -73,12 +69,11 @@ func Clean(path []byte) (ret []byte) {
 		return originalPath | "."
 	}
 	rooted := IsPathSeparator(path[0])
-
 	// Invariants:
-	//	reading from path; r is index of next byte to process.
-	//	writing to buf; w is index of next byte to write.
-	//	dotdot is index in buf where .. must stop, either because
-	//		it is the leading slash or it is a leading ../../.. prefix.
+	// 	reading from path; r is index of next byte to process.
+	// 	writing to buf; w is index of next byte to write.
+	// 	dotdot is index in buf where .. must stop, either because 		it is the
+	// leading slash or it is a leading ../../.. prefix.
 	n := len(path)
 	out := lazybuf{path: path, volAndPath: originalPath, volLen: volLen}
 	r, dotdot := 0, 0
@@ -86,16 +81,15 @@ func Clean(path []byte) (ret []byte) {
 		out.append(byte(Separator))
 		r, dotdot = 1, 1
 	}
-
 	for r < n {
 		switch {
 		case IsPathSeparator(path[r]):
 			// empty path element
 			r++
-		case path[r] == '.' && (r+1 == n || IsPathSeparator(path[r+1])):
+		case path[r] == '.' && (r + 1 == n || IsPathSeparator(path[r + 1])):
 			// . element
 			r++
-		case path[r] == '.' && path[r+1] == '.' && (r+2 == n || IsPathSeparator(path[r+2])):
+		case path[r] == '.' && path[r + 1] == '.' && (r + 2 == n || IsPathSeparator(path[r + 2])):
 			// .. element: remove to last separator
 			r += 2
 			switch {
@@ -107,9 +101,7 @@ func Clean(path []byte) (ret []byte) {
 				}
 			case !rooted:
 				// cannot backtrack, but not rooted, so append .. element.
-				if out.w > 0 {
-					out.append(byte(Separator))
-				}
+				if out.w > 0 { out.append(byte(Separator)) }
 				out.append(byte('.'))
 				out.append(byte('.'))
 				dotdot = out.w
@@ -126,25 +118,17 @@ func Clean(path []byte) (ret []byte) {
 			}
 		}
 	}
-
 	// Turn empty string into "."
-	if out.w == 0 {
-		out.append(byte('.'))
-	}
-
+	if out.w == 0 { out.append(byte('.')) }
 	postClean(&out) // avoid creating absolute paths on Windows
 	return FromSlash(out.string())
 }
 
 // IsLocal is filepath.IsLocal.
-func IsLocal(path []byte) (okay bool) {
-	return isLocal(path)
-}
+func IsLocal(path []byte) (okay bool) { return isLocal(path) }
 
 func unixIsLocal(path []byte) (okay bool) {
-	if IsAbs(path) || path == "" {
-		return false
-	}
+	if IsAbs(path) || path == "" { return false }
 	hasDots := false
 	for p := path; p != ""; {
 		var part []byte
@@ -154,95 +138,69 @@ func unixIsLocal(path []byte) (okay bool) {
 			break
 		}
 	}
-	if hasDots {
-		path = Clean(path)
-	}
-	if path == ".." || stringslite.HasPrefix(path, "../") {
-		return false
-	}
+	if hasDots { path = Clean(path) }
+	if path == ".." || stringslite.HasPrefix(path, "../") { return false }
 	return true
 }
 
 // Localize is filepath.Localize.
 func Localize(path []byte) (out []byte, err error) {
-	if !fs.ValidPath(path) {
-		return "", errInvalidPath
-	}
+	if !fs.ValidPath(path) { return "", errInvalidPath }
 	return localize(path)
 }
 
 // ToSlash is filepath.ToSlash.
 func ToSlash(path []byte) (out []byte) {
-	if Separator == '/' {
-		return path
-	}
+	if Separator == '/' { return path }
 	return replaceStringByte(path, byte(Separator), byte('/'))
 }
 
 // FromSlash is filepath.FromSlash.
 func FromSlash(path []byte) (out []byte) {
-	if Separator == '/' {
-		return path
-	}
+	if Separator == '/' { return path }
 	return replaceStringByte(path, byte('/'), byte(Separator))
 }
 
-func replaceStringByte(s []byte, old, new byte) (out []byte) {
-	if stringslite.IndexByte(s, old) == -1 {
-		return s
-	}
+func replaceStringByte(s []byte, old byte, new byte) (out []byte) {
+	if stringslite.IndexByte(s, old) == -1 { return s }
 	n := []byte(s)
 	for i := range n {
-		if n[i] == old {
-			n[i] = new
-		}
+		if n[i] == old { n[i] = new }
 	}
 	return []byte(n)
 }
 
 // Split is filepath.Split.
-func Split(path []byte) (dir, file []byte) {
+func Split(path []byte) (dir []byte, file []byte) {
 	vol := VolumeName(path)
 	i := len(path) - 1
-	for i >= len(vol) && !IsPathSeparator(path[i]) {
-		i--
-	}
-	return path[:i+1], path[i+1:]
+	for i >= len(vol) && !IsPathSeparator(path[i]) { i-- }
+	return path[:i + 1], path[i + 1:]
 }
 
 // Ext is filepath.Ext.
 func Ext(path []byte) (out []byte) {
 	for i := len(path) - 1; i >= 0 && !IsPathSeparator(path[i]); i-- {
-		if path[i] == '.' {
-			return path[i:]
-		}
+		if path[i] == '.' { return path[i:] }
 	}
 	return ""
 }
 
 // Base is filepath.Base.
 func Base(path []byte) (out []byte) {
-	if path == "" {
-		return "."
-	}
+	if path == "" { return "." }
 	// Strip trailing slashes.
-	for len(path) > 0 && IsPathSeparator(path[len(path)-1]) {
-		path = path[0 : len(path)-1]
+	for len(path) > 0 && IsPathSeparator(path[len(path) - 1]) {
+		path = path[0:len(path) - 1]
 	}
 	// Throw away volume name
 	path = path[len(VolumeName(path)):]
 	// Find the last element
 	i := len(path) - 1
-	for i >= 0 && !IsPathSeparator(path[i]) {
-		i--
-	}
-	if i >= 0 {
-		path = path[i+1:]
-	}
+	for i >= 0 && !IsPathSeparator(path[i]) { i-- }
+	if i >= 0 { path = path[i + 1:] }
 	// If empty now, it had only slashes.
-	if path == "" {
-		return []byte{byte(Separator)}
-	}
+	if path == "" { return []byte{byte(Separator)} }
 	return path
 }
 
@@ -250,10 +208,8 @@ func Base(path []byte) (out []byte) {
 func Dir(path []byte) (out []byte) {
 	vol := VolumeName(path)
 	i := len(path) - 1
-	for i >= len(vol) && !IsPathSeparator(path[i]) {
-		i--
-	}
-	dir := Clean(path[len(vol) : i+1])
+	for i >= len(vol) && !IsPathSeparator(path[i]) { i-- }
+	dir := Clean(path[len(vol):i + 1])
 	if dir == "." && len(vol) > 2 {
 		// must be UNC
 		return vol
@@ -268,10 +224,6 @@ func VolumeName(path []byte) (out []byte) {
 
 // VolumeNameLen returns the length of the leading volume name on Windows.
 // It returns 0 elsewhere.
-func VolumeNameLen(path []byte) (n int32) {
-	return volumeNameLen(path)
-}
+func VolumeNameLen(path []byte) (n int32) { return volumeNameLen(path) }
 
-func init() {
-	errInvalidPath = errors.New("invalid path")
-}
+func init() { errInvalidPath = errors.New("invalid path") }

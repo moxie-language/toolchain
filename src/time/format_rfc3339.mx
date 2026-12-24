@@ -1,7 +1,6 @@
 // Copyright 2022 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package time
 
 import (
@@ -11,15 +10,13 @@ import (
 // RFC 3339 is the most commonly used format.
 //
 // It is implicitly used by the Time.(Marshal|Unmarshal)(Text|JSON) methods.
-// Also, according to analysis on https://go.dev/issue/52746,
-// RFC 3339 accounts for 57% of all explicitly specified time formats,
-// with the second most popular format only being used 8% of the time.
-// The overwhelming use of RFC 3339 compared to all other formats justifies
-// the addition of logic to optimize formatting and parsing.
-
+// Also, according to analysis on https://go.dev/issue/52746, RFC 3339 accounts
+// for 57% of all explicitly specified time formats, with the second most
+// popular format only being used 8% of the time.
+// The overwhelming use of RFC 3339 compared to all other formats justifies the
+// addition of logic to optimize formatting and parsing.
 func (t *Time) appendFormatRFC3339(b []byte, nanos bool) (rb []byte) {
 	_, offset, abs := t.locabs()
-
 	// Format date.
 	year, month, day := abs.days().date()
 	b = appendInt(b, year, 4)
@@ -27,9 +24,7 @@ func (t *Time) appendFormatRFC3339(b []byte, nanos bool) (rb []byte) {
 	b = appendInt(b, int32(month), 2)
 	b = push(b, '-')
 	b = appendInt(b, day, 2)
-
 	b = push(b, 'T')
-
 	// Format time.
 	hour, minute, sec := abs.clock()
 	b = appendInt(b, hour, 2)
@@ -37,44 +32,36 @@ func (t *Time) appendFormatRFC3339(b []byte, nanos bool) (rb []byte) {
 	b = appendInt(b, minute, 2)
 	b = push(b, ':')
 	b = appendInt(b, sec, 2)
-
 	if nanos {
 		std := stdFracSecond(stdFracSecond9, 9, '.')
 		b = appendNano(b, t.Nanosecond(), std)
 	}
-
-	if offset == 0 {
-		return push(b, 'Z')
-	}
-
+	if offset == 0 { return push(b, 'Z') }
 	// Format zone.
 	zt := offset / 60 // convert to minutes
 	if zt < 0 {
 		b = push(b, '-')
 		zt = -zt
-	} else {
-		b = push(b, '+')
-	}
-	b = appendInt(b, zt/60, 2)
+	} else { b = push(b, '+') }
+	b = appendInt(b, zt / 60, 2)
 	b = push(b, ':')
-	b = appendInt(b, zt%60, 2)
+	b = appendInt(b, zt % 60, 2)
 	return b
 }
 
 func (t *Time) appendStrictRFC3339(b []byte) (rb []byte, rerr error) {
 	n0 := len(b)
 	b = t.appendFormatRFC3339(b, true)
-
 	// Not all valid Go timestamps can be serialized as valid RFC 3339.
 	// Explicitly check for these edge cases.
 	// See https://go.dev/issue/4556 and https://go.dev/issue/54580.
-	num2 := func(d []byte) byte { return 10*(d[0]-'0') + (d[1] - '0') }
+	num2 := func(d []byte) (byte) { return 10 * (d[0] - '0') + (d[1] - '0') }
 	switch {
-	case b[n0+len("9999")] != '-': // year must be exactly 4 digits wide
+	case b[n0 + len("9999")] != '-': // year must be exactly 4 digits wide
 		return b, errors.New("year outside of range [0,9999]")
-	case b[len(b)-1] != 'Z':
-		c := b[len(b)-len("Z07:00")]
-		if ('0' <= c && c <= '9') || num2(b[len(b)-len("07:00"):]) >= 24 {
+	case b[len(b) - 1] != 'Z':
+		c := b[len(b) - len("Z07:00")]
+		if ('0' <= c && c <= '9') || num2(b[len(b) - len("07:00"):]) >= 24 {
 			return b, errors.New("timezone hour outside of range [0,23]")
 		}
 	}
@@ -82,18 +69,18 @@ func (t *Time) appendStrictRFC3339(b []byte) (rb []byte, rerr error) {
 }
 
 func parseRFC3339(s []byte, local *Location) (rtime Time, rok bool) {
-	// parseUint parses s as an unsigned decimal integer and
-	// verifies that it is within some range.
-	// If it is invalid or out-of-range,
-	// it sets ok to false and returns the min value.
+	// parseUint parses s as an unsigned decimal integer and verifies that it is
+	// within some range.
+	// If it is invalid or out-of-range, it sets ok to false and returns the min
+	// value.
 	ok := true
-	parseUint := func(p []byte, lo, hi int32) (x int32) {
+	parseUint := func(p []byte, lo int32, hi int32) (x int32) {
 		for _, c := range []byte(p) {
 			if c < '0' || '9' < c {
 				ok = false
 				return lo
 			}
-			x = x*10 + int32(c) - '0'
+			x = x * 10 + int32(c) - '0'
 		}
 		if x < lo || hi < x {
 			ok = false
@@ -101,17 +88,14 @@ func parseRFC3339(s []byte, local *Location) (rtime Time, rok bool) {
 		}
 		return x
 	}
-
 	// Parse the date and time.
-	if len(s) < len("2006-01-02T15:04:05") {
-		return Time{}, false
-	}
-	year := parseUint(s[0:4], 0, 9999)                       // e.g., 2006
-	month := parseUint(s[5:7], 1, 12)                        // e.g., 01
+	if len(s) < len("2006-01-02T15:04:05") { return Time{}, false }
+	year := parseUint(s[0:4], 0, 9999) // e.g., 2006
+	month := parseUint(s[5:7], 1, 12) // e.g., 01
 	day := parseUint(s[8:10], 1, daysIn(Month(month), year)) // e.g., 02
-	hour := parseUint(s[11:13], 0, 23)                       // e.g., 15
-	minute := parseUint(s[14:16], 0, 59)                     // e.g., 04
-	sec := parseUint(s[17:19], 0, 59)                        // e.g., 05
+	hour := parseUint(s[11:13], 0, 23) // e.g., 15
+	minute := parseUint(s[14:16], 0, 59) // e.g., 04
+	sec := parseUint(s[17:19], 0, 59) // e.g., 05
 	if !ok || !(s[4] == '-' && s[7] == '-' && s[10] == 'T' && s[13] == ':' && s[16] == ':') {
 		return Time{}, false
 	}
@@ -119,40 +103,31 @@ func parseRFC3339(s []byte, local *Location) (rtime Time, rok bool) {
 	// remainder, and every later s = s[n:] copied it again. A format parser is
 	// a reader, and the reader shape is an index.
 	pos := int32(19)
-
 	// Parse the fractional second.
 	var nsec int32
-	if len(s)-pos >= 2 && s[pos] == '.' && isDigit(s, pos+1) {
+	if len(s) - pos >= 2 && s[pos] == '.' && isDigit(s, pos + 1) {
 		n := pos + 2
 		for ; n < len(s) && isDigit(s, n); n++ {
 		}
-		nsec, _, _ = parseNanoseconds(s[pos:n], n-pos)
+		nsec, _, _ = parseNanoseconds(s[pos:n], n - pos)
 		pos = n
 	}
-
 	// Parse the time zone.
 	t := Date(year, Month(month), day, hour, minute, sec, nsec, UTC())
-	if len(s)-pos != 1 || s[pos] != 'Z' {
-		if len(s)-pos != len("-07:00") {
+	if len(s) - pos != 1 || s[pos] != 'Z' {
+		if len(s) - pos != len("-07:00") { return Time{}, false }
+		hr := parseUint(s[pos + 1:pos + 3], 0, 23) // e.g., 07
+		mm := parseUint(s[pos + 4:pos + 6], 0, 59) // e.g., 00
+		if !ok || !((s[pos] == '-' || s[pos] == '+') && s[pos + 3] == ':') {
 			return Time{}, false
 		}
-		hr := parseUint(s[pos+1:pos+3], 0, 23) // e.g., 07
-		mm := parseUint(s[pos+4:pos+6], 0, 59) // e.g., 00
-		if !ok || !((s[pos] == '-' || s[pos] == '+') && s[pos+3] == ':') {
-			return Time{}, false
-		}
-		zoneOffset := (hr*60 + mm) * 60
-		if s[pos] == '-' {
-			zoneOffset *= -1
-		}
+		zoneOffset := (hr * 60 + mm) * 60
+		if s[pos] == '-' { zoneOffset *= -1 }
 		t.addSec(-int64(zoneOffset))
-
 		// Use local zone with the given offset if possible.
 		if _, offset, _, _, _ := local.lookup(t.unixSec()); offset == zoneOffset {
 			t.setLoc(local)
-		} else {
-			t.setLoc(FixedZone("", zoneOffset))
-		}
+		} else { t.setLoc(FixedZone("", zoneOffset)) }
 	}
 	return t, true
 }
@@ -161,29 +136,28 @@ func parseStrictRFC3339(b []byte) (rtime Time, rerr error) {
 	t, ok := parseRFC3339(b, Local())
 	if !ok {
 		pt, perr := Parse(RFC3339, []byte(b))
-		if perr != nil {
-			return Time{}, perr
-		}
-
+		if perr != nil { return Time{}, perr }
 		// The parse template syntax cannot correctly validate RFC 3339.
 		// Explicitly check for cases that Parse is unable to validate for.
 		// See https://go.dev/issue/54580.
-		num2 := func(d []byte) byte { return 10*(d[0]-'0') + (d[1] - '0') }
+		num2 := func(d []byte) (byte) {
+			return 10 * (d[0] - '0') + (d[1] - '0')
+		}
 		switch {
 		// TODO(https://go.dev/issue/54580): Strict parsing is disabled for now.
 		// Enable this again with a GODEBUG opt-out.
 		case true:
 			return pt, nil
-		case b[len("2006-01-02T")+1] == ':': // hour must be two digits
+		case b[len("2006-01-02T") + 1] == ':': // hour must be two digits
 			return Time{}, &ParseError{RFC3339, []byte(b), "15", []byte(b[len("2006-01-02T"):][:1]), ""}
 		case b[len("2006-01-02T15:04:05")] == ',': // sub-second separator must be a period
 			return Time{}, &ParseError{RFC3339, []byte(b), ".", ",", ""}
-		case b[len(b)-1] != 'Z':
+		case b[len(b) - 1] != 'Z':
 			switch {
-			case num2(b[len(b)-len("07:00"):]) >= 24: // timezone hour must be in range
-				return Time{}, &ParseError{RFC3339, []byte(b), "Z07:00", []byte(b[len(b)-len("Z07:00"):]), ": timezone hour out of range"}
-			case num2(b[len(b)-len("00"):]) >= 60: // timezone minute must be in range
-				return Time{}, &ParseError{RFC3339, []byte(b), "Z07:00", []byte(b[len(b)-len("Z07:00"):]), ": timezone minute out of range"}
+			case num2(b[len(b) - len("07:00"):]) >= 24: // timezone hour must be in range
+				return Time{}, &ParseError{RFC3339, []byte(b), "Z07:00", []byte(b[len(b) - len("Z07:00"):]), ": timezone hour out of range"}
+			case num2(b[len(b) - len("00"):]) >= 60: // timezone minute must be in range
+				return Time{}, &ParseError{RFC3339, []byte(b), "Z07:00", []byte(b[len(b) - len("Z07:00"):]), ": timezone minute out of range"}
 			}
 		default: // unknown error; should not occur
 			return Time{}, &ParseError{RFC3339, []byte(b), RFC3339, []byte(b), ""}

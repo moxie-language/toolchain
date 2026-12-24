@@ -38,6 +38,8 @@ a rule.
 | 24 | [plan-non-nano-features.md](plan-non-nano-features.md) | the test plan for the features the bootstrap no longer runs: census, the eight acceptance criteria, the compiler pair, and F1-F7 in simplest-first order |
 | 25 | [plan-amd64-backend.md](plan-amd64-backend.md) | the direct AMD64 backend: LLVM IR in, ELF object out, no clang/opt/llc in the Moxie codegen path; the IR contract, the flat leaf calling convention the emitter leaves implicit (measured, not SysV), the no-optimizer codegen model, and M0-M8 with their gates |
 | 26 | [plan-member-parallel.md](plan-member-parallel.md) | the decomposition survey and map: the function body as the atom, the 4723 pieces, the package accumulators that cross member boundaries, the three domain-boundary mechanisms, determinism hazards, and G0-G7 |
+| 27 | [plan-moxie-to-go.md](plan-moxie-to-go.md) | the specification audit and the transpiler plan: the implemented feature set with its Go mapping, the written reference's errors, the semantic gaps, the emitter architecture, and M0-M8 |
+| [plan-mxtogo-targets.md](plan-mxtogo-targets.md) | wasm MessageChannel domains, native stdio domains, full matrix |
 
 `claude.md` at the repository root is the same normative content as 1-6 in rule
 form, for an agent that must act without reading the set. Where it disagrees

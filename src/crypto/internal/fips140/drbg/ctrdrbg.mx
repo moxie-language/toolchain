@@ -1,7 +1,6 @@
 // Copyright 2024 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package drbg
 
 import (
@@ -22,41 +21,37 @@ import (
 // AES-256, no derivation function, no personalization string, no prediction
 // resistance, and 384-bit additional input.
 //
-// WARNING: this type provides tightly scoped support for the DRBG
-// functionality we need for FIPS 140-3 _only_. This type _should not_ be used
-// outside of the FIPS 140-3 module for any other use.
+// WARNING: this type provides tightly scoped support for the DRBG functionality
+// we need for FIPS 140-3 _only_. This type _should not_ be used outside of the
+// FIPS 140-3 module for any other use.
 //
 // In particular, as documented, Counter does not support the derivation
 // function, or personalization strings which are necessary for safely using
 // this DRBG for generic purposes without leaking sensitive values.
-type Counter struct {
-	// c is instantiated with K as the key and V as the counter.
+type Counter struct{
 	c aes.CTR
-
 	reseedCounter uint64
 }
 
-keySize        = 256 / 8
-SeedSize       = keySize + aes.BlockSize
+// c is instantiated with K as the key and V as the counter.
+keySize = 256 / 8
+
+SeedSize = keySize + aes.BlockSize
+
 reseedInterval uint64 = 1 << 48
+
 maxRequestSize = (1 << 19) / 8
 
 func NewCounter(seedMaterial []byte) (ret0 *Counter) {
 	// CTR_DRBG_Instantiate_algorithm, per Section 10.2.1.3.1.
 	fips140.RecordApproved()
-
 	K := []byte{:keySize}
 	V := []byte{:aes.BlockSize}
-
 	// V starts at 0, but is incremented in CTR_DRBG_Update before each use,
 	// unlike AES-CTR where it is incremented after each use.
-	V[len(V)-1] = 1
-
+	V[len(V) - 1] = 1
 	cipher, err := aes.New(K)
-	if err != nil {
-		panic(err.Error())
-	}
-
+	if err != nil { panic(err.Error()) }
 	c := &Counter{}
 	c.c = *aes.NewCTR(cipher, V)
 	c.update(seedMaterial)
@@ -66,19 +61,14 @@ func NewCounter(seedMaterial []byte) (ret0 *Counter) {
 
 func (c *Counter) update(seed []byte) {
 	// CTR_DRBG_Update, per Section 10.2.1.2.
-
 	temp := []byte{:SeedSize}
 	c.c.XORKeyStream(temp, seed[:])
 	K := temp[:keySize]
 	V := temp[keySize:]
-
 	// Again, we pre-increment V, like in NewCounter.
 	increment(V)
-
 	cipher, err := aes.New(K)
-	if err != nil {
-		panic(err.Error())
-	}
+	if err != nil { panic(err.Error()) }
 	c.c = *aes.NewCTR(cipher, V)
 }
 
@@ -95,20 +85,19 @@ func increment(v []byte) {
 }
 
 func putBE64(v []byte, off int32, x uint64) {
-	v[off+0] = byte(x >> 56)
-	v[off+1] = byte(x >> 48)
-	v[off+2] = byte(x >> 40)
-	v[off+3] = byte(x >> 32)
-	v[off+4] = byte(x >> 24)
-	v[off+5] = byte(x >> 16)
-	v[off+6] = byte(x >> 8)
-	v[off+7] = byte(x)
+	v[off + 0] = byte(x >> 56)
+	v[off + 1] = byte(x >> 48)
+	v[off + 2] = byte(x >> 40)
+	v[off + 3] = byte(x >> 32)
+	v[off + 4] = byte(x >> 24)
+	v[off + 5] = byte(x >> 16)
+	v[off + 6] = byte(x >> 8)
+	v[off + 7] = byte(x)
 }
 
-func (c *Counter) Reseed(seedMaterial, additionalInput []byte) {
+func (c *Counter) Reseed(seedMaterial []byte, additionalInput []byte) {
 	// CTR_DRBG_Reseed_algorithm, per Section 10.2.1.4.1.
 	fips140.RecordApproved()
-
 	seed := []byte{:SeedSize}
 	subtle.XORBytes(seed, seedMaterial, additionalInput)
 	c.update(seed)
@@ -119,37 +108,26 @@ func (c *Counter) Reseed(seedMaterial, additionalInput []byte) {
 func (c *Counter) Generate(out []byte, additionalInput []byte) (reseedRequired bool) {
 	// CTR_DRBG_Generate_algorithm, per Section 10.2.1.5.1.
 	fips140.RecordApproved()
-
 	if len(out) > maxRequestSize {
 		panic("crypto/drbg: internal error: request size exceeds maximum")
 	}
-
 	// Step 1.
-	if c.reseedCounter > reseedInterval {
-		return true
-	}
-
+	if c.reseedCounter > reseedInterval { return true }
 	// Step 2.
-	if additionalInput != nil {
-		c.update(additionalInput)
-	} else {
+	if additionalInput != nil { c.update(additionalInput) } else {
 		// If the additional input is null, the first CTR_DRBG_Update is
 		// skipped, but the additional input is replaced with an all-zero string
 		// for the second CTR_DRBG_Update.
 		additionalInput = []byte{:SeedSize}
 	}
-
 	// Steps 3-5.
 	clear(out)
 	c.c.XORKeyStream(out, out)
 	aes.RoundToBlock(&c.c)
-
 	// Step 6.
 	c.update(additionalInput)
-
 	// Step 7.
 	c.reseedCounter++
-
 	// Step 8.
 	return false
 }

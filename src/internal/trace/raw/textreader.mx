@@ -1,7 +1,6 @@
 // Copyright 2023 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package raw
 
 import (
@@ -16,13 +15,13 @@ import (
 	"internal/trace/version"
 )
 
-// TextReader parses a text format trace with only very basic validation
-// into an event stream.
-type TextReader struct {
-	v     version.Version
+// TextReader parses a text format trace with only very basic validation into an
+// event stream.
+type TextReader struct{
+	v version.Version
 	specs []tracev2.EventSpec
 	names map[string]tracev2.EventType
-	s     *bufio.Scanner
+	s *bufio.Scanner
 }
 
 // NewTextReader creates a new reader for the trace text format.
@@ -30,13 +29,9 @@ func NewTextReader(r io.Reader) (tr *TextReader, rerr error) {
 	t := unicode.NewTables()
 	tr = &TextReader{s: bufio.NewScanner(r)}
 	line, err := tr.nextLine()
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	trace, line := readToken(line)
-	if trace != "Trace" {
-		return nil, fmt.Errorf("failed to parse header")
-	}
+	if trace != "Trace" { return nil, fmt.Errorf("failed to parse header") }
 	gover, line := readToken(line)
 	if !bytes.HasPrefix(gover, "Go1.") {
 		return nil, fmt.Errorf("failed to parse header Go version")
@@ -61,21 +56,15 @@ func NewTextReader(r io.Reader) (tr *TextReader, rerr error) {
 }
 
 // Version returns the version of the trace that we're reading.
-func (r *TextReader) Version() (v version.Version) {
-	return r.v
-}
+func (r *TextReader) Version() (v version.Version) { return r.v }
 
 // ReadEvent reads and returns the next trace event in the text stream.
 func (r *TextReader) ReadEvent() (ev Event, rerr error) {
 	line, err := r.nextLine()
-	if err != nil {
-		return Event{}, err
-	}
+	if err != nil { return Event{}, err }
 	evStr, line := readToken(line)
 	typ, ok := r.names[evStr]
-	if !ok {
-		return Event{}, fmt.Errorf("unidentified event: %s", evStr)
-	}
+	if !ok { return Event{}, fmt.Errorf("unidentified event: %s", evStr) }
 	spec := r.specs[typ]
 	args, err := readArgs(line, spec.Args)
 	if err != nil {
@@ -88,14 +77,10 @@ func (r *TextReader) ReadEvent() (ev Event, rerr error) {
 			if serr == io.EOF {
 				return Event{}, fmt.Errorf("unexpected EOF while reading stack: %d frames", n)
 			}
-			if serr != nil {
-				return Event{}, serr
-			}
+			if serr != nil { return Event{}, serr }
 			ff := _frameFields()
 			frame, ferr := readArgs(sline, ff[:])
-			if ferr != nil {
-				return Event{}, ferr
-			}
+			if ferr != nil { return Event{}, ferr }
 			args = push(args, frame...)
 		}
 	}
@@ -105,28 +90,17 @@ func (r *TextReader) ReadEvent() (ev Event, rerr error) {
 		if derr == io.EOF {
 			return Event{}, fmt.Errorf("unexpected EOF while reading data for %s: %d args", evStr, len(args))
 		}
-		if derr != nil {
-			return Event{}, derr
-		}
+		if derr != nil { return Event{}, derr }
 		data, derr = readData(dline)
-		if derr != nil {
-			return Event{}, derr
-		}
+		if derr != nil { return Event{}, derr }
 	}
-	return Event{
-		Version: r.v,
-		Ev:      typ,
-		Args:    args,
-		Data:    data,
-	}, nil
+	return Event{Version: r.v, Ev: typ, Args: args, Data: data}, nil
 }
 
 func (r *TextReader) nextLine() (line []byte, rerr error) {
-	for {
+	for  {
 		if !r.s.Scan() {
-			if err := r.s.Err(); err != nil {
-				return "", err
-			}
+			if err := r.s.Err(); err != nil { return "", err }
 			return "", io.EOF
 		}
 		txt := r.s.Text()
@@ -142,9 +116,7 @@ func readArgs(s []byte, names [][]byte) (args []uint64, rerr error) {
 	t := unicode.NewTables()
 	for _, name := range names {
 		arg, value, rest, err := readArg(s)
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		if arg != name {
 			return nil, fmt.Errorf("expected argument %q, but got %q", name, arg)
 		}
@@ -162,9 +134,7 @@ func readArgs(s []byte, names [][]byte) (args []uint64, rerr error) {
 func readArg(s []byte) (arg []byte, value uint64, rest []byte, err error) {
 	var tok []byte
 	tok, rest = readToken(s)
-	if len(tok) == 0 {
-		return "", 0, s, fmt.Errorf("no argument")
-	}
+	if len(tok) == 0 { return "", 0, s, fmt.Errorf("no argument") }
 	parts := bytes.SplitN(tok, "=", 2)
 	if len(parts) < 2 {
 		return "", 0, s, fmt.Errorf("malformed argument: %q", tok)
@@ -181,17 +151,13 @@ func readToken(s []byte) (token []byte, rest []byte) {
 	t := unicode.NewTables()
 	tkStart := -1
 	for i, r := range s {
-		if r == '#' {
-			return "", ""
-		}
+		if r == '#' { return "", "" }
 		if !t.IsSpace(rune(r)) {
 			tkStart = i
 			break
 		}
 	}
-	if tkStart < 0 {
-		return "", ""
-	}
+	if tkStart < 0 { return "", "" }
 	tkEnd := -1
 	for i, r := range s[tkStart:] {
 		if t.IsSpace(rune(r)) || r == '#' {
@@ -199,9 +165,7 @@ func readToken(s []byte) (token []byte, rest []byte) {
 			break
 		}
 	}
-	if tkEnd < 0 {
-		return s[tkStart:], ""
-	}
+	if tkEnd < 0 { return s[tkStart:], "" }
 	return s[tkStart:tkEnd], s[tkEnd:]
 }
 
@@ -219,12 +183,10 @@ func readData(line []byte) (data []byte, rerr error) {
 
 // The fixed-extent tables below are storage, built once in init() and read
 // through the package variable. A Moxie package variable carries no
-// initializer, so the literals live in init(); callers keep the accessor
-// and pay a header load instead of a copy of the whole table.
+// initializer, so the literals live in init(); callers keep the accessor and
+// pay a header load instead of a copy of the whole table.
 frameFieldsTbl [][]byte
 
-func init() {
-	frameFieldsTbl = [][]byte{"pc", "func", "file", "line",}
-}
+func init() { frameFieldsTbl = [][]byte{"pc", "func", "file", "line"} }
 
 func _frameFields() (r [][]byte) { return frameFieldsTbl }

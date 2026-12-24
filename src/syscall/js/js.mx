@@ -1,44 +1,54 @@
 // Copyright 2018 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 //:build js && wasm
 
-// Package js gives access to the WebAssembly host environment when using the js/wasm architecture.
+// Package js gives access to the WebAssembly host environment when using the
+// js/wasm architecture.
 // Its API is based on JavaScript semantics.
 //
-// This package is EXPERIMENTAL. Its current scope is only to allow tests to run, but not yet to provide a
-// comprehensive API for users. It is exempt from the Go compatibility promise.
+// This package is EXPERIMENTAL. Its current scope is only to allow tests to
+// run, but not yet to provide a comprehensive API for users. It is exempt from
+// the Go compatibility promise.
 package js
 
 import (
 	"unsafe"
 )
 
-// ref is used to identify a JavaScript value, since the value itself can not be passed to WebAssembly.
+// ref is used to identify a JavaScript value, since the value itself can not be
+// passed to WebAssembly.
 //
 // The JavaScript value "undefined" is represented by the value 0.
-// A JavaScript number (64-bit float, except 0 and NaN) is represented by its IEEE 754 binary representation.
-// All other values are represented as an IEEE 754 binary representation of NaN with bits 0-31 used as
-// an ID and bits 32-34 used to differentiate between string, symbol, function and object.
+// A JavaScript number (64-bit float, except 0 and NaN) is represented by its
+// IEEE 754 binary representation.
+// All other values are represented as an IEEE 754 binary representation of NaN
+// with bits 0-31 used as an ID and bits 32-34 used to differentiate between
+// string, symbol, function and object.
 type ref uint64
 
-// nanHead are the upper 32 bits of a ref which are set if the value is not encoded as an IEEE 754 number (see above).
+// nanHead are the upper 32 bits of a ref which are set if the value is not
+// encoded as an IEEE 754 number (see above).
 nanHead = 0x7FF80000
 
-// Value represents a JavaScript value. The zero value is the JavaScript value "undefined".
+// Value represents a JavaScript value. The zero value is the JavaScript value
+// "undefined".
 // Values can be checked for equality with the Equal method.
-type Value struct {
-	// A func-typed field makes == on a Value fail to compile, which is the point:
-	// JS values compare with Equal. It costs one word rather than the zero-size
-	// array it replaces, so a Value is two words and the JS bridge's view of it
-	// has to match - wasm_exec.js reads the ref from the second word.
-	_   func()
-	ref ref // identifies a JavaScript value, see ref type
+type Value struct{
+	_ func()
+	ref ref
 }
 
+// A func-typed field makes == on a Value fail to compile, which is the point:
+// JS values compare with Equal. It costs one word rather than the zero-size
+// array it replaces, so a Value is two words and the JS bridge's view of it has
+// to match - wasm_exec.js reads the ref from the second word.
+
+// identifies a JavaScript value, see ref type
+
+// the type flags need to be in sync with wasm_exec.js
 enum (
-	// the type flags need to be in sync with wasm_exec.js
 	typeFlagNone = iota
 	typeFlagObject
 	typeFlagString
@@ -46,32 +56,27 @@ enum (
 	typeFlagFunction
 )
 
-func makeValue(r ref) (out Value) {
-	return Value{ref: r}
-}
+func makeValue(r ref) (out Value) { return Value{ref: r} }
 
 //:wasmimport gojs syscall/js.finalizeRef
 func finalizeRef(r ref)
 
 func predefValue(id uint32, typeFlag byte) (out Value) {
-	return Value{ref: (ref(nanHead)|ref(typeFlag))<<32 | ref(id)}
+	return Value{ref: (ref(nanHead) | ref(typeFlag)) << 32 | ref(id)}
 }
 
 func floatValue(f float64) (out Value) {
-	if f == 0 {
-		return valueZero
-	}
-	if f != f {
-		return valueNaN
-	}
+	if f == 0 { return valueZero }
+	if f != f { return valueNaN }
 	return Value{ref: *(*ref)(unsafe.Pointer(&f))}
 }
 
 // Error wraps a JavaScript error.
-type Error struct {
-	// Value is the underlying JavaScript error value.
+type Error struct{
 	Value
 }
+
+// Value is the underlying JavaScript error value.
 
 // Error implements the error interface.
 func (e *Error) Error() (out string) {
@@ -84,90 +89,102 @@ func (e *Error) String() (out string) { return e.Error() }
 // after initialization lives here, so the package's global state has a name and
 // a shape instead of being spread across file-level variables:
 //
-//   runtime-mutable  br.funcs, br.nextFuncID  - FuncOf and Release change them
-//                    br.ready, br.eventHandlerSet - idempotent init flags,
-//                    written once, on first use
+// runtime-mutable br.funcs, br.nextFuncID - FuncOf and Release change them
+// br.ready, br.eventHandlerSet - idempotent init flags, written once, on first
+// use
 //
 // The predefined handles and the two constructors below are NOT in it because
-// they are init-only: jsInit writes each exactly once, before anything reads it,
-// and no other code writes them again. Keeping init-only values as package
-// variables states that; moving them into the bridge would imply they change.
-type bridge struct {
-	ready           bool
+// they are init-only: initJSValues writes each exactly once, before anything
+// reads it, and no other code writes them again. Keeping init-only values as
+// package variables states that; moving them into the bridge would imply they
+// change.
+type bridge struct{
+	ready bool
 	eventHandlerSet bool
-	funcs           map[uint32]func(Value, []Value) Value
-	nextFuncID      uint32
+	funcs map[uint32]func(Value, []Value) (Value)
+	nextFuncID uint32
 }
 
-br bridge
+// br is the one mutable object this package has: the function table and the
+// callbacks it wraps. Reached through a pointer, so mutating it is a field
+// write and never a rebinding of the package variable.
+br = &bridge{}
 
 valueUndefined Value
-valueNaN       Value
-valueZero      Value
-valueNull      Value
-valueTrue      Value
-valueFalse     Value
-valueGlobal    Value
-jsGo           Value // instance of the Go class in JavaScript
+
+valueNaN Value
+
+valueZero Value
+
+valueNull Value
+
+valueTrue Value
+
+valueFalse Value
+
+valueGlobal Value
+
+jsGo Value // instance of the Go class in JavaScript
 
 objectConstructor Value
-arrayConstructor  Value
 
-func jsInit() {
+arrayConstructor Value
+
+func initJSValues() {
 	if br.ready { return }
 	br.ready = true
 	// valueUndefined is zero value - already correct
-	valueNaN    = predefValue(0, typeFlagNone)
-	valueZero   = predefValue(1, typeFlagNone)
-	valueNull   = predefValue(2, typeFlagNone)
-	valueTrue   = predefValue(3, typeFlagNone)
-	valueFalse  = predefValue(4, typeFlagNone)
+	valueNaN = predefValue(0, typeFlagNone)
+	valueZero = predefValue(1, typeFlagNone)
+	valueNull = predefValue(2, typeFlagNone)
+	valueTrue = predefValue(3, typeFlagNone)
+	valueFalse = predefValue(4, typeFlagNone)
 	valueGlobal = predefValue(5, typeFlagObject)
-	jsGo        = predefValue(6, typeFlagObject)
-
+	jsGo = predefValue(6, typeFlagObject)
 	objectConstructor = valueGlobal.Get("Object")
-	arrayConstructor  = valueGlobal.Get("Array")
+	arrayConstructor = valueGlobal.Get("Array")
 }
 
-// Equal reports whether v and w are equal according to JavaScript's === operator.
+// Equal reports whether v and w are equal according to JavaScript's ===
+// operator.
 func (v *Value) Equal(w Value) (out bool) {
-	jsInit()
+	initJSValues()
 	return v.ref == w.ref && v.ref != valueNaN.ref
 }
 
 // Undefined returns the JavaScript value "undefined".
 func Undefined() (out Value) {
-	jsInit()
+	initJSValues()
 	return valueUndefined
 }
 
 // IsUndefined reports whether v is the JavaScript value "undefined".
 func (v *Value) IsUndefined() (out bool) {
-	jsInit()
+	initJSValues()
 	return v.ref == valueUndefined.ref
 }
 
 // Null returns the JavaScript value "null".
 func Null() (out Value) {
-	jsInit()
+	initJSValues()
 	return valueNull
 }
 
 // IsNull reports whether v is the JavaScript value "null".
 func (v *Value) IsNull() (out bool) {
-	jsInit()
+	initJSValues()
 	return v.ref == valueNull.ref
 }
 
 // IsNaN reports whether v is the JavaScript value "NaN".
 func (v *Value) IsNaN() (out bool) {
-	jsInit()
+	initJSValues()
 	return v.ref == valueNaN.ref
 }
 
 // Global returns the JavaScript global object, usually "window" or "global".
 func Global() (out Value) {
-	jsInit()
+	initJSValues()
 	return valueGlobal
 }
 
@@ -178,65 +195,47 @@ func Global() (out Value) {
 // makes.
 
 // ValueOfNull returns the JavaScript null value.
-func ValueOfNull() (r Value) {
-	return valueNull
-}
+func ValueOfNull() (r Value) { return valueNull }
 
 // ValueOfBool returns the JavaScript boolean for b.
 func ValueOfBool(b bool) (r Value) {
-	if b {
-		return valueTrue
-	}
+	if b { return valueTrue }
 	return valueFalse
 }
 
 // ValueOfInt returns the JavaScript number for i.
-func ValueOfInt(i int64) (r Value) {
-	return floatValue(float64(i))
-}
+func ValueOfInt(i int64) (r Value) { return floatValue(float64(i)) }
 
 // ValueOfUint returns the JavaScript number for u.
-func ValueOfUint(u uint64) (r Value) {
-	return floatValue(float64(u))
-}
+func ValueOfUint(u uint64) (r Value) { return floatValue(float64(u)) }
 
 // ValueOfFloat returns the JavaScript number for f.
-func ValueOfFloat(f float64) (r Value) {
-	return floatValue(f)
-}
+func ValueOfFloat(f float64) (r Value) { return floatValue(f) }
 
 // ValueOfString returns the JavaScript string for s.
-func ValueOfString(s string) (r Value) {
-	return makeValue(stringVal(s))
-}
+func ValueOfString(s string) (r Value) { return makeValue(stringVal(s)) }
 
 // ValueOfFunc returns the JavaScript function that wraps f.
-func ValueOfFunc(f Func) (r Value) {
-	return f.Value
-}
+func ValueOfFunc(f Func) (r Value) { return f.Value }
 
 // ValueOfArray returns a JavaScript array holding vs in order.
 func ValueOfArray(vs []Value) (r Value) {
 	a := arrayConstructor.New(ValueOfInt(int64(len(vs))))
-	for i, v := range vs {
-		SetIndex(a, i, v)
-	}
+	for i, v := range vs { SetIndex(a, i, v) }
 	return a
 }
 
 // ValueOfObject returns a JavaScript object with m's entries as properties.
 func ValueOfObject(m map[string]Value) (r Value) {
 	o := objectConstructor.New()
-	for k, v := range m {
-		Set(o, k, v)
-	}
+	for k, v := range m { Set(o, k, v) }
 	return o
 }
 
 // stringVal copies string x to Javascript and returns a ref.
 //
-// Using go:noescape is safe because no references are maintained to the
-// Go string x after the syscall returns.
+// Using go:noescape is safe because no references are maintained to the Go
+// string x after the syscall returns.
 //
 //:wasmimport gojs syscall/js.stringVal
 //:noescape
@@ -283,8 +282,9 @@ func (t *Type) isObject() (out bool) {
 	return *t == TypeObject || *t == TypeFunction
 }
 
-// Type returns the JavaScript type of the value v. It is similar to JavaScript's typeof operator,
-// except that it returns TypeNull instead of TypeObject for null.
+// Type returns the JavaScript type of the value v. It is similar to
+// JavaScript's typeof operator, except that it returns TypeNull instead of
+// TypeObject for null.
 func (v *Value) Type() (out Type) {
 	switch v.ref {
 	case valueUndefined.ref:
@@ -294,9 +294,7 @@ func (v *Value) Type() (out Type) {
 	case valueTrue.ref, valueFalse.ref:
 		return TypeBoolean
 	}
-	if v.isNumber() {
-		return TypeNumber
-	}
+	if v.isNumber() { return TypeNumber }
 	typeFlag := (v.ref >> 32) & 7
 	switch typeFlag {
 	case typeFlagObject:
@@ -324,8 +322,8 @@ func (v *Value) Get(p string) (out Value) {
 
 // valueGet returns a ref to JavaScript property p of ref v.
 //
-// Using go:noescape is safe because no references are maintained to the
-// Go string p after the syscall returns.
+// Using go:noescape is safe because no references are maintained to the Go
+// string p after the syscall returns.
 //
 //:wasmimport gojs syscall/js.valueGet
 //:noescape
@@ -349,8 +347,8 @@ func Set(v Value, p string, x Value) {
 
 // valueSet sets property p of ref v to ref x.
 //
-// Using go:noescape is safe because no references are maintained to the
-// Go string p after the syscall returns.
+// Using go:noescape is safe because no references are maintained to the Go
+// string p after the syscall returns.
 //
 //:wasmimport gojs syscall/js.valueSet
 //:noescape
@@ -367,8 +365,8 @@ func Delete(v Value, p string) {
 
 // valueDelete deletes the JavaScript property p of ref v.
 //
-// Using go:noescape is safe because no references are maintained to the
-// Go string p after the syscall returns.
+// Using go:noescape is safe because no references are maintained to the Go
+// string p after the syscall returns.
 //
 //:wasmimport gojs syscall/js.valueDelete
 //:noescape
@@ -405,8 +403,8 @@ func valueSetIndex(v ref, i int32, x ref)
 // which will prevent the slices from being heap allocated for small (<=16)
 // numbers of args.
 func makeArgSlices(size int32) (argVals []Value, argRefs []ref) {
-	// value chosen for being power of two, and enough to handle all web APIs
-	// in particular, note that WebGL2's texImage2D takes up to 10 arguments
+	// value chosen for being power of two, and enough to handle all web APIs in
+	// particular, note that WebGL2's texImage2D takes up to 10 arguments
 	var maxStackArgs = 16
 	if size <= maxStackArgs {
 		// as long as makeArgs is inlined, these will be stack-allocated
@@ -443,15 +441,18 @@ func (v *Value) Length() (out int32) {
 //:wasmimport gojs syscall/js.valueLength
 func valueLength(v ref) (out int32)
 
-// Call does a JavaScript call to the method m of value v with the given arguments.
+// Call does a JavaScript call to the method m of value v with the given
+// arguments.
 // It panics if v has no method m.
-// The arguments get mapped to JavaScript values according to the ValueOf function.
+// The arguments get mapped to JavaScript values according to the ValueOf
+// function.
 func (v *Value) Call(m string, args ...Value) (out Value) {
 	argVals, argRefs := makeArgSlices(len(args))
 	storeArgs(args, argVals, argRefs)
 	res, ok := valueCall(v.ref, m, argRefs)
 	if !ok {
-		if vType := v.Type(); !vType.isObject() { // check here to avoid overhead in success case
+		if vType := v.Type(); !vType.isObject() {
+			// check here to avoid overhead in success case
 			panic((&ValueError{"Value.Call", vType}).Error())
 		}
 		if propType := v.Get(m).Type(); propType != TypeFunction {
@@ -462,12 +463,13 @@ func (v *Value) Call(m string, args ...Value) (out Value) {
 	return makeValue(res)
 }
 
-// valueCall does a JavaScript call to the method name m of ref v with the given arguments.
+// valueCall does a JavaScript call to the method name m of ref v with the given
+// arguments.
 //
-// Using go:noescape is safe because no references are maintained to the
-// Go string m after the syscall returns. Additionally, the args slice
-// is only used temporarily to collect the JavaScript objects for
-// the JavaScript method invocation.
+// Using go:noescape is safe because no references are maintained to the Go
+// string m after the syscall returns. Additionally, the args slice is only used
+// temporarily to collect the JavaScript objects for the JavaScript method
+// invocation.
 //
 //:wasmimport gojs syscall/js.valueCall
 //:nosplit
@@ -476,13 +478,15 @@ func valueCall(v ref, m string, args []ref) (ref, bool)
 
 // Invoke does a JavaScript call of the value v with the given arguments.
 // It panics if v is not a JavaScript function.
-// The arguments get mapped to JavaScript values according to the ValueOf function.
+// The arguments get mapped to JavaScript values according to the ValueOf
+// function.
 func (v *Value) Invoke(args ...Value) (out Value) {
 	argVals, argRefs := makeArgSlices(len(args))
 	storeArgs(args, argVals, argRefs)
 	res, ok := valueInvoke(v.ref, argRefs)
 	if !ok {
-		if vType := v.Type(); vType != TypeFunction { // check here to avoid overhead in success case
+		if vType := v.Type(); vType != TypeFunction {
+			// check here to avoid overhead in success case
 			panic((&ValueError{"Value.Invoke", vType}).Error())
 		}
 		panic(Error{makeValue(res)}.Error())
@@ -492,23 +496,25 @@ func (v *Value) Invoke(args ...Value) (out Value) {
 
 // valueInvoke does a JavaScript call to value v with the given arguments.
 //
-// Using go:noescape is safe because the args slice is only used temporarily
-// to collect the JavaScript objects for the JavaScript method
-// invocation.
+// Using go:noescape is safe because the args slice is only used temporarily to
+// collect the JavaScript objects for the JavaScript method invocation.
 //
 //:wasmimport gojs syscall/js.valueInvoke
 //:noescape
 func valueInvoke(v ref, args []ref) (ref, bool)
 
-// New uses JavaScript's "new" operator with value v as constructor and the given arguments.
+// New uses JavaScript's "new" operator with value v as constructor and the
+// given arguments.
 // It panics if v is not a JavaScript function.
-// The arguments get mapped to JavaScript values according to the ValueOf function.
+// The arguments get mapped to JavaScript values according to the ValueOf
+// function.
 func (v *Value) New(args ...Value) (out Value) {
 	argVals, argRefs := makeArgSlices(len(args))
 	storeArgs(args, argVals, argRefs)
 	res, ok := valueNew(v.ref, argRefs)
 	if !ok {
-		if vType := v.Type(); vType != TypeFunction { // check here to avoid overhead in success case
+		if vType := v.Type(); vType != TypeFunction {
+			// check here to avoid overhead in success case
 			panic((&ValueError{"Value.Invoke", vType}).Error())
 		}
 		panic(Error{makeValue(res)}.Error())
@@ -516,42 +522,33 @@ func (v *Value) New(args ...Value) (out Value) {
 	return makeValue(res)
 }
 
-// valueNew uses JavaScript's "new" operator with value v as a constructor and the given arguments.
+// valueNew uses JavaScript's "new" operator with value v as a constructor and
+// the given arguments.
 //
-// Using go:noescape is safe because the args slice is only used temporarily
-// to collect the JavaScript objects for the constructor execution.
+// Using go:noescape is safe because the args slice is only used temporarily to
+// collect the JavaScript objects for the constructor execution.
 //
 //:wasmimport gojs syscall/js.valueNew
 //:noescape
 func valueNew(v ref, args []ref) (ref, bool)
 
 func (v *Value) isNumber() (out bool) {
-	return v.ref == valueZero.ref ||
-		v.ref == valueNaN.ref ||
-		(v.ref != valueUndefined.ref && (v.ref>>32)&ref(nanHead) != ref(nanHead))
+	return v.ref == valueZero.ref || v.ref == valueNaN.ref || (v.ref != valueUndefined.ref && (v.ref >> 32) & ref(nanHead) != ref(nanHead))
 }
 
 func (v *Value) float(method string) (out float64) {
-	if !v.isNumber() {
-		panic((&ValueError{method, v.Type()}).Error())
-	}
-	if v.ref == valueZero.ref {
-		return 0
-	}
+	if !v.isNumber() { panic((&ValueError{method, v.Type()}).Error()) }
+	if v.ref == valueZero.ref { return 0 }
 	return *(*float64)(unsafe.Pointer(&v.ref))
 }
 
 // Float returns the value v as a float64.
 // It panics if v is not a JavaScript number.
-func (v *Value) Float() (out float64) {
-	return v.float("Value.Float")
-}
+func (v *Value) Float() (out float64) { return v.float("Value.Float") }
 
 // Int returns the value v truncated to an int32.
 // It panics if v is not a JavaScript number.
-func (v *Value) Int() (out int32) {
-	return int32(v.float("Value.Int"))
-}
+func (v *Value) Int() (out int32) { return int32(v.float("Value.Int")) }
 
 // Bool returns the value v as a bool.
 // It panics if v is not a JavaScript boolean.
@@ -587,9 +584,10 @@ func (v *Value) Truthy() (out bool) {
 }
 
 // String returns the value v as a string.
-// String is a special case because of Go's String method convention. Unlike the other getters,
-// it does not panic if v's Type is not TypeString. Instead, it returns a string of the form "<T>"
-// or "<T: V>" where T is v's type and V is a string representation of v's value.
+// String is a special case because of Go's String method convention. Unlike the
+// other getters, it does not panic if v's Type is not TypeString. Instead, it
+// returns a string of the form "<T>" or "<T: V>" where T is v's type and V is a
+// string representation of v's value.
 func (v *Value) String() (out string) {
 	switch v.Type() {
 	case TypeString:
@@ -626,14 +624,16 @@ func valuePrepareString(v ref) (ref, int32)
 
 // valueLoadString loads string data located at ref v into byte slice b.
 //
-// Using go:noescape is safe because the byte slice is only used as a destination
-// for storing the string data and references to it are not maintained.
+// Using go:noescape is safe because the byte slice is only used as a
+// destination for storing the string data and references to it are not
+// maintained.
 //
 //:wasmimport gojs syscall/js.valueLoadString
 //:noescape
 func valueLoadString(v ref, b []byte)
 
-// InstanceOf reports whether v is an instance of type t according to JavaScript's instanceof operator.
+// InstanceOf reports whether v is an instance of type t according to
+// JavaScript's instanceof operator.
 func (v *Value) InstanceOf(t Value) (out bool) {
 	r := valueInstanceOf(v.ref, t.ref)
 	return r
@@ -642,12 +642,11 @@ func (v *Value) InstanceOf(t Value) (out bool) {
 //:wasmimport gojs syscall/js.valueInstanceOf
 func valueInstanceOf(v ref, t ref) (out bool)
 
-// A ValueError occurs when a Value method is invoked on
-// a Value that does not support it. Such cases are documented
-// in the description of each method.
-type ValueError struct {
+// A ValueError occurs when a Value method is invoked on a Value that does not
+// support it. Such cases are documented in the description of each method.
+type ValueError struct{
 	Method string
-	Type   Type
+	Type Type
 }
 
 func (e *ValueError) Error() (out string) {
@@ -658,7 +657,8 @@ func (e *ValueError) String() (out string) { return e.Error() }
 
 // CopyBytesToGo copies bytes from src to dst.
 // It panics if src is not a Uint8Array or Uint8ClampedArray.
-// It returns the number of bytes copied, which will be the minimum of the lengths of src and dst.
+// It returns the number of bytes copied, which will be the minimum of the
+// lengths of src and dst.
 func CopyBytesToGo(dst []byte, src Value) (out int32) {
 	n, ok := copyBytesToGo(dst, src.ref)
 	if !ok {
@@ -678,7 +678,8 @@ func copyBytesToGo(dst []byte, src ref) (int32, bool)
 
 // CopyBytesToJS copies bytes from src to dst.
 // It panics if dst is not a Uint8Array or Uint8ClampedArray.
-// It returns the number of bytes copied, which will be the minimum of the lengths of src and dst.
+// It returns the number of bytes copied, which will be the minimum of the
+// lengths of src and dst.
 func CopyBytesToJS(dst Value, src []byte) (out int32) {
 	n, ok := copyBytesToJS(dst.ref, src)
 	if !ok {

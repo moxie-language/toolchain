@@ -1,7 +1,6 @@
 // Copyright 2023 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package zstd
 
 import (
@@ -9,21 +8,20 @@ import (
 )
 
 // bitReader reads a bit stream going forward.
-type bitReader struct {
-	r    *Reader // for error reporting
-	data []byte  // the bits to read
-	off  uint32  // current offset into data
-	bits uint32  // bits ready to be returned
-	cnt  uint32  // number of valid bits in the bits field
+type bitReader struct{
+	r *Reader
+	data []byte
+	off uint32
+	bits uint32
+	cnt uint32
 }
+
+// for error reporting the bits to read current offset into data bits ready to
+// be returned number of valid bits in the bits field
 
 // makeBitReader makes a bit reader starting at off.
 func (r *Reader) makeBitReader(data []byte, off int32) (br bitReader) {
-	return bitReader{
-		r:    r,
-		data: data,
-		off:  uint32(off),
-	}
+	return bitReader{r: r, data: data, off: uint32(off)}
 }
 
 // moreBits is called to read more bits.
@@ -67,57 +65,48 @@ func (br *bitReader) makeError(msg []byte) (rerr error) {
 }
 
 // reverseBitReader reads a bit stream in reverse.
-type reverseBitReader struct {
-	r     *Reader // for error reporting
-	data  []byte  // the bits to read
-	off   uint32  // current offset into data
-	start uint32  // start in data; we read backward to start
-	bits  uint32  // bits ready to be returned
-	cnt   uint32  // number of valid bits in bits field
+type reverseBitReader struct{
+	r *Reader
+	data []byte
+	off uint32
+	start uint32
+	bits uint32
+	cnt uint32
 }
 
-// makeReverseBitReader makes a reverseBitReader reading backward
-// from off to start. The bitstream starts with a 1 bit in the last
-// byte, at off.
-func (r *Reader) makeReverseBitReader(data []byte, off, start int32) (br reverseBitReader, rerr error) {
+// for error reporting the bits to read current offset into data start in data;
+// we read backward to start bits ready to be returned number of valid bits in
+// bits field
+
+// makeReverseBitReader makes a reverseBitReader reading backward from off to
+// start. The bitstream starts with a 1 bit in the last byte, at off.
+func (r *Reader) makeReverseBitReader(data []byte, off int32, start int32) (br reverseBitReader, rerr error) {
 	streamStart := data[off]
 	if streamStart == 0 {
 		return reverseBitReader{}, r.makeError(off, "zero byte at reverse bit stream start")
 	}
-	rbr := reverseBitReader{
-		r:     r,
-		data:  data,
-		off:   uint32(off),
-		start: uint32(start),
-		bits:  uint32(streamStart),
-		cnt:   uint32(7 - bits.LeadingZeros8(streamStart)),
-	}
+	rbr := reverseBitReader{r: r, data: data, off: uint32(off), start: uint32(start), bits: uint32(streamStart), cnt: uint32(7 - bits.LeadingZeros8(streamStart))}
 	return rbr, nil
 }
 
 // val is called to fetch a value of b bits.
 func (rbr *reverseBitReader) val(b uint8) (out uint32, rerr error) {
-	if !rbr.fetch(b) {
-		return 0, rbr.r.makeEOFError(int32(rbr.off))
-	}
-
+	if !rbr.fetch(b) { return 0, rbr.r.makeEOFError(int32(rbr.off)) }
 	rbr.cnt -= uint32(b)
 	v := (rbr.bits >> rbr.cnt) & ((1 << b) - 1)
 	return v, nil
 }
 
 // fetch is called to ensure that at least b bits are available.
-// It reports false if this can't be done,
-// in which case only rbr.cnt bits are available.
+// It reports false if this can't be done, in which case only rbr.cnt bits are
+// available.
 func (rbr *reverseBitReader) fetch(b uint8) (okay bool) {
 	// Declared once, outside the loop: a declaration in a loop in a
 	// self-mutating method is rejected, and the scratch would otherwise be
 	// allocated into the sovereign arena on every iteration.
 	var c byte
 	for rbr.cnt < uint32(b) {
-		if rbr.off <= rbr.start {
-			return false
-		}
+		if rbr.off <= rbr.start { return false }
 		rbr.off--
 		c = rbr.data[rbr.off]
 		rbr.bits <<= 8

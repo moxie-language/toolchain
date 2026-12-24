@@ -6240,7 +6240,21 @@ func (fb *ssaFuncBuilder) buildReturn(s *syntax.ReturnStmt) {
 		if list, ok := syntax.AsListExpr(s.Results); ok {
 			for i, el := range list.ElemList {
 				v := fb.buildExpr(el)
-				if !ssaIsNil(v) {
+				// An untyped nil in a multiple return (`return nil, false` with
+				// named results) arrives as a constant with no type and no value:
+				// buildIdent makes exactly that for the identifier `nil`. It is
+				// the zero of its result position, so it takes the same path as a
+				// missing value - otherwise the emitter sees a value with no type
+				// and the compile dies naming the function rather than the reason.
+				if !ssaIsNil(v) && !ssaIsUntypedNil(v) {
+					// Which RESULT of a multiple return came back untyped: the
+					// emitter's diagnostic names the function and the kind, and not
+					// the position, which is the one thing needed to find the
+					// builder path that lost the type (plan 13.47).
+					if (v).SSAType() == nil && retvalDiag.n < 8 {
+						retvalDiag.n++
+						mxutil.WriteStr(2, "    RETVAL-UNTYPED result=" | simpleItoa(int32(i)) | " kind=" | simpleItoa(ssaKind(v)) | "\n")
+					}
 					vals.add(v)
 				} else {
 					var zeroType types.Type
@@ -6769,6 +6783,24 @@ func (fb *ssaFuncBuilder) buildExpr(e syntax.Expr) (s SSAValue) {
 	// syntax, so this stays silent. What must NOT stay silent is a caller that
 	// treats the nil as a value: buildShortVarDecl names it below.
 	return SSAValue{}
+}
+
+// retvalDiag counts the RETVAL-UNTYPED reports, which exist to find the builder
+// path that returns a value with no type from a multiple return (plan 13.47).
+type retvalDiagState struct {
+	n int32
+}
+
+retvalDiag = &retvalDiagState{}
+
+// ssaIsUntypedNil reports the placeholder buildIdent makes for the identifier
+// `nil`: a constant with neither a type nor a value.
+func ssaIsUntypedNil(v SSAValue) (ok bool) {
+	if v.p == nil || ssaKind(v) != ValKindConst {
+		return false
+	}
+	c := (*SSAConst)(v.p)
+	return c.typ == nil && c.val == nil
 }
 
 func (fb *ssaFuncBuilder) buildIdent(e *syntax.Name) (s SSAValue) {

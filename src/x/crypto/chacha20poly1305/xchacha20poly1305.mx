@@ -1,7 +1,6 @@
 // Copyright 2018 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package chacha20poly1305
 
 import (
@@ -13,13 +12,14 @@ import (
 	"x/crypto/chacha20"
 )
 
-type xchacha20poly1305 struct {
-	// A slice, not [KeySize]byte: a fixed extent is not a type here, and the
-	// array form made CopyAt(ret.key[:], ...) write into a COPY - the key was
-	// never installed and every seal ran with a zero key (a round trip still
-	// passes, which is why only a known-answer test catches it).
+type xchacha20poly1305 struct{
 	key []byte
 }
+
+// A slice, not [KeySize]byte: a fixed extent is not a type here, and the array
+// form made CopyAt(ret.key[:], ...) write into a COPY - the key was never
+// installed and every seal ran with a zero key (a round trip still passes,
+// which is why only a known-answer test catches it).
 
 // NewX returns a XChaCha20-Poly1305 AEAD that uses the given 256-bit key.
 //
@@ -36,63 +36,50 @@ func NewX(key []byte) (out cipher.AEAD, res error) {
 	return ret, nil
 }
 
-func (*xchacha20poly1305) NonceSize() (out int32) {
-	return NonceSizeX
-}
+func (*xchacha20poly1305) NonceSize() (out int32) { return NonceSizeX }
 
-func (*xchacha20poly1305) Overhead() (out int32) {
-	return Overhead
-}
+func (*xchacha20poly1305) Overhead() (out int32) { return Overhead }
 
-func (x *xchacha20poly1305) Seal(dst, nonce, plaintext, additionalData []byte) (out []byte) {
+func (x *xchacha20poly1305) Seal(dst []byte, nonce []byte, plaintext []byte, additionalData []byte) (out []byte) {
 	if len(nonce) != NonceSizeX {
 		panic("chacha20poly1305: bad nonce length passed to Seal")
 	}
-
 	// XChaCha20-Poly1305 technically supports a 64-bit counter, so there is no
 	// size limit. However, since we reuse the ChaCha20-Poly1305 implementation,
 	// the second half of the counter is not available. This is unlikely to be
 	// an issue because the cipher.AEAD API requires the entire message to be in
 	// memory, and the counter overflows at 256 GB.
-	if uint64(len(plaintext)) > (1<<38)-64 {
+	if uint64(len(plaintext)) > (1 << 38) - 64 {
 		panic("chacha20poly1305: plaintext too large")
 	}
-
 	// key must be ALLOCATED here: it is a slice now, and a bare
 	// &chacha20poly1305{} left it nil, so the derived key went nowhere and the
 	// inner cipher was built from an empty key - Seal panicked on a nil Cipher.
 	c := &chacha20poly1305{key: []byte{:KeySize}}
 	hKey, _ := chacha20.HChaCha20(x.key, nonce[0:16])
 	mxutil.CopyAt(c.key, 0, hKey)
-
 	// The first 4 bytes of the final nonce are unused counter space.
 	cNonce := []byte{:NonceSize}
 	mxutil.CopyRange(cNonce, 4, nonce, 16, 8)
-
 	return c.seal(dst, cNonce, plaintext, additionalData)
 }
 
-func (x *xchacha20poly1305) Open(dst, nonce, ciphertext, additionalData []byte) (out []byte, res error) {
+func (x *xchacha20poly1305) Open(dst []byte, nonce []byte, ciphertext []byte, additionalData []byte) (out []byte, res error) {
 	if len(nonce) != NonceSizeX {
 		panic("chacha20poly1305: bad nonce length passed to Open")
 	}
-	if len(ciphertext) < 16 {
-		return nil, errOpen
-	}
-	if uint64(len(ciphertext)) > (1<<38)-48 {
+	if len(ciphertext) < 16 { return nil, errOpen }
+	if uint64(len(ciphertext)) > (1 << 38) - 48 {
 		panic("chacha20poly1305: ciphertext too large")
 	}
-
 	// key must be ALLOCATED here: it is a slice now, and a bare
 	// &chacha20poly1305{} left it nil, so the derived key went nowhere and the
 	// inner cipher was built from an empty key - Seal panicked on a nil Cipher.
 	c := &chacha20poly1305{key: []byte{:KeySize}}
 	hKey, _ := chacha20.HChaCha20(x.key, nonce[0:16])
 	mxutil.CopyAt(c.key, 0, hKey)
-
 	// The first 4 bytes of the final nonce are unused counter space.
 	cNonce := []byte{:NonceSize}
 	mxutil.CopyRange(cNonce, 4, nonce, 16, 8)
-
 	return c.open(dst, cNonce, ciphertext, additionalData)
 }

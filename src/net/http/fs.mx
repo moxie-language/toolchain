@@ -1,9 +1,8 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // HTTP file system request handler
-
 package http
 
 import (
@@ -27,39 +26,40 @@ import (
 // specific directory tree.
 //
 // While the [FileSystem.Open] method takes '/'-separated paths, a Dir's string
-// value is a directory path on the native file system, not a URL, so it is separated
-// by [filepath.Separator], which isn't necessarily '/'.
+// value is a directory path on the native file system, not a URL, so it is
+// separated by [filepath.Separator], which isn't necessarily '/'.
 //
 // Note that Dir could expose sensitive files and directories. Dir will follow
-// symlinks pointing out of the directory tree, which can be especially dangerous
-// if serving from a directory in which users are able to create arbitrary symlinks.
+// symlinks pointing out of the directory tree, which can be especially
+// dangerous if serving from a directory in which users are able to create
+// arbitrary symlinks.
 // Dir will also allow access to files and directories starting with a period,
 // which could expose sensitive directories like .git or sensitive files like
-// .htpasswd. To exclude files with a leading period, remove the files/directories
-// from the server or create a custom FileSystem implementation.
+// .htpasswd. To exclude files with a leading period, remove the
+// files/directories from the server or create a custom FileSystem
+// implementation.
 //
-// An empty Dir is treated as ".". Dir is a struct rather than a named []byte
-// so it can keep the Open method that makes it a FileSystem.
-type Dir struct {
+// An empty Dir is treated as ".". Dir is a struct rather than a named []byte so
+// it can keep the Open method that makes it a FileSystem.
+type Dir struct{
 	Root []byte
 }
 
 // pathStatter stats one path. It is an interface because the filesystem the
 // stat goes through travels with the hook.
-type pathStatter interface {
+type pathStatter interface{
 	statPath(p []byte) (fs.FileInfo, error)
 }
 
 // osPathStatter stats paths in the host filesystem.
-type osPathStatter struct {
-}
+type osPathStatter struct{}
 
 func (x *osPathStatter) statPath(p []byte) (rfi fs.FileInfo, rerr error) {
 	return os.Stat(p)
 }
 
 // fsPathStatter stats paths relative to an [fs.FS] root.
-type fsPathStatter struct {
+type fsPathStatter struct{
 	fsys fs.FS
 }
 
@@ -67,26 +67,20 @@ func (s *fsPathStatter) statPath(p []byte) (rfi fs.FileInfo, rerr error) {
 	return fs.Stat(s.fsys, p)
 }
 
-// mapOpenError maps the provided non-nil error from opening name
-// to a possibly better non-nil error. In particular, it turns OS-specific errors
-// about opening files in non-directories into fs.ErrNotExist. See Issues 18984 and 49552.
+// mapOpenError maps the provided non-nil error from opening name to a possibly
+// better non-nil error. In particular, it turns OS-specific errors about
+// opening files in non-directories into fs.ErrNotExist. See Issues 18984 and
+// 49552.
 func mapOpenError(originalErr error, name []byte, sep rune, stat pathStatter) (rerr error) {
 	if errors.Is(originalErr, fs.ErrNotExist) || errors.Is(originalErr, fs.ErrPermission) {
 		return originalErr
 	}
-
 	parts := bytes.Split(name, []byte{byte(sep)})
 	for i := range parts {
-		if parts[i] == "" {
-			continue
-		}
-		fi, err := stat.statPath(bytes.Join(parts[:i+1], []byte{byte(sep)}))
-		if err != nil {
-			return originalErr
-		}
-		if !fi.IsDir() {
-			return fs.ErrNotExist
-		}
+		if parts[i] == "" { continue }
+		fi, err := stat.statPath(bytes.Join(parts[:i + 1], []byte{byte(sep)}))
+		if err != nil { return originalErr }
+		if !fi.IsDir() { return fs.ErrNotExist }
 	}
 	return originalErr
 }
@@ -96,21 +90,15 @@ func mapOpenError(originalErr error, name []byte, sep rune, stat pathStatter) (r
 // cannot be represented by the operating system.
 errInvalidUnsafePath error
 
-// Open implements [FileSystem] using [os.Open], opening files for reading rooted
-// and relative to the directory d.
+// Open implements [FileSystem] using [os.Open], opening files for reading
+// rooted and relative to the directory d.
 func (d *Dir) Open(name []byte) (rfile File, rerr error) {
 	pat2 := path.Clean("/" | name)[1:]
-	if pat2 == "" {
-		pat2 = "."
-	}
+	if pat2 == "" { pat2 = "." }
 	pat3, err := filepath.Localize(pat2)
-	if err != nil {
-		return nil, errInvalidUnsafePath
-	}
+	if err != nil { return nil, errInvalidUnsafePath }
 	dir := d.Root
-	if dir == "" {
-		dir = "."
-	}
+	if dir == "" { dir = "." }
 	fullName := filepath.Join(dir, pat3)
 	f, err := os.Open(fullName)
 	if err != nil {
@@ -120,21 +108,21 @@ func (d *Dir) Open(name []byte) (rfile File, rerr error) {
 }
 
 // A FileSystem implements access to a collection of named files.
-// The elements in a file path are separated by slash ('/', U+002F)
-// characters, regardless of host operating system convention.
+// The elements in a file path are separated by slash ('/', U+002F) characters,
+// regardless of host operating system convention.
 // See the [FileServer] function to convert a FileSystem to a [Handler].
 //
 // This interface predates the [fs.FS] interface, which can be used instead:
 // the [FS] adapter function converts an fs.FS to a FileSystem.
-type FileSystem interface {
+type FileSystem interface{
 	Open(name []byte) (File, error)
 }
 
-// A File is returned by a [FileSystem]'s Open method and can be
-// served by the [FileServer] implementation.
+// A File is returned by a [FileSystem]'s Open method and can be served by the
+// [FileServer] implementation.
 //
 // The methods should behave the same as those on an [*os.File].
-type File interface {
+type File interface{
 	io.Closer
 	io.Reader
 	io.Seeker
@@ -144,36 +132,30 @@ type File interface {
 
 // anyDirs holds a directory listing, either as fs.DirEntry (preferred, from
 // ReadDir) or as fs.FileInfo (from Readdir). Go used an interface over two
-// named []T types; Moxie has neither, so the two containers are concrete
-// fields of one struct and the operations are its methods.
-type anyDirs struct {
-	entries    []fs.DirEntry
-	infos      []fs.FileInfo
+// named []T types; Moxie has neither, so the two containers are concrete fields
+// of one struct and the operations are its methods.
+type anyDirs struct{
+	entries []fs.DirEntry
+	infos []fs.FileInfo
 	useEntries bool
 }
 
 func (d *anyDirs) len() (rn int32) {
-	if d.useEntries {
-		return len(d.entries)
-	}
+	if d.useEntries { return len(d.entries) }
 	return len(d.infos)
 }
 
 func (d *anyDirs) isDir(i int32) (rok bool) {
-	if d.useEntries {
-		return d.entries[i].IsDir()
-	}
+	if d.useEntries { return d.entries[i].IsDir() }
 	return d.infos[i].IsDir()
 }
 
 func (d *anyDirs) name(i int32) (rb []byte) {
-	if d.useEntries {
-		return d.entries[i].Name()
-	}
+	if d.useEntries { return d.entries[i].Name() }
 	return d.infos[i].Name()
 }
 
-func (d *anyDirs) swap(i, j int32) {
+func (d *anyDirs) swap(i int32, j int32) {
 	if d.useEntries {
 		d.entries[i], d.entries[j] = d.entries[j], d.entries[i]
 		return
@@ -182,9 +164,8 @@ func (d *anyDirs) swap(i, j int32) {
 }
 
 func dirList(w ResponseWriter, r *Request, f File) {
-	// Prefer to use ReadDir instead of Readdir,
-	// because the former doesn't require calling
-	// Stat on every entry of a directory on Unix.
+	// Prefer to use ReadDir instead of Readdir, because the former doesn't
+	// require calling Stat on every entry of a directory on Unix.
 	var dirs anyDirs
 	var err error
 	if d, ok := f.(fs.ReadDirFile); ok {
@@ -196,7 +177,6 @@ func dirList(w ResponseWriter, r *Request, f File) {
 		list, err = f.Readdir(-1)
 		dirs = anyDirs{infos: list}
 	}
-
 	if err != nil {
 		logf(r, "http: error reading directory: %v", err)
 		Error(w, "Error reading directory", StatusInternalServerError)
@@ -204,23 +184,20 @@ func dirList(w ResponseWriter, r *Request, f File) {
 	}
 	// Insertion sort by name
 	for si := 1; si < dirs.len(); si++ {
-		for sj := si; sj > 0 && string(dirs.name(sj)) < string(dirs.name(sj-1)); sj-- {
-			dirs.swap(sj, sj-1)
+		for sj := si; sj > 0 && string(dirs.name(sj)) < string(dirs.name(sj - 1)); sj-- {
+			dirs.swap(sj, sj - 1)
 		}
 	}
-
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprintf(w, "<!doctype html>\n")
 	fmt.Fprintf(w, "<meta name=\"viewport\" content=\"width=device-width\">\n")
 	fmt.Fprintf(w, "<pre>\n")
 	for i, n := 0, dirs.len(); i < n; i++ {
 		name := dirs.name(i)
-		if dirs.isDir(i) {
-			name = name | "/"
-		}
-		// name may contain '?' or '#', which must be escaped to remain
-		// part of the URL path, and not indicate the start of a query
-		// string or fragment.
+		if dirs.isDir(i) { name = name | "/" }
+		// name may contain '?' or '#', which must be escaped to remain part of
+		// the URL path, and not indicate the start of a query string or
+		// fragment.
 		ur2 := url.URL{Path: name}
 		fmt.Fprintf(w, "<a href=\"%s\">%s</a>\n", ur2.String(), htmlEscapeReplacer().Replace(name))
 	}
@@ -229,56 +206,46 @@ func dirList(w ResponseWriter, r *Request, f File) {
 
 // serveError serves an error from ServeFile, ServeFileFS, and ServeContent.
 // Because those can all be configured by the caller by setting headers like
-// Etag, Last-Modified, and Cache-Control to send on a successful response,
-// the error path needs to clear them, since they may not be meant for errors.
+// Etag, Last-Modified, and Cache-Control to send on a successful response, the
+// error path needs to clear them, since they may not be meant for errors.
 func serveError(w ResponseWriter, text []byte, code int32) {
 	h := w.Header()
-
-	for _, k := range [][]byte{
-		"Cache-Control",
-		"Content-Encoding",
-		"Etag",
-		"Last-Modified",
-	} {
-		if headerHas(h, k) {
-			h.Del(k)
-		}
+	for _, k := range [][]byte{"Cache-Control", "Content-Encoding", "Etag", "Last-Modified"} {
+		if headerHas(h, k) { h.Del(k) }
 	}
-
 	Error(w, text, code)
 }
 
-// ServeContent replies to the request using the content in the
-// provided ReadSeeker. The main benefit of ServeContent over [io.Copy]
-// is that it handles Range requests properly, sets the MIME type, and
-// handles If-Match, If-Unmodified-Since, If-None-Match, If-Modified-Since,
-// and If-Range requests.
+// ServeContent replies to the request using the content in the provided
+// ReadSeeker. The main benefit of ServeContent over [io.Copy] is that it
+// handles Range requests properly, sets the MIME type, and handles If-Match,
+// If-Unmodified-Since, If-None-Match, If-Modified-Since, and If-Range requests.
 //
-// If the response's Content-Type header is not set, ServeContent
-// first tries to deduce the type from name's file extension and,
-// if that fails, falls back to reading the first block of the content
-// and passing it to [DetectContentType].
-// The name is otherwise unused; in particular it can be empty and is
-// never sent in the response.
+// If the response's Content-Type header is not set, ServeContent first tries to
+// deduce the type from name's file extension and, if that fails, falls back to
+// reading the first block of the content and passing it to [DetectContentType].
+// The name is otherwise unused; in particular it can be empty and is never sent
+// in the response.
 //
-// If modtime is not the zero time or Unix epoch, ServeContent
-// includes it in a Last-Modified header in the response. If the
-// request includes an If-Modified-Since header, ServeContent uses
-// modtime to decide whether the content needs to be sent at all.
+// If modtime is not the zero time or Unix epoch, ServeContent includes it in a
+// Last-Modified header in the response. If the request includes an
+// If-Modified-Since header, ServeContent uses modtime to decide whether the
+// content needs to be sent at all.
 //
-// The content's Seek method must work: ServeContent uses
-// a seek to the end of the content to determine its size.
+// The content's Seek method must work: ServeContent uses a seek to the end of
+// the content to determine its size.
 // Note that [*os.File] implements the [io.ReadSeeker] interface.
 //
 // If the caller has set w's ETag header formatted per RFC 7232, section 2.3,
-// ServeContent uses it to handle requests using If-Match, If-None-Match, or If-Range.
+// ServeContent uses it to handle requests using If-Match, If-None-Match, or
+// If-Range.
 //
-// If an error occurs when serving the request (for example, when
-// handling an invalid range request), ServeContent responds with an
-// error message. By default, ServeContent strips the Cache-Control,
-// Content-Encoding, ETag, and Last-Modified headers from error responses.
-// The GODEBUG setting httpservecontentkeepheaders=1 causes ServeContent
-// to preserve these headers.
+// If an error occurs when serving the request (for example, when handling an
+// invalid range request), ServeContent responds with an error message. By
+// default, ServeContent strips the Cache-Control, Content-Encoding, ETag, and
+// Last-Modified headers from error responses.
+// The GODEBUG setting httpservecontentkeepheaders=1 causes ServeContent to
+// preserve these headers.
 func ServeContent(w ResponseWriter, req *Request, name []byte, modtime time.Time, content io.ReadSeeker) {
 	serveContent(w, req, name, modtime, &seekSizer{content: content}, content)
 }
@@ -286,29 +253,25 @@ func ServeContent(w ResponseWriter, req *Request, name []byte, modtime time.Time
 // contentSizer reports the content's size to serveContent. It is an interface
 // rather than a function value because the reader or file it measures travels
 // with it.
-type contentSizer interface {
+type contentSizer interface{
 	contentSize() (int64, error)
 }
 
 // seekSizer sizes an io.ReadSeeker by seeking to its end and back.
-type seekSizer struct {
+type seekSizer struct{
 	content io.ReadSeeker
 }
 
 func (s *seekSizer) contentSize() (rsize int64, rerr error) {
 	size, err := s.content.Seek(0, io.SeekEnd)
-	if err != nil {
-		return 0, errSeeker
-	}
+	if err != nil { return 0, errSeeker }
 	_, err = s.content.Seek(0, io.SeekStart)
-	if err != nil {
-		return 0, errSeeker
-	}
+	if err != nil { return 0, errSeeker }
 	return size, nil
 }
 
 // fileInfoSizer reports the size an [fs.FileInfo] already knows.
-type fileInfoSizer struct {
+type fileInfoSizer struct{
 	fi fs.FileInfo
 }
 
@@ -316,10 +279,9 @@ func (s *fileInfoSizer) contentSize() (rsize int64, rerr error) {
 	return s.fi.Size(), nil
 }
 
-// errSeeker is returned by ServeContent's contentSizer when the content
-// doesn't seek properly. The underlying Seeker's error text isn't
-// included in the size reply so it's not sent over HTTP to end
-// users.
+// errSeeker is returned by ServeContent's contentSizer when the content doesn't
+// seek properly. The underlying Seeker's error text isn't included in the size
+// reply so it's not sent over HTTP to end users.
 errSeeker error
 
 // errNoOverlap is returned by serveContent's parseRange if first-byte-pos of
@@ -329,14 +291,15 @@ errNoOverlap error
 // if name is empty, filename is unknown. (used for mime type, before sniffing)
 // if modtime.IsZero(), modtime is unknown.
 // content must be seeked to the beginning of the file.
-// The size hook is called at most once. Its error, if any, is sent in the HTTP response.
+// The size hook is called at most once. Its error, if any, is sent in the HTTP
+// response.
 // writeMultiRange streams each range as a multipart part. A named function with
 // explicit parameters replaced the closure this was, which captured pw, mw,
 // ranges, content, ctype and size.
 func writeMultiRange(pw *io.PipeWriter, mw *multipart.Writer, ranges []httpRange, content io.ReadSeeker, ctype []byte, size int64) {
 	for _, ra := range ranges {
-		// werr, not err: Moxie makes shadowing a compile error, and serveContent
-		// already has an err in scope.
+		// werr, not err: Moxie makes shadowing a compile error, and
+		// serveContent already has an err in scope.
 		part, werr := mw.CreatePart(ra.mimeHeader(ctype, size))
 		if werr != nil {
 			pw.CloseWithError(werr)
@@ -358,23 +321,19 @@ func writeMultiRange(pw *io.PipeWriter, mw *multipart.Writer, ranges []httpRange
 func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, sizeFn contentSizer, content io.ReadSeeker) {
 	setLastModified(w, modtime)
 	done, rangeReq := checkPreconditions(w, r, modtime)
-	if done {
-		return
-	}
-
+	if done { return }
 	code := StatusOK
-
-	// If Content-Type isn't set, use the file's extension to find it, but
-	// if the Content-Type is unset explicitly, do not sniff the type.
+	// If Content-Type isn't set, use the file's extension to find it, but if
+	// the Content-Type is unset explicitly, do not sniff the type.
 	ctypes, haveType := w.Header()["Content-Type"]
 	var ctype []byte
 	if !haveType {
 		ctype = mime.TypeByExtension(filepath.Ext(name))
 		if ctype == "" {
-			// read a chunk to decide between utf-8 text and binary
-			// A slice, not an array: the array's `buf[:]` was a COPY, so
-			// DetectContentType saw zeros and every served file was sniffed
-			// as the same type (R60).
+			// read a chunk to decide between utf-8 text and binary A slice, not
+			// an array: the array's `buf[:]` was a COPY, so DetectContentType
+			// saw zeros and every served file was sniffed as the same type
+			// (R60).
 			buf := []byte{:sniffLen}
 			n, _ := io.ReadFull(content, buf)
 			ctype = DetectContentType(buf[:n])
@@ -385,10 +344,7 @@ func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, 
 			}
 		}
 		w.Header().Set("Content-Type", ctype)
-	} else if len(ctypes) > 0 {
-		ctype = ctypes[0]
-	}
-
+	} else if len(ctypes) > 0 { ctype = ctypes[0] }
 	size, err := sizeFn.contentSize()
 	if err != nil {
 		serveError(w, err.String(), StatusInternalServerError)
@@ -399,7 +355,6 @@ func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, 
 		serveError(w, "negative content size computed", StatusInternalServerError)
 		return
 	}
-
 	// handle Content-Range header.
 	sendSize := size
 	var sendContent io.Reader = content
@@ -408,10 +363,9 @@ func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, 
 	case nil:
 	case errNoOverlap:
 		if size == 0 {
-			// Some clients add a Range header to all requests to
-			// limit the size of the response. If the file is empty,
-			// ignore the range header and respond with a 200 rather
-			// than a 416.
+			// Some clients add a Range header to all requests to limit the size
+			// of the response. If the file is empty, ignore the range header
+			// and respond with a 200 rather than a 416.
 			ranges = nil
 			break
 		}
@@ -422,27 +376,23 @@ func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, 
 		serveError(w, err.String(), StatusRequestedRangeNotSatisfiable)
 		return
 	}
-
 	if sumRangesSize(ranges) > size {
-		// The total number of bytes in all the ranges
-		// is larger than the size of the file by
-		// itself, so this is probably an attack, or a
-		// dumb client. Ignore the range request.
+		// The total number of bytes in all the ranges is larger than the size
+		// of the file by itself, so this is probably an attack, or a dumb
+		// client. Ignore the range request.
 		ranges = nil
 	}
 	switch {
 	case len(ranges) == 1:
 		// RFC 7233, Section 4.1:
-		// "If a single part is being transferred, the server
-		// generating the 206 response MUST generate a
-		// Content-Range header field, describing what range
-		// of the selected representation is enclosed, and a
-		// payload consisting of the range.
+		// "If a single part is being transferred, the server generating the 206
+		// response MUST generate a Content-Range header field, describing what
+		// range of the selected representation is enclosed, and a payload
+		// consisting of the range.
 		// ...
-		// A server MUST NOT generate a multipart response to
-		// a request for a single range, since a client that
-		// does not request multiple parts might not support
-		// multipart responses."
+		// A server MUST NOT generate a multipart response to a request for a
+		// single range, since a client that does not request multiple parts
+		// might not support multipart responses."
 		ra := ranges[0]
 		if _, er3 := content.Seek(ra.start, io.SeekStart); er3 != nil {
 			serveError(w, er3.String(), StatusRequestedRangeNotSatisfiable)
@@ -454,64 +404,54 @@ func serveContent(w ResponseWriter, r *Request, name []byte, modtime time.Time, 
 	case len(ranges) > 1:
 		sendSize = rangesMIMESize(ranges, ctype, size)
 		code = StatusPartialContent
-
 		pr, pw := io.Pipe()
 		mw := multipart.NewWriter(pw)
-		w.Header().Set("Content-Type", "multipart/byteranges; boundary="|mw.Boundary())
+		w.Header().Set("Content-Type", "multipart/byteranges; boundary=" | mw.Boundary())
 		sendContent = pr
 		defer pr.Close() // cause writing goroutine to fail and exit if CopyN doesn't finish.
 		writeMultiRange(pw, mw, ranges, content, ctype, size)
 	}
-
 	w.Header().Set("Accept-Ranges", "bytes")
-
 	// We should be able to unconditionally set the Content-Length here.
 	//
 	// However, there is a pattern observed in the wild that this breaks:
 	// The user wraps the ResponseWriter in one which gzips data written to it,
 	// and sets "Content-Encoding: gzip".
 	//
-	// The user shouldn't be doing this; the serveContent path here depends
-	// on serving seekable data with a known length. If you want to compress
-	// on the fly, then you shouldn't be using ServeFile/ServeContent, or
-	// you should compress the entire file up-front and provide a seekable
-	// view of the compressed data.
+	// The user shouldn't be doing this; the serveContent path here depends on
+	// serving seekable data with a known length. If you want to compress on the
+	// fly, then you shouldn't be using ServeFile/ServeContent, or you should
+	// compress the entire file up-front and provide a seekable view of the
+	// compressed data.
 	//
-	// However, since we've observed this pattern in the wild, and since
-	// setting Content-Length here breaks code that mostly-works today,
-	// skip setting Content-Length if the user set Content-Encoding.
+	// However, since we've observed this pattern in the wild, and since setting
+	// Content-Length here breaks code that mostly-works today, skip setting
+	// Content-Length if the user set Content-Encoding.
 	//
 	// If this is a range request, always set Content-Length.
-	// If the user isn't changing the bytes sent in the ResponseWrite,
-	// the Content-Length will be correct.
+	// If the user isn't changing the bytes sent in the ResponseWrite, the
+	// Content-Length will be correct.
 	// If the user is changing the bytes sent, then the range request wasn't
 	// going to work properly anyway and we aren't worse off.
 	//
-	// A possible future improvement on this might be to look at the type
-	// of the ResponseWriter, and always set Content-Length if it's one
-	// that we recognize.
+	// A possible future improvement on this might be to look at the type of the
+	// ResponseWriter, and always set Content-Length if it's one that we
+	// recognize.
 	if len(ranges) > 0 || w.Header().Get("Content-Encoding") == "" {
 		w.Header().Set("Content-Length", strconv.FormatInt(sendSize, 10))
 	}
 	w.WriteHeader(code)
-
-	if r.Method != "HEAD" {
-		io.CopyN(w, sendContent, sendSize)
-	}
+	if r.Method != "HEAD" { io.CopyN(w, sendContent, sendSize) }
 }
 
-// scanETag determines if a syntactically valid ETag is present at s. If so,
-// the ETag and remaining text after consuming ETag is returned. Otherwise,
-// it returns "", "".
+// scanETag determines if a syntactically valid ETag is present at s. If so, the
+// ETag and remaining text after consuming ETag is returned. Otherwise, it
+// returns "", "".
 func scanETag(s []byte) (etag []byte, remain []byte) {
 	s = textproto.TrimString(s)
 	start := 0
-	if bytes.HasPrefix(s, "W/") {
-		start = 2
-	}
-	if len(s[start:]) < 2 || s[start] != '"' {
-		return "", ""
-	}
+	if bytes.HasPrefix(s, "W/") { start = 2 }
+	if len(s[start:]) < 2 || s[start] != '"' { return "", "" }
 	// ETag is either W/"text" or "text".
 	// See RFC 7232 2.3.
 	for i := start + 1; i < len(s); i++ {
@@ -520,7 +460,7 @@ func scanETag(s []byte) (etag []byte, remain []byte) {
 		// Character values allowed in ETags.
 		case c == 0x21 || c >= 0x23 && c <= 0x7E || c >= 0x80:
 		case c == '"':
-			return s[:i+1], s[i+1:]
+			return s[:i + 1], s[i + 1:]
 		default:
 			return "", ""
 		}
@@ -530,13 +470,13 @@ func scanETag(s []byte) (etag []byte, remain []byte) {
 
 // etagStrongMatch reports whether a and b match using strong ETag comparison.
 // Assumes a and b are valid ETags.
-func etagStrongMatch(a, b []byte) (rok bool) {
+func etagStrongMatch(a []byte, b []byte) (rok bool) {
 	return a == b && a != "" && a[0] == '"'
 }
 
 // etagWeakMatch reports whether a and b match using weak ETag comparison.
 // Assumes a and b are valid ETags.
-func etagWeakMatch(a, b []byte) (rok bool) {
+func etagWeakMatch(a []byte, b []byte) (rok bool) {
 	return bytes.TrimPrefix(a, "W/") == bytes.TrimPrefix(b, "W/")
 }
 
@@ -552,75 +492,51 @@ enum (
 
 func checkIfMatch(w ResponseWriter, r *Request) (rcondResult condResult) {
 	im := r.Header.Get("If-Match")
-	if im == "" {
-		return condNone
-	}
-	for {
+	if im == "" { return condNone }
+	for  {
 		im = textproto.TrimString(im)
-		if len(im) == 0 {
-			break
-		}
+		if len(im) == 0 { break }
 		if im[0] == ',' {
 			im = im[1:]
 			continue
 		}
-		if im[0] == '*' {
-			return condTrue
-		}
+		if im[0] == '*' { return condTrue }
 		etag, remain := scanETag(im)
-		if etag == "" {
-			break
-		}
+		if etag == "" { break }
 		if etagStrongMatch(etag, headerGet(w.Header(), "Etag")) {
 			return condTrue
 		}
 		im = remain
 	}
-
 	return condFalse
 }
 
 func checkIfUnmodifiedSince(r *Request, modtime time.Time) (rcondResult condResult) {
 	ius := r.Header.Get("If-Unmodified-Since")
-	if ius == "" || isZeroTime(modtime) {
-		return condNone
-	}
+	if ius == "" || isZeroTime(modtime) { return condNone }
 	t, err := ParseTime(ius)
-	if err != nil {
-		return condNone
-	}
-
-	// The Last-Modified header truncates sub-second precision so
-	// the modtime needs to be truncated too.
+	if err != nil { return condNone }
+	// The Last-Modified header truncates sub-second precision so the modtime
+	// needs to be truncated too.
 	modtime = modtime.Truncate(time.Second)
-	if ret := modtime.Compare(t); ret <= 0 {
-		return condTrue
-	}
+	if ret := modtime.Compare(t); ret <= 0 { return condTrue }
 	return condFalse
 }
 
 func checkIfNoneMatch(w ResponseWriter, r *Request) (rcondResult condResult) {
 	inm := headerGet(r.Header, "If-None-Match")
-	if inm == "" {
-		return condNone
-	}
+	if inm == "" { return condNone }
 	buf := inm
-	for {
+	for  {
 		buf = textproto.TrimString(buf)
-		if len(buf) == 0 {
-			break
-		}
+		if len(buf) == 0 { break }
 		if buf[0] == ',' {
 			buf = buf[1:]
 			continue
 		}
-		if buf[0] == '*' {
-			return condFalse
-		}
+		if buf[0] == '*' { return condFalse }
 		etag, remain := scanETag(buf)
-		if etag == "" {
-			break
-		}
+		if etag == "" { break }
 		if etagWeakMatch(etag, headerGet(w.Header(), "Etag")) {
 			return condFalse
 		}
@@ -630,60 +546,41 @@ func checkIfNoneMatch(w ResponseWriter, r *Request) (rcondResult condResult) {
 }
 
 func checkIfModifiedSince(r *Request, modtime time.Time) (rcondResult condResult) {
-	if r.Method != "GET" && r.Method != "HEAD" {
-		return condNone
-	}
+	if r.Method != "GET" && r.Method != "HEAD" { return condNone }
 	ims := r.Header.Get("If-Modified-Since")
-	if ims == "" || isZeroTime(modtime) {
-		return condNone
-	}
+	if ims == "" || isZeroTime(modtime) { return condNone }
 	t, err := ParseTime(ims)
-	if err != nil {
-		return condNone
-	}
-	// The Last-Modified header truncates sub-second precision so
-	// the modtime needs to be truncated too.
+	if err != nil { return condNone }
+	// The Last-Modified header truncates sub-second precision so the modtime
+	// needs to be truncated too.
 	modtime = modtime.Truncate(time.Second)
-	if ret := modtime.Compare(t); ret <= 0 {
-		return condFalse
-	}
+	if ret := modtime.Compare(t); ret <= 0 { return condFalse }
 	return condTrue
 }
 
 func checkIfRange(w ResponseWriter, r *Request, modtime time.Time) (rcondResult condResult) {
-	if r.Method != "GET" && r.Method != "HEAD" {
-		return condNone
-	}
+	if r.Method != "GET" && r.Method != "HEAD" { return condNone }
 	ir := headerGet(r.Header, "If-Range")
-	if ir == "" {
-		return condNone
-	}
+	if ir == "" { return condNone }
 	etag, _ := scanETag(ir)
 	if etag != "" {
-		if etagStrongMatch(etag, w.Header().Get("Etag")) {
-			return condTrue
-		} else {
+		if etagStrongMatch(etag, w.Header().Get("Etag")) { return condTrue } else {
 			return condFalse
 		}
 	}
-	// The If-Range value is typically the ETag value, but it may also be
-	// the modtime date. See golang.org/issue/8367.
-	if modtime.IsZero() {
-		return condFalse
-	}
+	// The If-Range value is typically the ETag value, but it may also be the
+	// modtime date. See golang.org/issue/8367.
+	if modtime.IsZero() { return condFalse }
 	t, err := ParseTime(ir)
-	if err != nil {
-		return condFalse
-	}
-	if t.Unix() == modtime.Unix() {
-		return condTrue
-	}
+	if err != nil { return condFalse }
+	if t.Unix() == modtime.Unix() { return condTrue }
 	return condFalse
 }
 
 func _unixEpochTime() (rtime time.Time) { return time.Unix(0, 0) }
 
-// isZeroTime reports whether t is obviously unspecified (either zero or Unix()=0).
+// isZeroTime reports whether t is obviously unspecified (either zero or
+// Unix()=0).
 func isZeroTime(t time.Time) (rok bool) {
 	return t.IsZero() || t.Equal(_unixEpochTime())
 }
@@ -696,28 +593,25 @@ func setLastModified(w ResponseWriter, modtime time.Time) {
 
 func writeNotModified(w ResponseWriter) {
 	// RFC 7232 section 4.1:
-	// a sender SHOULD NOT generate representation metadata other than the
-	// above listed fields unless said metadata exists for the purpose of
-	// guiding cache updates (e.g., Last-Modified might be useful if the
-	// response does not have an ETag field).
+	// a sender SHOULD NOT generate representation metadata other than the above
+	// listed fields unless said metadata exists for the purpose of guiding
+	// cache updates (e.g., Last-Modified might be useful if the response does
+	// not have an ETag field).
 	h := w.Header()
 	delete(h, "Content-Type")
 	delete(h, "Content-Length")
 	delete(h, "Content-Encoding")
-	if h.Get("Etag") != "" {
-		delete(h, "Last-Modified")
-	}
+	if h.Get("Etag") != "" { delete(h, "Last-Modified") }
 	w.WriteHeader(StatusNotModified)
 }
 
-// checkPreconditions evaluates request preconditions and reports whether a precondition
-// resulted in sending StatusNotModified or StatusPreconditionFailed.
+// checkPreconditions evaluates request preconditions and reports whether a
+// precondition resulted in sending StatusNotModified or
+// StatusPreconditionFailed.
 func checkPreconditions(w ResponseWriter, r *Request, modtime time.Time) (done bool, rangeHeader []byte) {
 	// This function carefully follows RFC 7232 section 6.
 	ch := checkIfMatch(w, r)
-	if ch == condNone {
-		ch = checkIfUnmodifiedSince(r, modtime)
-	}
+	if ch == condNone { ch = checkIfUnmodifiedSince(r, modtime) }
 	if ch == condFalse {
 		w.WriteHeader(StatusPreconditionFailed)
 		return true, ""
@@ -737,7 +631,6 @@ func checkPreconditions(w ResponseWriter, r *Request, modtime time.Time) (done b
 			return true, ""
 		}
 	}
-
 	rangeHeader = headerGet(r.Header, "Range")
 	if rangeHeader != "" && checkIfRange(w, r, modtime) == condFalse {
 		rangeHeader = ""
@@ -748,15 +641,13 @@ func checkPreconditions(w ResponseWriter, r *Request, modtime time.Time) (done b
 // name is '/'-separated, not filepath.Separator.
 func serveFile(w ResponseWriter, r *Request, f2 FileSystem, name []byte, redirect bool) {
 	var indexPage = "/index.html"
-
-	// redirect .../index.html to .../
-	// can't use Redirect() because that would make the path absolute,
-	// which would be a problem running under StripPrefix
+	// redirect .../index.html to .../ can't use Redirect() because that would
+	// make the path absolute, which would be a problem running under
+	// StripPrefix
 	if bytes.HasSuffix(r.URL.Path, indexPage) {
 		localRedirect(w, r, "./")
 		return
 	}
-
 	f, err := f2.Open(name)
 	if err != nil {
 		msg, code := toHTTPError(err)
@@ -764,44 +655,41 @@ func serveFile(w ResponseWriter, r *Request, f2 FileSystem, name []byte, redirec
 		return
 	}
 	defer f.Close()
-
 	d, err := f.Stat()
 	if err != nil {
 		msg, code := toHTTPError(err)
 		serveError(w, msg, code)
 		return
 	}
-
 	if redirect {
-		// redirect to canonical path: / at end of directory url
-		// r.URL.Path always begins with /
+		// redirect to canonical path: / at end of directory url r.URL.Path
+		// always begins with /
 		ur3 := r.URL.Path
 		if d.IsDir() {
-			if ur3[len(ur3)-1] != '/' {
-				localRedirect(w, r, path.Base(ur3)|"/")
+			if ur3[len(ur3) - 1] != '/' {
+				localRedirect(w, r, path.Base(ur3) | "/")
 				return
 			}
-		} else if ur3[len(ur3)-1] == '/' {
+		} else if ur3[len(ur3) - 1] == '/' {
 			base := path.Base(ur3)
 			if base == "/" || base == "." {
-				// The FileSystem maps a path like "/" or "/./" to a file instead of a directory.
+				// The FileSystem maps a path like "/" or "/./" to a file
+				// instead of a directory.
 				msg := "http: attempting to traverse a non-directory"
 				serveError(w, msg, StatusInternalServerError)
 				return
 			}
-			localRedirect(w, r, "../"|base)
+			localRedirect(w, r, "../" | base)
 			return
 		}
 	}
-
 	if d.IsDir() {
 		ur4 := r.URL.Path
 		// redirect if the directory name doesn't end in a slash
-		if ur4 == "" || ur4[len(ur4)-1] != '/' {
-			localRedirect(w, r, path.Base(ur4)|"/")
+		if ur4 == "" || ur4[len(ur4) - 1] != '/' {
+			localRedirect(w, r, path.Base(ur4) | "/")
 			return
 		}
-
 		// use contents of index.html for directory, if present
 		index := bytes.TrimSuffix(name, "/") | indexPage
 		ff, er4 := f2.Open(index)
@@ -814,7 +702,6 @@ func serveFile(w ResponseWriter, r *Request, f2 FileSystem, name []byte, redirec
 			}
 		}
 	}
-
 	// Still a directory? (we didn't find an index.html file)
 	if d.IsDir() {
 		if checkIfModifiedSince(r, d.ModTime()) == condFalse {
@@ -825,16 +712,15 @@ func serveFile(w ResponseWriter, r *Request, f2 FileSystem, name []byte, redirec
 		dirList(w, r, f)
 		return
 	}
-
 	// serveContent will check modification time
 	serveContent(w, r, d.Name(), d.ModTime(), fileInfoSizer{fi: d}, f)
 }
 
-// toHTTPError returns a non-specific HTTP error message and status code
-// for a given non-nil error value. It's important that toHTTPError does not
-// actually return err.String(), since msg and httpStatus are returned to users,
-// and historically Go's ServeContent always returned just "404 Not Found" for
-// all errors. We don't want to start leaking information in error messages.
+// toHTTPError returns a non-specific HTTP error message and status code for a
+// given non-nil error value. It's important that toHTTPError does not actually
+// return err.String(), since msg and httpStatus are returned to users, and
+// historically Go's ServeContent always returned just "404 Not Found" for all
+// errors. We don't want to start leaking information in error messages.
 func toHTTPError(err error) (msg []byte, httpStatus int32) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return "404 page not found", StatusNotFound
@@ -852,39 +738,36 @@ func toHTTPError(err error) (msg []byte, httpStatus int32) {
 // localRedirect gives a Moved Permanently response.
 // It does not convert relative paths to absolute paths like Redirect does.
 func localRedirect(w ResponseWriter, r *Request, newPath []byte) {
-	if q := r.URL.RawQuery; q != "" {
-		newPath = newPath | "?" | q
-	}
+	if q := r.URL.RawQuery; q != "" { newPath = newPath | "?" | q }
 	w.Header().Set("Location", newPath)
 	w.WriteHeader(StatusMovedPermanently)
 }
 
-// ServeFile replies to the request with the contents of the named
-// file or directory.
+// ServeFile replies to the request with the contents of the named file or
+// directory.
 //
-// If the provided file or directory name is a relative path, it is
-// interpreted relative to the current directory and may ascend to
-// parent directories. If the provided name is constructed from user
-// input, it should be sanitized before calling [ServeFile].
+// If the provided file or directory name is a relative path, it is interpreted
+// relative to the current directory and may ascend to parent directories. If
+// the provided name is constructed from user input, it should be sanitized
+// before calling [ServeFile].
 //
-// As a precaution, ServeFile will reject requests where r.URL.Path
-// contains a ".." path element; this protects against callers who
-// might unsafely use [filepath.Join] on r.URL.Path without sanitizing
-// it and then use that filepath.Join result as the name argument.
+// As a precaution, ServeFile will reject requests where r.URL.Path contains a
+// ".." path element; this protects against callers who might unsafely use
+// [filepath.Join] on r.URL.Path without sanitizing it and then use that
+// filepath.Join result as the name argument.
 //
 // As another special case, ServeFile redirects any request where r.URL.Path
-// ends in "/index.html" to the same path, without the final
-// "index.html". To avoid such redirects either modify the path or
-// use [ServeContent].
+// ends in "/index.html" to the same path, without the final "index.html". To
+// avoid such redirects either modify the path or use [ServeContent].
 //
-// Outside of those two special cases, ServeFile does not use
-// r.URL.Path for selecting the file or directory to serve; only the
-// file or directory provided in the name argument is used.
+// Outside of those two special cases, ServeFile does not use r.URL.Path for
+// selecting the file or directory to serve; only the file or directory provided
+// in the name argument is used.
 func ServeFile(w ResponseWriter, r *Request, name []byte) {
 	if containsDotDot(r.URL.Path) {
 		// Too many programs use r.URL.Path to construct the argument to
-		// serveFile. Reject the request under the assumption that happened
-		// here and ".." may not be wanted.
+		// serveFile. Reject the request under the assumption that happened here
+		// and ".." may not be wanted.
 		// Note that name might not contain "..", for example if code (still
 		// incorrectly) used filepath.Join(myDir, r.URL.Path).
 		serveError(w, "invalid URL path", StatusBadRequest)
@@ -894,31 +777,30 @@ func ServeFile(w ResponseWriter, r *Request, name []byte) {
 	serveFile(w, r, &Dir{Root: dir}, file, false)
 }
 
-// ServeFileFS replies to the request with the contents
-// of the named file or directory from the file system fsys.
+// ServeFileFS replies to the request with the contents of the named file or
+// directory from the file system fsys.
 // The files provided by fsys must implement [io.Seeker].
 //
-// If the provided name is constructed from user input, it should be
-// sanitized before calling [ServeFileFS].
+// If the provided name is constructed from user input, it should be sanitized
+// before calling [ServeFileFS].
 //
-// As a precaution, ServeFileFS will reject requests where r.URL.Path
-// contains a ".." path element; this protects against callers who
-// might unsafely use [filepath.Join] on r.URL.Path without sanitizing
-// it and then use that filepath.Join result as the name argument.
+// As a precaution, ServeFileFS will reject requests where r.URL.Path contains a
+// ".." path element; this protects against callers who might unsafely use
+// [filepath.Join] on r.URL.Path without sanitizing it and then use that
+// filepath.Join result as the name argument.
 //
 // As another special case, ServeFileFS redirects any request where r.URL.Path
-// ends in "/index.html" to the same path, without the final
-// "index.html". To avoid such redirects either modify the path or
-// use [ServeContent].
+// ends in "/index.html" to the same path, without the final "index.html". To
+// avoid such redirects either modify the path or use [ServeContent].
 //
-// Outside of those two special cases, ServeFileFS does not use
-// r.URL.Path for selecting the file or directory to serve; only the
-// file or directory provided in the name argument is used.
+// Outside of those two special cases, ServeFileFS does not use r.URL.Path for
+// selecting the file or directory to serve; only the file or directory provided
+// in the name argument is used.
 func ServeFileFS(w ResponseWriter, r *Request, fsys fs.FS, name []byte) {
 	if containsDotDot(r.URL.Path) {
 		// Too many programs use r.URL.Path to construct the argument to
-		// serveFile. Reject the request under the assumption that happened
-		// here and ".." may not be wanted.
+		// serveFile. Reject the request under the assumption that happened here
+		// and ".." may not be wanted.
 		// Note that name might not contain "..", for example if code (still
 		// incorrectly) used filepath.Join(myDir, r.URL.Path).
 		serveError(w, "invalid URL path", StatusBadRequest)
@@ -928,37 +810,29 @@ func ServeFileFS(w ResponseWriter, r *Request, fsys fs.FS, name []byte) {
 }
 
 func containsDotDot(v []byte) (rok bool) {
-	if !bytes.Contains(v, "..") {
-		return false
-	}
+	if !bytes.Contains(v, "..") { return false }
 	for _, ent := range bytes.FieldsFunc(v, isSlashRune) {
-		if ent == ".." {
-			return true
-		}
+		if ent == ".." { return true }
 	}
 	return false
 }
 
 func isSlashRune(r rune) (rok bool) { return r == '/' || r == '\\' }
 
-type fileHandler struct {
+type fileHandler struct{
 	root FileSystem
 }
 
-type ioFS struct {
+type ioFS struct{
 	fsys fs.FS
 }
 
-type ioFile struct {
+type ioFile struct{
 	file fs.File
 }
 
 func (f *ioFS) Open(name []byte) (rfile File, rerr error) {
-	if name == "/" {
-		name = "."
-	} else {
-		name = bytes.TrimPrefix(name, "/")
-	}
+	if name == "/" { name = "." } else { name = bytes.TrimPrefix(name, "/") }
 	file, err := f.fsys.Open(name)
 	if err != nil {
 		return nil, mapOpenError(err, name, '/', &fsPathStatter{fsys: f.fsys})
@@ -967,35 +841,34 @@ func (f *ioFS) Open(name []byte) (rfile File, rerr error) {
 }
 
 func (f *ioFile) Close() (rerr error) { return f.file.Close() }
+
 func (f *ioFile) Read(b []byte) (rn int32, rerr error) { return f.file.Read(b) }
-func (f *ioFile) Stat() (rfileInfo fs.FileInfo, rerr error) { return f.file.Stat() }
+
+func (f *ioFile) Stat() (rfileInfo fs.FileInfo, rerr error) {
+	return f.file.Stat()
+}
 
 errMissingSeek error
+
 errMissingReadDir error
 
 func (f *ioFile) Seek(offset int64, whence int32) (rn int64, rerr error) {
 	s, ok := f.file.(io.Seeker)
-	if !ok {
-		return 0, errMissingSeek
-	}
+	if !ok { return 0, errMissingSeek }
 	return s.Seek(offset, whence)
 }
 
 func (f *ioFile) ReadDir(count int32) (rdirEntry []fs.DirEntry, rerr error) {
 	d, ok := f.file.(fs.ReadDirFile)
-	if !ok {
-		return nil, errMissingReadDir
-	}
+	if !ok { return nil, errMissingReadDir }
 	return d.ReadDir(count)
 }
 
 func (f *ioFile) Readdir(count int32) (rfileInfo []fs.FileInfo, rerr error) {
 	d, ok := f.file.(fs.ReadDirFile)
-	if !ok {
-		return nil, errMissingReadDir
-	}
+	if !ok { return nil, errMissingReadDir }
 	var list []fs.FileInfo
-	for {
+	for  {
 		dirs, err := d.ReadDir(count - len(list))
 		for _, dir := range dirs {
 			info, er6 := dir.Info()
@@ -1005,52 +878,41 @@ func (f *ioFile) Readdir(count int32) (rfileInfo []fs.FileInfo, rerr error) {
 			}
 			list = push(list, info)
 		}
-		if err != nil {
-			return list, err
-		}
-		if count < 0 || len(list) >= count {
-			break
-		}
+		if err != nil { return list, err }
+		if count < 0 || len(list) >= count { break }
 	}
 	return list, nil
 }
 
-// FS converts fsys to a [FileSystem] implementation,
-// for use with [FileServer] and [NewFileTransport].
+// FS converts fsys to a [FileSystem] implementation, for use with [FileServer]
+// and [NewFileTransport].
 // The files provided by fsys must implement [io.Seeker].
-func FS(fsys fs.FS) (rfileSystem FileSystem) {
-	return ioFS{fsys}
-}
+func FS(fsys fs.FS) (rfileSystem FileSystem) { return ioFS{fsys} }
 
-// FileServer returns a handler that serves HTTP requests
-// with the contents of the file system rooted at root.
+// FileServer returns a handler that serves HTTP requests with the contents of
+// the file system rooted at root.
 //
-// As a special case, the returned file server redirects any request
-// ending in "/index.html" to the same path, without the final
-// "index.html".
+// As a special case, the returned file server redirects any request ending in
+// "/index.html" to the same path, without the final "index.html".
 //
-// To use the operating system's file system implementation,
-// use [http.Dir]:
+// To use the operating system's file system implementation, use [http.Dir]:
 //
-//	http.Handle("/", http.FileServer(http.Dir("/tmp")))
+// 	http.Handle("/", http.FileServer(http.Dir("/tmp")))
 //
 // To use an [fs.FS] implementation, use [http.FileServerFS] instead.
 func FileServer(root FileSystem) (rhandler Handler) {
 	return &fileHandler{root}
 }
 
-// FileServerFS returns a handler that serves HTTP requests
-// with the contents of the file system fsys.
+// FileServerFS returns a handler that serves HTTP requests with the contents of
+// the file system fsys.
 // The files provided by fsys must implement [io.Seeker].
 //
-// As a special case, the returned file server redirects any request
-// ending in "/index.html" to the same path, without the final
-// "index.html".
+// As a special case, the returned file server redirects any request ending in
+// "/index.html" to the same path, without the final "index.html".
 //
-//	http.Handle("/", http.FileServerFS(fsys))
-func FileServerFS(root fs.FS) (rhandler Handler) {
-	return FileServer(FS(root))
-}
+// 	http.Handle("/", http.FileServerFS(fsys))
+func FileServerFS(root fs.FS) (rhandler Handler) { return FileServer(FS(root)) }
 
 func (f *fileHandler) ServeHTTP(w ResponseWriter, r *Request) {
 	upath := r.URL.Path
@@ -1062,19 +924,17 @@ func (f *fileHandler) ServeHTTP(w ResponseWriter, r *Request) {
 }
 
 // httpRange specifies the byte range to be sent to the client.
-type httpRange struct {
-	start, length int64
+type httpRange struct{
+	start int64
+	length int64
 }
 
 func (r *httpRange) contentRange(size int64) (rb []byte) {
-	return fmt.Sprintf("bytes %d-%d/%d", r.start, r.start+r.length-1, size)
+	return fmt.Sprintf("bytes %d-%d/%d", r.start, r.start + r.length - 1, size)
 }
 
 func (r *httpRange) mimeHeader(contentType []byte, size int64) (rmIMEHeader textproto.MIMEHeader) {
-	return textproto.MIMEHeader{
-		"Content-Range": {r.contentRange(size)},
-		"Content-Type":  {contentType},
-	}
+	return textproto.MIMEHeader{"Content-Range": {r.contentRange(size)}, "Content-Type": {contentType}}
 }
 
 // parseRange parses a Range header string as per RFC 7233.
@@ -1084,16 +944,12 @@ func parseRange(s []byte, size int64) (rhttpRange []httpRange, rerr error) {
 		return nil, nil // header not present
 	}
 	var b = "bytes="
-	if !bytes.HasPrefix(s, b) {
-		return nil, errors.New("invalid range")
-	}
+	if !bytes.HasPrefix(s, b) { return nil, errors.New("invalid range") }
 	var ranges []httpRange
 	noOverlap := false
 	for _, ra := range bytes.Split(s[len(b):], ",") {
 		ra = textproto.TrimString(ra)
-		if ra == "" {
-			continue
-		}
+		if ra == "" { continue }
 		// A client can ask for hundreds of tiny ranges, and each one costs a
 		// seek and a copy in ServeContent. Past 200 the header is ignored and
 		// the whole body is sent (CVE-2026-78667, fixed upstream in
@@ -1102,37 +958,28 @@ func parseRange(s []byte, size int64) (rhttpRange []httpRange, rerr error) {
 			return nil, errors.New("invalid range: too many ranges")
 		}
 		start, end, ok := bytes.Cut(ra, "-")
-		if !ok {
-			return nil, errors.New("invalid range")
-		}
+		if !ok { return nil, errors.New("invalid range") }
 		start, end = textproto.TrimString(start), textproto.TrimString(end)
 		var r httpRange
 		if start == "" {
-			// If no start is specified, end specifies the
-			// range start relative to the end of the file,
-			// and we are dealing with <suffix-length>
-			// which has to be a non-negative integer as per
-			// RFC 7233 Section 2.1 "Byte-Ranges".
+			// If no start is specified, end specifies the range start relative
+			// to the end of the file, and we are dealing with <suffix-length>
+			// which has to be a non-negative integer as per RFC 7233 Section
+			// 2.1 "Byte-Ranges".
 			if end == "" || end[0] == '-' {
 				return nil, errors.New("invalid range")
 			}
 			i, err := strconv.ParseInt(end, 10, 64)
-			if i < 0 || err != nil {
-				return nil, errors.New("invalid range")
-			}
-			if i > size {
-				i = size
-			}
+			if i < 0 || err != nil { return nil, errors.New("invalid range") }
+			if i > size { i = size }
 			r.start = size - i
 			r.length = size - r.start
 		} else {
 			i, err := strconv.ParseInt(start, 10, 64)
-			if err != nil || i < 0 {
-				return nil, errors.New("invalid range")
-			}
+			if err != nil || i < 0 { return nil, errors.New("invalid range") }
 			if i >= size {
-				// If the range begins after the size of the content,
-				// then it does not overlap.
+				// If the range begins after the size of the content, then it
+				// does not overlap.
 				noOverlap = true
 				continue
 			}
@@ -1145,9 +992,7 @@ func parseRange(s []byte, size int64) (rhttpRange []httpRange, rerr error) {
 				if er7 != nil || r.start > e {
 					return nil, errors.New("invalid range")
 				}
-				if e >= size {
-					e = size - 1
-				}
+				if e >= size { e = size - 1 }
 				r.length = e - r.start + 1
 			}
 		}
@@ -1168,8 +1013,8 @@ func (w *countingWriter) Write(p []byte) (n int32, err error) {
 	return len(p), nil
 }
 
-// rangesMIMESize returns the number of bytes it takes to encode the
-// provided ranges as a multipart response.
+// rangesMIMESize returns the number of bytes it takes to encode the provided
+// ranges as a multipart response.
 func rangesMIMESize(ranges []httpRange, contentType []byte, contentSize int64) (encSize int64) {
 	var w countingWriter
 	mw := multipart.NewWriter(&w)
@@ -1183,8 +1028,6 @@ func rangesMIMESize(ranges []httpRange, contentType []byte, contentSize int64) (
 }
 
 func sumRangesSize(ranges []httpRange) (size int64) {
-	for _, ra := range ranges {
-		size += ra.length
-	}
+	for _, ra := range ranges { size += ra.length }
 	return
 }

@@ -29,22 +29,22 @@ func cMkdir(path unsafe.Pointer, pathLen int32, mode uint32) (n int32)
 
 // ImportSeg is one source file's import block in the concatenated package
 // stream, keyed by the concat line its body starts at.
-type ImportSeg struct {
+type ImportSeg struct{
 	OutStart int32
-	Specs    []string
+	Specs []string
 }
 
 // targetConfig holds the mutable build configuration. It is a sovereign
 // self-mutating type because SetTarget writes it during a build and package
 // globals are immutable outside init(): mutable state must live in a type
 // mutated through its methods, not in a bare package variable.
-type targetConfig struct {
-	os   string
+type targetConfig struct{
+	os string
 	arch string
 	segs []ImportSeg
 }
 
-func (c *targetConfig) setTarget(os, arch string) {
+func (c *targetConfig) setTarget(os string, arch string) {
 	c.os = os
 	c.arch = arch
 }
@@ -71,7 +71,6 @@ func (c *targetConfig) setTarget(os, arch string) {
 // runtime and the legacy loader's Package.Import answers only from
 // p.program.Packages. The destination is still named explicitly - by the
 // caller, at the only two places that append a segment.
-
 func (c *targetConfig) appendSeg(seg ImportSeg) {
 	// ROOT arena, not the receiver's sovereign arena.
 	//
@@ -94,29 +93,32 @@ func (c *targetConfig) appendSeg(seg ImportSeg) {
 	growImportSegs(&c.segs, seg)
 }
 
-func (c *targetConfig) resetSegs() {
-	c.segs = []ImportSeg{:0}
-}
+func (c *targetConfig) resetSegs() { c.segs = []ImportSeg{:0} }
 
 // --- -print-allocs site table ---
 
-// allocSiteTable maps the site ids the compiler hands to runtime.logAlloc
-// back to the function each one came from.
+// allocSiteTable maps the site ids the compiler hands to runtime.logAlloc back
+// to the function each one came from.
 //
 // Like target, it is a package variable of a sovereign self-mutating type.
-// The table is filled from inside the IR emitter, whose arena is released
-// when the package it belongs to is finished, and read again once every
-// package is gone: a plain global slice would be left pointing into a dead
-// arena. For the same reason the key and the stored name are rebuilt inside
-// the borrowing methods - the caller's copies die with the caller's frame.
-type allocSiteTable struct {
-	pat   string
-	fns   []string // one entry per function that has allocated, in first-seen order
-	match []int8   // memoised pattern verdict per function (-1 unset, 0 no, 1 yes): the pattern is a regexp, so re-matching at every site would re-compile it
-	seq   []int32  // allocation ordinal within one function, for the name
-	names []string // id -> name, written to <output>.alloc_sites.json
+// The table is filled from inside the IR emitter, whose arena is released when
+// the package it belongs to is finished, and read again once every package is
+// gone: a plain global slice would be left pointing into a dead arena. For the
+// same reason the key and the stored name are rebuilt inside the borrowing
+// methods - the caller's copies die with the caller's frame.
+type allocSiteTable struct{
+	pat string
+	fns []string
+	match []int8
+	seq []int32
+	names []string
 }
 
+// one entry per function that has allocated, in first-seen order memoised
+// pattern verdict per function (-1 unset, 0 no, 1 yes): the pattern is a
+// regexp, so re-matching at every site would re-compile it allocation ordinal
+// within one function, for the name id -> name, written to
+// <output>.alloc_sites.json
 func (t *allocSiteTable) reset(pat string) {
 	t.pat = copyString(pat)
 	t.fns = nil
@@ -131,9 +133,7 @@ func (t *allocSiteTable) reset(pat string) {
 // -print-allocs diagnostic is on.
 func (t *allocSiteTable) slot(fn string) (i int32) {
 	for i = 0; i < int32(len(t.fns)); i++ {
-		if t.fns[i] == fn {
-			return i
-		}
+		if t.fns[i] == fn { return i }
 	}
 	growStrings(&t.fns, fn)
 	growI8s(&t.match, int8(-1))
@@ -141,29 +141,23 @@ func (t *allocSiteTable) slot(fn string) (i int32) {
 	return int32(len(t.fns)) - 1
 }
 
-// add records fn as an allocation site when the -print-allocs pattern
-// matches it. It returns the site id, or -1 when the pattern does not match.
+// add records fn as an allocation site when the -print-allocs pattern matches
+// it. It returns the site id, or -1 when the pattern does not match.
 // The match verdict is memoised per function so a pattern is compiled once.
 func (t *allocSiteTable) add(fn string) (id int32) {
 	key := copyString(fn)
 	i := t.slot(key)
 	if t.match[i] < 0 {
 		r, _ := mxregexp.Match(t.pat, key)
-		if r {
-			t.match[i] = 1
-		} else {
-			t.match[i] = 0
-		}
+		if r { t.match[i] = 1 } else { t.match[i] = 0 }
 	}
-	if t.match[i] == 0 {
-		return -1
-	}
+	if t.match[i] == 0 { return -1 }
 	seq := t.seq[i]
 	t.seq[i] = seq + 1
 	id = int32(len(t.names))
-	// A name is a package path, an identifier and an ordinal, none of which
-	// can carry a JSON metacharacter, so it goes into the file verbatim.
-	growStrings(&t.names, key|"@"|itoa32(seq))
+	// A name is a package path, an identifier and an ordinal, none of which can
+	// carry a JSON metacharacter, so it goes into the file verbatim.
+	growStrings(&t.names, key | "@" | itoa32(seq))
 	return id
 }
 
@@ -174,17 +168,13 @@ func copyString(s string) (r string) {
 }
 
 func itoa32(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	buf := []byte{:0:12}
 	k := int32(0)
 	for n > 0 {
-		buf[k] = byte('0' + n%10)
+		buf[k] = byte('0' + n % 10)
 		k++
 		n /= 10
 	}
@@ -193,7 +183,7 @@ func itoa32(n int32) (s string) {
 		k++
 	}
 	resize(buf, k)
-	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
+	for i, j := 0, len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
@@ -205,9 +195,7 @@ allocSites allocSiteTable
 // reports whether that pattern is one the matcher supports. An empty pattern
 // disables instrumentation.
 func ResetAllocSites(pat string) (err string) {
-	if pat != "" {
-		_, err = mxregexp.Match(pat, "")
-	}
+	if pat != "" { _, err = mxregexp.Match(pat, "") }
 	allocSites.reset(pat)
 	return err
 }
@@ -230,21 +218,13 @@ func AllocSiteName(i int32) (s string) { return allocSites.names[i] }
 
 target targetConfig
 
-func SetTarget(os, arch string) {
-	target.setTarget(os, arch)
-}
+func SetTarget(os string, arch string) { target.setTarget(os, arch) }
 
-func TargetOS() (s string) {
-	return target.os
-}
+func TargetOS() (s string) { return target.os }
 
-func TargetArch() (s string) {
-	return target.arch
-}
+func TargetArch() (s string) { return target.arch }
 
-func ConcatImportSegs() (segs []ImportSeg) {
-	return target.segs
-}
+func ConcatImportSegs() (segs []ImportSeg) { return target.segs }
 
 // ResetConcatImportSegs drops the per-file import segments of the file set just
 // concatenated, so the next package starts from its own. Without this the
@@ -254,13 +234,9 @@ func ConcatImportSegs() (segs []ImportSeg) {
 // to another package's text. The reset has to go through the sovereign
 // targetConfig, which is why this became a no-op when package globals turned
 // immutable - and stayed one until now.
-func ResetConcatImportSegs() {
-	target.resetSegs()
-}
+func ResetConcatImportSegs() { target.resetSegs() }
 
-func AppendConcatImportSeg(seg ImportSeg) {
-	target.appendSeg(seg)
-}
+func AppendConcatImportSeg(seg ImportSeg) { target.appendSeg(seg) }
 
 func WriteStr(fd int32, s string) {
 	if len(s) > 0 {
@@ -269,33 +245,22 @@ func WriteStr(fd int32, s string) {
 }
 
 func FileExists(path string) (ok bool) {
-	if len(path) == 0 {
-		return false
-	}
+	if len(path) == 0 { return false }
 	pp := unsafe.Pointer(unsafe.SliceData([]byte(path)))
 	pl := int32(len(path))
 	return cFilesize(pp, pl) >= 0
 }
 
 func ReadFile(path string) (data []byte, ok bool) {
-	if len(path) == 0 {
-		return nil, false
-	}
+	if len(path) == 0 { return nil, false }
 	pp := unsafe.Pointer(unsafe.SliceData([]byte(path)))
 	pl := int32(len(path))
 	sz := cFilesize(pp, pl)
-	if sz < 0 {
-		return nil, false
-	}
-	if sz == 0 {
-		sz = 65536
-	}
+	if sz < 0 { return nil, false }
+	if sz == 0 { sz = 65536 }
 	buf := []byte{:sz}
-	n := cReadfile(pp, pl,
-		unsafe.Pointer(unsafe.SliceData(buf)), sz)
-	if n < 0 {
-		return nil, false
-	}
+	n := cReadfile(pp, pl, unsafe.Pointer(unsafe.SliceData(buf)), sz)
+	if n < 0 { return nil, false }
 	if n == sz {
 		// Return the buffer ITSELF, not a reslice of it. `buf[:n]` materialises
 		// a copy through a reslice, and the returned slice's data pointer then
@@ -310,18 +275,14 @@ func ReadFile(path string) (data []byte, ok bool) {
 		return buf, true
 	}
 	exact := []byte{:n}
-	if n > 0 {
-		copy(exact, buf)
-	}
+	if n > 0 { copy(exact, buf) }
 	return exact, true
 }
 
 // FileSize reports a file's size in bytes, or -1. A scalar, so a caller can
 // size a buffer in an arena it owns and then fill it.
 func FileSize(path string) (n int32) {
-	if len(path) == 0 {
-		return -1
-	}
+	if len(path) == 0 { return -1 }
 	pp := unsafe.Pointer(unsafe.SliceData([]byte(path)))
 	return cFilesize(pp, int32(len(path)))
 }
@@ -334,54 +295,40 @@ func FileSize(path string) (n int32) {
 // is a second copy of the whole file on every load, which is what the compiler
 // was paying at 3 GB.
 func ReadFileInto(path string, buf []byte) (n int32) {
-	if len(path) == 0 || len(buf) == 0 {
-		return -1
-	}
+	if len(path) == 0 || len(buf) == 0 { return -1 }
 	pp := unsafe.Pointer(unsafe.SliceData([]byte(path)))
-	return cReadfile(pp, int32(len(path)),
-		unsafe.Pointer(unsafe.SliceData(buf)), int32(len(buf)))
+	return cReadfile(pp, int32(len(path)), unsafe.Pointer(unsafe.SliceData(buf)), int32(len(buf)))
 }
 
 func WriteFile(path string, data []byte, mode uint32) {
-	if len(path) == 0 {
-		return
-	}
-	cWritefile(unsafe.Pointer(unsafe.SliceData([]byte(path))), int32(len(path)),
-		unsafe.Pointer(unsafe.SliceData(data)), int32(len(data)), mode)
+	if len(path) == 0 { return }
+	cWritefile(unsafe.Pointer(unsafe.SliceData([]byte(path))), int32(len(path)), unsafe.Pointer(unsafe.SliceData(data)), int32(len(data)), mode)
 }
 
 func MkdirAll(path string, mode uint32) {
-	if len(path) == 0 {
-		return
-	}
+	if len(path) == 0 { return }
 	cMkdir(unsafe.Pointer(unsafe.SliceData([]byte(path))), int32(len(path)), mode)
 }
 
 func Getenv(name string) (s string) {
 	buf := []byte{:4096}
 	n := cGetenv(unsafe.Pointer(unsafe.SliceData([]byte(name))), int32(len(name)), unsafe.Pointer(unsafe.SliceData(buf)), int32(len(buf)))
-	if n <= 0 {
-		return ""
-	}
+	if n <= 0 { return "" }
 	return string(buf[:n])
 }
 
 // Setenv sets name=val in this process's environment. A child forked later
 // inherits it, which is how the test harness points an instrumented run's
-// counters at a file it can read back. An empty val still sets the variable
-// (to the empty string); callers that mean "unset" pass an empty val and treat
-// it as such.
-func Setenv(name, val string) (ok bool) {
+// counters at a file it can read back. An empty val still sets the variable (to
+// the empty string); callers that mean "unset" pass an empty val and treat it
+// as such.
+func Setenv(name string, val string) (ok bool) {
 	// NUL-terminate both: setenv takes C strings, and a Moxie slice is not
 	// terminated just because it was built from a literal.
 	nb := []byte{:len(name) + 1}
-	for i := int32(0); i < int32(len(name)); i++ {
-		nb[i] = name[i]
-	}
+	for i := int32(0); i < int32(len(name)); i++ { nb[i] = name[i] }
 	vb := []byte{:len(val) + 1}
-	for i := int32(0); i < int32(len(val)); i++ {
-		vb[i] = val[i]
-	}
+	for i := int32(0); i < int32(len(val)); i++ { vb[i] = val[i] }
 	return cSetenv(unsafe.Pointer(unsafe.SliceData(nb)), unsafe.Pointer(unsafe.SliceData(vb)), 1) == 0
 }
 
@@ -394,31 +341,24 @@ func cMalloc(size int32) (r0 unsafe.Pointer)
 //export free
 func cFree(ptr unsafe.Pointer)
 
-func ListFiles(dir, ext string) (ss []string) {
+func ListFiles(dir string, ext string) (ss []string) {
 	buf := []byte{:65536}
-	n := cListdir(unsafe.Pointer(unsafe.SliceData([]byte(dir))), int32(len(dir)),
-		unsafe.Pointer(unsafe.SliceData(buf)), int32(len(buf)))
-	if n <= 0 {
-		return nil
-	}
+	n := cListdir(unsafe.Pointer(unsafe.SliceData([]byte(dir))), int32(len(dir)), unsafe.Pointer(unsafe.SliceData(buf)), int32(len(buf)))
+	if n <= 0 { return nil }
 	// Count the matching entries first, then write through a cursor. The old
-	// shape staged the names in a fixed []string{:256} and panicked with
-	// "index out of range" the first time a directory held more: the compiler's
-	// cache root reaches ~255 entries as toolchain versions accumulate, and
-	// that panic breaks `moxie update` (and so the last step of build.sh).
+	// shape staged the names in a fixed []string{:256} and panicked with "index
+	// out of range" the first time a directory held more: the compiler's cache
+	// root reaches ~255 entries as toolchain versions accumulate, and that
+	// panic breaks `moxie update` (and so the last step of build.sh).
 	count := int32(0)
 	start := int32(0)
 	for i := int32(0); i < n; i++ {
 		if buf[i] == 0 {
-			if HasSuffix(string(buf[start:i]), ext) {
-				count = count + 1
-			}
+			if HasSuffix(string(buf[start:i]), ext) { count = count + 1 }
 			start = i + 1
 		}
 	}
-	if count == 0 {
-		return nil
-	}
+	if count == 0 { return nil }
 	result := []string{:count}
 	start = int32(0)
 	ri := int32(0)
@@ -432,18 +372,18 @@ func ListFiles(dir, ext string) (ss []string) {
 		}
 	}
 	// SORTED, because cListdir returns raw readdir order: the directory hash
-	// order of the filesystem, which differs between two hosts holding the
-	// same tree. The compiler feeds this list to concatSources, and a package's
-	// file order decides TWO things that must not depend on the host: the
-	// binding order inside the concatenated stream (so `flag_MAP_ANONYMOUS =
+	// order of the filesystem, which differs between two hosts holding the same
+	// tree. The compiler feeds this list to concatSources, and a package's file
+	// order decides TWO things that must not depend on the host: the binding
+	// order inside the concatenated stream (so `flag_MAP_ANONYMOUS =
 	// linux_MAP_ANONYMOUS` in os_linux.mx read a zero linux_MAP_ANONYMOUS on a
 	// host whose readdir put arch_amd64.mx later, and every mmap in the built
 	// compiler then failed EBADF), and the source map the diagnostics and the
 	// import scan use. Go's os.ReadDir sorts for the same reason; this is the
 	// same contract, not a host workaround.
 	for i := int32(1); i < int32(len(result)); i++ {
-		for j := i; j > 0 && result[j] < result[j-1]; j-- {
-			result[j], result[j-1] = result[j-1], result[j]
+		for j := i; j > 0 && result[j] < result[j - 1]; j-- {
+			result[j], result[j - 1] = result[j - 1], result[j]
 		}
 	}
 	return result
@@ -452,9 +392,7 @@ func ListFiles(dir, ext string) (ss []string) {
 func SplitLines(s string) (ss []string) {
 	n := int32(1)
 	for i := int32(0); i < int32(len(s)); i++ {
-		if s[i] == '\n' {
-			n++
-		}
+		if s[i] == '\n' { n++ }
 	}
 	result := []string{:n}
 	k := int32(0)
@@ -475,12 +413,12 @@ func SplitLines(s string) (ss []string) {
 	return result[:k]
 }
 
-func HasPrefix(s, prefix string) (ok bool) {
+func HasPrefix(s string, prefix string) (ok bool) {
 	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
 }
 
-func HasSuffix(s, suffix string) (ok bool) {
-	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
+func HasSuffix(s string, suffix string) (ok bool) {
+	return len(s) >= len(suffix) && s[len(s) - len(suffix):] == suffix
 }
 
 func TrimSpace(s string) (sv string) {
@@ -489,27 +427,21 @@ func TrimSpace(s string) (sv string) {
 		i++
 	}
 	j := int32(len(s))
-	for j > i && (s[j-1] == ' ' || s[j-1] == '\t' || s[j-1] == '\n' || s[j-1] == '\r') {
+	for j > i && (s[j - 1] == ' ' || s[j - 1] == '\t' || s[j - 1] == '\n' || s[j - 1] == '\r') {
 		j--
 	}
 	return s[i:j]
 }
 
-func JoinPath(a, b string) (s string) {
-	if len(a) == 0 {
-		return b
-	}
-	if a[len(a)-1] == '/' {
-		return a | b
-	}
+func JoinPath(a string, b string) (s string) {
+	if len(a) == 0 { return b }
+	if a[len(a) - 1] == '/' { return a | b }
 	return a | "/" | b
 }
 
 func PathBase(path string) (s string) {
 	for i := int32(len(path)) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			return path[i+1:]
-		}
+		if path[i] == '/' { return path[i + 1:] }
 	}
 	return path
 }
@@ -517,9 +449,7 @@ func PathBase(path string) (s string) {
 func PathDir(path string) (s string) {
 	for i := int32(len(path)) - 1; i >= 0; i-- {
 		if path[i] == '/' {
-			if i == 0 {
-				return "/"
-			}
+			if i == 0 { return "/" }
 			return path[:i]
 		}
 	}
@@ -529,9 +459,7 @@ func PathDir(path string) (s string) {
 func SplitSlash(s string) (ss []string) {
 	n := int32(1)
 	for i := int32(0); i < int32(len(s)); i++ {
-		if s[i] == '/' {
-			n++
-		}
+		if s[i] == '/' { n++ }
 	}
 	parts := []string{:n}
 	k := int32(0)
@@ -553,37 +481,23 @@ func CleanPath(path string) (s string) {
 	out := []string{:len(parts)}
 	k := int32(0)
 	for _, p := range parts {
-		if p == "." || p == "" {
-			continue
-		}
-		if p == ".." && k > 0 && out[k-1] != ".." {
-			k--
-		} else {
+		if p == "." || p == "" { continue }
+		if p == ".." && k > 0 && out[k - 1] != ".." { k-- } else {
 			out[k] = p
 			k++
 		}
 	}
-	if k == 0 {
-		return "."
-	}
+	if k == 0 { return "." }
 	result := out[0]
-	for i := int32(1); i < k; i++ {
-		result = result | "/" | out[i]
-	}
-	if len(path) > 0 && path[0] == '/' {
-		result = "/" | result
-	}
+	for i := int32(1); i < k; i++ { result = result | "/" | out[i] }
+	if len(path) > 0 && path[0] == '/' { result = "/" | result }
 	return result
 }
 
 func JoinStrings(ss []string, sep string) (s string) {
-	if len(ss) == 0 {
-		return ""
-	}
+	if len(ss) == 0 { return "" }
 	n := int32(0)
-	for _, vs := range ss {
-		n += int32(len(vs))
-	}
+	for _, vs := range ss { n += int32(len(vs)) }
 	n += int32(len(sep)) * (int32(len(ss)) - 1)
 	buf := []byte{:0:n}
 	off := int32(0)
@@ -600,9 +514,7 @@ func JoinStrings(ss []string, sep string) (s string) {
 
 func AppendUniq(ss []string, s string) (ss2 []string) {
 	for _, x := range ss {
-		if x == s {
-			return ss
-		}
+		if x == s { return ss }
 	}
 	growStrings(&ss, s)
 	return ss
@@ -614,9 +526,7 @@ func SplitBySpace(s string) (ss []string) {
 	n := int32(0)
 	inWord0 := false
 	for i := int32(0); i < int32(len(s)); i++ {
-		if s[i] == ' ' || s[i] == '\t' {
-			inWord0 = false
-		} else if !inWord0 {
+		if s[i] == ' ' || s[i] == '\t' { inWord0 = false } else if !inWord0 {
 			n++
 			inWord0 = true
 		}
@@ -649,19 +559,13 @@ func SplitBySpace(s string) (ss []string) {
 func SafeName(pkg string) (s string) {
 	b := []byte{:len(pkg)}
 	for i := int32(0); i < int32(len(pkg)); i++ {
-		if pkg[i] == '/' {
-			b[i] = '_'
-		} else {
-			b[i] = pkg[i]
-		}
+		if pkg[i] == '/' { b[i] = '_' } else { b[i] = pkg[i] }
 	}
 	return string(b)
 }
 
 func SimpleItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := false
 	if n < 0 {
 		neg = true
@@ -670,7 +574,7 @@ func SimpleItoa(n int32) (s string) {
 	buf := []byte{:20}
 	i := int32(19)
 	for n > 0 {
-		buf[i] = byte(n%10) + '0'
+		buf[i] = byte(n % 10) + '0'
 		n /= 10
 		i--
 	}
@@ -678,13 +582,11 @@ func SimpleItoa(n int32) (s string) {
 		buf[i] = '-'
 		i--
 	}
-	return string(buf[i+1:])
+	return string(buf[i + 1:])
 }
 
 func SimpleItoa64(n int64) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := false
 	if n < 0 {
 		neg = true
@@ -693,7 +595,7 @@ func SimpleItoa64(n int64) (s string) {
 	buf := []byte{:20}
 	i := int32(19)
 	for n > 0 {
-		buf[i] = byte(n%10) + '0'
+		buf[i] = byte(n % 10) + '0'
 		n /= 10
 		i--
 	}
@@ -701,16 +603,14 @@ func SimpleItoa64(n int64) (s string) {
 		buf[i] = '-'
 		i--
 	}
-	return string(buf[i+1:])
+	return string(buf[i + 1:])
 }
 
 func ParseInt64(s string) (n int64) {
 	for i := int32(0); i < int32(len(s)); i++ {
 		c := s[i]
-		if c < '0' || c > '9' {
-			break
-		}
-		n = n*10 + int64(c-'0')
+		if c < '0' || c > '9' { break }
+		n = n * 10 + int64(c - '0')
 	}
 	return n
 }
@@ -724,7 +624,7 @@ func FnvHash(data []byte) (s string) {
 	hex := "0123456789abcdef"
 	buf := []byte{:8}
 	for i := int32(7); i >= 0; i-- {
-		buf[i] = hex[h&0xf]
+		buf[i] = hex[h & 0xf]
 		h >>= 4
 	}
 	return string(buf)
@@ -732,13 +632,11 @@ func FnvHash(data []byte) (s string) {
 
 func FileContainsPart(base string, part string) (ok bool) {
 	plen := len(part)
-	for i := 0; i <= len(base)-plen; i++ {
-		if base[i:i+plen] == part {
-			before := i == 0 || base[i-1] == '_'
-			after := i+plen == len(base) || base[i+plen] == '_'
-			if before && after {
-				return true
-			}
+	for i := 0; i <= len(base) - plen; i++ {
+		if base[i:i + plen] == part {
+			before := i == 0 || base[i - 1] == '_'
+			after := i + plen == len(base) || base[i + plen] == '_'
+			if before && after { return true }
 		}
 	}
 	return false
@@ -748,11 +646,7 @@ func ExtractQuoted(s string) (sv string) {
 	start := int32(-1)
 	for i := int32(0); i < int32(len(s)); i++ {
 		if s[i] == '"' {
-			if start < 0 {
-				start = i + 1
-			} else {
-				return s[start:i]
-			}
+			if start < 0 { start = i + 1 } else { return s[start:i] }
 		}
 	}
 	return ""
@@ -766,24 +660,20 @@ func IsRemotePath(path string) (ok bool) {
 			break
 		}
 	}
-	if slash < 0 {
-		return false
-	}
+	if slash < 0 { return false }
 	host := path[:slash]
 	for i := int32(0); i < int32(len(host)); i++ {
-		if host[i] == '.' {
-			return true
-		}
+		if host[i] == '.' { return true }
 	}
 	return false
 }
-
 
 // CopyAt stores src into dst at off and returns the number of bytes stored,
 // bounded by dst[off:] and len(src).
 //
 // It is the write form a walking cursor needs: copy(dst[off:], src) writes into
-// a copy of the tail once a sub-slice is a copy, so the write never reaches dst.
+// a copy of the tail once a sub-slice is a copy, so the write never reaches
+// dst.
 func CopyAt(dst []byte, off int32, src []byte) (n int32) {
 	return CopyRange(dst, off, src, 0, len(src))
 }
@@ -792,42 +682,38 @@ func CopyAt(dst []byte, off int32, src []byte) (n int32) {
 // returns how many it stored, bounded by the space in dst and in src.
 func CopyRange(dst []byte, dstOff int32, src []byte, srcOff int32, n int32) (m int32) {
 	m = n
-	if avail := int32(len(dst)) - dstOff; m > avail {
-		m = avail
-	}
-	if avail := int32(len(src)) - srcOff; m > avail {
-		m = avail
-	}
+	if avail := int32(len(dst)) - dstOff; m > avail { m = avail }
+	if avail := int32(len(src)) - srcOff; m > avail { m = avail }
 	// Eight bytes at a time through a uint64 register. Writing it as
 	// LEPutUint64At(LEUint64At(...)) was measured *slower* than a byte loop
-	// (177 MB/s against 230 MB/s over 64 MiB): the byte-assembly is only
-	// folded into a single machine move when the optimizer sees the plain
-	// loads and stores, and these went through two calls that were not
-	// inlined. A uint64 store through unsafe is the machine move.
+	// (177 MB/s against 230 MB/s over 64 MiB): the byte-assembly is only folded
+	// into a single machine move when the optimizer sees the plain loads and
+	// stores, and these went through two calls that were not inlined. A uint64
+	// store through unsafe is the machine move.
 	i := int32(0)
-	for i+32 <= m {
-		d := (*uint64)(unsafe.Pointer(&dst[dstOff+i]))
-		s := (*uint64)(unsafe.Pointer(&src[srcOff+i]))
+	for i + 32 <= m {
+		d := (*uint64)(unsafe.Pointer(&dst[dstOff + i]))
+		s := (*uint64)(unsafe.Pointer(&src[srcOff + i]))
 		*d = *s
-		d = (*uint64)(unsafe.Pointer(&dst[dstOff+i+8]))
-		s = (*uint64)(unsafe.Pointer(&src[srcOff+i+8]))
+		d = (*uint64)(unsafe.Pointer(&dst[dstOff + i + 8]))
+		s = (*uint64)(unsafe.Pointer(&src[srcOff + i + 8]))
 		*d = *s
-		d = (*uint64)(unsafe.Pointer(&dst[dstOff+i+16]))
-		s = (*uint64)(unsafe.Pointer(&src[srcOff+i+16]))
+		d = (*uint64)(unsafe.Pointer(&dst[dstOff + i + 16]))
+		s = (*uint64)(unsafe.Pointer(&src[srcOff + i + 16]))
 		*d = *s
-		d = (*uint64)(unsafe.Pointer(&dst[dstOff+i+24]))
-		s = (*uint64)(unsafe.Pointer(&src[srcOff+i+24]))
+		d = (*uint64)(unsafe.Pointer(&dst[dstOff + i + 24]))
+		s = (*uint64)(unsafe.Pointer(&src[srcOff + i + 24]))
 		*d = *s
 		i += 32
 	}
-	for i+8 <= m {
-		d := (*uint64)(unsafe.Pointer(&dst[dstOff+i]))
-		s := (*uint64)(unsafe.Pointer(&src[srcOff+i]))
+	for i + 8 <= m {
+		d := (*uint64)(unsafe.Pointer(&dst[dstOff + i]))
+		s := (*uint64)(unsafe.Pointer(&src[srcOff + i]))
 		*d = *s
 		i += 8
 	}
 	for i < m {
-		dst[dstOff+i] = src[srcOff+i]
+		dst[dstOff + i] = src[srcOff + i]
 		i++
 	}
 	return m
@@ -836,5 +722,5 @@ func CopyRange(dst []byte, dstOff int32, src []byte, srcOff int32, n int32) (m i
 // CopyFrom stores src[srcOff:] at the start of dst and returns how many bytes
 // it stored.
 func CopyFrom(dst []byte, src []byte, srcOff int32) (n int32) {
-	return CopyRange(dst, 0, src, srcOff, int32(len(src))-srcOff)
+	return CopyRange(dst, 0, src, srcOff, int32(len(src)) - srcOff)
 }

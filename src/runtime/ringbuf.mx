@@ -1,5 +1,4 @@
 //:build linux
-
 package runtime
 
 import "unsafe"
@@ -11,16 +10,11 @@ import "unsafe"
 //
 // Layout (D2): 384-byte header, then data[size] bytes.
 //
-//   line 0   [0:4]    writeIdx    producer-written
-//            [4:8]    sentFrames  producer-written
-//   line 1   [128:132] readIdx    consumer-written
-//            [132:136] recvFrames consumer-written
-//   line 2   [256:260] size       data area, power of two, fixed at creation
-//            [260:264] closed
-//            [264:268] recvSleeper
-//            [268:272] sendSleeper
-//            [272:276] refcount  one per end (phase 7)
-//   data     [384:]
+// line 0 [0:4] writeIdx producer-written [4:8] sentFrames producer-written line
+// 1 [128:132] readIdx consumer-written [132:136] recvFrames consumer-written
+// line 2 [256:260] size data area, power of two, fixed at creation [260:264]
+// closed [264:268] recvSleeper [268:272] sendSleeper [272:276] refcount one per
+// end (phase 7) data [384:]
 //
 // The two indices are on separate lines because the producer publishes one and
 // the consumer publishes the other on every operation. With both in the first
@@ -30,8 +24,8 @@ import "unsafe"
 // ringLayoutCheck enforces it at every creation.
 //
 // Frames are chained, the ring stays small (D3/D4). A message larger than half
-// the ring is written as a sequence of chunks; each chunk is
-// [len u32][flags u32][payload][pad to 8] and all but the last carry flags=0.
+// the ring is written as a sequence of chunks; each chunk is [len u32][flags
+// u32][payload][pad to 8] and all but the last carry flags=0.
 // The receiver consumes chunks as they arrive, which frees space for the next
 // chunk, so maximum message size is bounded by receiver memory rather than by
 // the ring. The index advance IS the commit: the single writer publishes a
@@ -45,10 +39,12 @@ import "unsafe"
 // uncontended publish free of the FUTEX_WAKE syscall.
 //
 // Messages: [len u32][flags u32][payload:len][pad to align 8].
+ringHeaderSize uintptr = 384
 
-ringHeaderSize  uintptr = 384
-ringChunkHdr    uint32 = 8
-ringFlagFinal   = uint32(1)
+ringChunkHdr uint32 = 8
+
+ringFlagFinal = uint32(1)
+
 flag_MAP_SHARED = 0x1
 
 // pipeParkTimeoutNs bounds every ring park. A crashed peer can never issue the
@@ -59,17 +55,17 @@ pipeParkTimeoutNs uint64 = 20_000_000 // 20ms
 // ringDefaultDataSize is the ring's data area (D4): 128 KiB natively, 64 KiB on
 // wasm. It is independent of message size because frames chain, so address
 // space is no longer a function of the worst message a channel might carry.
-func ringDefaultDataSize() (out uint32) {
-	return 128 * 1024
-}
+func ringDefaultDataSize() (out uint32) { return 128 * 1024 }
 
 // ringBuf is the shared header, and it carries NO fields. The layout IS three
-// lines of uint32 at fixed offsets in the shared mapping, 128 bytes apart so the
-// producer's and the consumer's indices never share a cache line. The offsets
-// are the codec: a struct with padding fields would spell the same layout in a
-// type the language does not have.
-ringProdOff uintptr = 0     // writeIdx, sentFrames
-ringConsOff uintptr = 128   // readIdx, recvFrames
+// lines of uint32 at fixed offsets in the shared mapping, 128 bytes apart so
+// the producer's and the consumer's indices never share a cache line. The
+// offsets are the codec: a struct with padding fields would spell the same
+// layout in a type the language does not have.
+ringProdOff uintptr = 0 // writeIdx, sentFrames
+
+ringConsOff uintptr = 128 // readIdx, recvFrames
+
 ringSharedOff uintptr = 256 // size, closed, recvSleeper, sendSleeper, refcount
 
 type ringBuf struct{}
@@ -77,29 +73,37 @@ type ringBuf struct{}
 func (h *ringBuf) prodWrite() (p *uint32) {
 	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringProdOff))
 }
+
 func (h *ringBuf) prodSent() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringProdOff+4))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringProdOff + 4))
 }
+
 func (h *ringBuf) consRead() (p *uint32) {
 	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringConsOff))
 }
+
 func (h *ringBuf) consRecv() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringConsOff+4))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringConsOff + 4))
 }
+
 func (h *ringBuf) shSize() (p *uint32) {
 	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff))
 }
+
 func (h *ringBuf) shClosed() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+4))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff + 4))
 }
+
 func (h *ringBuf) shRecvSleeper() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+8))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff + 8))
 }
+
 func (h *ringBuf) shSendSleeper() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+12))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff + 12))
 }
+
 func (h *ringBuf) shRefs() (p *uint32) {
-	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff+16))
+	return (*uint32)(unsafe.Add(unsafe.Pointer(h), ringSharedOff + 16))
 }
 
 // ringLayoutCheck asserts the offsets the codec uses. There is no struct to
@@ -117,17 +121,13 @@ func ringLayoutCheck() {
 // has room to consume the chunk that is blocking the writer.
 func ringCreate(dataSize uint32) (out uintptr) {
 	ringLayoutCheck()
-	if dataSize < 2*ringChunkHdr {
-		dataSize = 2 * ringChunkHdr
-	}
-	if dataSize&(dataSize-1) != 0 {
+	if dataSize < 2 * ringChunkHdr { dataSize = 2 * ringChunkHdr }
+	if dataSize & (dataSize - 1) != 0 {
 		runtimePanic("ring: data area must be a power of two")
 	}
 	total := uintptr(ringHeaderSize) + uintptr(dataSize)
 	p := sysMapShared(total)
-	if uintptr(p) == 0 {
-		return 0
-	}
+	if uintptr(p) == 0 { return 0 }
 	hdr := (*ringBuf)(p)
 	*hdr.prodWrite() = 0
 	*hdr.consRead() = 0
@@ -146,9 +146,7 @@ func ringCreate(dataSize uint32) (out uintptr) {
 // (one per end); a channel handed to a second child adds one more for that
 // child, so the ring is never released while a live domain still holds it.
 func ringRetain(ring uintptr) {
-	if ring == 0 {
-		return
-	}
+	if ring == 0 { return }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	moxie_atomic_add_u32(hdr.shRefs(), 1)
 }
@@ -157,19 +155,13 @@ func ringRetain(ring uintptr) {
 // the holder that decrements the count to zero, so a domain that ends while the
 // other end is still open decrements and never frees (section 11, risk 14).
 func ringEndDrop(ring uintptr) {
-	if ring == 0 {
-		return
-	}
+	if ring == 0 { return }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	if moxie_atomic_add_u32(hdr.shRefs(), 0xFFFFFFFF) == 0 {
-		ringDestroy(ring)
-	}
+	if moxie_atomic_add_u32(hdr.shRefs(), 0xFFFFFFFF) == 0 { ringDestroy(ring) }
 }
 
 func ringDestroy(ring uintptr) {
-	if ring == 0 {
-		return
-	}
+	if ring == 0 { return }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	total := uintptr(ringHeaderSize) + uintptr(*hdr.shSize())
 	RecordSegmentFree(segKindChannel, total)
@@ -271,60 +263,56 @@ func ringDepth(ring uintptr) (out uint32) {
 	return atomicLoadU32(hdr.prodSent()) - atomicLoadU32(hdr.consRecv())
 }
 
-func ringAlign8(n uint32) (out uint32) {
-	return (n + 7) &^ 7
-}
+func ringAlign8(n uint32) (out uint32) { return (n + 7) &^ 7 }
 
 // ringChunkCap is the largest payload one chunk may carry. Half the data area
 // leaves the other half as room for the reader to consume it.
 func ringChunkCap(ring uintptr) (n int32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	n = int32(*hdr.shSize()/2) - int32(ringChunkHdr)
-	if n < 1 {
-		n = 1
-	}
+	n = int32(*hdr.shSize() / 2) - int32(ringChunkHdr)
+	if n < 1 { n = 1 }
 	return n
 }
 
 func ringPutU32(b []byte, off int32, v uint32) {
 	b[off] = byte(v >> 24)
-	b[off+1] = byte(v >> 16)
-	b[off+2] = byte(v >> 8)
-	b[off+3] = byte(v)
+	b[off + 1] = byte(v >> 16)
+	b[off + 2] = byte(v >> 8)
+	b[off + 3] = byte(v)
 }
 
 func ringGetU32(b []byte, off int32) (v uint32) {
-	v = uint32(b[off])<<24 | uint32(b[off+1])<<16 | uint32(b[off+2])<<8 | uint32(b[off+3])
+	v = uint32(b[off]) << 24 | uint32(b[off + 1]) << 16 | uint32(b[off + 2]) << 8 | uint32(b[off + 3])
 	return
 }
 
 // ringWrite copies src[0:n] into the ring at offset pos, handling wrap.
-func ringWrite(ring uintptr, pos, n uint32, src unsafe.Pointer) {
+func ringWrite(ring uintptr, pos uint32, n uint32, src unsafe.Pointer) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	data := ringDataPtr(ring)
 	mask := *hdr.shSize() - 1
 	start := pos & mask
-	if start+n <= *hdr.shSize() {
+	if start + n <= *hdr.shSize() {
 		memcpy(unsafe.Add(data, uintptr(start)), src, uintptr(n))
 	} else {
 		first := *hdr.shSize() - start
 		memcpy(unsafe.Add(data, uintptr(start)), src, uintptr(first))
-		memcpy(data, unsafe.Add(src, uintptr(first)), uintptr(n-first))
+		memcpy(data, unsafe.Add(src, uintptr(first)), uintptr(n - first))
 	}
 }
 
 // ringRead copies n bytes from the ring at offset pos into dst, handling wrap.
-func ringRead(ring uintptr, pos, n uint32, dst unsafe.Pointer) {
+func ringRead(ring uintptr, pos uint32, n uint32, dst unsafe.Pointer) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	data := ringDataPtr(ring)
 	mask := *hdr.shSize() - 1
 	start := pos & mask
-	if start+n <= *hdr.shSize() {
+	if start + n <= *hdr.shSize() {
 		memcpy(dst, unsafe.Add(data, uintptr(start)), uintptr(n))
 	} else {
 		first := *hdr.shSize() - start
 		memcpy(dst, unsafe.Add(data, uintptr(start)), uintptr(first))
-		memcpy(unsafe.Add(dst, uintptr(first)), data, uintptr(n-first))
+		memcpy(unsafe.Add(dst, uintptr(first)), data, uintptr(n - first))
 	}
 }
 
@@ -337,39 +325,27 @@ func ringRead(ring uintptr, pos, n uint32, dst unsafe.Pointer) {
 // a depth that has not counted it - counting after the store would let a
 // single-chunk message complete on the far side before the sender's count and
 // make depth underflow.
-func ringSendChunk(ring uintptr, payload []byte, off int32, first, final bool) (n int32, ok bool) {
-	if ring == 0 || ringIsClosed(ring) {
-		return 0, false
-	}
+func ringSendChunk(ring uintptr, payload []byte, off int32, first bool, final bool) (n int32, ok bool) {
+	if ring == 0 || ringIsClosed(ring) { return 0, false }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	maxPayload := ringChunkCap(ring)
 	n = int32(len(payload)) - off
-	if n < 0 {
-		n = 0
-	}
-	if n > maxPayload {
-		n = maxPayload
-	}
+	if n < 0 { n = 0 }
+	if n > maxPayload { n = maxPayload }
 	total := ringAlign8(uint32(ringChunkHdr) + uint32(n))
-	if ringSpace(ring) < total {
-		return 0, false
-	}
+	if ringSpace(ring) < total { return 0, false }
 	w := atomicLoadU32(hdr.prodWrite())
 	if first {
-		atomicStoreU32(hdr.prodSent(), atomicLoadU32(hdr.prodSent())+1)
+		atomicStoreU32(hdr.prodSent(), atomicLoadU32(hdr.prodSent()) + 1)
 	}
 	hb := []byte{:ringChunkHdr}
 	ringPutU32(hb, 0, uint32(n))
-	if final {
-		ringPutU32(hb, 4, ringFlagFinal)
-	} else {
-		ringPutU32(hb, 4, 0)
-	}
+	if final { ringPutU32(hb, 4, ringFlagFinal) } else { ringPutU32(hb, 4, 0) }
 	ringWrite(ring, w, ringChunkHdr, unsafe.Pointer(&hb[0]))
 	if n > 0 {
-		ringWrite(ring, w+ringChunkHdr, uint32(n), unsafe.Add(unsafe.Pointer(&payload[0]), uintptr(off)))
+		ringWrite(ring, w + ringChunkHdr, uint32(n), unsafe.Add(unsafe.Pointer(&payload[0]), uintptr(off)))
 	}
-	atomicStoreU32(hdr.prodWrite(), w+total)
+	atomicStoreU32(hdr.prodWrite(), w + total)
 	ringWakeReaders(ring)
 	return n, true
 }
@@ -377,13 +353,9 @@ func ringSendChunk(ring uintptr, payload []byte, off int32, first, final bool) (
 // ringRecvChunk reads exactly one chunk. ok=false means no complete chunk is
 // currently available. The caller reassembles until FINAL is set.
 func ringRecvChunk(ring uintptr) (chunk []byte, final bool, ok bool) {
-	if ring == 0 {
-		return nil, false, false
-	}
+	if ring == 0 { return nil, false, false }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
-	if ringAvail(ring) < ringChunkHdr {
-		return nil, false, false
-	}
+	if ringAvail(ring) < ringChunkHdr { return nil, false, false }
 	r := atomicLoadU32(hdr.consRead())
 	hb := []byte{:ringChunkHdr}
 	ringRead(ring, r, ringChunkHdr, unsafe.Pointer(&hb[0]))
@@ -402,30 +374,26 @@ func ringRecvChunk(ring uintptr) (chunk []byte, final bool, ok bool) {
 	}
 	if n > 0 {
 		chunk = []byte{:n}
-		ringRead(ring, r+ringChunkHdr, uint32(n), unsafe.Pointer(&chunk[0]))
+		ringRead(ring, r + ringChunkHdr, uint32(n), unsafe.Pointer(&chunk[0]))
 	}
-	atomicStoreU32(hdr.consRead(), r+total)
-	final = flags&ringFlagFinal != 0
+	atomicStoreU32(hdr.consRead(), r + total)
+	final = flags & ringFlagFinal != 0
 	if final {
-		atomicStoreU32(hdr.consRecv(), atomicLoadU32(hdr.consRecv())+1)
+		atomicStoreU32(hdr.consRecv(), atomicLoadU32(hdr.consRecv()) + 1)
 	}
 	ringWakeWriters(ring)
 	return chunk, final, true
 }
 
 // Atomic operations - use C builtins for cross-process visibility.
-// On x86_64 regular aligned loads/stores are atomic but we use explicit
-// atomics for ARM64 correctness and to prevent compiler reordering.
+// On x86_64 regular aligned loads/stores are atomic but we use explicit atomics
+// for ARM64 correctness and to prevent compiler reordering.
 
 //:noinline
-func atomicLoadU32(p *uint32) (out uint32) {
-	return moxie_atomic_load_u32(p)
-}
+func atomicLoadU32(p *uint32) (out uint32) { return moxie_atomic_load_u32(p) }
 
 //:noinline
-func atomicStoreU32(p *uint32, val uint32) {
-	moxie_atomic_store_u32(p, val)
-}
+func atomicStoreU32(p *uint32, val uint32) { moxie_atomic_store_u32(p, val) }
 
 //export moxie_atomic_load_u32
 func moxie_atomic_load_u32(p *uint32) (out uint32)
@@ -437,4 +405,5 @@ func moxie_atomic_store_u32(p *uint32, val uint32)
 // Set before the thread starts, read by the child through the handoff. Each
 // pair: [0]=parent→child, [1]=child→parent.
 spawnRingSet [16][2]uintptr
+
 spawnRingCount int32

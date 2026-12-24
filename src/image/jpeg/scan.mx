@@ -1,7 +1,6 @@
 // Copyright 2012 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package jpeg
 
 import (
@@ -15,34 +14,34 @@ import (
 // carried the storage inline.
 func newProgCoeffs(n int32) (out []block) {
 	out = []block{:n}
-	for k := int32(0); k < n; k++ {
-		out[k] = newBlock()
-	}
+	for k := int32(0); k < n; k++ { out[k] = newBlock() }
 	return out
 }
 
 // scanComponent is one component's entry in a start-of-scan header: which
 // component it is and which DC and AC Huffman tables it uses.
-type scanComponent struct {
+type scanComponent struct{
 	compIndex uint8
-	td        uint8 // DC table selector.
-	ta        uint8 // AC table selector.
+	td uint8
+	ta uint8
 }
 
+// DC table selector.
+// AC table selector.
+
 // makeImg allocates and initializes the destination image.
-func (d *decoder) makeImg(mxx, myy int32) {
+func (d *decoder) makeImg(mxx int32, myy int32) {
 	if d.nComp == 1 {
-		g := image.NewGray(image.Rect(0, 0, 8*mxx, 8*myy))
+		g := image.NewGray(image.Rect(0, 0, 8 * mxx, 8 * myy))
 		d.img1 = g.SubImage(image.Rect(0, 0, d.width, d.height)).(*image.Gray)
 		return
 	}
-
 	h0 := d.comp[0].h
 	v0 := d.comp[0].v
 	hRatio := h0 / d.comp[1].h
 	vRatio := v0 / d.comp[1].v
 	var subsampleRatio image.YCbCrSubsampleRatio
-	switch hRatio<<4 | vRatio {
+	switch hRatio << 4 | vRatio {
 	case 0x11:
 		subsampleRatio = image.YCbCrSubsampleRatio444
 	case 0x12:
@@ -58,12 +57,11 @@ func (d *decoder) makeImg(mxx, myy int32) {
 	default:
 		panic("unreachable")
 	}
-	m := image.NewYCbCr(image.Rect(0, 0, 8*h0*mxx, 8*v0*myy), subsampleRatio)
+	m := image.NewYCbCr(image.Rect(0, 0, 8 * h0 * mxx, 8 * v0 * myy), subsampleRatio)
 	d.img3 = m.SubImage(image.Rect(0, 0, d.width, d.height)).(*image.YCbCr)
-
 	if d.nComp == 4 {
 		h3, v3 := d.comp[3].h, d.comp[3].v
-		d.blackPix = []byte{:8*h3*mxx*8*v3*myy}
+		d.blackPix = []byte{:8 * h3 * mxx * 8 * v3 * myy}
 		d.blackStride = 8 * h3 * mxx
 	}
 }
@@ -75,50 +73,42 @@ func (d *decoder) processSOS(n int32) (out error) {
 	// in a self-mutating method is rejected, and the scratch would otherwise be
 	// allocated into the sovereign arena on every iteration.
 	var (
-		err       error
-		cs        byte
+		err error
+		cs byte
 		compIndex int32
-		sComp     uint8
-		hi        int32
-		vi        int32
-		q         int32
-		zig       int32
-		value     uint8
-		dcDelta   int32
-		huff      *huffman
-		val0      uint8
-		val1      uint8
-		ac        int32
-		bitsVal   uint32
+		sComp uint8
+		hi int32
+		vi int32
+		q int32
+		zig int32
+		value uint8
+		dcDelta int32
+		huff *huffman
+		val0 uint8
+		val1 uint8
+		ac int32
+		bitsVal uint32
 	)
-	if d.nComp == 0 {
-		return newFormatError("missing SOF marker")
-	}
-	if n < 6 || 4+2*d.nComp < n || n%2 != 0 {
+	if d.nComp == 0 { return newFormatError("missing SOF marker") }
+	if n < 6 || 4 + 2 * d.nComp < n || n % 2 != 0 {
 		return newFormatError("SOS has wrong length")
 	}
-	if err = d.readFullAt(d.tmp, 0, n); err != nil {
-		return err
-	}
+	if err = d.readFullAt(d.tmp, 0, n); err != nil { return err }
 	nComp := int32(d.tmp[0])
-	if n != 4+2*nComp {
+	if n != 4 + 2 * nComp {
 		return newFormatError("SOS length inconsistent with number of components")
 	}
 	scan := []scanComponent{:maxComponents}
 	totalHV := 0
 	for i := 0; i < nComp; i++ {
-		cs = d.tmp[1+2*i] // Component selector.
+		cs = d.tmp[1 + 2 * i] // Component selector.
 		compIndex = -1
 		// Indexed, not `range d.comp[:d.nComp]`: the window is a copy, so the
 		// scan rebuild allocated the whole component array per selector.
 		for j := int32(0); j < d.nComp; j++ {
-			if cs == d.comp[j].c {
-				compIndex = j
-			}
+			if cs == d.comp[j].c { compIndex = j }
 		}
-		if compIndex < 0 {
-			return newFormatError("unknown component selector")
-		}
+		if compIndex < 0 { return newFormatError("unknown component selector") }
 		scan[i].compIndex = uint8(compIndex)
 		// Section B.2.3 states that "the value of Cs_j shall be different from
 		// the values of Cs_1 through Cs_(j-1)". Since we have previously
@@ -131,13 +121,12 @@ func (d *decoder) processSOS(n int32) (out error) {
 			}
 		}
 		totalHV += d.comp[compIndex].h * d.comp[compIndex].v
-
 		// The baseline t <= 1 restriction is specified in table B.3.
-		scan[i].td = d.tmp[2+2*i] >> 4
+		scan[i].td = d.tmp[2 + 2 * i] >> 4
 		if t := scan[i].td; t > maxTh || (d.baseline && t > 1) {
 			return newFormatError("bad Td value")
 		}
-		scan[i].ta = d.tmp[2+2*i] & 0x0f
+		scan[i].ta = d.tmp[2 + 2 * i] & 0x0f
 		if t := scan[i].ta; t > maxTh || (d.baseline && t > 1) {
 			return newFormatError("bad Ta value")
 		}
@@ -147,48 +136,43 @@ func (d *decoder) processSOS(n int32) (out error) {
 	if d.nComp > 1 && totalHV > 10 {
 		return newFormatError("total sampling factors too large")
 	}
-
 	// zigStart and zigEnd are the spectral selection bounds.
 	// ah and al are the successive approximation high and low values.
 	// The spec calls these values Ss, Se, Ah and Al.
 	//
-	// For progressive JPEGs, these are the two more-or-less independent
-	// aspects of progression. Spectral selection progression is when not
-	// all of a block's 64 DCT coefficients are transmitted in one pass.
+	// For progressive JPEGs, these are the two more-or-less independent aspects
+	// of progression. Spectral selection progression is when not all of a
+	// block's 64 DCT coefficients are transmitted in one pass.
 	// For example, three passes could transmit coefficient 0 (the DC
-	// component), coefficients 1-5, and coefficients 6-63, in zig-zag
-	// order. Successive approximation is when not all of the bits of a
-	// band of coefficients are transmitted in one pass. For example,
-	// three passes could transmit the 6 most significant bits, followed
-	// by the second-least significant bit, followed by the least
-	// significant bit.
+	// component), coefficients 1-5, and coefficients 6-63, in zig-zag order.
+	// Successive approximation is when not all of the bits of a band of
+	// coefficients are transmitted in one pass. For example, three passes could
+	// transmit the 6 most significant bits, followed by the second-least
+	// significant bit, followed by the least significant bit.
 	//
-	// For sequential JPEGs, these parameters are hard-coded to 0/63/0/0, as
-	// per table B.3.
-	zigStart, zigEnd, ah, al := int32(0), int32(blockSize-1), uint32(0), uint32(0)
+	// For sequential JPEGs, these parameters are hard-coded to 0/63/0/0, as per
+	// table B.3.
+	zigStart, zigEnd, ah, al := int32(0), int32(blockSize - 1), uint32(0), uint32(0)
 	if d.progressive {
-		zigStart = int32(d.tmp[1+2*nComp])
-		zigEnd = int32(d.tmp[2+2*nComp])
-		ah = uint32(d.tmp[3+2*nComp] >> 4)
-		al = uint32(d.tmp[3+2*nComp] & 0x0f)
+		zigStart = int32(d.tmp[1 + 2 * nComp])
+		zigEnd = int32(d.tmp[2 + 2 * nComp])
+		ah = uint32(d.tmp[3 + 2 * nComp] >> 4)
+		al = uint32(d.tmp[3 + 2 * nComp] & 0x0f)
 		if (zigStart == 0 && zigEnd != 0) || zigStart > zigEnd || blockSize <= zigEnd {
 			return newFormatError("bad spectral selection bounds")
 		}
 		if zigStart != 0 && nComp != 1 {
 			return newFormatError("progressive AC coefficients for more than one component")
 		}
-		if ah != 0 && ah != al+1 {
+		if ah != 0 && ah != al + 1 {
 			return newFormatError("bad successive approximation values")
 		}
 	}
-
 	// mxx and myy are the number of MCUs (Minimum Coded Units) in the image.
 	h0, v0 := d.comp[0].h, d.comp[0].v // The h and v values from the Y components.
-	mxx := (d.width + 8*h0 - 1) / (8 * h0)
-	myy := (d.height + 8*v0 - 1) / (8 * v0)
-	if d.img1 == nil && d.img3 == nil {
-		d.makeImg(mxx, myy)
-	}
+	mxx := (d.width + 8 * h0 - 1) / (8 * h0)
+	myy := (d.height + 8 * v0 - 1) / (8 * v0)
+	if d.img1 == nil && d.img3 == nil { d.makeImg(mxx, myy) }
 	if d.progressive {
 		for i := 0; i < nComp; i++ {
 			sComp = scan[i].compIndex
@@ -197,7 +181,6 @@ func (d *decoder) processSOS(n int32) (out error) {
 			}
 		}
 	}
-
 	d.bits = bits{}
 	mcu, expectedRST := 0, uint8(rst0Marker)
 	var (
@@ -205,11 +188,12 @@ func (d *decoder) processSOS(n int32) (out error) {
 		// allocated once for the scan and cleared per block, except in a
 		// progressive scan where it aliases the stored coefficients so that
 		// refine can update them in place.
-		b  block
+		b block
 		dc []int32
+
 		// bx and by are the location of the current block, in units of 8x8
 		// blocks: the third block in the first row has (bx, by) = (2, 0).
-		bx, by     int32
+		bx, by int32
 		blockCount int32
 	)
 	b = newBlock()
@@ -220,106 +204,86 @@ func (d *decoder) processSOS(n int32) (out error) {
 				sComp = scan[i].compIndex
 				hi = d.comp[sComp].h
 				vi = d.comp[sComp].v
-				for j := 0; j < hi*vi; j++ {
-					// The blocks are traversed one MCU at a time. For 4:2:0 chroma
-					// subsampling, there are four Y 8x8 blocks in every 16x16 MCU.
+				for j := 0; j < hi * vi; j++ {
+					// The blocks are traversed one MCU at a time. For 4:2:0
+					// chroma subsampling, there are four Y 8x8 blocks in every
+					// 16x16 MCU.
 					//
-					// For a sequential 32x16 pixel image, the Y blocks visiting order is:
-					//	0 1 4 5
-					//	2 3 6 7
+					// For a sequential 32x16 pixel image, the Y blocks visiting
+					// order is:
+					// 	0 1 4 5 	2 3 6 7
 					//
-					// For progressive images, the interleaved scans (those with nComp > 1)
-					// are traversed as above, but non-interleaved scans are traversed left
-					// to right, top to bottom:
-					//	0 1 2 3
-					//	4 5 6 7
-					// Only DC scans (zigStart == 0) can be interleaved. AC scans must have
-					// only one component.
+					// For progressive images, the interleaved scans (those with
+					// nComp > 1) are traversed as above, but non-interleaved
+					// scans are traversed left to right, top to bottom:
+					// 	0 1 2 3 	4 5 6 7 Only DC scans (zigStart == 0) can be
+					// interleaved. AC scans must have only one component.
 					//
-					// To further complicate matters, for non-interleaved scans, there is no
-					// data for any blocks that are inside the image at the MCU level but
-					// outside the image at the pixel level. For example, a 24x16 pixel 4:2:0
-					// progressive image consists of two 16x16 MCUs. The interleaved scans
-					// will process 8 Y blocks:
-					//	0 1 4 5
-					//	2 3 6 7
-					// The non-interleaved scans will process only 6 Y blocks:
-					//	0 1 2
-					//	3 4 5
+					// To further complicate matters, for non-interleaved scans,
+					// there is no data for any blocks that are inside the image
+					// at the MCU level but outside the image at the pixel
+					// level. For example, a 24x16 pixel 4:2:0 progressive image
+					// consists of two 16x16 MCUs. The interleaved scans will
+					// process 8 Y blocks:
+					// 	0 1 4 5 	2 3 6 7 The non-interleaved scans will process
+					// only 6 Y blocks:
+					// 	0 1 2 	3 4 5
 					if nComp != 1 {
-						bx = hi*mx + j%hi
-						by = vi*my + j/hi
+						bx = hi * mx + j % hi
+						by = vi * my + j / hi
 					} else {
 						q = mxx * hi
 						bx = blockCount % q
 						by = blockCount / q
 						blockCount++
-						if bx*8 >= d.width || by*8 >= d.height {
-							continue
-						}
+						if bx * 8 >= d.width || by * 8 >= d.height { continue }
 					}
-
-					// Load the previous partially decoded coefficients, if applicable.
+					// Load the previous partially decoded coefficients, if
+					// applicable.
 					if d.progressive {
-						b = d.progCoeffs[sComp][by*mxx*hi+bx]
-					} else {
-						clear(b)
-					}
-
+						b = d.progCoeffs[sComp][by * mxx * hi + bx]
+					} else { clear(b) }
 					if ah != 0 {
-						if err = d.refine(b, &d.huff[acTable][scan[i].ta], zigStart, zigEnd, 1<<al); err != nil {
+						if err = d.refine(b, &d.huff[acTable][scan[i].ta], zigStart, zigEnd, 1 << al); err != nil {
 							return err
 						}
 					} else {
 						zig = zigStart
 						if zig == 0 {
 							zig++
-							// Decode the DC coefficient, as specified in section F.2.2.1.
+							// Decode the DC coefficient, as specified in
+							// section F.2.2.1.
 							value, err = d.decodeHuffman(&d.huff[dcTable][scan[i].td])
-							if err != nil {
-								return err
-							}
+							if err != nil { return err }
 							if value > 16 {
 								return newUnsupportedError("excessive DC component")
 							}
 							dcDelta, err = d.receiveExtend(value)
-							if err != nil {
-								return err
-							}
+							if err != nil { return err }
 							dc[sComp] += dcDelta
 							b[0] = dc[sComp] << al
 						}
-
-						if zig <= zigEnd && d.eobRun > 0 {
-							d.eobRun--
-						} else {
-							// Decode the AC coefficients, as specified in section F.2.2.2.
+						if zig <= zigEnd && d.eobRun > 0 { d.eobRun-- } else {
+							// Decode the AC coefficients, as specified in
+							// section F.2.2.2.
 							huff = &d.huff[acTable][scan[i].ta]
 							for ; zig <= zigEnd; zig++ {
 								value, err = d.decodeHuffman(huff)
-								if err != nil {
-									return err
-								}
+								if err != nil { return err }
 								val0 = value >> 4
 								val1 = value & 0x0f
 								if val1 != 0 {
 									zig += int32(val0)
-									if zig > zigEnd {
-										break
-									}
+									if zig > zigEnd { break }
 									ac, err = d.receiveExtend(val1)
-									if err != nil {
-										return err
-									}
+									if err != nil { return err }
 									b[unzig[zig]] = ac << al
 								} else {
 									if val0 != 0x0f {
 										d.eobRun = uint16(1 << val0)
 										if val0 != 0 {
 											bitsVal, err = d.decodeBits(int32(val0))
-											if err != nil {
-												return err
-											}
+											if err != nil { return err }
 											d.eobRun |= uint16(bitsVal)
 										}
 										d.eobRun--
@@ -330,40 +294,38 @@ func (d *decoder) processSOS(n int32) (out error) {
 							}
 						}
 					}
-
 					if d.progressive {
 						// Save the coefficients.
-						d.progCoeffs[sComp][by*mxx*hi+bx] = b
-						// At this point, we could call reconstructBlock to dequantize and perform the
-						// inverse DCT, to save early stages of a progressive image to the *image.YCbCr
-						// buffers (the whole point of progressive encoding), but in Go, the jpeg.Decode
-						// function does not return until the entire image is decoded, so we "continue"
-						// here to avoid wasted computation. Instead, reconstructBlock is called on each
-						// accumulated block by the reconstructProgressiveImage method after all of the
-						// SOS markers are processed.
+						d.progCoeffs[sComp][by * mxx * hi + bx] = b
+						// At this point, we could call reconstructBlock to
+						// dequantize and perform the inverse DCT, to save early
+						// stages of a progressive image to the *image.YCbCr
+						// buffers (the whole point of progressive encoding),
+						// but in Go, the jpeg.Decode function does not return
+						// until the entire image is decoded, so we "continue"
+						// here to avoid wasted computation. Instead,
+						// reconstructBlock is called on each accumulated block
+						// by the reconstructProgressiveImage method after all
+						// of the SOS markers are processed.
 						continue
 					}
 					if err = d.reconstructBlock(b, bx, by, int32(sComp)); err != nil {
 						return err
 					}
-				} // for j
-			} // for i
+				}
+				// for j
+			}
+			// for i
 			mcu++
-			if d.ri > 0 && mcu%d.ri == 0 && mcu < mxx*myy {
+			if d.ri > 0 && mcu % d.ri == 0 && mcu < mxx * myy {
 				// For well-formed input, the RST[0-7] restart marker follows
 				// immediately. For corrupt input, call findRST to try to
 				// resynchronize.
-				if err = d.readFullAt(d.tmp, 0, 2); err != nil {
-					return err
-				} else if d.tmp[0] != 0xff || d.tmp[1] != expectedRST {
-					if err = d.findRST(expectedRST); err != nil {
-						return err
-					}
+				if err = d.readFullAt(d.tmp, 0, 2); err != nil { return err } else if d.tmp[0] != 0xff || d.tmp[1] != expectedRST {
+					if err = d.findRST(expectedRST); err != nil { return err }
 				}
 				expectedRST++
-				if expectedRST == rst7Marker+1 {
-					expectedRST = rst0Marker
-				}
+				if expectedRST == rst7Marker + 1 { expectedRST = rst0Marker }
 				// Reset the Huffman decoder.
 				d.bits = bits{}
 				// Reset the DC components, as per section F.2.1.3.1.
@@ -371,15 +333,16 @@ func (d *decoder) processSOS(n int32) (out error) {
 				// Reset the progressive decoder state, as per section G.1.2.2.
 				d.eobRun = 0
 			}
-		} // for mx
-	} // for my
-
+		}
+		// for mx
+	}
+	// for my
 	return nil
 }
 
 // refine decodes a successive approximation refinement block, as specified in
 // section G.1.2.
-func (d *decoder) refine(b block, h *huffman, zigStart, zigEnd, delta int32) (out error) {
+func (d *decoder) refine(b block, h *huffman, zigStart int32, zigEnd int32, delta int32) (out error) {
 	unzig := _unzig()
 	// Loop scratch is declared once, outside the loop: a declaration in a loop
 	// in a self-mutating method is rejected, and the scratch would otherwise be
@@ -393,41 +356,29 @@ func (d *decoder) refine(b block, h *huffman, zigStart, zigEnd, delta int32) (ou
 	var bit bool
 	// Refining a DC component is trivial.
 	if zigStart == 0 {
-		if zigEnd != 0 {
-			panic("unreachable")
-		}
+		if zigEnd != 0 { panic("unreachable") }
 		bit, err = d.decodeBit()
-		if err != nil {
-			return err
-		}
-		if bit {
-			b[0] |= delta
-		}
+		if err != nil { return err }
+		if bit { b[0] |= delta }
 		return nil
 	}
-
-	// Refining AC components is more complicated; see sections G.1.2.2 and G.1.2.3.
+	// Refining AC components is more complicated; see sections G.1.2.2 and
+	// G.1.2.3.
 	zig := zigStart
 	if d.eobRun == 0 {
-	loop:
-		for ; zig <= zigEnd; zig++ {
+		loop: for ; zig <= zigEnd; zig++ {
 			z = 0
 			value, err = d.decodeHuffman(h)
-			if err != nil {
-				return err
-			}
+			if err != nil { return err }
 			val0 = value >> 4
 			val1 = value & 0x0f
-
 			switch val1 {
 			case 0:
 				if val0 != 0x0f {
 					d.eobRun = uint16(1 << val0)
 					if val0 != 0 {
 						bitsVal, err = d.decodeBits(int32(val0))
-						if err != nil {
-							return err
-						}
+						if err != nil { return err }
 						d.eobRun |= uint16(bitsVal)
 					}
 					break loop
@@ -435,26 +386,15 @@ func (d *decoder) refine(b block, h *huffman, zigStart, zigEnd, delta int32) (ou
 			case 1:
 				z = delta
 				bit, err = d.decodeBit()
-				if err != nil {
-					return err
-				}
-				if !bit {
-					z = -z
-				}
+				if err != nil { return err }
+				if !bit { z = -z }
 			default:
 				return newFormatError("unexpected Huffman code")
 			}
-
 			zig, err = d.refineNonZeroes(b, zig, zigEnd, int32(val0), delta)
-			if err != nil {
-				return err
-			}
-			if zig > zigEnd {
-				return newFormatError("too many coefficients")
-			}
-			if z != 0 {
-				b[unzig[zig]] = z
-			}
+			if err != nil { return err }
+			if zig > zigEnd { return newFormatError("too many coefficients") }
+			if z != 0 { b[unzig[zig]] = z }
 		}
 	}
 	if d.eobRun > 0 {
@@ -468,29 +408,19 @@ func (d *decoder) refine(b block, h *huffman, zigStart, zigEnd, delta int32) (ou
 
 // refineNonZeroes refines non-zero entries of b in zig-zag order. If nz >= 0,
 // the first nz zero entries are skipped over.
-func (d *decoder) refineNonZeroes(b block, zig, zigEnd, nz, delta int32) (out int32, derr error) {
+func (d *decoder) refineNonZeroes(b block, zig int32, zigEnd int32, nz int32, delta int32) (out int32, derr error) {
 	unzig := _unzig()
 	for ; zig <= zigEnd; zig++ {
 		u := unzig[zig]
 		if b[u] == 0 {
-			if nz == 0 {
-				break
-			}
+			if nz == 0 { break }
 			nz--
 			continue
 		}
 		bit, err := d.decodeBit()
-		if err != nil {
-			return 0, err
-		}
-		if !bit {
-			continue
-		}
-		if b[u] >= 0 {
-			b[u] += delta
-		} else {
-			b[u] -= delta
-		}
+		if err != nil { return 0, err }
+		if !bit { continue }
+		if b[u] >= 0 { b[u] += delta } else { b[u] -= delta }
 	}
 	return zig, nil
 }
@@ -499,17 +429,15 @@ func (d *decoder) reconstructProgressiveImage() (out error) {
 	// The h0, mxx, by and bx variables have the same meaning as in the
 	// processSOS method.
 	h0 := d.comp[0].h
-	mxx := (d.width + 8*h0 - 1) / (8 * h0)
+	mxx := (d.width + 8 * h0 - 1) / (8 * h0)
 	for i := 0; i < d.nComp; i++ {
-		if d.progCoeffs[i] == nil {
-			continue
-		}
+		if d.progCoeffs[i] == nil { continue }
 		v := 8 * d.comp[0].v / d.comp[i].v
 		h := 8 * d.comp[0].h / d.comp[i].h
 		stride := mxx * d.comp[i].h
-		for by := 0; by*v < d.height; by++ {
-			for bx := 0; bx*h < d.width; bx++ {
-				if err := d.reconstructBlock(d.progCoeffs[i][by*stride+bx], bx, by, i); err != nil {
+		for by := 0; by * v < d.height; by++ {
+			for bx := 0; bx * h < d.width; bx++ {
+				if err := d.reconstructBlock(d.progCoeffs[i][by * stride + bx], bx, by, i); err != nil {
 					return err
 				}
 			}
@@ -520,15 +448,13 @@ func (d *decoder) reconstructProgressiveImage() (out error) {
 
 // reconstructBlock dequantizes, performs the inverse DCT and stores the block
 // to the image.
-func (d *decoder) reconstructBlock(b block, bx, by, compIndex int32) (out error) {
+func (d *decoder) reconstructBlock(b block, bx int32, by int32, compIndex int32) (out error) {
 	unzig := _unzig()
 	// qt is the quantization table itself, not a pointer to it: a slice header
 	// copied from d.quant aliases the table, and a *block would make qt[zig] an
 	// index into a slice header rather than into its elements.
 	qt := d.quant[d.comp[compIndex].tq]
-	for zig := 0; zig < blockSize; zig++ {
-		b[unzig[zig]] *= qt[zig]
-	}
+	for zig := 0; zig < blockSize; zig++ { b[unzig[zig]] *= qt[zig] }
 	idct(b)
 	// The destination is the whole plane plus the block's offset into it, not
 	// img3.Y[off:]: a sub-slice is a COPY under the slice rule, so every
@@ -536,17 +462,17 @@ func (d *decoder) reconstructBlock(b block, bx, by, compIndex int32) (out error)
 	// out of the decoder as one constant colour.
 	dst, dstOff, stride := []byte(nil), int32(0), int32(0)
 	if d.nComp == 1 {
-		dst, dstOff, stride = d.img1.Pix, 8*(by*d.img1.Stride+bx), d.img1.Stride
+		dst, dstOff, stride = d.img1.Pix, 8 * (by * d.img1.Stride + bx), d.img1.Stride
 	} else {
 		switch compIndex {
 		case 0:
-			dst, dstOff, stride = d.img3.Y, 8*(by*d.img3.YStride+bx), d.img3.YStride
+			dst, dstOff, stride = d.img3.Y, 8 * (by * d.img3.YStride + bx), d.img3.YStride
 		case 1:
-			dst, dstOff, stride = d.img3.Cb, 8*(by*d.img3.CStride+bx), d.img3.CStride
+			dst, dstOff, stride = d.img3.Cb, 8 * (by * d.img3.CStride + bx), d.img3.CStride
 		case 2:
-			dst, dstOff, stride = d.img3.Cr, 8*(by*d.img3.CStride+bx), d.img3.CStride
+			dst, dstOff, stride = d.img3.Cr, 8 * (by * d.img3.CStride + bx), d.img3.CStride
 		case 3:
-			dst, dstOff, stride = d.blackPix, 8*(by*d.blackStride+bx), d.blackStride
+			dst, dstOff, stride = d.blackPix, 8 * (by * d.blackStride + bx), d.blackStride
 		default:
 			return newUnsupportedError("too many components")
 		}
@@ -559,15 +485,9 @@ func (d *decoder) reconstructBlock(b block, bx, by, compIndex int32) (out error)
 		y8 = y * 8
 		yStride = y * stride
 		for x := 0; x < 8; x++ {
-			c = b[y8+x]
-			if c < -128 {
-				c = 0
-			} else if c > 127 {
-				c = 255
-			} else {
-				c += 128
-			}
-			dst[dstOff+yStride+x] = uint8(c)
+			c = b[y8 + x]
+			if c < -128 { c = 0 } else if c > 127 { c = 255 } else { c += 128 }
+			dst[dstOff + yStride + x] = uint8(c)
 		}
 	}
 	return nil
@@ -580,24 +500,21 @@ func (d *decoder) reconstructBlock(b block, bx, by, compIndex int32) (out error)
 // This is similar to libjpeg's jdmarker.c's next_marker function.
 // https://github.com/libjpeg-turbo/libjpeg-turbo/blob/2dfe6c0fe9e18671105e94f7cbf044d4a1d157e6/jdmarker.c#L892-L935
 //
-// Precondition: d.tmp[:2] holds the next two bytes of JPEG-encoded input
-// (input in the d.readFull sense).
+// Precondition: d.tmp[:2] holds the next two bytes of JPEG-encoded input (input
+// in the d.readFull sense).
 func (d *decoder) findRST(expectedRST uint8) (out error) {
 	// Loop scratch is declared once, outside the loop: a declaration in a loop
 	// in a self-mutating method is rejected, and the scratch would otherwise be
 	// allocated into the sovereign arena on every iteration.
 	var i int32
-	for {
+	for  {
 		// i is the index such that, at the bottom of the loop, we read 2-i
-		// bytes into d.tmp[i:2], maintaining the invariant that d.tmp[:2]
-		// holds the next two bytes of JPEG-encoded input. It is either 0 or 1,
-		// so that each iteration advances by 1 or 2 bytes (or returns).
+		// bytes into d.tmp[i:2], maintaining the invariant that d.tmp[:2] holds
+		// the next two bytes of JPEG-encoded input. It is either 0 or 1, so
+		// that each iteration advances by 1 or 2 bytes (or returns).
 		i = 0
-
 		if d.tmp[0] == 0xff {
-			if d.tmp[1] == expectedRST {
-				return nil
-			} else if d.tmp[1] == 0xff {
+			if d.tmp[1] == expectedRST { return nil } else if d.tmp[1] == 0xff {
 				i = 1
 			} else if d.tmp[1] != 0x00 {
 				// libjpeg's jdmarker.c's jpeg_resync_to_restart does something
@@ -609,14 +526,10 @@ func (d *decoder) findRST(expectedRST uint8) (out error) {
 				// or expectedRST is a fatal FormatError.
 				return newFormatError("bad RST marker")
 			}
-
 		} else if d.tmp[1] == 0xff {
 			d.tmp[0] = 0xff
 			i = 1
 		}
-
-		if err := d.readFullAt(d.tmp, i, 2-i); err != nil {
-			return err
-		}
+		if err := d.readFullAt(d.tmp, i, 2 - i); err != nil { return err }
 	}
 }

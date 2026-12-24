@@ -1,7 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package tar
 
 import (
@@ -15,22 +14,23 @@ import (
 // Reader provides sequential access to the contents of a tar archive.
 // Reader.Next advances to the next file in the archive (including the first),
 // and then Reader can be treated as an io.Reader to access the file's data.
-type Reader struct {
-	r    io.Reader
-	pad  int64      // Amount of padding (ignored) after current file entry
-	curr fileReader // Reader for current file entry
-	blk  block      // Buffer to use as temporary local storage
-
-	// err is a persistent error.
-	// It is only the responsibility of every exported method of Reader to
-	// ensure that this error is sticky.
+type Reader struct{
+	r io.Reader
+	pad int64
+	curr fileReader
+	blk block
 	err error
 }
 
-type fileReader interface {
+// Amount of padding (ignored) after current file entry Reader for current file
+// entry Buffer to use as temporary local storage
+
+// err is a persistent error.
+// It is only the responsibility of every exported method of Reader to ensure
+// that this error is sticky.
+type fileReader interface{
 	io.Reader
 	fileState
-
 	WriteTo(io.Writer) (int64, error)
 }
 
@@ -44,16 +44,14 @@ func NewReader(r io.Reader) (out *Reader) {
 // Any remaining data in the current file is automatically discarded.
 // At the end of the archive, Next returns the error io.EOF.
 //
-// If Next encounters a non-local name (as defined by [filepath.IsLocal])
-// and the GODEBUG environment variable contains `tarinsecurepath=0`,
-// Next returns the header with an [ErrInsecurePath] error.
+// If Next encounters a non-local name (as defined by [filepath.IsLocal]) and
+// the GODEBUG environment variable contains `tarinsecurepath=0`, Next returns
+// the header with an [ErrInsecurePath] error.
 // A future version of Go may introduce this behavior by default.
-// Programs that want to accept non-local names can ignore
-// the [ErrInsecurePath] error and use the returned header.
+// Programs that want to accept non-local names can ignore the [ErrInsecurePath]
+// error and use the returned header.
 func (tr *Reader) Next() (h *Header, rerr error) {
-	if tr.err != nil {
-		return nil, tr.err
-	}
+	if tr.err != nil { return nil, tr.err }
 	hdr, err := tr.next()
 	tr.err = err
 	return hdr, err
@@ -67,61 +65,39 @@ func (tr *Reader) next() (h *Header, rerr error) {
 	var rawHdr block
 	var realname []byte
 	var p parser
-
 	// Externally, Next iterates through the tar archive as if it is a series of
 	// files. Internally, the tar format often uses fake "files" to add meta
 	// data that describes the next file. These meta data "files" should not
 	// normally be visible to the outside. As such, this loop iterates through
 	// one or more "header files" until it finds a "normal file".
 	format := FormatUSTAR | FormatPAX | FormatGNU
-	for {
+	for  {
 		// Discard the remainder of the file and any padding.
 		err = discard(tr.r, tr.curr.physicalRemaining())
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		_, err = tryReadFull(tr.r, unsafe.Slice(&tr.blk[0], tr.pad))
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		tr.pad = 0
-
 		hdr, rawHdr, err = tr.readHeader()
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		err = tr.handleRegularFile(hdr)
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		format.mayOnlyBe(hdr.Format)
-
 		// Check for PAX/GNU special headers and files.
 		switch hdr.Typeflag {
 		case TypeXHeader, TypeXGlobalHeader:
 			format.mayOnlyBe(FormatPAX)
 			paxHdrs, err = parsePAX(tr)
-			if err != nil {
-				return nil, err
-			}
+			if err != nil { return nil, err }
 			if hdr.Typeflag == TypeXGlobalHeader {
 				mergePAX(hdr, paxHdrs)
-				return &Header{
-					Name:       hdr.Name,
-					Typeflag:   hdr.Typeflag,
-					Xattrs:     hdr.Xattrs,
-					PAXRecords: hdr.PAXRecords,
-					Format:     format,
-				}, nil
+				return &Header{Name: hdr.Name, Typeflag: hdr.Typeflag, Xattrs: hdr.Xattrs, PAXRecords: hdr.PAXRecords, Format: format}, nil
 			}
 			continue // This is a meta header affecting the next header
 		case TypeGNULongName, TypeGNULongLink:
 			format.mayOnlyBe(FormatGNU)
 			realname, err = readSpecialFile(tr)
-			if err != nil {
-				return nil, err
-			}
-
+			if err != nil { return nil, err }
 			switch hdr.Typeflag {
 			case TypeGNULongName:
 				gnuLongName = p.parseString(realname)
@@ -132,39 +108,23 @@ func (tr *Reader) next() (h *Header, rerr error) {
 		default:
 			// The old GNU sparse format is handled here since it is technically
 			// just a regular file with additional attributes.
-
 			err = mergePAX(hdr, paxHdrs)
-			if err != nil {
-				return nil, err
-			}
-			if gnuLongName != "" {
-				hdr.Name = gnuLongName
-			}
-			if gnuLongLink != "" {
-				hdr.Linkname = gnuLongLink
-			}
+			if err != nil { return nil, err }
+			if gnuLongName != "" { hdr.Name = gnuLongName }
+			if gnuLongLink != "" { hdr.Linkname = gnuLongLink }
 			if hdr.Typeflag == TypeRegA {
 				if bytes.HasSuffix(hdr.Name, "/") {
 					hdr.Typeflag = TypeDir // Legacy archives use trailing slash for directories
-				} else {
-					hdr.Typeflag = TypeReg
-				}
+				} else { hdr.Typeflag = TypeReg }
 			}
-
 			// The extended headers may have updated the size.
 			// Thus, setup the regFileReader again after merging PAX headers.
 			err = tr.handleRegularFile(hdr)
-			if err != nil {
-				return nil, err
-			}
-
+			if err != nil { return nil, err }
 			// Sparse formats rely on being able to read from the logical data
 			// section; there must be a preceding call to handleRegularFile.
 			err = tr.handleSparseFile(hdr, rawHdr)
-			if err != nil {
-				return nil, err
-			}
-
+			if err != nil { return nil, err }
 			// Set the final guess at the format.
 			if format.has(FormatUSTAR) && format.has(FormatPAX) {
 				format.mayOnlyBe(FormatUSTAR)
@@ -180,13 +140,8 @@ func (tr *Reader) next() (h *Header, rerr error) {
 // special headers that contain no data section.
 func (tr *Reader) handleRegularFile(hdr *Header) (rerr error) {
 	nb := hdr.Size
-	if isHeaderOnlyType(hdr.Typeflag) {
-		nb = 0
-	}
-	if nb < 0 {
-		return ErrHeader
-	}
-
+	if isHeaderOnlyType(hdr.Typeflag) { nb = 0 }
+	if nb < 0 { return ErrHeader }
 	tr.pad = blockPadding(nb)
 	tr.curr = &regFileReader{r: tr.r, nb: nb}
 	return nil
@@ -199,10 +154,7 @@ func (tr *Reader) handleSparseFile(hdr *Header, rawHdr block) (rerr error) {
 	var err error
 	if hdr.Typeflag == TypeGNUSparse {
 		spd, err = tr.readOldGNUSparseMap(hdr, rawHdr)
-	} else {
-		spd, err = tr.readGNUSparsePAXHeaders(hdr)
-	}
-
+	} else { spd, err = tr.readGNUSparsePAXHeaders(hdr) }
 	// If sp is non-nil, then this is a sparse file.
 	// Note that it is possible for len(sp) == 0.
 	if err == nil && spd != nil {
@@ -217,8 +169,8 @@ func (tr *Reader) handleSparseFile(hdr *Header, rawHdr block) (rerr error) {
 
 // readGNUSparsePAXHeaders checks the PAX headers for GNU sparse headers.
 // If they are found, then this function reads the sparse map and returns it.
-// This assumes that 0.0 headers have already been converted to 0.1 headers
-// by the PAX header parsing logic.
+// This assumes that 0.0 headers have already been converted to 0.1 headers by
+// the PAX header parsing logic.
 func (tr *Reader) readGNUSparsePAXHeaders(hdr *Header) (spd []sparseEntry, rerr error) {
 	// Identify the version of GNU headers.
 	var is1x0 bool
@@ -236,27 +188,17 @@ func (tr *Reader) readGNUSparsePAXHeaders(hdr *Header) (spd []sparseEntry, rerr 
 		return nil, nil // Not a PAX format GNU sparse file.
 	}
 	hdr.Format.mayOnlyBe(FormatPAX)
-
 	// Update hdr from GNU sparse PAX headers.
-	if name := hdr.PAXRecords[paxGNUSparseName]; name != "" {
-		hdr.Name = name
-	}
+	if name := hdr.PAXRecords[paxGNUSparseName]; name != "" { hdr.Name = name }
 	size := hdr.PAXRecords[paxGNUSparseSize]
-	if size == "" {
-		size = hdr.PAXRecords[paxGNUSparseRealSize]
-	}
+	if size == "" { size = hdr.PAXRecords[paxGNUSparseRealSize] }
 	if size != "" {
 		n, err := strconv.ParseInt(size, 10, 64)
-		if err != nil {
-			return nil, ErrHeader
-		}
+		if err != nil { return nil, ErrHeader }
 		hdr.Size = n
 	}
-
 	// Read the sparse map according to the appropriate format.
-	if is1x0 {
-		return readGNUSparseMap1x0(tr.curr)
-	}
+	if is1x0 { return readGNUSparseMap1x0(tr.curr) }
 	return readGNUSparseMap0x1(hdr.PAXRecords)
 }
 
@@ -292,15 +234,11 @@ func mergePAX(hdr *Header, paxHdrs map[string][]byte) (err error) {
 			hdr.Size, err = strconv.ParseInt(v, 10, 64)
 		default:
 			if bytes.HasPrefix(k, paxSchilyXattr) {
-				if hdr.Xattrs == nil {
-					hdr.Xattrs = map[string][]byte{}
-				}
+				if hdr.Xattrs == nil { hdr.Xattrs = map[string][]byte{} }
 				hdr.Xattrs[k[len(paxSchilyXattr):]] = v
 			}
 		}
-		if err != nil {
-			return ErrHeader
-		}
+		if err != nil { return ErrHeader }
 	}
 	hdr.PAXRecords = paxHdrs
 	return nil
@@ -310,31 +248,22 @@ func mergePAX(hdr *Header, paxHdrs map[string][]byte) (err error) {
 // If an extended header (type 'x') is invalid, ErrHeader is returned.
 func parsePAX(r io.Reader) (out map[string][]byte, rerr error) {
 	buf, err := readSpecialFile(r)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	sbuf := []byte(buf)
-
 	// For GNU PAX sparse format 0.0 support.
 	// This function transforms the sparse format 0.0 headers into format 0.1
 	// headers since 0.0 headers were not PAX compliant.
 	var sparseMap [][]byte
-
 	paxHdrs := map[string][]byte{}
 	for len(sbuf) > 0 {
 		var key, value, residual []byte
 		key, value, residual, err = parsePAXRecord(sbuf)
-		if err != nil {
-			return nil, ErrHeader
-		}
+		if err != nil { return nil, ErrHeader }
 		sbuf = residual
-
 		switch key {
 		case paxGNUSparseOffset, paxGNUSparseNumBytes:
 			// Validate sparse header order and value.
-			if (len(sparseMap)%2 == 0 && key != paxGNUSparseOffset) ||
-				(len(sparseMap)%2 == 1 && key != paxGNUSparseNumBytes) ||
-				bytes.Contains(value, ",") {
+			if (len(sparseMap) % 2 == 0 && key != paxGNUSparseOffset) || (len(sparseMap) % 2 == 1 && key != paxGNUSparseNumBytes) || bytes.Contains(value, ",") {
 				return nil, ErrHeader
 			}
 			sparseMap = push(sparseMap, value)
@@ -353,9 +282,9 @@ func parsePAX(r io.Reader) (out map[string][]byte, rerr error) {
 // header in case further processing is required.
 //
 // The err will be set to io.EOF only when one of the following occurs:
-//   - Exactly 0 bytes are read and EOF is hit.
-//   - Exactly 1 block of zeros is read and EOF is hit.
-//   - At least 2 blocks of zeros are read.
+// - Exactly 0 bytes are read and EOF is hit.
+// - Exactly 1 block of zeros is read and EOF is hit.
+// - At least 2 blocks of zeros are read.
 func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 	// Two blocks of zero bytes marks the end of the archive.
 	if _, err := io.ReadFull(tr.r, unsafe.Slice(&tr.blk[0], blockSize)); err != nil {
@@ -370,16 +299,11 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 		}
 		return nil, nil, ErrHeader // Zero block and then non-zero block
 	}
-
 	// Verify the header matches a known format.
 	format := tr.blk.getFormat()
-	if format == FormatUnknown {
-		return nil, nil, ErrHeader
-	}
-
+	if format == FormatUnknown { return nil, nil, ErrHeader }
 	var p parser
 	hdr := &Header{}
-
 	// Unpack the V7 header.
 	v7 := tr.blk.toV7()
 	hdr.Typeflag = v7.typeFlag()[0]
@@ -390,7 +314,6 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 	hdr.Uid = int32(p.parseNumeric(v7.uid()))
 	hdr.Gid = int32(p.parseNumeric(v7.gid()))
 	hdr.ModTime = time.Unix(p.parseNumeric(v7.modTime()), 0)
-
 	// Unpack format specific fields.
 	if format > formatV7 {
 		ustar := tr.blk.toUSTAR()
@@ -398,21 +321,17 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 		hdr.Gname = p.parseString(ustar.groupName())
 		hdr.Devmajor = p.parseNumeric(ustar.devMajor())
 		hdr.Devminor = p.parseNumeric(ustar.devMinor())
-
 		var prefix []byte
 		switch {
 		case format.has(FormatUSTAR | FormatPAX):
 			hdr.Format = format
 			prefix = p.parseString(ustar.prefix())
-
 			// For Format detection, check if block is properly formatted since
 			// the parser is more liberal than what USTAR actually permits.
 			if bytes.IndexFunc(tr.blk[:], notASCII) >= 0 {
 				hdr.Format = FormatUnknown // Non-ASCII characters in block.
 			}
-			if !(nulTerminated(v7.size()) && nulTerminated(v7.mode()) && nulTerminated(v7.uid()) &&
-				nulTerminated(v7.gid()) && nulTerminated(v7.modTime()) &&
-				nulTerminated(ustar.devMajor()) && nulTerminated(ustar.devMinor())) {
+			if !(nulTerminated(v7.size()) && nulTerminated(v7.mode()) && nulTerminated(v7.uid()) && nulTerminated(v7.gid()) && nulTerminated(v7.modTime()) && nulTerminated(ustar.devMajor()) && nulTerminated(ustar.devMinor())) {
 				hdr.Format = FormatUnknown // Numeric fields must end in NUL
 			}
 		case format.has(formatSTAR):
@@ -430,39 +349,34 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 			if b := gnu.changeTime(); b[0] != 0 {
 				hdr.ChangeTime = time.Unix(p2.parseNumeric(b), 0)
 			}
-
-			// Prior to Go1.8, the Writer had a bug where it would output
-			// an invalid tar file in certain rare situations because the logic
+			// Prior to Go1.8, the Writer had a bug where it would output an
+			// invalid tar file in certain rare situations because the logic
 			// incorrectly believed that the old GNU format had a prefix field.
-			// This is wrong and leads to an output file that mangles the
-			// atime and ctime fields, which are often left unused.
+			// This is wrong and leads to an output file that mangles the atime
+			// and ctime fields, which are often left unused.
 			//
 			// In order to continue reading tar files created by former, buggy
 			// versions of Go, we skeptically parse the atime and ctime fields.
-			// If we are unable to parse them and the prefix field looks like
-			// an ASCII string, then we fallback on the pre-Go1.8 behavior
-			// of treating these fields as the USTAR prefix field.
+			// If we are unable to parse them and the prefix field looks like an
+			// ASCII string, then we fallback on the pre-Go1.8 behavior of
+			// treating these fields as the USTAR prefix field.
 			//
 			// Note that this will not use the fallback logic for all possible
 			// files generated by a pre-Go1.8 toolchain. If the generated file
-			// happened to have a prefix field that parses as valid
-			// atime and ctime fields (e.g., when they are valid octal strings),
-			// then it is impossible to distinguish between a valid GNU file
-			// and an invalid pre-Go1.8 file.
+			// happened to have a prefix field that parses as valid atime and
+			// ctime fields (e.g., when they are valid octal strings), then it
+			// is impossible to distinguish between a valid GNU file and an
+			// invalid pre-Go1.8 file.
 			//
-			// See https://golang.org/issues/12594
-			// See https://golang.org/issues/21005
+			// See https://golang.org/issues/12594 See
+			// https://golang.org/issues/21005
 			if p2.err != nil {
 				hdr.AccessTime, hdr.ChangeTime = time.Time{}, time.Time{}
-				if s := p.parseString(ustar.prefix()); isASCII(s) {
-					prefix = s
-				}
+				if s := p.parseString(ustar.prefix()); isASCII(s) { prefix = s }
 				hdr.Format = FormatUnknown // Buggy file is not GNU
 			}
 		}
-		if len(prefix) > 0 {
-			hdr.Name = prefix | "/" | hdr.Name
-		}
+		if len(prefix) > 0 { hdr.Name = prefix | "/" | hdr.Name }
 	}
 	return hdr, tr.blk, p.err
 }
@@ -479,19 +393,14 @@ func (tr *Reader) readOldGNUSparseMap(hdr *Header, blk block) (out []sparseEntry
 	// Make sure that the input format is GNU.
 	// Unfortunately, the STAR format also has a sparse header format that uses
 	// the same type flag but has a completely different layout.
-	if blk.getFormat() != FormatGNU {
-		return nil, ErrHeader
-	}
+	if blk.getFormat() != FormatGNU { return nil, ErrHeader }
 	hdr.Format.mayOnlyBe(FormatGNU)
-
 	var p parser
 	hdr.Size = p.parseNumeric(blk.toGNU().realSize())
-	if p.err != nil {
-		return nil, p.err
-	}
+	if p.err != nil { return nil, p.err }
 	s := blk.toGNU().sparse()
 	spd := []sparseEntry{:0:sparseArrayMaxEntries(s)}
-	for {
+	for  {
 		for i := 0; i < sparseArrayMaxEntries(s); i++ {
 			// This termination condition is identical to GNU and BSD tar.
 			if sparseElemOffset(sparseArrayEntry(s, i))[0] == 0x00 {
@@ -499,14 +408,12 @@ func (tr *Reader) readOldGNUSparseMap(hdr *Header, blk block) (out []sparseEntry
 			}
 			offset := p.parseNumeric(sparseElemOffset(sparseArrayEntry(s, i)))
 			length := p.parseNumeric(sparseElemLength(sparseArrayEntry(s, i)))
-			if p.err != nil {
-				return nil, p.err
-			}
+			if p.err != nil { return nil, p.err }
 			spd = push(spd, sparseEntry{Offset: offset, Length: length})
 		}
-
 		if sparseArrayIsExtended(s)[0] > 0 {
-			// There are more entries. Read an extension header and parse its entries.
+			// There are more entries. Read an extension header and parse its
+			// entries.
 			if _, err := mustReadFull(tr.r, unsafe.Slice(&blk[0], blockSize)); err != nil {
 				return nil, err
 			}
@@ -520,39 +427,33 @@ func (tr *Reader) readOldGNUSparseMap(hdr *Header, blk block) (out []sparseEntry
 // sparseMapReader carries the state the GNU sparse map 1.0 parser accumulates
 // while feeding tokens. Moxie closures capture nothing, so the state lives in a
 // self-mutating type and the helpers are methods that receive it explicitly.
-type sparseMapReader struct {
-	r          io.Reader
+type sparseMapReader struct{
+	r io.Reader
 	cntNewline int64
-	buf        bytes.Buffer
-	blk        block
-	totalSize  int32
+	buf bytes.Buffer
+	blk block
+	totalSize int32
 }
 
-// feedTokens copies data in blocks from r into buf until there are
-// at least n newlines in buf. It will not read more blocks than needed.
+// feedTokens copies data in blocks from r into buf until there are at least n
+// newlines in buf. It will not read more blocks than needed.
 func (sr *sparseMapReader) feedTokens(n int64) (rerr error) {
 	var err error
 	for sr.cntNewline < n {
 		sr.totalSize += len(sr.blk)
-		if sr.totalSize > maxSpecialFileSize {
-			return errSparseTooLong
-		}
+		if sr.totalSize > maxSpecialFileSize { return errSparseTooLong }
 		_, err = mustReadFull(sr.r, unsafe.Slice(&sr.blk[0], blockSize))
-		if err != nil {
-			return err
-		}
+		if err != nil { return err }
 		sr.buf.Write(sr.blk[:])
 		for _, c := range sr.blk {
-			if c == '\n' {
-				sr.cntNewline++
-			}
+			if c == '\n' { sr.cntNewline++ }
 		}
 	}
 	return nil
 }
 
-// nextToken gets the next token delimited by a newline. This assumes that
-// at least one newline exists in the buffer.
+// nextToken gets the next token delimited by a newline. This assumes that at
+// least one newline exists in the buffer.
 func (sr *sparseMapReader) nextToken() (tok []byte) {
 	sr.cntNewline--
 	tok, _ = sr.buf.ReadString('\n')
@@ -563,8 +464,8 @@ func (sr *sparseMapReader) nextToken() (tok []byte) {
 // version 1.0. The format of the sparse map consists of a series of
 // newline-terminated numeric fields. The first field is the number of entries
 // and is always present. Following this are the entries, consisting of two
-// fields (offset, length). This function must stop reading at the end
-// boundary of the block containing the last newline.
+// fields (offset, length). This function must stop reading at the end boundary
+// of the block containing the last newline.
 //
 // Note that the GNU manual says that numeric values should be encoded in octal
 // format. However, the GNU tar utility itself outputs these values in decimal.
@@ -572,30 +473,22 @@ func (sr *sparseMapReader) nextToken() (tok []byte) {
 func readGNUSparseMap1x0(r io.Reader) (out []sparseEntry, rerr error) {
 	sr := sparseMapReader{blk: block{:blockSize}}
 	sr.r = r
-
 	// Parse for the number of entries.
 	// Use integer overflow resistant math to check this.
-	if err := sr.feedTokens(1); err != nil {
-		return nil, err
-	}
+	if err := sr.feedTokens(1); err != nil { return nil, err }
 	numEntries, perr := strconv.ParseInt(sr.nextToken(), 10, 0) // Intentionally parse as native int32
-	if perr != nil || numEntries < 0 || int32(2*numEntries) < int32(numEntries) {
+	if perr != nil || numEntries < 0 || int32(2 * numEntries) < int32(numEntries) {
 		return nil, ErrHeader
 	}
-
 	// Parse for all member entries.
 	// numEntries is trusted after this since feedTokens limits the number of
 	// tokens based on maxSpecialFileSize.
-	if err := sr.feedTokens(2 * numEntries); err != nil {
-		return nil, err
-	}
+	if err := sr.feedTokens(2 * numEntries); err != nil { return nil, err }
 	spd := []sparseEntry{:0:numEntries}
 	for i := int64(0); i < numEntries; i++ {
 		offset, err1 := strconv.ParseInt(sr.nextToken(), 10, 64)
 		length, err2 := strconv.ParseInt(sr.nextToken(), 10, 64)
-		if err1 != nil || err2 != nil {
-			return nil, ErrHeader
-		}
+		if err1 != nil || err2 != nil { return nil, ErrHeader }
 		spd = push(spd, sparseEntry{Offset: offset, Length: length})
 	}
 	return spd, nil
@@ -608,28 +501,22 @@ func readGNUSparseMap0x1(paxHdrs map[string][]byte) (out []sparseEntry, rerr err
 	// Use integer overflow resistant math to check this.
 	numEntriesStr := paxHdrs[paxGNUSparseNumBlocks]
 	numEntries, err := strconv.ParseInt(numEntriesStr, 10, 0) // Intentionally parse as native int32
-	if err != nil || numEntries < 0 || int32(2*numEntries) < int32(numEntries) {
+	if err != nil || numEntries < 0 || int32(2 * numEntries) < int32(numEntries) {
 		return nil, ErrHeader
 	}
-
 	// There should be two numbers in sparseMap for each entry.
 	sparseMap := bytes.Split(paxHdrs[paxGNUSparseMap], ",")
 	if len(sparseMap) == 1 && sparseMap[0] == "" {
 		sparseMap = resize(sparseMap, 0)
 	}
-	if int64(len(sparseMap)) != 2*numEntries {
-		return nil, ErrHeader
-	}
-
+	if int64(len(sparseMap)) != 2 * numEntries { return nil, ErrHeader }
 	// Loop through the entries in the sparse map.
 	// numEntries is trusted now.
 	spd := []sparseEntry{:0:numEntries}
 	for len(sparseMap) >= 2 {
 		offset, err1 := strconv.ParseInt(sparseMap[0], 10, 64)
 		length, err2 := strconv.ParseInt(sparseMap[1], 10, 64)
-		if err1 != nil || err2 != nil {
-			return nil, ErrHeader
-		}
+		if err1 != nil || err2 != nil { return nil, ErrHeader }
 		spd = push(spd, sparseEntry{Offset: offset, Length: length})
 		sparseMap = sparseMap[2:]
 	}
@@ -637,57 +524,48 @@ func readGNUSparseMap0x1(paxHdrs map[string][]byte) (out []sparseEntry, rerr err
 }
 
 // Read reads from the current file in the tar archive.
-// It returns (0, io.EOF) when it reaches the end of that file,
-// until [Next] is called to advance to the next file.
+// It returns (0, io.EOF) when it reaches the end of that file, until [Next] is
+// called to advance to the next file.
 //
-// If the current file is sparse, then the regions marked as a hole
-// are read back as NUL-bytes.
+// If the current file is sparse, then the regions marked as a hole are read
+// back as NUL-bytes.
 //
 // Calling Read on special types like [TypeLink], [TypeSymlink], [TypeChar],
-// [TypeBlock], [TypeDir], and [TypeFifo] returns (0, [io.EOF]) regardless of what
-// the [Header.Size] claims.
+// [TypeBlock], [TypeDir], and [TypeFifo] returns (0, [io.EOF]) regardless of
+// what the [Header.Size] claims.
 func (tr *Reader) Read(b []byte) (nn int32, rerr error) {
-	if tr.err != nil {
-		return 0, tr.err
-	}
+	if tr.err != nil { return 0, tr.err }
 	n, err := tr.curr.Read(b)
-	if err != nil && err != io.EOF {
-		tr.err = err
-	}
+	if err != nil && err != io.EOF { tr.err = err }
 	return n, err
 }
 
 // writeTo writes the content of the current file to w.
 // The bytes written matches the number of remaining bytes in the current file.
 //
-// If the current file is sparse and w is an io.WriteSeeker,
-// then writeTo uses Seek to skip past holes defined in Header.SparseHoles,
-// assuming that skipped regions are filled with NULs.
+// If the current file is sparse and w is an io.WriteSeeker, then writeTo uses
+// Seek to skip past holes defined in Header.SparseHoles, assuming that skipped
+// regions are filled with NULs.
 // This always writes the last byte to ensure w is the right size.
 //
 // TODO(dsnet): Re-export this when adding sparse file support.
 // See https://golang.org/issue/22735
 func (tr *Reader) writeTo(w io.Writer) (nn int64, rerr error) {
-	if tr.err != nil {
-		return 0, tr.err
-	}
+	if tr.err != nil { return 0, tr.err }
 	n, err := tr.curr.WriteTo(w)
-	if err != nil {
-		tr.err = err
-	}
+	if err != nil { tr.err = err }
 	return n, err
 }
 
 // regFileReader is a fileReader for reading data from a regular file entry.
-type regFileReader struct {
-	r  io.Reader // Underlying Reader
-	nb int64     // Number of remaining bytes to read
+type regFileReader struct{
+	r io.Reader
+	nb int64
 }
 
+// Underlying Reader Number of remaining bytes to read
 func (fr *regFileReader) Read(b []byte) (n int32, err error) {
-	if int64(len(b)) > fr.nb {
-		b = resize(b, fr.nb)
-	}
+	if int64(len(b)) > fr.nb { b = resize(b, fr.nb) }
 	if len(b) > 0 {
 		n, err = fr.r.Read(b)
 		fr.nb -= int64(n)
@@ -702,33 +580,28 @@ func (fr *regFileReader) Read(b []byte) (n int32, err error) {
 	}
 }
 
-func (fr *regFileReader) WriteTo(w io.Writer) (n int64, rerr error) {
-	return io.Copy(w, struct{ io.Reader }{fr})
-}
+func (fr *regFileReader) WriteTo(w io.Writer) (n int64, rerr error) { return io.Copy(w, struct{
+	io.Reader
+}{fr}) }
 
 // logicalRemaining implements fileState.logicalRemaining.
-func (fr *regFileReader) logicalRemaining() (n int64) {
-	return fr.nb
-}
+func (fr *regFileReader) logicalRemaining() (n int64) { return fr.nb }
 
 // physicalRemaining implements fileState.physicalRemaining.
-func (fr *regFileReader) physicalRemaining() (n int64) {
-	return fr.nb
-}
+func (fr *regFileReader) physicalRemaining() (n int64) { return fr.nb }
 
 // sparseFileReader is a fileReader for reading data from a sparse file entry.
-type sparseFileReader struct {
-	fr  fileReader  // Underlying fileReader
-	sp  []sparseEntry // Normalized list of sparse holes
-	pos int64       // Current position in sparse file
+type sparseFileReader struct{
+	fr fileReader
+	sp []sparseEntry
+	pos int64
 }
 
+// Underlying fileReader Normalized list of sparse holes Current position in
+// sparse file
 func (sr *sparseFileReader) Read(b []byte) (n int32, err error) {
 	finished := int64(len(b)) >= sr.logicalRemaining()
-	if finished {
-		b = resize(b, sr.logicalRemaining())
-	}
-
+	if finished { b = resize(b, sr.logicalRemaining()) }
 	b0 := b
 	endPos := sr.pos + int64(len(b))
 	var nf int32 // Bytes read in fragment
@@ -743,17 +616,15 @@ func (sr *sparseFileReader) Read(b []byte) (n int32, err error) {
 		sp0 = sr.sp[0]
 		holeStart, holeEnd = sp0.Offset, sp0.endOffset()
 		k = len(b) - bo
-		if sr.pos < holeStart { // In a data fragment
-			if int64(k) > holeStart-sr.pos {
-				k = int32(holeStart - sr.pos)
-			}
-			bf = b[bo : bo+k]
+		if sr.pos < holeStart {
+			// In a data fragment
+			if int64(k) > holeStart - sr.pos { k = int32(holeStart - sr.pos) }
+			bf = b[bo:bo + k]
 			nf, err = tryReadFull(sr.fr, bf)
-		} else { // In a hole fragment
-			if int64(k) > holeEnd-sr.pos {
-				k = int32(holeEnd - sr.pos)
-			}
-			bf = b[bo : bo+k]
+		} else {
+			// In a hole fragment
+			if int64(k) > holeEnd - sr.pos { k = int32(holeEnd - sr.pos) }
+			bf = b[bo:bo + k]
 			nf, err = tryReadFull(&zeroReader{}, bf)
 		}
 		bo += nf
@@ -762,7 +633,6 @@ func (sr *sparseFileReader) Read(b []byte) (n int32, err error) {
 			sr.sp = sr.sp[1:] // Ensure last fragment always remains
 		}
 	}
-
 	n = bo
 	switch {
 	case err == io.EOF:
@@ -785,10 +655,9 @@ func (sr *sparseFileReader) WriteTo(w io.Writer) (n int64, err error) {
 			ok = false // Not all io.Seeker can really seek
 		}
 	}
-	if !ok {
-		return io.Copy(w, struct{ io.Reader }{sr})
-	}
-
+	if !ok { return io.Copy(w, struct{
+		io.Reader
+	}{sr}) }
 	var writeLastByte bool
 	pos0 := sr.pos
 	var nf int64 // Size of fragment
@@ -797,10 +666,12 @@ func (sr *sparseFileReader) WriteTo(w io.Writer) (n int64, err error) {
 	for sr.logicalRemaining() > 0 && !writeLastByte && err == nil {
 		sp0 = sr.sp[0]
 		holeStart, holeEnd = sp0.Offset, sp0.endOffset()
-		if sr.pos < holeStart { // In a data fragment
+		if sr.pos < holeStart {
+			// In a data fragment
 			nf = holeStart - sr.pos
 			nf, err = io.CopyN(ws, sr.fr, nf)
-		} else { // In a hole fragment
+		} else {
+			// In a hole fragment
 			nf = holeEnd - sr.pos
 			if sr.physicalRemaining() == 0 {
 				writeLastByte = true
@@ -813,14 +684,12 @@ func (sr *sparseFileReader) WriteTo(w io.Writer) (n int64, err error) {
 			sr.sp = sr.sp[1:] // Ensure last fragment always remains
 		}
 	}
-
-	// If the last fragment is a hole, then seek to 1-byte before EOF, and
-	// write a single byte to ensure the file is the right size.
+	// If the last fragment is a hole, then seek to 1-byte before EOF, and write
+	// a single byte to ensure the file is the right size.
 	if writeLastByte && err == nil {
 		_, err = ws.Write([]byte{0})
 		sr.pos++
 	}
-
 	n = sr.pos - pos0
 	switch {
 	case err == io.EOF:
@@ -835,9 +704,10 @@ func (sr *sparseFileReader) WriteTo(w io.Writer) (n int64, err error) {
 }
 
 func (sr *sparseFileReader) logicalRemaining() (n int64) {
-	last := sr.sp[len(sr.sp)-1]
+	last := sr.sp[len(sr.sp) - 1]
 	return last.endOffset() - sr.pos
 }
+
 func (sr *sparseFileReader) physicalRemaining() (n int64) {
 	return sr.fr.physicalRemaining()
 }
@@ -849,18 +719,16 @@ func (zr *zeroReader) Read(b []byte) (n int32, rerr error) {
 	return len(b), nil
 }
 
-// mustReadFull is like io.ReadFull except it returns
-// io.ErrUnexpectedEOF when io.EOF is hit before len(b) bytes are read.
+// mustReadFull is like io.ReadFull except it returns io.ErrUnexpectedEOF when
+// io.EOF is hit before len(b) bytes are read.
 func mustReadFull(r io.Reader, b []byte) (nn int32, rerr error) {
 	n, err := tryReadFull(r, b)
-	if err == io.EOF {
-		err = io.ErrUnexpectedEOF
-	}
+	if err == io.EOF { err = io.ErrUnexpectedEOF }
 	return n, err
 }
 
-// tryReadFull is like io.ReadFull except it returns
-// io.EOF when it is hit before len(b) bytes are read.
+// tryReadFull is like io.ReadFull except it returns io.EOF when it is hit
+// before len(b) bytes are read.
 func tryReadFull(r io.Reader, b []byte) (n int32, err error) {
 	for len(b) > n && err == nil {
 		var nn int32
@@ -871,19 +739,15 @@ func tryReadFull(r io.Reader, b []byte) (n int32, err error) {
 		nn, err = io.ReadIntoN(r, b, n)
 		n += nn
 	}
-	if len(b) == n && err == io.EOF {
-		err = nil
-	}
+	if len(b) == n && err == io.EOF { err = nil }
 	return n, err
 }
 
-// readSpecialFile is like io.ReadAll except it returns
-// ErrFieldTooLong if more than maxSpecialFileSize is read.
+// readSpecialFile is like io.ReadAll except it returns ErrFieldTooLong if more
+// than maxSpecialFileSize is read.
 func readSpecialFile(r io.Reader) (out []byte, rerr error) {
-	buf, err := io.ReadAll(io.LimitReader(r, int64(maxSpecialFileSize)+1))
-	if len(buf) > maxSpecialFileSize {
-		return nil, ErrFieldTooLong
-	}
+	buf, err := io.ReadAll(io.LimitReader(r, int64(maxSpecialFileSize) + 1))
+	if len(buf) > maxSpecialFileSize { return nil, ErrFieldTooLong }
 	return buf, err
 }
 
@@ -891,27 +755,24 @@ func readSpecialFile(r io.Reader) (out []byte, rerr error) {
 func discard(r io.Reader, n int64) (rerr error) {
 	// If possible, Seek to the last byte before the end of the data section.
 	// Do this because Seek is often lazy about reporting errors; this will mask
-	// the fact that the stream may be truncated. We can rely on the
-	// io.CopyN done shortly afterwards to trigger any IO errors.
+	// the fact that the stream may be truncated. We can rely on the io.CopyN
+	// done shortly afterwards to trigger any IO errors.
 	var seekSkipped int64 // Number of bytes skipped via Seek
 	if sr, ok := r.(io.Seeker); ok && n > 1 {
 		// Not all io.Seeker can actually Seek. For example, os.Stdin implements
-		// io.Seeker, but calling Seek always returns an error and performs
-		// no action. Thus, we try an innocent seek to the current position
-		// to see if Seek is really supported.
+		// io.Seeker, but calling Seek always returns an error and performs no
+		// action. Thus, we try an innocent seek to the current position to see
+		// if Seek is really supported.
 		pos1, serr := sr.Seek(0, io.SeekCurrent)
 		if pos1 >= 0 && serr == nil {
 			// Seek seems supported, so perform the real Seek.
-			pos2, serr2 := sr.Seek(n-1, io.SeekCurrent)
-			if pos2 < 0 || serr2 != nil {
-				return serr2
-			}
+			pos2, serr2 := sr.Seek(n - 1, io.SeekCurrent)
+			if pos2 < 0 || serr2 != nil { return serr2 }
 			seekSkipped = pos2 - pos1
 		}
 	}
-
-	copySkipped, cerr := io.CopyN(io.Discard(), r, n-seekSkipped)
-	if cerr == io.EOF && seekSkipped+copySkipped < n {
+	copySkipped, cerr := io.CopyN(io.Discard(), r, n - seekSkipped)
+	if cerr == io.EOF && seekSkipped + copySkipped < n {
 		cerr = io.ErrUnexpectedEOF
 	}
 	return cerr
@@ -923,4 +784,4 @@ func discard(r io.Reader, n int64) (rerr error) {
 func notASCII(r rune) (ok bool) { return r >= 0x80 }
 
 // nulTerminated reports whether b ends in a NUL byte.
-func nulTerminated(b []byte) (ok bool) { return int32(b[len(b)-1]) == 0 }
+func nulTerminated(b []byte) (ok bool) { return int32(b[len(b) - 1]) == 0 }

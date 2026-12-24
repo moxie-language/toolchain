@@ -4,10 +4,8 @@
 // Package socks provides a SOCKS version 5 client implementation.
 //
 // SOCKS protocol version 5 is defined in RFC 1928.
-// Username/Password authentication for SOCKS version 5 is defined in
-// RFC 1929.
+// Username/Password authentication for SOCKS version 5 is defined in RFC 1929.
 //
-
 package http
 
 import (
@@ -20,27 +18,24 @@ import (
 )
 
 func _socksnoDeadline() (rtime time.Time) { return time.Time{} }
+
 func _socksaLongTimeAgo() (rtime time.Time) { return time.Unix(1, 0) }
 
 // finishSocksConnect is (*socksDialer).connect's deferred finish.
 func finishSocksConnect(done chan struct{}, ctxErr *error, errCh chan error) {
 	close(done)
-	if *ctxErr == nil {
-		*ctxErr = <-errCh
-	}
+	if *ctxErr == nil { *ctxErr = <-errCh }
 }
 
 func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (_ net.Addr, ctxErr error) {
 	host, port, err := sockssplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	if deadline, ok := ctx.Deadline(); ok && !deadline.IsZero() {
 		c.SetDeadline(deadline)
 		defer c.SetDeadline(_socksnoDeadline())
 	}
 	if ctx != context.Background() {
-		errCh := chan error{1}
+		errCh := chan error{}
 		done := chan struct{}{}
 		defer finishSocksConnect(done, &ctxErr, errCh)
 		select {
@@ -51,8 +46,7 @@ func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (
 			errCh <- nil
 		}
 	}
-
-	b := []byte{:0:6+len(host)} // the size here is just an estimate
+	b := []byte{:0:6 + len(host)} // the size here is just an estimate
 	b = push(b, socksVersion5)
 	if len(d.AuthMethods) == 0 || d.Authenticate == nil {
 		b = push(b, 1, byte(socksAuthMethodNotRequired))
@@ -62,17 +56,10 @@ func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (
 			return nil, errors.New("too many authentication methods")
 		}
 		b = push(b, byte(len(ams)))
-		for _, a2 := range ams {
-			b = push(b, byte(a2))
-		}
+		for _, a2 := range ams { b = push(b, byte(a2)) }
 	}
-	if _, ctxErr = c.Write(b); ctxErr != nil {
-		return
-	}
-
-	if _, ctxErr = io.ReadFullIntoN(c, b, 0, 2); ctxErr != nil {
-		return
-	}
+	if _, ctxErr = c.Write(b); ctxErr != nil { return }
+	if _, ctxErr = io.ReadFullIntoN(c, b, 0, 2); ctxErr != nil { return }
 	if b[0] != socksVersion5 {
 		return nil, errors.New("unexpected protocol version " | strconv.Itoa(int32(b[0])))
 	}
@@ -85,7 +72,6 @@ func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (
 			return
 		}
 	}
-
 	b = resize(b, 0)
 	b = push(b, socksVersion5, byte(d.cmd), 0)
 	if ip := net.ParseIP(host); ip != nil {
@@ -95,34 +81,23 @@ func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (
 		} else if ip6 := ip.To16(); ip6 != nil {
 			b = push(b, socksAddrTypeIPv6)
 			b = push(b, ip6...)
-		} else {
-			return nil, errors.New("unknown address type")
-		}
+		} else { return nil, errors.New("unknown address type") }
 	} else {
-		if len(host) > 255 {
-			return nil, errors.New("FQDN too long")
-		}
+		if len(host) > 255 { return nil, errors.New("FQDN too long") }
 		b = push(b, socksAddrTypeFQDN)
 		b = push(b, byte(len(host)))
 		b = push(b, host...)
 	}
-	b = push(b, byte(port>>8), byte(port))
-	if _, ctxErr = c.Write(b); ctxErr != nil {
-		return
-	}
-
-	if _, ctxErr = io.ReadFullIntoN(c, b, 0, 4); ctxErr != nil {
-		return
-	}
+	b = push(b, byte(port >> 8), byte(port))
+	if _, ctxErr = c.Write(b); ctxErr != nil { return }
+	if _, ctxErr = io.ReadFullIntoN(c, b, 0, 4); ctxErr != nil { return }
 	if b[0] != socksVersion5 {
 		return nil, errors.New("unexpected protocol version " | strconv.Itoa(int32(b[0])))
 	}
 	if cmdErr := socksReply(b[1]); cmdErr != socksStatusSucceeded {
 		return nil, errors.New("unknown error " | cmdErr.String())
 	}
-	if b[2] != 0 {
-		return nil, errors.New("non-zero reserved field")
-	}
+	if b[2] != 0 { return nil, errors.New("non-zero reserved field") }
 	l := 2
 	var a socksAddr
 	switch b[3] {
@@ -140,32 +115,18 @@ func (d *socksDialer) connect(ctx context.Context, c net.Conn, address string) (
 	default:
 		return nil, errors.New("unknown address type " | strconv.Itoa(int32(b[3])))
 	}
-	if cap(b) < l {
-		b = []byte{:l}
-	} else {
-		b = resize(b, l)
-	}
-	if _, ctxErr = io.ReadFull(c, b); ctxErr != nil {
-		return
-	}
-	if a.IP != nil {
-		copy(a.IP, b)
-	} else {
-		a.Name = string(b[:len(b)-2])
-	}
-	a.Port = int32(b[len(b)-2])<<8 | int32(b[len(b)-1])
+	if cap(b) < l { b = []byte{:l} } else { b = resize(b, l) }
+	if _, ctxErr = io.ReadFull(c, b); ctxErr != nil { return }
+	if a.IP != nil { copy(a.IP, b) } else { a.Name = string(b[:len(b) - 2]) }
+	a.Port = int32(b[len(b) - 2]) << 8 | int32(b[len(b) - 1])
 	return &a, nil
 }
 
 func sockssplitHostPort(address string) (rs string, rn int32, rerr error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return "", 0, err
-	}
+	if err != nil { return "", 0, err }
 	portnum, err := strconv.Atoi(port)
-	if err != nil {
-		return "", 0, err
-	}
+	if err != nil { return "", 0, err }
 	if 1 > portnum || portnum > 0xffff {
 		return "", 0, errors.New("port number out of range " | port)
 	}
@@ -220,94 +181,93 @@ func (code *socksReply) String() (rs string) {
 // Wire protocol constants.
 socksVersion5 byte = 0x05
 
-socksAddrTypeIPv4 = 0x01
-socksAddrTypeFQDN = 0x03
-socksAddrTypeIPv6 = 0x04
+socksAddrTypeIPv4 byte = 0x01
+
+socksAddrTypeFQDN byte = 0x03
+
+socksAddrTypeIPv6 byte = 0x04
 
 socksCmdConnect socksCommand = 0x01 // establishes an active-open forward proxy connection
-sockscmdBind    socksCommand = 0x02 // establishes a passive-open forward proxy connection
 
-socksAuthMethodNotRequired         socksAuthMethod = 0x00 // no authentication required
-socksAuthMethodUsernamePassword    socksAuthMethod = 0x02 // use username/password
+sockscmdBind socksCommand = 0x02 // establishes a passive-open forward proxy connection
+
+socksAuthMethodNotRequired socksAuthMethod = 0x00 // no authentication required
+
+socksAuthMethodUsernamePassword socksAuthMethod = 0x02 // use username/password
+
 socksAuthMethodNoAcceptableMethods socksAuthMethod = 0xff // no acceptable authentication methods
 
 socksStatusSucceeded socksReply = 0x00
 
 // An Addr represents a SOCKS-specific address.
 // Either Name or IP is used exclusively.
-type socksAddr struct {
-	Name string // fully-qualified domain name
-	IP   net.IP
+type socksAddr struct{
+	Name string
+	IP net.IP
 	Port int32
 }
 
+// fully-qualified domain name
 func (a *socksAddr) Network() (rb []byte) { return "socks" }
 
 func (a *socksAddr) String() (rs string) {
-	if a == nil {
-		return "<nil>"
-	}
+	if a == nil { return "<nil>" }
 	port := strconv.Itoa(a.Port)
-	if a.IP == nil {
-		return net.JoinHostPort(a.Name, port)
-	}
+	if a.IP == nil { return net.JoinHostPort(a.Name, port) }
 	return net.JoinHostPort(a.IP.String(), port)
 }
 
 // A Conn represents a forward proxy connection.
-type socksConn struct {
+type socksConn struct{
 	net.Conn
-
 	boundAddr net.Addr
 }
 
-// BoundAddr returns the address assigned by the proxy server for
-// connecting to the command target address from the proxy server.
+// BoundAddr returns the address assigned by the proxy server for connecting to
+// the command target address from the proxy server.
 func (c *socksConn) BoundAddr() (raddr net.Addr) {
-	if c == nil {
-		return nil
-	}
+	if c == nil { return nil }
 	return c.boundAddr
 }
 
 // A Dialer holds SOCKS-specific options.
-type socksDialer struct {
-	cmd          socksCommand // either CmdConnect or cmdBind
-	proxyNetwork string       // network between a proxy server and a client
-	proxyAddress string       // proxy server address
-
-	// ProxyDial specifies the optional dial function for
-	// establishing the transport connection.
+type socksDialer struct{
+	cmd socksCommand
+	proxyNetwork string
+	proxyAddress string
 	ProxyDial func(context.Context, string, string) (net.Conn, error)
-
-	// AuthMethods specifies the list of request authentication
-	// methods.
-	// If empty, SOCKS client requests only AuthMethodNotRequired.
 	AuthMethods []socksAuthMethod
-
-	// Authenticate specifies the optional authentication hook.
-	// It must be non-nil when AuthMethods is not empty.
-	// It must return an error when the authentication is failed.
 	Authenticate socksAuthenticator
 }
 
+// either CmdConnect or cmdBind network between a proxy server and a client
+// proxy server address
+
+// ProxyDial specifies the optional dial function for establishing the transport
+// connection.
+
+// AuthMethods specifies the list of request authentication methods.
+// If empty, SOCKS client requests only AuthMethodNotRequired.
+
+// Authenticate specifies the optional authentication hook.
+// It must be non-nil when AuthMethods is not empty.
+// It must return an error when the authentication is failed.
+
 // socksAuthenticator performs the authentication method the proxy selected. It
 // is an interface because the credentials travel with the hook.
-type socksAuthenticator interface {
-	authenticate(ctx context.Context, rw io.ReadWriter, method socksAuthMethod) error
+type socksAuthenticator interface{
+	authenticate(ctx context.Context, rw io.ReadWriter, method socksAuthMethod) (error)
 }
 
-// DialContext connects to the provided address on the provided
-// network.
+// DialContext connects to the provided address on the provided network.
 //
 // The returned error value may be a net.OpError. When the Op field of
-// net.OpError contains "socks", the Source field contains a proxy
-// server address and the Addr field contains a command target
-// address.
+// net.OpError contains "socks", the Source field contains a proxy server
+// address and the Addr field contains a command target address.
 //
-// See func Dial of the net package of standard library for a
-// description of the network and address parameters.
-func (d *socksDialer) DialContext(ctx context.Context, network, address string) (rconn net.Conn, rerr error) {
+// See func Dial of the net package of standard library for a description of the
+// network and address parameters.
+func (d *socksDialer) DialContext(ctx context.Context, network string, address string) (rconn net.Conn, rerr error) {
 	if er3 := d.validateTarget(network, address); er3 != nil {
 		proxy, dst, _ := d.pathAddrs(address)
 		return nil, &net.OpError{Op: d.cmd.String(), Net: network, Source: proxy, Addr: dst, Err: er3}
@@ -337,13 +297,12 @@ func (d *socksDialer) DialContext(ctx context.Context, network, address string) 
 	return &socksConn{Conn: c, boundAddr: a}, nil
 }
 
-// DialWithConn initiates a connection from SOCKS server to the target
-// network and address using the connection c that is already
-// connected to the SOCKS server.
-//
-// It returns the connection's local address assigned by the SOCKS
+// DialWithConn initiates a connection from SOCKS server to the target network
+// and address using the connection c that is already connected to the SOCKS
 // server.
-func (d *socksDialer) DialWithConn(ctx context.Context, c net.Conn, network, address string) (raddr net.Addr, rerr error) {
+//
+// It returns the connection's local address assigned by the SOCKS server.
+func (d *socksDialer) DialWithConn(ctx context.Context, c net.Conn, network string, address string) (raddr net.Addr, rerr error) {
 	if er4 := d.validateTarget(network, address); er4 != nil {
 		proxy, dst, _ := d.pathAddrs(address)
 		return nil, &net.OpError{Op: d.cmd.String(), Net: network, Source: proxy, Addr: dst, Err: er4}
@@ -362,11 +321,11 @@ func (d *socksDialer) DialWithConn(ctx context.Context, c net.Conn, network, add
 
 // Dial connects to the provided address on the provided network.
 //
-// Unlike DialContext, it returns a raw transport connection instead
-// of a forward proxy connection.
+// Unlike DialContext, it returns a raw transport connection instead of a
+// forward proxy connection.
 //
 // Deprecated: Use DialContext or DialWithConn instead.
-func (d *socksDialer) Dial(network, address string) (rconn net.Conn, rerr error) {
+func (d *socksDialer) Dial(network string, address string) (rconn net.Conn, rerr error) {
 	if er5 := d.validateTarget(network, address); er5 != nil {
 		proxy, dst, _ := d.pathAddrs(address)
 		return nil, &net.OpError{Op: d.cmd.String(), Net: network, Source: proxy, Addr: dst, Err: er5}
@@ -375,9 +334,7 @@ func (d *socksDialer) Dial(network, address string) (rconn net.Conn, rerr error)
 	var c net.Conn
 	if d.ProxyDial != nil {
 		c, err = d.ProxyDial(context.Background(), d.proxyNetwork, d.proxyAddress)
-	} else {
-		c, err = net.Dial(d.proxyNetwork, d.proxyAddress)
-	}
+	} else { c, err = net.Dial(d.proxyNetwork, d.proxyAddress) }
 	if err != nil {
 		proxy, dst, _ := d.pathAddrs(address)
 		return nil, &net.OpError{Op: d.cmd.String(), Net: network, Source: proxy, Addr: dst, Err: err}
@@ -389,7 +346,7 @@ func (d *socksDialer) Dial(network, address string) (rconn net.Conn, rerr error)
 	return c, nil
 }
 
-func (d *socksDialer) validateTarget(network, address string) (rerr error) {
+func (d *socksDialer) validateTarget(network string, address string) (rerr error) {
 	switch network {
 	case "tcp", "tcp6", "tcp4":
 	default:
@@ -403,44 +360,37 @@ func (d *socksDialer) validateTarget(network, address string) (rerr error) {
 	return nil
 }
 
-func (d *socksDialer) pathAddrs(address string) (proxy, dst net.Addr, err error) {
+func (d *socksDialer) pathAddrs(address string) (proxy net.Addr, dst net.Addr, err error) {
 	for i, s := range [][]byte{d.proxyAddress, address} {
 		host, port, er7 := sockssplitHostPort(s)
-		if er7 != nil {
-			return nil, nil, er7
-		}
+		if er7 != nil { return nil, nil, er7 }
 		a := &socksAddr{Port: port}
 		a.IP = net.ParseIP(host)
-		if a.IP == nil {
-			a.Name = host
-		}
-		if i == 0 {
-			proxy = a
-		} else {
-			dst = a
-		}
+		if a.IP == nil { a.Name = host }
+		if i == 0 { proxy = a } else { dst = a }
 	}
 	return
 }
 
-// NewDialer returns a new Dialer that dials through the provided
-// proxy server's network and address.
-func socksNewDialer(network, address string) (rsocksDialer *socksDialer) {
+// NewDialer returns a new Dialer that dials through the provided proxy server's
+// network and address.
+func socksNewDialer(network string, address string) (rsocksDialer *socksDialer) {
 	return &socksDialer{proxyNetwork: network, proxyAddress: address, cmd: socksCmdConnect}
 }
 
 socksauthUsernamePasswordVersion byte = 0x01
+
 socksauthStatusSucceeded byte = 0x00
 
-// UsernamePassword are the credentials for the username/password
-// authentication method.
-type socksUsernamePassword struct {
+// UsernamePassword are the credentials for the username/password authentication
+// method.
+type socksUsernamePassword struct{
 	Username string
 	Password string
 }
 
-// authenticate authenticates a pair of username and password with the
-// proxy server.
+// authenticate authenticates a pair of username and password with the proxy
+// server.
 func (up *socksUsernamePassword) authenticate(ctx context.Context, rw io.ReadWriter, auth socksAuthMethod) (rerr error) {
 	switch auth {
 	case socksAuthMethodNotRequired:
@@ -454,14 +404,9 @@ func (up *socksUsernamePassword) authenticate(ctx context.Context, rw io.ReadWri
 		b = push(b, up.Username...)
 		b = push(b, byte(len(up.Password)))
 		b = push(b, up.Password...)
-		// TODO(mikio): handle IO deadlines and cancelation if
-		// necessary
-		if _, err := rw.Write(b); err != nil {
-			return err
-		}
-		if _, err := io.ReadFullIntoN(rw, b, 0, 2); err != nil {
-			return err
-		}
+		// TODO(mikio): handle IO deadlines and cancelation if necessary
+		if _, err := rw.Write(b); err != nil { return err }
+		if _, err := io.ReadFullIntoN(rw, b, 0, 2); err != nil { return err }
 		if b[0] != socksauthUsernamePasswordVersion {
 			return errors.New("invalid username/password version")
 		}

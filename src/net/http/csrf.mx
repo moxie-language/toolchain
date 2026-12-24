@@ -1,7 +1,6 @@
 // Copyright 2025 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package http
 
 import (
@@ -26,14 +25,16 @@ import (
 // The zero value of CrossOriginProtection is valid and has no trusted origins
 // or bypass patterns.
 //
-// [Sec-Fetch-Site]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site
+// [Sec-Fetch-Site]:
+// https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Sec-Fetch-Site
 // [Origin]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Origin
-// [Cross-Site Request Forgery (CSRF)]: https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF
-// [safe methods]: https://developer.mozilla.org/en-US/docs/Glossary/Safe/HTTP
-type CrossOriginProtection struct {
-	bypass    *ServeMux
-	trusted   map[string]bool
-	deny      *Handler
+// [Cross-Site Request Forgery (CSRF)]:
+// https://developer.mozilla.org/en-US/docs/Web/Security/Attacks/CSRF [safe
+// methods]: https://developer.mozilla.org/en-US/docs/Glossary/Safe/HTTP
+type CrossOriginProtection struct{
+	bypass *ServeMux
+	trusted map[string]bool
+	deny *Handler
 }
 
 // NewCrossOriginProtection returns a new [CrossOriginProtection] value.
@@ -41,20 +42,18 @@ func NewCrossOriginProtection() (rcrossOriginProtection *CrossOriginProtection) 
 	return &CrossOriginProtection{}
 }
 
-// AddTrustedOrigin allows all requests with an [Origin] header
-// which exactly matches the given value.
+// AddTrustedOrigin allows all requests with an [Origin] header which exactly
+// matches the given value.
 //
 // Origin header values are of the form "scheme://host[:port]".
 //
-// AddTrustedOrigin can be called concurrently with other methods
-// or request handling, and applies to future requests.
+// AddTrustedOrigin can be called concurrently with other methods or request
+// handling, and applies to future requests.
 //
 // [Origin]: https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Origin
 func (c *CrossOriginProtection) AddTrustedOrigin(origin []byte) (rerr error) {
 	u, err := url.Parse(origin)
-	if err != nil {
-		return fmt.Errorf("invalid origin %q: %w", origin, err)
-	}
+	if err != nil { return fmt.Errorf("invalid origin %q: %w", origin, err) }
 	if u.Scheme == "" {
 		return fmt.Errorf("invalid origin %q: scheme is required", origin)
 	}
@@ -64,26 +63,30 @@ func (c *CrossOriginProtection) AddTrustedOrigin(origin []byte) (rerr error) {
 	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return fmt.Errorf("invalid origin %q: path, query, and fragment are not allowed", origin)
 	}
-	if c.trusted == nil {
-		c.trusted = map[string]bool{}
-	}
+	if c.trusted == nil { c.trusted = map[string]bool{} }
 	c.trusted[origin] = true
 	return nil
 }
 
 type noopHandler struct{}
 
-func (x *noopHandler) ServeHTTP(ResponseWriter, *Request) {}
+func (x *noopHandler) ServeHTTP(ResponseWriter, *Request) {
+}
 
 sentinelHandler Handler
 
-_csrfInitDone bool
+// _csrfInitDone is the one-shot state for this package's lazy setup. It is
+// reached through a pointer so the flag is a field of an object, not a
+// rebinding of a package variable.
+type _csrfInitDoneState struct{
+	done bool
+}
+
+_csrfInitDone = &_csrfInitDoneState{}
 
 func csrfInitOnce() {
-	if _csrfInitDone {
-		return
-	}
-	_csrfInitDone = true
+	if _csrfInitDone.done { return }
+	_csrfInitDone.done = true
 	initCsrfSentinel()
 }
 
@@ -91,9 +94,7 @@ func csrfInitOnce() {
 //
 // init-prefixed because sentinelHandler is a package global, and only init code
 // allocates in the root arena.
-func initCsrfSentinel() {
-	sentinelHandler = &noopHandler{}
-}
+func initCsrfSentinel() { sentinelHandler = &noopHandler{} }
 
 // AddInsecureBypassPattern permits all requests that match the given pattern.
 //
@@ -106,18 +107,15 @@ func initCsrfSentinel() {
 // request handling, and applies to future requests.
 func (c *CrossOriginProtection) AddInsecureBypassPattern(patter2 []byte) {
 	csrfInitOnce()
-	if c.bypass == nil {
-		c.bypass = NewServeMux()
-	}
-
+	if c.bypass == nil { c.bypass = NewServeMux() }
 	c.bypass.Handle(patter2, sentinelHandler)
 }
 
 // SetDenyHandler sets a handler to invoke when a request is rejected.
 // The default error handler responds with a 403 Forbidden status.
 //
-// SetDenyHandler can be called concurrently with other methods
-// or request handling, and applies to future requests.
+// SetDenyHandler can be called concurrently with other methods or request
+// handling, and applies to future requests.
 //
 // Check does not call the error handler.
 func (c *CrossOriginProtection) SetDenyHandler(h Handler) {
@@ -133,30 +131,26 @@ func (c *CrossOriginProtection) SetDenyHandler(h Handler) {
 func (c *CrossOriginProtection) Check(req *Request) (rerr error) {
 	switch req.Method {
 	case "GET", "HEAD", "OPTIONS":
+
 		// Safe methods are always allowed.
 		return nil
 	}
-
 	switch req.Header.Get("Sec-Fetch-Site") {
 	case "":
-		// No Sec-Fetch-Site header is present.
-		// Fallthrough to check the Origin header.
+	// No Sec-Fetch-Site header is present.
+	// Fallthrough to check the Origin header.
 	case "same-origin", "none":
 		return nil
 	default:
-		if c.isRequestExempt(req) {
-			return nil
-		}
+		if c.isRequestExempt(req) { return nil }
 		return errCrossOriginRequest
 	}
-
 	origin := req.Header.Get("Origin")
 	if origin == "" {
 		// Neither Sec-Fetch-Site nor Origin headers are present.
 		// Either the request is same-origin or not a browser request.
 		return nil
 	}
-
 	if o, err := url.Parse(origin); err == nil && o.Host == req.Host {
 		// The Origin header matches the Host header. Note that the Host header
 		// doesn't include the scheme, so we don't know if this might be an
@@ -166,13 +160,9 @@ func (c *CrossOriginProtection) Check(req *Request) (rerr error) {
 		// this with HTTP Strict Transport Security (HSTS).
 		return nil
 	}
-
-	if c.isRequestExempt(req) {
-		return nil
-	}
+	if c.isRequestExempt(req) { return nil }
 	return errCrossOriginRequestFromOldBrowser
 }
-
 
 // isRequestExempt checks the bypasses which require taking a lock, and should
 // be deferred until the last moment.
@@ -184,19 +174,18 @@ func (c *CrossOriginProtection) isRequestExempt(req *Request) (rok bool) {
 			return true
 		}
 	}
-
 	origin := req.Header.Get("Origin")
 	// The request matches a trusted origin.
 	return origin != "" && c.trusted[origin]
 }
 
-// Handler returns a handler that applies cross-origin checks
-// before invoking the handler h.
+// Handler returns a handler that applies cross-origin checks before invoking
+// the handler h.
 //
 // crossOriginHandler adapts a CrossOriginProtection plus an inner Handler.
 // Go used a closure capturing c and h; a Moxie func value carries no
 // environment, so the state lives in a concrete type.
-type crossOriginHandler struct {
+type crossOriginHandler struct{
 	c *CrossOriginProtection
 	h Handler
 }
@@ -213,9 +202,9 @@ func (x *crossOriginHandler) ServeHTTP(w ResponseWriter, r *Request) {
 	x.h.ServeHTTP(w, r)
 }
 
-// If a request fails cross-origin checks, the request is rejected
-// with a 403 Forbidden status or handled with the handler passed
-// to [CrossOriginProtection.SetDenyHandler].
+// If a request fails cross-origin checks, the request is rejected with a 403
+// Forbidden status or handled with the handler passed to
+// [CrossOriginProtection.SetDenyHandler].
 func (c *CrossOriginProtection) Handler(h Handler) (rhandler Handler) {
 	return &crossOriginHandler{c: c, h: h}
 }

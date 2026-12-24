@@ -1,7 +1,6 @@
 // Copyright 2023 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package raw
 
 import (
@@ -14,11 +13,11 @@ import (
 	"internal/trace/version"
 )
 
-// Reader parses trace bytes with only very basic validation
-// into an event stream.
-type Reader struct {
-	r     *bufio.Reader
-	v     version.Version
+// Reader parses trace bytes with only very basic validation into an event
+// stream.
+type Reader struct{
+	r *bufio.Reader
+	v version.Version
 	specs []tracev2.EventSpec
 }
 
@@ -26,67 +25,47 @@ type Reader struct {
 func NewReader(r io.Reader) (rr *Reader, rerr error) {
 	br := bufio.NewReader(r)
 	v, err := version.ReadHeader(br)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	return &Reader{r: br, v: v, specs: (&v).Specs()}, nil
 }
 
 // Version returns the version of the trace that we're reading.
-func (r *Reader) Version() (v version.Version) {
-	return r.v
-}
+func (r *Reader) Version() (v version.Version) { return r.v }
 
 // ReadEvent reads and returns the next trace event in the byte stream.
 func (r *Reader) ReadEvent() (ev Event, rerr error) {
 	evb, err := r.r.ReadByte()
-	if err == io.EOF {
-		return Event{}, io.EOF
-	}
-	if err != nil {
-		return Event{}, err
-	}
+	if err == io.EOF { return Event{}, io.EOF }
+	if err != nil { return Event{}, err }
 	if int32(evb) >= len(r.specs) || evb == 0 {
 		return Event{}, fmt.Errorf("invalid event type: %d", evb)
 	}
 	typ := tracev2.EventType(evb)
 	spec := r.specs[typ]
 	args, err := r.readArgs(len(spec.Args))
-	if err != nil {
-		return Event{}, err
-	}
+	if err != nil { return Event{}, err }
 	if spec.IsStack {
 		n := int32(args[1])
 		for i := 0; i < n; i++ {
-			// Each stack frame has four args: pc, func ID, file ID, line number.
+			// Each stack frame has four args: pc, func ID, file ID, line
+			// number.
 			frame, ferr := r.readArgs(4)
-			if ferr != nil {
-				return Event{}, ferr
-			}
+			if ferr != nil { return Event{}, ferr }
 			args = push(args, frame...)
 		}
 	}
 	var data []byte
 	if spec.HasData {
 		data, err = r.readData()
-		if err != nil {
-			return Event{}, err
-		}
+		if err != nil { return Event{}, err }
 	}
-	return Event{
-		Version: r.v,
-		Ev:      typ,
-		Args:    args,
-		Data:    data,
-	}, nil
+	return Event{Version: r.v, Ev: typ, Args: args, Data: data}, nil
 }
 
 func (r *Reader) readArgs(n int32) (args []uint64, rerr error) {
 	for i := 0; i < n; i++ {
 		val, err := binary.ReadUvarint(r.r)
-		if err != nil {
-			return nil, err
-		}
+		if err != nil { return nil, err }
 		args = push(args, val)
 	}
 	return args, nil
@@ -94,14 +73,10 @@ func (r *Reader) readArgs(n int32) (args []uint64, rerr error) {
 
 func (r *Reader) readData() (data []byte, rerr error) {
 	n, err := binary.ReadUvarint(r.r)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	for i := 0; i < int32(n); i++ {
 		b, berr := r.r.ReadByte()
-		if berr != nil {
-			return nil, berr
-		}
+		if berr != nil { return nil, berr }
 		data = push(data, b)
 	}
 	return data, nil

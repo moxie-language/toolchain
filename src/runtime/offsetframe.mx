@@ -11,7 +11,6 @@ package runtime
 // the receive side is waiting on the endpoint-resolution question recorded in
 // docs/the work log round 384. The guards below are the durable part: a
 // descriptor of the wrong kind is a loud error, never a garbage read.
-
 import "unsafe"
 
 offsetFrameMagic = uint32(0x4d584f46)
@@ -19,7 +18,9 @@ offsetFrameMagic = uint32(0x4d584f46)
 // offsetDbgEncode/Decode count calls so a log can tell "never entered" from
 // "entered and rejected" without a rebuild.
 offsetDbgEncode uint64
+
 offsetDbgDecode uint64
+
 offsetDbgReject uint64
 
 // OffsetDebugReport prints the counters (called by a probe on either side).
@@ -35,8 +36,7 @@ func OffsetDebugReport() {
 
 func offsetBasicKind(k Kind) (ok bool) {
 	switch k {
-	case Bool, Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32,
-		Uint64, Uintptr, Float32, Float64, Complex64, Complex128:
+	case Bool, Int, Int8, Int16, Int32, Int64, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr, Float32, Float64, Complex64, Complex128:
 		return true
 	}
 	return false
@@ -71,14 +71,12 @@ func offsetBytes(td *RawType, what string) {
 // in the field's data blob (retFieldOffsetAt decodes it), never the blob
 // pointer.
 func offsetField(st *rtStructType, i int32) (ft *RawType, off uintptr) {
-	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i)*unsafe.Sizeof(rtStructFieldDesc{})))
+	fd := (*rtStructFieldDesc)(unsafe.Add(structFieldBase(st), uintptr(i) * unsafe.Sizeof(rtStructFieldDesc{})))
 	return fd.fieldType, retFieldOffsetAt(st, i)
 }
 
 func offsetFrameEligible(td *RawType) (ok bool) {
-	if td == nil {
-		return false
-	}
+	if td == nil { return false }
 	switch td.Kind() {
 	case KindBytes:
 		return true
@@ -87,9 +85,7 @@ func offsetFrameEligible(td *RawType) (ok bool) {
 		for i := int32(0); i < int32(st.numField); i++ {
 			ft, _ := offsetField(st, i)
 			k := ft.Kind()
-			if k != KindBytes && !offsetBasicKind(k) {
-				return false
-			}
+			if k != KindBytes && !offsetBasicKind(k) { return false }
 		}
 		return true
 	}
@@ -114,10 +110,8 @@ func offsetFrameSize(v unsafe.Pointer, td *RawType) (n uintptr) {
 		st := offsetStruct(td, "element")
 		for i := int32(0); i < int32(st.numField); i++ {
 			ft, off := offsetField(st, i)
-			if ft.Kind() != KindBytes {
-				continue
-			}
-			n += unsafe.Slice((*uintptr)(unsafe.Pointer(uintptr(v)+off)), 3)[1]
+			if ft.Kind() != KindBytes { continue }
+			n += unsafe.Slice((*uintptr)(unsafe.Pointer(uintptr(v) + off)), 3)[1]
 		}
 	}
 	return n
@@ -139,7 +133,6 @@ func offsetFrameEncode(v unsafe.Pointer, td *RawType) (frame []byte, ok bool) {
 	frame = unsafe.Slice((*byte)(bp), n)
 	offsetPut32(frame, 0, offsetFrameMagic)
 	offsetPut32(frame, 4, uint32(n))
-	
 	memcpy(unsafe.Pointer(&frame[4]), v, td.Size())
 	data := uintptr(4) + td.Size()
 	switch td.Kind() {
@@ -153,11 +146,9 @@ func offsetFrameEncode(v unsafe.Pointer, td *RawType) (frame []byte, ok bool) {
 		st := offsetStruct(td, "element")
 		for i := int32(0); i < int32(st.numField); i++ {
 			ft, off := offsetField(st, i)
-			if ft.Kind() != KindBytes {
-				continue
-			}
-			hdr := unsafe.Slice((*uintptr)(unsafe.Pointer(&frame[4+off])), 3)
-			srch := unsafe.Slice((*uintptr)(unsafe.Pointer(uintptr(v)+off)), 3)
+			if ft.Kind() != KindBytes { continue }
+			hdr := unsafe.Slice((*uintptr)(unsafe.Pointer(&frame[4 + off])), 3)
+			srch := unsafe.Slice((*uintptr)(unsafe.Pointer(uintptr(v) + off)), 3)
 			hdr[0] = data
 			if srch[1] > 0 {
 				memcpy(unsafe.Pointer(&frame[data]), unsafe.Pointer(srch[0]), srch[1])
@@ -186,20 +177,14 @@ func offsetFrameDecode(frame []byte, td *RawType, value unsafe.Pointer) (ok bool
 	switch td.Kind() {
 	case KindBytes:
 		hdr := unsafe.Slice((*uintptr)(unsafe.Pointer(root)), 3)
-		if hdr[1] > 0 {
-			hdr[0] = base + hdr[0]
-		}
+		if hdr[1] > 0 { hdr[0] = base + hdr[0] }
 	case KindStruct:
 		st := offsetStruct(td, "element")
 		for i := int32(0); i < int32(st.numField); i++ {
 			ft, off := offsetField(st, i)
-			if ft.Kind() != KindBytes {
-				continue
-			}
+			if ft.Kind() != KindBytes { continue }
 			hdr := unsafe.Slice((*uintptr)(unsafe.Pointer(root + off)), 3)
-			if hdr[1] > 0 {
-				hdr[0] = base + hdr[0]
-			}
+			if hdr[1] > 0 { hdr[0] = base + hdr[0] }
 		}
 	}
 	memcpy(value, unsafe.Pointer(root), td.Size())

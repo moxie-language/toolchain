@@ -2,26 +2,26 @@ package runtime
 
 // Semaphore implementation for moxie's cooperative scheduler.
 // Used by internal/poll and internal/sync (which backs sync.Mutex).
-
 import (
 	"internal/task"
 )
 
-// Waiter queue for semaphores. Maps sema address → linked list of waiting tasks.
-type semaWaiter struct {
-	t    *task.Task
+// Waiter queue for semaphores. Maps sema address → linked list of waiting
+// tasks.
+type semaWaiter struct{
+	t *task.Task
 	addr *uint32
 	next *semaWaiter
 }
 
-semaWaiters   *semaWaiter
-semaPool      []semaWaiter
+semaWaiters *semaWaiter
+
+semaPool []semaWaiter
+
 semaPoolCount int32
 
 // init gives the waiter pool its storage once: 256 entries in the root arena.
-func init() {
-	semaPool = []semaWaiter{:256}
-}
+func init() { semaPool = []semaWaiter{:256} }
 
 func semaAlloc() (out *semaWaiter) {
 	if semaPoolCount >= len(semaPool) {
@@ -34,16 +34,14 @@ func semaAlloc() (out *semaWaiter) {
 
 // semacquire1 blocks until *addr > 0, then decrements it.
 func semacquire1(addr *uint32, lifo bool) {
-	for {
+	for  {
 		if *addr > 0 {
 			*addr--
 			return
 		}
 		if !hasScheduler {
 			// Single-threaded: spin on event loop until released.
-			if hasPoll {
-				netpollBlock(1)
-			} else {
+			if hasPoll { netpollBlock(1) } else {
 				sleepTicks(nanosecondsToTicks(1_000_000))
 			}
 			fireTimers()
@@ -60,13 +58,9 @@ func semacquire1(addr *uint32, lifo bool) {
 		} else {
 			// Insert at back.
 			w.next = nil
-			if semaWaiters == nil {
-				semaWaiters = w
-			} else {
+			if semaWaiters == nil { semaWaiters = w } else {
 				tail := semaWaiters
-				for tail.next != nil {
-					tail = tail.next
-				}
+				for tail.next != nil { tail = tail.next }
 				tail.next = w
 			}
 		}
@@ -78,17 +72,12 @@ func semacquire1(addr *uint32, lifo bool) {
 // semrelease1 increments *addr and wakes one waiting goroutine if any.
 func semrelease1(addr *uint32) {
 	*addr++
-
 	// Find and wake a waiter for this address.
 	var prev *semaWaiter
 	for w := semaWaiters; w != nil; w = w.next {
 		if w.addr == addr {
 			// Remove from list.
-			if prev == nil {
-				semaWaiters = w.next
-			} else {
-				prev.next = w.next
-			}
+			if prev == nil { semaWaiters = w.next } else { prev.next = w.next }
 			t := w.t
 			w.t = nil
 			w.addr = nil
@@ -103,14 +92,10 @@ func semrelease1(addr *uint32) {
 // internal/poll semaphores (simple interface).
 
 //:linkname poll_semacquire internal/poll.runtime_Semacquire
-func poll_semacquire(sema *uint32) {
-	semacquire1(sema, false)
-}
+func poll_semacquire(sema *uint32) { semacquire1(sema, false) }
 
 //:linkname poll_semrelease internal/poll.runtime_Semrelease
-func poll_semrelease(sema *uint32) {
-	semrelease1(sema)
-}
+func poll_semrelease(sema *uint32) { semrelease1(sema) }
 
 // internal/sync semaphores (mutex interface with lifo/handoff).
 

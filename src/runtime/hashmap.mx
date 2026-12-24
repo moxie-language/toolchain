@@ -3,35 +3,45 @@ package runtime
 // This is a hashmap implementation for the map[T]T type.
 // It is very roughly based on the implementation of the Go hashmap:
 //
-//     https://golang.org/src/runtime/map.go
-
+// https://golang.org/src/runtime/map.go
 import (
 	"moxie"
 	"unsafe"
 )
 
 // The underlying hashmap structure for Go.
-type hashmap struct {
-	buckets    unsafe.Pointer // pointer to array of buckets
-	seed       uintptr
-	count      uintptr
-	keySize    uintptr
-	valueSize  uintptr
+type hashmap struct{
+	buckets unsafe.Pointer
+	seed uintptr
+	count uintptr
+	keySize uintptr
+	valueSize uintptr
 	bucketBits uint8
-	keyEqual   func(x, y unsafe.Pointer, n uintptr) bool
-	keyHash    func(key unsafe.Pointer, size, seed uintptr) uint32
-	keyLess    func(x, y unsafe.Pointer, n uintptr) bool
-	owner      *Arena // arena that owns this map's allocations
+	keyEqual func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (bool)
+	keyHash func(key unsafe.Pointer, size uintptr, seed uintptr) (uint32)
+	keyLess func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (bool)
+	bufs [][]byte
+}
+
+// pointer to array of buckets
+
+// bufs holds every block this map allocated - bucket arrays and key copies - so
+// the map owns its storage. A bucket is reached through a raw pointer, so the
+// buffer behind it has to be kept somewhere the map itself holds.
+
+// hashmapAlloc returns size bytes owned by the map.
+func hashmapAlloc(m *hashmap, size uintptr) (unsafe.Pointer) {
+	if size == 0 { return nil }
+	b := []byte{:int32(size)}
+	m.bufs = push(m.bufs, b)
+	return unsafe.Pointer(&b[0])
 }
 
 // A hashmap bucket. A bucket is a container of 8 key/value pairs: first the
 // following two entries, then the 8 keys, then the 8 values. This somewhat odd
 // ordering is to make sure the keys and values are well aligned when one of
 // them is smaller than the system word size.
-type hashmapBucket struct {
-	// The eight top-hash bytes are NAMED fields, not an extent: they are
-	// contiguous from offset 0 by construction and reached through
-	// bucketTopHash, the accessor for the layout the bucket relies on.
+type hashmapBucket struct{
 	top0 uint8
 	top1 uint8
 	top2 uint8
@@ -40,18 +50,27 @@ type hashmapBucket struct {
 	top5 uint8
 	top6 uint8
 	top7 uint8
-	next *hashmapBucket // next bucket (if there are more than 8 in a chain)
-	// Followed by the actual keys, and then the actual values. These are
-	// allocated but as they're of variable size they can't be shown here.
+	next *hashmapBucket
 }
 
-type hashmapIterator struct {
-	sortedKeys unsafe.Pointer // allocated buffer of sorted keys
-	count      uintptr        // total number of keys
-	index      uintptr        // current position in sorted keys
-	keySize    uintptr        // size of each key (copied from hashmap)
-	valueSize  uintptr        // size of each value (copied from hashmap)
+// The eight top-hash bytes are NAMED fields, not an extent: they are contiguous
+// from offset 0 by construction and reached through bucketTopHash, the accessor
+// for the layout the bucket relies on.
+
+// next bucket (if there are more than 8 in a chain) Followed by the actual
+// keys, and then the actual values. These are allocated but as they're of
+// variable size they can't be shown here.
+type hashmapIterator struct{
+	sortedKeys unsafe.Pointer
+	count uintptr
+	index uintptr
+	keySize uintptr
+	valueSize uintptr
 }
+
+// allocated buffer of sorted keys total number of keys current position in
+// sorted keys size of each key (copied from hashmap) size of each value (copied
+// from hashmap)
 
 // bucketTopHash is the accessor for slot i's top-hash byte: the bytes are the
 // first eight of the bucket, so the slot IS the offset.
@@ -74,65 +93,17 @@ func hashmapTopHash(hash uint32) (out uint8) {
 }
 
 // Create a new hashmap with the given keySize and valueSize.
-func hashmapMake(keySize, valueSize uintptr, sizeHint uintptr, alg uint8) (out *hashmap) {
+func hashmapMake(keySize uintptr, valueSize uintptr, sizeHint uintptr, alg uint8) (out *hashmap) {
 	bucketBits := uint8(0)
 	for hashmapHasSpaceToGrow(bucketBits) && hashmapOverLoadFactor(sizeHint, bucketBits) {
 		bucketBits++
 	}
-
-	bucketBufSize := unsafe.Sizeof(hashmapBucket{}) + keySize*8 + valueSize*8
-	buckets := alloc(bucketBufSize*(1<<bucketBits), nil, nil)
-
+	bucketBufSize := unsafe.Sizeof(hashmapBucket{}) + keySize * 8 + valueSize * 8
+	buckets := alloc(bucketBufSize * (1 << bucketBits), nil, nil)
 	keyHash := hashmapKeyHashAlg(moxie.HashmapAlgorithm(alg))
 	keyEqual := hashmapKeyEqualAlg(moxie.HashmapAlgorithm(alg))
 	keyLess := hashmapKeyLessAlg(moxie.HashmapAlgorithm(alg))
-
-	return &hashmap{
-		buckets:    buckets,
-		seed:       uintptr(fastrand()),
-		keySize:    keySize,
-		valueSize:  valueSize,
-		bucketBits: bucketBits,
-		keyEqual:   keyEqual,
-		keyHash:    keyHash,
-		keyLess:    keyLess,
-		owner:      CurrentArena(),
-	}
-}
-
-// hashmapOwner returns the arena a map should allocate its index (bucket
-// arrays) and items (key copies) in. A map is sovereign over its own storage:
-// it derives its home arena from its current header address rather than
-// trusting the arena captured at construction, which may have been freed after
-// the map was relocated into another arena. Falls back to the recorded owner
-// (for a data-arena map whose header is not on the frame stack), then to the
-// root arena so an allocation can never target a dead arena.
-func hashmapOwner(m *hashmap) (a *Arena) {
-	// The birth arena wins over archaeology: the map's own answer is the only
-	// one that cannot be wrong about whose lifetime the buckets belong to.
-	if m.owner != nil {
-		return m.owner
-	}
-	p := uintptr(unsafe.Pointer(m))
-	a = sovFindContainingArena(p)
-	if a != nil {
-		return a
-	}
-	// The header may live in a sovereign data arena, which is not on the
-	// function arena stack. The current method's stable arena (and the
-	// enclosing stable stack) are the registered data arenas.
-	if domainRoot.stableArena != nil && sovInArena(domainRoot.stableArena, p) {
-		return domainRoot.stableArena
-	}
-	for i := int32(0); i < domainRoot.stableTop; i++ {
-		if domainRoot.stableStack[i] != nil && sovInArena(domainRoot.stableStack[i], p) {
-			return domainRoot.stableStack[i]
-		}
-	}
-	if m.owner != nil {
-		return m.owner
-	}
-	return trueRootArena()
+	return &hashmap{buckets: buckets, seed: uintptr(fastrand()), keySize: keySize, valueSize: valueSize, bucketBits: bucketBits, keyEqual: keyEqual, keyHash: keyHash, keyLess: keyLess}
 }
 
 // Remove all entries from the map, without actually deallocating the space for
@@ -144,7 +115,6 @@ func hashmapClear(m *hashmap) {
 		// > If the map or slice is nil, clear is a no-op.
 		return
 	}
-
 	m.count = 0
 	numBuckets := uintptr(1) << m.bucketBits
 	bucketSize := hashmapBucketSize(m)
@@ -153,17 +123,15 @@ func hashmapClear(m *hashmap) {
 		for bucket != nil {
 			// Clear the tophash, to mark these keys/values as removed.
 			memzero(unsafe.Pointer(bucket), 8)
-
 			// Clear the keys and values in the bucket.
-			memzero(unsafe.Add(unsafe.Pointer(bucket), unsafe.Sizeof(hashmapBucket{})), bucketSize-unsafe.Sizeof(hashmapBucket{}))
-
+			memzero(unsafe.Add(unsafe.Pointer(bucket), unsafe.Sizeof(hashmapBucket{})), bucketSize - unsafe.Sizeof(hashmapBucket{}))
 			// Move on to the next bucket in the chain.
 			bucket = bucket.next
 		}
 	}
 }
 
-func hashmapKeyEqualAlg(alg moxie.HashmapAlgorithm) func(x, y unsafe.Pointer, n uintptr) (out bool) {
+func hashmapKeyEqualAlg(alg moxie.HashmapAlgorithm) (func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool)) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary:
 		return memequal
@@ -177,7 +145,7 @@ func hashmapKeyEqualAlg(alg moxie.HashmapAlgorithm) func(x, y unsafe.Pointer, n 
 	}
 }
 
-func hashmapKeyHashAlg(alg moxie.HashmapAlgorithm) func(key unsafe.Pointer, n, seed uintptr) (out uint32) {
+func hashmapKeyHashAlg(alg moxie.HashmapAlgorithm) (func(key unsafe.Pointer, n uintptr, seed uintptr) (out uint32)) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary:
 		return hash32
@@ -191,7 +159,7 @@ func hashmapKeyHashAlg(alg moxie.HashmapAlgorithm) func(key unsafe.Pointer, n, s
 	}
 }
 
-func hashmapKeyLessAlg(alg moxie.HashmapAlgorithm) func(x, y unsafe.Pointer, n uintptr) (out bool) {
+func hashmapKeyLessAlg(alg moxie.HashmapAlgorithm) (func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool)) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary:
 		return memless
@@ -204,57 +172,44 @@ func hashmapKeyLessAlg(alg moxie.HashmapAlgorithm) func(x, y unsafe.Pointer, n u
 	}
 }
 
-func memless(x, y unsafe.Pointer, n uintptr) (out bool) {
+func memless(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
 	for i := uintptr(0); i < n; i++ {
 		cx := *(*uint8)(unsafe.Add(x, i))
 		cy := *(*uint8)(unsafe.Add(y, i))
-		if cx < cy {
-			return true
-		}
-		if cx > cy {
-			return false
-		}
+		if cx < cy { return true }
+		if cx > cy { return false }
 	}
 	return false
 }
 
-func hashmapContentLess(x, y unsafe.Pointer, n uintptr) (out bool) {
+func hashmapContentLess(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
 	sx := *(*_string)(x)
 	sy := *(*_string)(y)
 	lx := uintptr(sx.length)
 	ly := uintptr(sy.length)
 	minLen := lx
-	if ly < minLen {
-		minLen = ly
-	}
+	if ly < minLen { minLen = ly }
 	for i := uintptr(0); i < minLen; i++ {
 		cx := *(*uint8)(unsafe.Add(unsafe.Pointer(sx.ptr), i))
 		cy := *(*uint8)(unsafe.Add(unsafe.Pointer(sy.ptr), i))
-		if cx < cy {
-			return true
-		}
-		if cx > cy {
-			return false
-		}
+		if cx < cy { return true }
+		if cx > cy { return false }
 	}
 	return lx < ly
 }
 
 func hashmapHasSpaceToGrow(bucketBits uint8) (out bool) {
-	// Over this limit, we're likely to overflow uintptrs during calculations
-	// or numbers of hash elements.   Don't allow any more growth.
+	// Over this limit, we're likely to overflow uintptrs during calculations or
+	// numbers of hash elements. Don't allow any more growth.
 	// With 29 bits, this is 2^32 elements anyway.
-	return bucketBits <= uint8((unsafe.Sizeof(uintptr(0))*8)-3)
+	return bucketBits <= uint8((unsafe.Sizeof(uintptr(0)) * 8) - 3)
 }
 
 func hashmapOverLoadFactor(n uintptr, bucketBits uint8) (out bool) {
-	// "maximum" number of elements is 0.75 * buckets * elements per bucket
-	// to avoid overflow, this is calculated as
-	// maxN = 3 * (1/4 * buckets * elements per bucket)
-	//     = 3 * (buckets * (elements per bucket)/4)
-	//     = 3 * (buckets * (8/4)
-	//     = 3 * (buckets * 2)
-	//     = 6 * buckets
+	// "maximum" number of elements is 0.75 * buckets * elements per bucket to
+	// avoid overflow, this is calculated as maxN = 3 * (1/4 * buckets *
+	// elements per bucket) = 3 * (buckets * (elements per bucket)/4) = 3 *
+	// (buckets * (8/4) = 3 * (buckets * 2) = 6 * buckets
 	maxN := (uintptr(6) << bucketBits)
 	return n > maxN
 }
@@ -264,21 +219,19 @@ func hashmapOverLoadFactor(n uintptr, bucketBits uint8) (out bool) {
 //
 //:inline
 func hashmapLen(m *hashmap) (out int32) {
-	if m == nil {
-		return 0
-	}
+	if m == nil { return 0 }
 	return int32(m.count)
 }
 
 //:inline
 func hashmapBucketSize(m *hashmap) (out uintptr) {
-	return unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize)*8 + uintptr(m.valueSize)*8
+	return unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * 8
 }
 
 //:inline
 func hashmapBucketAddr(m *hashmap, buckets unsafe.Pointer, n uintptr) (out *hashmapBucket) {
 	bucketSize := hashmapBucketSize(m)
-	bucket := (*hashmapBucket)(unsafe.Add(buckets, bucketSize*n))
+	bucket := (*hashmapBucket)(unsafe.Add(buckets, bucketSize * n))
 	return bucket
 }
 
@@ -291,21 +244,23 @@ func hashmapBucketAddrForHash(m *hashmap, hash uint32) (out *hashmapBucket) {
 
 //:inline
 func hashmapSlotKey(m *hashmap, bucket *hashmapBucket, slot uint8) (out unsafe.Pointer) {
-	slotKeyOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize)*uintptr(slot)
+	slotKeyOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * uintptr(slot)
 	slotKey := unsafe.Add(unsafe.Pointer(bucket), slotKeyOffset)
 	return slotKey
 }
 
 //:inline
 func hashmapSlotValue(m *hashmap, bucket *hashmapBucket, slot uint8) (out unsafe.Pointer) {
-	slotValueOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize)*8 + uintptr(m.valueSize)*uintptr(slot)
+	slotValueOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * uintptr(slot)
 	slotValue := unsafe.Add(unsafe.Pointer(bucket), slotValueOffset)
 	return slotValue
 }
 
 // hashmapKeyType returns the key type descriptor from a map type descriptor.
-// Map descriptors have layout: RawType, numMethod, ptrTo, elem(value type), key type.
-// The key type is at offset sizeof(rtElemType) from the underlying type pointer.
+// Map descriptors have layout: RawType, numMethod, ptrTo, elem(value type), key
+// type.
+// The key type is at offset sizeof(rtElemType) from the underlying type
+// pointer.
 func hashmapKeyType(t *RawType) (kt *RawType) {
 	u := t.Underlying()
 	p := *(*unsafe.Pointer)(unsafe.Add(unsafe.Pointer(u), unsafe.Sizeof(rtElemType{})))
@@ -324,26 +279,14 @@ func hashmapSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, hash uint3
 	if m == nil {
 		runtimePanicAt(returnAddress(0), "assignment to entry in nil map")
 	}
-	// The map remembers the arena it was born in, so its bucket storage follows
-	// the map's own lifetime instead of whatever arena happens to be in force
-	// when it is next written. Without this, a map used after its creating frame
-	// returned cannot be located by the address scan in hashmapOwner, the
-	// fallback charges every bucket to the ROOT arena, and the buckets are
-	// retained for the life of the process (measured: hashmap-sized 16/32/64/
-	// 128/192/256-byte allocations, 1-3 per request, all landing in the root).
-	if m.owner == nil {
-		m.owner = CurrentArena()
-	}
 	if hashmapHasSpaceToGrow(m.bucketBits) && hashmapOverLoadFactor(m.count, m.bucketBits) {
 		hashmapGrow(m)
 		// seed changed when we grew; rehash key with new seed
 		hash = m.keyHash(key, m.keySize, m.seed)
 	}
-
 	tophash := hashmapTopHash(hash)
 	bucket := hashmapBucketAddrForHash(m, hash)
 	var lastBucket *hashmapBucket
-
 	// See whether the key already exists somewhere.
 	var emptySlotKey unsafe.Pointer
 	var emptySlotValue unsafe.Pointer
@@ -385,16 +328,10 @@ func hashmapSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, hash uint3
 
 // hashmapInsertIntoNewBucket creates a new bucket, inserts the given key and
 // value into the bucket, and returns a pointer to this bucket.
-func hashmapInsertIntoNewBucket(m *hashmap, key, value unsafe.Pointer, tophash uint8) (out *hashmapBucket) {
+func hashmapInsertIntoNewBucket(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, tophash uint8) (out *hashmapBucket) {
 	bucketBufSize := hashmapBucketSize(m)
-	// Allocate FROM the owner arena instead of making it current. The old
-	// save/SetCurrentArena/restore pair reached into domainRoot.fnStack and
-	// replaced whatever slot was on top - including a phase or per-function
-	// manual frame - so one allocation could leave a foreign arena in a slot
-	// another frame owned. The allocation was the whole purpose of the switch.
-	bucketBuf := ArenaAlloc(hashmapOwner(m), bucketBufSize)
+	bucketBuf := hashmapAlloc(m, bucketBufSize)
 	bucket := (*hashmapBucket)(bucketBuf)
-
 	// Insert into the first slot, which is empty as it has just been allocated.
 	slotKey := hashmapSlotKey(m, bucket, 0)
 	slotValue := hashmapSlotValue(m, bucket, 0)
@@ -406,25 +343,18 @@ func hashmapInsertIntoNewBucket(m *hashmap, key, value unsafe.Pointer, tophash u
 }
 
 func hashmapGrow(m *hashmap) {
-	if m == nil {
-		runtimePanic("hashmapGrow: m is nil")
-	}
+	if m == nil { runtimePanic("hashmapGrow: m is nil") }
 	oldBuckets := m.buckets
 	oldBits := m.bucketBits
 	bucketSize := hashmapBucketSize(m)
-
-	// Allocate new buckets in the map's owning arena, without making it
-	// current: the switch replaced the fn-stack top slot, which is not this
-	// function's to overwrite while a phase or member frame is installed there.
 	m.bucketBits = oldBits + 1
 	m.count = 0
 	m.seed = uintptr(fastrand())
-	m.buckets = ArenaAlloc(hashmapOwner(m), bucketSize*(uintptr(1)<<m.bucketBits))
-
+	m.buckets = hashmapAlloc(m, bucketSize * (uintptr(1) << m.bucketBits))
 	// Re-insert all entries from old buckets into the new array.
 	numOldBuckets := uintptr(1) << oldBits
 	for bi := uintptr(0); bi < numOldBuckets; bi++ {
-		bucket := (*hashmapBucket)(unsafe.Add(oldBuckets, bucketSize*bi))
+		bucket := (*hashmapBucket)(unsafe.Add(oldBuckets, bucketSize * bi))
 		for bucket != nil {
 			for i := uint8(0); i < 8; i++ {
 				if *bucketTopHash(bucket, int32(i)) != 0 {
@@ -456,36 +386,30 @@ func hashmapClone(intf _interface) (out _interface) {
 // Used by the deep-copy-on-return codegen for map types.
 func hashmapCopy(src unsafe.Pointer) (out unsafe.Pointer) {
 	m := (*hashmap)(src)
-	if m == nil {
-		return nil
-	}
+	if m == nil { return nil }
 	dst := (*hashmap)(alloc(unsafe.Sizeof(hashmap{}), nil, nil))
 	hashmapCopyTo(m, dst, m.bucketBits)
 	return unsafe.Pointer(dst)
 }
 
-// hashmapCopyTo copies all entries from src into dst. dst is written through
-// a pointer - no by-value struct return, no SRET aliasing. Fields are
-// assigned individually so dst.buckets never transiently shares src.buckets.
-func hashmapCopyTo(src, dst *hashmap, sizeBits uint8) {
+// hashmapCopyTo copies all entries from src into dst. dst is written through a
+// pointer - no by-value struct return, no SRET aliasing. Fields are assigned
+// individually so dst.buckets never transiently shares src.buckets.
+func hashmapCopyTo(src *hashmap, dst *hashmap, sizeBits uint8) {
 	dst.keySize = src.keySize
 	dst.valueSize = src.valueSize
 	dst.keyEqual = src.keyEqual
 	dst.keyHash = src.keyHash
 	dst.keyLess = src.keyLess
-	dst.owner = CurrentArena()
 	dst.bucketBits = sizeBits
 	dst.count = 0
 	dst.seed = uintptr(fastrand())
-
 	numBuckets := uintptr(1) << sizeBits
 	bucketBufSize := hashmapBucketSize(src)
-	dst.buckets = alloc(bucketBufSize*numBuckets, nil, nil)
-
+	dst.buckets = hashmapAlloc(dst, bucketBufSize * numBuckets)
 	var it hashmapIterator
 	var key = alloc(src.keySize, nil, nil)
 	var value = alloc(src.valueSize, nil, nil)
-
 	for hashmapNext(src, &it, key, value) {
 		h := dst.keyHash(key, uintptr(dst.keySize), dst.seed)
 		hashmapSet(dst, key, value, h)
@@ -495,18 +419,16 @@ func hashmapCopyTo(src, dst *hashmap, sizeBits uint8) {
 // Get the value of a specified key, or zero the value if not found.
 //
 //:nobounds
-func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash uint32) (res bool) {
+func hashmapGet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, valueSize uintptr, hash uint32) (res bool) {
 	if m == nil {
 		// Getting a value out of a nil map is valid. From the spec:
-		// > if the map is nil or does not contain such an entry, a[x] is the
-		// > zero value for the element type of M
+		// > if the map is nil or does not contain such an entry, a[x] is the >
+		// zero value for the element type of M
 		memzero(value, uintptr(valueSize))
 		return false
 	}
-
 	tophash := hashmapTopHash(hash)
 	bucket := hashmapBucketAddrForHash(m, hash)
-
 	// Try to find the key.
 	for bucket != nil {
 		for i := uint8(0); i < 8; i++ {
@@ -521,7 +443,6 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 		}
 		bucket = bucket.next
 	}
-
 	// Did not find the key.
 	memzero(value, m.valueSize)
 	return false
@@ -533,15 +454,14 @@ func hashmapGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr, hash u
 //:nobounds
 func hashmapDelete(m *hashmap, key unsafe.Pointer, hash uint32) {
 	if m == nil {
-		// The delete builtin is defined even when the map is nil. From the spec:
+		// The delete builtin is defined even when the map is nil. From the
+		// spec:
 		// > If the map m is nil or the element m[k] does not exist, delete is a
 		// > no-op.
 		return
 	}
-
 	tophash := hashmapTopHash(hash)
 	bucket := hashmapBucketAddrForHash(m, hash)
-
 	// Try to find the key.
 	for bucket != nil {
 		for i := uint8(0); i < 8; i++ {
@@ -567,25 +487,18 @@ func hashmapDelete(m *hashmap, key unsafe.Pointer, hash uint32) {
 // Iterate over a hashmap in lexicographic key order.
 //
 //:nobounds
-func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) (out bool) {
-	if m == nil {
-		return false
-	}
-
+func hashmapNext(m *hashmap, it *hashmapIterator, key unsafe.Pointer, value unsafe.Pointer) (out bool) {
+	if m == nil { return false }
 	if it.sortedKeys == nil {
 		// First call: collect all keys, sort them.
 		n := m.count
-		if n == 0 {
-			return false
-		}
+		if n == 0 { return false }
 		it.keySize = m.keySize
 		it.valueSize = m.valueSize
 		it.count = n
 		it.index = 0
-
-		buf := alloc(m.keySize*n, nil, nil)
+		buf := alloc(m.keySize * n, nil, nil)
 		it.sortedKeys = buf
-
 		// Walk all buckets and collect keys.
 		numBuckets := uintptr(1) << m.bucketBits
 		pos := uintptr(0)
@@ -595,7 +508,7 @@ func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) (ou
 				for si := uint8(0); si < 8; si++ {
 					if *bucketTopHash(bucket, int32(si)) != 0 {
 						slotKey := hashmapSlotKey(m, bucket, si)
-						dst := unsafe.Add(buf, pos*m.keySize)
+						dst := unsafe.Add(buf, pos * m.keySize)
 						memcpy(dst, slotKey, m.keySize)
 						pos++
 					}
@@ -604,23 +517,20 @@ func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) (ou
 			}
 		}
 		it.count = pos
-
-		// Heapsort by keyLess. The insertion sort this replaces was O(n^2),
-		// and the sovereign receiver map is iterated whenever an arena that
-		// tracks a group is released: a few thousand entries cost hundreds of
+		// Heapsort by keyLess. The insertion sort this replaces was O(n^2), and
+		// the sovereign receiver map is iterated whenever an arena that tracks
+		// a group is released: a few thousand entries cost hundreds of
 		// milliseconds per iteration, on a path that runs per method call.
 		ks := m.keySize
 		tmp := alloc(ks, nil, nil)
 		hashmapSortKeys(buf, pos, ks, m.keyLess, tmp)
 	}
-
 	if it.index >= it.count {
 		it.sortedKeys = nil
 		return false
 	}
-
 	// Copy sorted key, look up current value from the live map.
-	sortedKey := unsafe.Add(it.sortedKeys, it.index*it.keySize)
+	sortedKey := unsafe.Add(it.sortedKeys, it.index * it.keySize)
 	memcpy(key, sortedKey, it.keySize)
 	hash := m.keyHash(key, m.keySize, m.seed)
 	hashmapGet(m, key, value, m.valueSize, hash)
@@ -628,13 +538,11 @@ func hashmapNext(m *hashmap, it *hashmapIterator, key, value unsafe.Pointer) (ou
 	return true
 }
 
-// hashmapSortKeys sorts n keySize-strided keys at buf in place with a
-// heapsort: O(n log n) time, one key of auxiliary space. Keys in a map are
-// unique, so the resulting order is the total order keyLess defines.
-func hashmapSortKeys(buf unsafe.Pointer, n, ks uintptr, less func(ka, kb unsafe.Pointer, sz uintptr) bool, tmp unsafe.Pointer) {
-	if n < 2 {
-		return
-	}
+// hashmapSortKeys sorts n keySize-strided keys at buf in place with a heapsort:
+// O(n log n) time, one key of auxiliary space. Keys in a map are unique, so the
+// resulting order is the total order keyLess defines.
+func hashmapSortKeys(buf unsafe.Pointer, n uintptr, ks uintptr, less func(ka unsafe.Pointer, kb unsafe.Pointer, sz uintptr) (bool), tmp unsafe.Pointer) {
+	if n < 2 { return }
 	i := n / 2
 	for i > 0 {
 		i--
@@ -644,42 +552,38 @@ func hashmapSortKeys(buf unsafe.Pointer, n, ks uintptr, less func(ka, kb unsafe.
 	for end > 1 {
 		end--
 		memcpy(tmp, buf, ks)
-		memcpy(buf, unsafe.Add(buf, end*ks), ks)
-		memcpy(unsafe.Add(buf, end*ks), tmp, ks)
+		memcpy(buf, unsafe.Add(buf, end * ks), ks)
+		memcpy(unsafe.Add(buf, end * ks), tmp, ks)
 		hashmapSiftDown(buf, end, 0, ks, less, tmp)
 	}
 }
 
-func hashmapSiftDown(buf unsafe.Pointer, n, i, ks uintptr, less func(ka, kb unsafe.Pointer, sz uintptr) bool, tmp unsafe.Pointer) {
-	for {
-		l := 2*i + 1
-		if l >= n {
-			return
-		}
+func hashmapSiftDown(buf unsafe.Pointer, n uintptr, i uintptr, ks uintptr, less func(ka unsafe.Pointer, kb unsafe.Pointer, sz uintptr) (bool), tmp unsafe.Pointer) {
+	for  {
+		l := 2 * i + 1
+		if l >= n { return }
 		big := l
-		if r := l + 1; r < n && less(unsafe.Add(buf, big*ks), unsafe.Add(buf, r*ks), ks) {
+		if r := l + 1; r < n && less(unsafe.Add(buf, big * ks), unsafe.Add(buf, r * ks), ks) {
 			big = r
 		}
-		if !less(unsafe.Add(buf, i*ks), unsafe.Add(buf, big*ks), ks) {
+		if !less(unsafe.Add(buf, i * ks), unsafe.Add(buf, big * ks), ks) {
 			return
 		}
-		memcpy(tmp, unsafe.Add(buf, i*ks), ks)
-		memcpy(unsafe.Add(buf, i*ks), unsafe.Add(buf, big*ks), ks)
-		memcpy(unsafe.Add(buf, big*ks), tmp, ks)
+		memcpy(tmp, unsafe.Add(buf, i * ks), ks)
+		memcpy(unsafe.Add(buf, i * ks), unsafe.Add(buf, big * ks), ks)
+		memcpy(unsafe.Add(buf, big * ks), tmp, ks)
 		i = big
 	}
 }
 
 // Hashmap with plain binary data keys (not containing strings etc.).
-func hashmapBinarySet(m *hashmap, key, value unsafe.Pointer) {
-	if m == nil {
-		nilMapPanic()
-	}
+func hashmapBinarySet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer) {
+	if m == nil { nilMapPanic() }
 	hash := hash32(key, m.keySize, m.seed)
 	hashmapSet(m, key, value, hash)
 }
 
-func hashmapBinaryGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr) (out bool) {
+func hashmapBinaryGet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, valueSize uintptr) (out bool) {
 	if m == nil {
 		memzero(value, uintptr(valueSize))
 		return false
@@ -689,21 +593,16 @@ func hashmapBinaryGet(m *hashmap, key, value unsafe.Pointer, valueSize uintptr) 
 }
 
 func hashmapBinaryDelete(m *hashmap, key unsafe.Pointer) {
-	if m == nil {
-		return
-	}
+	if m == nil { return }
 	hash := hash32(key, m.keySize, m.seed)
 	hashmapDelete(m, key, hash)
 }
 
 // Hashmap with string keys (a common case).
-
-func hashmapContentEqual(x, y unsafe.Pointer, n uintptr) (out bool) {
+func hashmapContentEqual(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
 	sx := *(*_string)(x)
 	sy := *(*_string)(y)
-	if sx.length != sy.length {
-		return false
-	}
+	if sx.length != sy.length { return false }
 	return memequal(unsafe.Pointer(sx.ptr), unsafe.Pointer(sy.ptr), uintptr(sx.length))
 }
 
@@ -718,18 +617,15 @@ func hashmapContentPtrHash(sptr unsafe.Pointer, size uintptr, seed uintptr) (out
 }
 
 func hashmapContentSet(m *hashmap, key string, value unsafe.Pointer) {
-	if m == nil {
-		nilMapPanic()
-	}
+	if m == nil { nilMapPanic() }
 	hash := hashmapContentHash(key, m.seed)
-	// Deep-copy the key bytes into the map's owner arena: the key is a
-	// borrowed view and may die with its frame. Always copy (cheap for
-	// short strings) to avoid a nil-value-pointer issue with the
-	// existence-check path.
+	// Deep-copy the key bytes into storage the map owns: the key is a borrowed
+	// view and may die with its frame. Always copy (cheap for short strings) to
+	// avoid a nil-value-pointer issue with the existence-check path.
 	var st _string
 	_s := (*_string)(unsafe.Pointer(&key))
 	if _s.length > 0 {
-		kb := ArenaAlloc(hashmapOwner(m), uintptr(_s.length))
+		kb := hashmapAlloc(m, uintptr(_s.length))
 		memcpy(kb, unsafe.Pointer(_s.ptr), uintptr(_s.length))
 		st.ptr = (*uint8)(kb)
 		st.length = _s.length
@@ -747,9 +643,7 @@ func hashmapContentGet(m *hashmap, key string, value unsafe.Pointer, valueSize u
 }
 
 func hashmapContentDelete(m *hashmap, key string) {
-	if m == nil {
-		return
-	}
+	if m == nil { return }
 	hash := hashmapContentHash(key, m.seed)
 	hashmapDelete(m, unsafe.Pointer(&key), hash)
 }
@@ -784,16 +678,11 @@ func hashmapInterfaceHash(itf _interface, seed uintptr) (out uint32) {
 	if iface.typecode == nil {
 		return 0 // nil interface
 	}
-
 	t := (*RawType)(iface.typecode)
 	value := iface.value
-
 	// Convert interface value to direct data pointer.
 	ptr := value
-	if t.Size() <= unsafe.Sizeof(uintptr(0)) {
-		ptr = unsafe.Pointer(&value)
-	}
-
+	if t.Size() <= unsafe.Sizeof(uintptr(0)) { ptr = unsafe.Pointer(&value) }
 	return hashmapPtrHash(t, ptr, seed)
 }
 
@@ -801,7 +690,6 @@ func hashmapInterfaceHash(itf _interface, seed uintptr) (out uint32) {
 // value data - no interface packing. Used for recursive struct/array hashing.
 func hashmapPtrHash(t *RawType, ptr unsafe.Pointer, seed uintptr) (out uint32) {
 	k := t.Kind()
-
 	switch k {
 	case Int, Int8, Int16, Int32, Int64:
 		return hash32(ptr, t.Size(), seed)
@@ -827,7 +715,7 @@ func hashmapPtrHash(t *RawType, ptr unsafe.Pointer, seed uintptr) (out uint32) {
 		length := t.ArrayLen()
 		var hash uint32
 		for i := 0; i < length; i++ {
-			ep := unsafe.Add(ptr, uintptr(i)*elemSize)
+			ep := unsafe.Add(ptr, uintptr(i) * elemSize)
 			hash ^= hashmapPtrHash(elemType, ep, seed)
 		}
 		return hash
@@ -854,14 +742,12 @@ func hashmapInterfacePtrHash(iptr unsafe.Pointer, size uintptr, seed uintptr) (o
 	return hashmapInterfaceHash(_i, seed)
 }
 
-func hashmapInterfaceEqual(x, y unsafe.Pointer, n uintptr) (out bool) {
+func hashmapInterfaceEqual(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
 	return interfaceEqual(*(*_interface)(x), *(*_interface)(y))
 }
 
 func hashmapInterfaceSet(m *hashmap, key _interface, value unsafe.Pointer) {
-	if m == nil {
-		nilMapPanic()
-	}
+	if m == nil { nilMapPanic() }
 	hash := hashmapInterfaceHash(key, m.seed)
 	hashmapSet(m, unsafe.Pointer(&key), value, hash)
 }
@@ -876,9 +762,7 @@ func hashmapInterfaceGet(m *hashmap, key _interface, value unsafe.Pointer, value
 }
 
 func hashmapInterfaceDelete(m *hashmap, key _interface) {
-	if m == nil {
-		return
-	}
+	if m == nil { return }
 	hash := hashmapInterfaceHash(key, m.seed)
 	hashmapDelete(m, unsafe.Pointer(&key), hash)
 }

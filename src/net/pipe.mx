@@ -1,7 +1,6 @@
 // Copyright 2010 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package net
 
 import (
@@ -11,11 +10,12 @@ import (
 )
 
 // pipeDeadline is an abstraction for handling timeouts.
-type pipeDeadline struct {
-	timer  *time.Timer
-	cancel chan struct{} // Must be non-nil
+type pipeDeadline struct{
+	timer *time.Timer
+	cancel chan struct{}
 }
 
+// Must be non-nil
 func makePipeDeadline() (rpipeDeadline pipeDeadline) {
 	return pipeDeadline{cancel: chan struct{}{}}
 }
@@ -25,13 +25,11 @@ func makePipeDeadline() (rpipeDeadline pipeDeadline) {
 pipeTimerFire int32 = 0
 
 // OnTimer fires the deadline: it replaces the closure that captured d.
-func (d *pipeDeadline) OnTimer(kind int32) {
-	close(d.cancel)
-}
+func (d *pipeDeadline) OnTimer(kind int32) { close(d.cancel) }
 
 // A timeout event is signaled by closing the channel returned by waiter.
-// Once a timeout has occurred, the deadline can be refreshed by specifying a
-// t value in the future.
+// Once a timeout has occurred, the deadline can be refreshed by specifying a t
+// value in the future.
 //
 // A zero value for t prevents timeout.
 func (d *pipeDeadline) set(t time.Time) {
@@ -39,38 +37,27 @@ func (d *pipeDeadline) set(t time.Time) {
 		<-d.cancel // Wait for the timer callback to finish and close cancel
 	}
 	d.timer = nil
-
 	// Time is zero, then there is no deadline.
 	closed := isClosedChan(d.cancel)
 	if t.IsZero() {
-		if closed {
-			d.cancel = chan struct{}{}
-		}
+		if closed { d.cancel = chan struct{}{} }
 		return
 	}
-
 	// Time in the future, setup a timer to cancel in the future.
 	if dur := time.Until(t); dur > 0 {
-		if closed {
-			d.cancel = chan struct{}{}
-		}
+		if closed { d.cancel = chan struct{}{} }
 		// The timer fires after this frame is gone. AfterFuncOwner boxes the
 		// owner and kind in the ROOT arena for exactly that reason, so no
 		// callback closure is needed here at all.
 		d.timer = time.AfterFuncOwner(dur, d, pipeTimerFire)
 		return
 	}
-
 	// Time in the past, so close immediately.
-	if !closed {
-		close(d.cancel)
-	}
+	if !closed { close(d.cancel) }
 }
 
 // wait returns a channel that is closed when the deadline is exceeded.
-func (d *pipeDeadline) wait() (rstruct chan struct{}) {
-	return d.cancel
-}
+func (d *pipeDeadline) wait() (rstruct chan struct{}) { return d.cancel }
 
 func isClosedChan(c <-chan struct{}) (rok bool) {
 	select {
@@ -84,32 +71,33 @@ func isClosedChan(c <-chan struct{}) (rok bool) {
 type pipeAddr struct{}
 
 func (x *pipeAddr) Network() (rb []byte) { return "pipe" }
+
 func (x *pipeAddr) String() (rs string) { return "pipe" }
 
-type pipe struct {
-	// Used by local Read to interact with remote Write.
-	// Successful receive on rdRx is always followed by send on rdTx.
+type pipe struct{
 	rdRx <-chan []byte
 	rdTx chan<- int32
-
-	// Used by local Write to interact with remote Read.
-	// Successful send on wrTx is always followed by receive on wrRx.
 	wrTx chan<- []byte
 	wrRx <-chan int32
-
-	closeDone  bool // Protects closing localDone
-	localDone  chan struct{}
+	closeDone bool
+	localDone chan struct{}
 	remoteDone <-chan struct{}
-
-	readDeadline  pipeDeadline
+	readDeadline pipeDeadline
 	writeDeadline pipeDeadline
 }
 
-// Pipe creates a synchronous, in-memory, full duplex
-// network connection; both ends implement the [Conn] interface.
-// Reads on one end are matched with writes on the other,
-// copying data directly between the two; there is no internal
-// buffering.
+// Used by local Read to interact with remote Write.
+// Successful receive on rdRx is always followed by send on rdTx.
+
+// Used by local Write to interact with remote Read.
+// Successful send on wrTx is always followed by receive on wrRx.
+
+// Protects closing localDone
+
+// Pipe creates a synchronous, in-memory, full duplex network connection; both
+// ends implement the [Conn] interface.
+// Reads on one end are matched with writes on the other, copying data directly
+// between the two; there is no internal buffering.
 func Pipe() (rconn Conn, rconn2 Conn) {
 	cb1 := chan []byte{}
 	cb2 := chan []byte{}
@@ -117,25 +105,13 @@ func Pipe() (rconn Conn, rconn2 Conn) {
 	cn2 := chan int32{}
 	done1 := chan struct{}{}
 	done2 := chan struct{}{}
-
-	p1 := &pipe{
-		rdRx: cb1, rdTx: cn1,
-		wrTx: cb2, wrRx: cn2,
-		localDone: done1, remoteDone: done2,
-		readDeadline:  makePipeDeadline(),
-		writeDeadline: makePipeDeadline(),
-	}
-	p2 := &pipe{
-		rdRx: cb2, rdTx: cn2,
-		wrTx: cb1, wrRx: cn1,
-		localDone: done2, remoteDone: done1,
-		readDeadline:  makePipeDeadline(),
-		writeDeadline: makePipeDeadline(),
-	}
+	p1 := &pipe{rdRx: cb1, rdTx: cn1, wrTx: cb2, wrRx: cn2, localDone: done1, remoteDone: done2, readDeadline: makePipeDeadline(), writeDeadline: makePipeDeadline()}
+	p2 := &pipe{rdRx: cb2, rdTx: cn2, wrTx: cb1, wrRx: cn1, localDone: done2, remoteDone: done1, readDeadline: makePipeDeadline(), writeDeadline: makePipeDeadline()}
 	return p1, p2
 }
 
 func (*pipe) LocalAddr() (raddr Addr) { return pipeAddr{} }
+
 func (*pipe) RemoteAddr() (raddr Addr) { return pipeAddr{} }
 
 func (p *pipe) Read(b []byte) (rn int32, rerr error) {
@@ -155,7 +131,6 @@ func (p *pipe) read(b []byte) (n int32, err error) {
 	case isClosedChan(p.readDeadline.wait()):
 		return 0, os.ErrDeadlineExceeded()
 	}
-
 	select {
 	case bw := <-p.rdRx:
 		nr := copy(b, bw)
@@ -187,7 +162,6 @@ func (p *pipe) write(b []byte) (n int32, err error) {
 	case isClosedChan(p.writeDeadline.wait()):
 		return 0, os.ErrDeadlineExceeded()
 	}
-
 	for once := true; once || len(b) > 0; once = false {
 		select {
 		case p.wrTx <- b:
@@ -231,6 +205,9 @@ func (p *pipe) SetWriteDeadline(t time.Time) (rerr error) {
 }
 
 func (p *pipe) Close() (rerr error) {
-	if !p.closeDone { p.closeDone = true; close(p.localDone) }
+	if !p.closeDone {
+		p.closeDone = true
+		close(p.localDone)
+	}
 	return nil
 }

@@ -1,22 +1,20 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // Multiplication.
-
 package big
 
-// Operands that are shorter than karatsubaThreshold are multiplied using
-// "grade school" multiplication; for longer operands the Karatsuba algorithm
-// is used.
+// Operands that are shorter than karatsubaThreshold are multiplied using "grade
+// school" multiplication; for longer operands the Karatsuba algorithm is used.
 karatsubaThreshold = 40 // see calibrate_test.go
 
 // mul sets z = x*y, using stk for temporary storage.
-// The caller may pass stk == nil to request that mul obtain and release one itself.
-func natMul(z []Word, stk *stack, x, y []Word) (rnat []Word) {
+// The caller may pass stk == nil to request that mul obtain and release one
+// itself.
+func natMul(z []Word, stk *stack, x []Word, y []Word) (rnat []Word) {
 	m := len(x)
 	n := len(y)
-
 	switch {
 	case m < n:
 		return natMul(z, stk, y, x)
@@ -32,44 +30,40 @@ func natMul(z []Word, stk *stack, x, y []Word) (rnat []Word) {
 		z = nil // z is an alias for x or y - cannot reuse
 	}
 	z = natAlloc(z, m + n)
-
 	// use basic multiplication if the numbers are small
 	if n < karatsubaThreshold {
 		basicMul(z, x, y)
 		return natNorm(z)
 	}
-
 	if stk == nil {
 		stk = getStack()
 		defer stk.free()
 	}
-
 	// Let x = x1:x0 where x0 is the same length as y.
-	// Compute z = x0*y and then add in x1*y in sections
-	// if needed.
-	karatsuba(stk, z, x, y, 2*n, n)
-
+	// Compute z = x0*y and then add in x1*y in sections if needed.
+	karatsuba(stk, z, x, y, 2 * n, n)
 	if n < m {
-		zeroWordsAt(z, 2*n, len(z)-2*n)
+		zeroWordsAt(z, 2 * n, len(z) - 2 * n)
 		defer stk.restore(stk.save())
 		t := stk.nat(2 * n)
 		for i := n; i < m; i += n {
-			t = natMul(t, stk, x[i:min(i+n, len(x))], y)
-			addToAt(z, i, len(z)-i, t, 0, len(t))
+			t = natMul(t, stk, x[i:min(i + n, len(x))], y)
+			addToAt(z, i, len(z) - i, t, 0, len(t))
 		}
 	}
-
 	return natNorm(z)
 }
 
-// Operands that are shorter than basicSqrThreshold are squared using
-// "grade school" multiplication; for operands longer than karatsubaSqrThreshold
-// we use the Karatsuba algorithm optimized for x == y.
-basicSqrThreshold = 12     // see calibrate_test.go
+// Operands that are shorter than basicSqrThreshold are squared using "grade
+// school" multiplication; for operands longer than karatsubaSqrThreshold we use
+// the Karatsuba algorithm optimized for x == y.
+basicSqrThreshold = 12 // see calibrate_test.go
+
 karatsubaSqrThreshold = 80 // see calibrate_test.go
 
 // sqr sets z = x*x, using stk for temporary storage.
-// The caller may pass stk == nil to request that sqr obtain and release one itself.
+// The caller may pass stk == nil to request that sqr obtain and release one
+// itself.
 func natSqr(z []Word, stk *stack, x []Word) (rnat []Word) {
 	n := len(x)
 	switch {
@@ -81,42 +75,36 @@ func natSqr(z []Word, stk *stack, x []Word) (rnat []Word) {
 		z[1], z[0] = mulWW(d, d)
 		return natNorm(z)
 	}
-
 	if alias(z, x) {
 		z = nil // z is an alias for x - cannot reuse
 	}
 	z = natAlloc(z, 2 * n)
-
 	if n < basicSqrThreshold && n < karatsubaSqrThreshold {
 		basicMul(z, x, x)
 		return natNorm(z)
 	}
-
 	if stk == nil {
 		stk = getStack()
 		defer stk.free()
 	}
-
 	if n < karatsubaSqrThreshold {
 		basicSqr(stk, z, x)
 		return natNorm(z)
 	}
-
 	karatsubaSqr(stk, z, x)
 	return natNorm(z)
 }
 
-// basicSqr sets z = x*x and is asymptotically faster than basicMul
-// by about a factor of 2, but slower for small arguments due to overhead.
-// Requirements: len(x) > 0, len(z) == 2*len(x)
-// The (non-normalized) result is placed in z.
-func basicSqr(stk *stack, z, x []Word) {
+// basicSqr sets z = x*x and is asymptotically faster than basicMul by about a
+// factor of 2, but slower for small arguments due to overhead.
+// Requirements: len(x) > 0, len(z) == 2*len(x) The (non-normalized) result is
+// placed in z.
+func basicSqr(stk *stack, z []Word, x []Word) {
 	n := len(x)
 	if n < basicSqrThreshold {
 		basicMul(z, x, x)
 		return
 	}
-
 	defer stk.restore(stk.save())
 	t := stk.nat(2 * n)
 	clear(t)
@@ -124,88 +112,76 @@ func basicSqr(stk *stack, z, x []Word) {
 	for i := 1; i < n; i++ {
 		d := x[i]
 		// z collects the squares x[i] * x[i]
-		z[2*i+1], z[2*i] = mulWW(d, d)
+		z[2 * i + 1], z[2 * i] = mulWW(d, d)
 		// t collects the products x[i] * x[j] where j < i
-		t[2*i] = addMulVVWWAt(t, i, t, i, x, 0, i, d, 0)
+		t[2 * i] = addMulVVWWAt(t, i, t, i, x, 0, i, d, 0)
 	}
-	t[2*n-1] = lshVUAt(t, 1, 2*n-2, t, 1, 1) // double the j < i products
-	addVV(z, z, t)                              // combine the result
+	t[2 * n - 1] = lshVUAt(t, 1, 2 * n - 2, t, 1, 1) // double the j < i products
+	addVV(z, z, t) // combine the result
 }
 
 // mulAddWW returns z = x*y + r.
-func natMulAddWW(z []Word, x []Word, y, r Word) (rnat []Word) {
+func natMulAddWW(z []Word, x []Word, y Word, r Word) (rnat []Word) {
 	m := len(x)
 	if m == 0 || y == 0 {
 		return natSetWord(z, r) // result is r
 	}
 	// m > 0
-
 	z = natAlloc(z, m + 1)
 	z[m] = mulAddVWWAt(z, 0, m, x, 0, y, r)
-
 	return natNorm(z)
 }
 
 // basicMul multiplies x and y and leaves the result in z.
 // The (non-normalized) result is placed in z[0 : len(x) + len(y)].
-func basicMul(z, x, y []Word) {
-	zeroWordsAt(z, 0, len(x)+len(y)) // initialize z
+func basicMul(z []Word, x []Word, y []Word) {
+	zeroWordsAt(z, 0, len(x) + len(y)) // initialize z
 	for i, d := range y {
 		if d != 0 {
-			z[len(x)+i] = addMulVVWWAt(z, i, z, i, x, 0, len(x), d, 0)
+			z[len(x) + i] = addMulVVWWAt(z, i, z, i, x, 0, len(x), d, 0)
 		}
 	}
 }
 
-// karatsuba multiplies x and y,
-// writing the (non-normalized) result to z.
-// x and y must have the same length n,
-// and z must have length twice that.
-func karatsuba(stk *stack, z, x, y []Word, zn, xn int32) {
+// karatsuba multiplies x and y, writing the (non-normalized) result to z.
+// x and y must have the same length n, and z must have length twice that.
+func karatsuba(stk *stack, z []Word, x []Word, y []Word, zn int32, xn int32) {
 	n := len(y)
-	if int32(len(x)) != xn || int32(len(z)) < zn || zn != 2*n {
+	if int32(len(x)) != xn || int32(len(z)) < zn || zn != 2 * n {
 		panic("bad karatsuba length")
 	}
-
 	// Fall back to basic algorithm if small enough.
 	if n < karatsubaThreshold || n < 2 {
 		basicMul(z, x, y)
 		return
 	}
-
-	// Let the notation x1:x0 denote the nat (x1<<N)+x0 for some N,
-	// and similarly z2:z1:z0 = (z2<<2N)+(z1<<N)+z0.
+	// Let the notation x1:x0 denote the nat (x1<<N)+x0 for some N, and
+	// similarly z2:z1:z0 = (z2<<2N)+(z1<<N)+z0.
 	//
-	// (Note that z0, z1, z2 might be ≥ 2**N, in which case the high
-	// bits of, say, z0 are being added to the low bits of z1 in this notation.)
+	// (Note that z0, z1, z2 might be ≥ 2**N, in which case the high bits of,
+	// say, z0 are being added to the low bits of z1 in this notation.)
 	//
 	// Karatsuba multiplication is based on the observation that
 	//
-	//	x1:x0 * y1:y0 = x1*y1:(x0*y1+y0*x1):x0*y0
-	//	              = x1*y1:((x0-x1)*(y1-y0)+x1*y1+x0*y0):x0*y0
+	// 	x1:x0 * y1:y0 = x1*y1:(x0*y1+y0*x1):x0*y0 	 =
+	// x1*y1:((x0-x1)*(y1-y0)+x1*y1+x0*y0):x0*y0
 	//
-	// The second form uses only three half-width multiplications
-	// instead of the four that the straightforward first form does.
+	// The second form uses only three half-width multiplications instead of the
+	// four that the straightforward first form does.
 	//
 	// We call the three pieces z0, z1, z2:
 	//
-	//	z0 = x0*y0
-	//	z2 = x1*y1
-	//	z1 = (x0-x1)*(y1-y0) + z0 + z2
-
+	// 	z0 = x0*y0 	z2 = x1*y1 	z1 = (x0-x1)*(y1-y0) + z0 + z2
 	n2 := (n + 1) / 2
-	x0, x1 := &Int{abs: natNorm(x[:n2])}, &Int{abs: natNorm(x[n2 : xn])}
+	x0, x1 := &Int{abs: natNorm(x[:n2])}, &Int{abs: natNorm(x[n2:xn])}
 	y0, y1 := &Int{abs: natNorm(y[:n2])}, &Int{abs: natNorm(y[n2:])}
-
 	defer stk.restore(stk.save())
-	z1 := &Int{abs: stk.nat(2*n2 + 1)}
+	z1 := &Int{abs: stk.nat(2 * n2 + 1)}
 	tx := &Int{abs: stk.nat(n2)}
 	ty := &Int{abs: stk.nat(n2)}
-
 	tx.Sub(x0, x1)
 	ty.Sub(y1, y0)
 	z1.mul(stk, tx, ty)
-
 	zeroWordsAt(z, 0, zn)
 	z0 := &Int{abs: []Word{:2 * n2}}
 	z2 := &Int{abs: []Word{:2 * (n - n2)}}
@@ -214,9 +190,8 @@ func karatsuba(stk *stack, z, x, y []Word, zn, xn int32) {
 	z1.Add(z1, z0)
 	z1.Add(z1, z2)
 	copyWordsAt(z, 0, z0.abs)
-	copyWordsAt(z, 2*n2, z2.abs)
-	addToAt(z, n2, zn-n2, z1.abs, 0, len(z1.abs))
-
+	copyWordsAt(z, 2 * n2, z2.abs)
+	addToAt(z, n2, zn - n2, z1.abs, 0, len(z1.abs))
 	// Debug mode: double-check answer and print trace on failure.
 	var debug = false
 	if debug {
@@ -247,53 +222,37 @@ func karatsuba(stk *stack, z, x, y []Word, zn, xn int32) {
 			panic("karatsuba")
 		}
 	}
-
 }
 
-// karatsubaSqr squares x,
-// writing the (non-normalized) result to z.
+// karatsubaSqr squares x, writing the (non-normalized) result to z.
 // z must have length 2*len(x).
-// It is analogous to [karatsuba] but can run faster
-// knowing both multiplicands are the same value.
-func karatsubaSqr(stk *stack, z, x []Word) {
+// It is analogous to [karatsuba] but can run faster knowing both multiplicands
+// are the same value.
+func karatsubaSqr(stk *stack, z []Word, x []Word) {
 	n := len(x)
-	if len(z) != 2*n {
-		panic("bad karatsubaSqr length")
-	}
-
+	if len(z) != 2 * n { panic("bad karatsubaSqr length") }
 	if n < karatsubaSqrThreshold || n < 2 {
 		basicSqr(stk, z, x)
 		return
 	}
-
 	// Recall that for karatsuba we want to compute:
 	//
-	//	x1:x0 * y1:y0 = x1y1:(x0y1+y0x1):x0y0
-	//                = x1y1:((x0-x1)*(y1-y0)+x1y1+x0y0):x0y0
-	//	              = z2:z1:z0
-	// where:
+	// 	x1:x0 * y1:y0 = x1y1:(x0y1+y0x1):x0y0 =
+	// x1y1:((x0-x1)*(y1-y0)+x1y1+x0y0):x0y0 	 = z2:z1:z0 where:
 	//
-	//	z0 = x0y0
-	//	z2 = x1y1
-	//	z1 = (x0-x1)*(y1-y0) + z0 + z2
+	// 	z0 = x0y0 	z2 = x1y1 	z1 = (x0-x1)*(y1-y0) + z0 + z2
 	//
 	// When x = y, these simplify to:
 	//
-	//	z0 = x0²
-	//	z2 = x1²
-	//	z1 = z0 + z2 - (x0-x1)²
-
+	// 	z0 = x0² 	z2 = x1² 	z1 = z0 + z2 - (x0-x1)²
 	n2 := (n + 1) / 2
 	x0, x1 := &Int{abs: natNorm(x[:n2])}, &Int{abs: natNorm(x[n2:])}
-
 	defer stk.restore(stk.save())
-	z1 := &Int{abs: stk.nat(2*n2 + 1)}
+	z1 := &Int{abs: stk.nat(2 * n2 + 1)}
 	tx := &Int{abs: stk.nat(n2)}
-
 	tx.Sub(x0, x1)
 	z1.abs = natSqr(z1.abs, stk, tx.abs)
 	z1.neg = true
-
 	zeroWordsAt(z, 0, len(z))
 	z0 := &Int{abs: []Word{:2 * n2}}
 	z2 := &Int{abs: []Word{:2 * (n - n2)}}
@@ -302,9 +261,8 @@ func karatsubaSqr(stk *stack, z, x []Word) {
 	z1.Add(z1, z0)
 	z1.Add(z1, z2)
 	copyWordsAt(z, 0, z0.abs)
-	copyWordsAt(z, 2*n2, z2.abs)
-	addToAt(z, n2, len(z)-n2, z1.abs, 0, len(z1.abs))
-
+	copyWordsAt(z, 2 * n2, z2.abs)
+	addToAt(z, n2, len(z) - n2, z1.abs, 0, len(z1.abs))
 	// Debug mode: double-check answer and print trace on failure.
 	var debug = false
 	if debug {
@@ -336,22 +294,16 @@ func karatsubaSqr(stk *stack, z, x []Word) {
 // ifmt returns the debug formatting of the Int x: 0xHEX.
 func ifmt(x *Int) (rb []byte) {
 	neg, s, t := "", x.Text(16), ""
-	if s == "" { // happens for denormalized zero
+	if s == "" {
+		// happens for denormalized zero
 		s = "0x0"
 	}
-	if s[0] == '-' {
-		neg, s = "-", s[1:]
-	}
-
+	if s[0] == '-' { neg, s = "-", s[1:] }
 	// Add _ between words.
 	var D = _W / 4 // digits per chunk
-	for len(s) > D {
-		s, t = s[:len(s)-D], s[len(s)-D:]|"_"|t
-	}
+	for len(s) > D { s, t = s[:len(s) - D], s[len(s) - D:] | "_" | t }
 	return neg | s | t
 }
 
 // trace prints a single debug value.
-func trace(name []byte, x *Int) {
-	print(name, "=", ifmt(x), "\n")
-}
+func trace(name []byte, x *Int) { print(name, "=", ifmt(x), "\n") }

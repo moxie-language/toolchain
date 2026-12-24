@@ -1,6 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // Package pem implements the PEM data encoding, which originated in Privacy
 // Enhanced Mail. The most common use of PEM encoding today is in TLS keys and
@@ -20,24 +20,25 @@ import (
 //
 // The encoded form is:
 //
-//	-----BEGIN Type-----
-//	Headers
-//	base64-encoded Bytes
-//	-----END Type-----
+// 	-----BEGIN Type----- 	Headers 	base64-encoded Bytes 	-----END Type-----
 //
 // where [Block.Headers] is a possibly empty sequence of Key: Value lines.
-type Block struct {
-	Type    []byte            // The type, taken from the preamble (i.e. "RSA PRIVATE KEY").
-	Headers map[string][]byte // Optional headers.
-	Bytes   []byte            // The decoded bytes of the contents. Typically a DER encoded ASN.1 structure.
+type Block struct{
+	Type []byte
+	Headers map[string][]byte
+	Bytes []byte
 }
 
+// The type, taken from the preamble (i.e. "RSA PRIVATE KEY").
+// Optional headers.
+// The decoded bytes of the contents. Typically a DER encoded ASN.1 structure.
+
 // getLine results the first \r\n or \n delineated line from the given byte
-// array. The line does not include trailing whitespace or the trailing new
-// line bytes. The remainder of the byte array (also not including the new line
+// array. The line does not include trailing whitespace or the trailing new line
+// bytes. The remainder of the byte array (also not including the new line
 // bytes) is also returned and this will always be smaller than the original
 // argument.
-func getLine(data []byte) (line, rest []byte, consumed int32) {
+func getLine(data []byte) (line []byte, rest []byte, consumed int32) {
 	i := bytes.IndexByte(data, '\n')
 	var j int32
 	if i < 0 {
@@ -45,9 +46,7 @@ func getLine(data []byte) (line, rest []byte, consumed int32) {
 		j = i
 	} else {
 		j = i + 1
-		if i > 0 && data[i-1] == '\r' {
-			i--
-		}
+		if i > 0 && data[i - 1] == '\r' { i-- }
 	}
 	return bytes.TrimRight(data[0:i], " \t"), data[j:], j
 }
@@ -59,83 +58,65 @@ func getLine(data []byte) (line, rest []byte, consumed int32) {
 // filter them out here.
 func removeSpacesAndTabs(data []byte) (out []byte) {
 	if !bytes.ContainsAny(data, " \t") {
-		// Fast path; most base64 data within PEM contains newlines, but
-		// no spaces nor tabs. Skip the extra alloc and work.
+		// Fast path; most base64 data within PEM contains newlines, but no
+		// spaces nor tabs. Skip the extra alloc and work.
 		return data
 	}
 	result := []byte{:len(data)}
 	n := 0
-
 	for _, b := range data {
-		if b == ' ' || b == '\t' {
-			continue
-		}
+		if b == ' ' || b == '\t' { continue }
 		result[n] = b
 		n++
 	}
-
 	return result[0:n]
 }
 
 pemStart = "\n-----BEGIN "
+
 pemEnd = "\n-----END "
+
 pemEndOfLine = "-----"
+
 colon = ":"
 
-// Decode will find the next PEM formatted block (certificate, private key
-// etc) in the input. It returns that block and the remainder of the input. If
-// no PEM data is found, p is nil and the whole of the input is returned in
-// rest. Blocks must start at the beginning of a line and end at the end of a line.
+// Decode will find the next PEM formatted block (certificate, private key etc)
+// in the input. It returns that block and the remainder of the input. If no PEM
+// data is found, p is nil and the whole of the input is returned in rest.
+// Blocks must start at the beginning of a line and end at the end of a line.
 func Decode(data []byte) (p *Block, rest []byte) {
-	// pemStart begins with a newline. However, at the very beginning of
-	// the byte array, we'll accept the start string without it.
+	// pemStart begins with a newline. However, at the very beginning of the
+	// byte array, we'll accept the start string without it.
 	rest = data
-
-	for {
-		// Find the first END line, and then find the last BEGIN line before
-		// the end line. This lets us skip any repeated BEGIN lines that don't
-		// have a matching END.
+	for  {
+		// Find the first END line, and then find the last BEGIN line before the
+		// end line. This lets us skip any repeated BEGIN lines that don't have
+		// a matching END.
 		endIndex := bytes.Index(rest, pemEnd)
-		if endIndex < 0 {
-			return nil, data
-		}
+		if endIndex < 0 { return nil, data }
 		endTrailerIndex := endIndex + len(pemEnd)
 		beginIndex := bytes.LastIndex(rest[:endIndex], pemStart[1:])
-		if beginIndex < 0 || beginIndex > 0 && rest[beginIndex-1] != '\n' {
+		if beginIndex < 0 || beginIndex > 0 && rest[beginIndex - 1] != '\n' {
 			return nil, data
 		}
-		rest = rest[beginIndex+len(pemStart)-1:]
+		rest = rest[beginIndex + len(pemStart) - 1:]
 		endIndex -= beginIndex + len(pemStart) - 1
 		endTrailerIndex -= beginIndex + len(pemStart) - 1
-
 		var typeLine []byte
 		var consumed int32
 		typeLine, rest, consumed = getLine(rest)
-		if !bytes.HasSuffix(typeLine, pemEndOfLine) {
-			continue
-		}
+		if !bytes.HasSuffix(typeLine, pemEndOfLine) { continue }
 		endIndex -= consumed
 		endTrailerIndex -= consumed
-		typeLine = typeLine[0 : len(typeLine)-len(pemEndOfLine)]
-
-		p = &Block{
-			Headers: map[string][]byte{},
-			Type:    []byte(typeLine),
-		}
-
-		for {
-			// This loop terminates because getLine's second result is
-			// always smaller than its argument.
-			if len(rest) == 0 {
-				return nil, data
-			}
+		typeLine = typeLine[0:len(typeLine) - len(pemEndOfLine)]
+		p = &Block{Headers: map[string][]byte{}, Type: []byte(typeLine)}
+		for  {
+			// This loop terminates because getLine's second result is always
+			// smaller than its argument.
+			if len(rest) == 0 { return nil, data }
 			line, next, nb := getLine(rest)
-
 			key, val, ok := bytes.Cut(line, colon)
-			if !ok {
-				break
-			}
-
+			if !ok { break }
 			// TODO(agl): need to cope with values that spread across lines.
 			key = bytes.TrimSpace(key)
 			val = bytes.TrimSpace(val)
@@ -144,101 +125,73 @@ func Decode(data []byte) (p *Block, rest []byte) {
 			endIndex -= nb
 			endTrailerIndex -= nb
 		}
-
 		// If there were headers, there must be a newline between the headers
 		// and the END line, so endIndex should be >= 0.
-		if len(p.Headers) > 0 && endIndex < 0 {
-			continue
-		}
-
+		if len(p.Headers) > 0 && endIndex < 0 { continue }
 		// After the "-----" of the ending line, there should be the same type
 		// and then a final five dashes.
 		endTrailer := rest[endTrailerIndex:]
 		endTrailerLen := len(typeLine) + len(pemEndOfLine)
-		if len(endTrailer) < endTrailerLen {
-			continue
-		}
-
+		if len(endTrailer) < endTrailerLen { continue }
 		restOfEndLine := endTrailer[endTrailerLen:]
 		endTrailer = resize(endTrailer, endTrailerLen)
-		if !bytes.HasPrefix(endTrailer, typeLine) ||
-			!bytes.HasSuffix(endTrailer, pemEndOfLine) {
+		if !bytes.HasPrefix(endTrailer, typeLine) || !bytes.HasSuffix(endTrailer, pemEndOfLine) {
 			continue
 		}
-
 		// The line must end with only whitespace.
-		if s, _, _ := getLine(restOfEndLine); len(s) != 0 {
-			continue
-		}
-
+		if s, _, _ := getLine(restOfEndLine); len(s) != 0 { continue }
 		p.Bytes = []byte{}
 		if endIndex > 0 {
 			base64Data := removeSpacesAndTabs(rest[:endIndex])
 			p.Bytes = []byte{:base64.StdEncoding().DecodedLen(len(base64Data))}
 			n, err := base64.StdEncoding().Decode(p.Bytes, base64Data)
-			if err != nil {
-				continue
-			}
+			if err != nil { continue }
 			p.Bytes = resize(p.Bytes, n)
 		}
-
 		// the -1 is because we might have only matched pemEnd without the
 		// leading newline if the PEM block was empty.
-		_, rest, _ = getLine(rest[endIndex+len(pemEnd)-1:])
+		_, rest, _ = getLine(rest[endIndex + len(pemEnd) - 1:])
 		return p, rest
 	}
 }
 
 pemLineLength = 64
 
-type lineBreaker struct {
+type lineBreaker struct{
 	line []byte
 	used int32
-	out  io.Writer
+	out io.Writer
 }
 
 nl = "\n"
 
 func (l *lineBreaker) Write(b []byte) (n int32, err error) {
-	if l.used+len(b) < pemLineLength {
+	if l.used + len(b) < pemLineLength {
 		mxutil.CopyAt(l.line, l.used, b)
 		l.used += len(b)
 		return len(b), nil
 	}
-
 	n, err = l.out.Write(l.line[0:l.used])
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	excess := pemLineLength - l.used
 	l.used = 0
-
 	n, err = l.out.Write(b[0:excess])
-	if err != nil {
-		return
-	}
-
+	if err != nil { return }
 	n, err = l.out.Write(nl)
-	if err != nil {
-		return
-	}
-
+	if err != nil { return }
 	return l.Write(b[excess:])
 }
 
 func (l *lineBreaker) Close() (err error) {
 	if l.used > 0 {
 		_, err = l.out.Write(l.line[0:l.used])
-		if err != nil {
-			return
-		}
+		if err != nil { return }
 		_, err = l.out.Write(nl)
 	}
-
 	return
 }
 
-func writeHeader(out io.Writer, k, v []byte) (werr error) {
+func writeHeader(out io.Writer, k []byte, v []byte) (werr error) {
 	_, err := out.Write([]byte(k | ": " | v | "\n"))
 	return err
 }
@@ -251,17 +204,12 @@ func Encode(out io.Writer, b *Block) (eerr error) {
 			return errors.New("pem: cannot encode a header key that contains a colon")
 		}
 	}
-
-	// All errors below are relayed from underlying io.Writer,
-	// so it is now safe to write data.
-
-	if _, err := out.Write(pemStart[1:]); err != nil {
-		return err
-	}
+	// All errors below are relayed from underlying io.Writer, so it is now safe
+	// to write data.
+	if _, err := out.Write(pemStart[1:]); err != nil { return err }
 	if _, err := out.Write([]byte(b.Type | "-----\n")); err != nil {
 		return err
 	}
-
 	if len(b.Headers) > 0 {
 		var procType = "Proc-Type"
 		h := [][]byte{:0:len(b.Headers)}
@@ -287,38 +235,27 @@ func Encode(out io.Writer, b *Block) (eerr error) {
 				return err
 			}
 		}
-		if _, err := out.Write(nl); err != nil {
-			return err
-		}
+		if _, err := out.Write(nl); err != nil { return err }
 	}
-
 	var breaker lineBreaker
 	breaker.line = []byte{:pemLineLength}
 	breaker.out = out
-
 	b64 := base64.NewEncoder(base64.StdEncoding(), &breaker)
-	if _, err := b64.Write(b.Bytes); err != nil {
-		return err
-	}
+	if _, err := b64.Write(b.Bytes); err != nil { return err }
 	b64.Close()
 	breaker.Close()
-
-	if _, err := out.Write(pemEnd[1:]); err != nil {
-		return err
-	}
+	if _, err := out.Write(pemEnd[1:]); err != nil { return err }
 	_, werr := out.Write([]byte(b.Type | "-----\n"))
 	return werr
 }
 
 // EncodeToMemory returns the PEM encoding of b.
 //
-// If b has invalid headers and cannot be encoded,
-// EncodeToMemory returns nil. If it is important to
-// report details about this error case, use [Encode] instead.
+// If b has invalid headers and cannot be encoded, EncodeToMemory returns nil.
+// If it is important to report details about this error case, use [Encode]
+// instead.
 func EncodeToMemory(b *Block) (out []byte) {
 	var buf bytes.Buffer
-	if err := Encode(&buf, b); err != nil {
-		return nil
-	}
+	if err := Encode(&buf, b); err != nil { return nil }
 	return buf.Bytes()
 }

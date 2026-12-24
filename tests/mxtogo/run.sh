@@ -12,7 +12,7 @@ MTO=${MTO:-$HOME/mxc-builds/mxtogo}
 WORK=${WORK:-$HOME/mxc-builds/mxtogo-run}
 # The Moxie stdlib moves. Transpile against a snapshot so a change in src/
 # cannot move the input mid-run; MOXIE_SNAPSHOT overrides it.
-SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-21b}
+SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-22}
 if [ ! -d "$SNAPSHOT/src" ]; then
     echo "mxtogo: stdlib snapshot missing at $SNAPSHOT" >&2
     echo "mxtogo: create it with rsync -a --exclude tmp src pkg into that directory" >&2
@@ -61,8 +61,17 @@ for d in "$@"; do
         failed+=("$name (build)")
         continue
     fi
-    (cd "$out" && ./prog >got 2>&1)
+    d_abs=$(cd "$d" && pwd)
+    run_to=${MXC_RUN_TIMEOUT:-20}
+    if [ -f "$d_abs/stdin" ]; then
+        (cd "$out" && timeout -k 5 "$run_to" ./prog <"$d_abs/stdin" >got 2>&1)
+    else
+        (cd "$out" && timeout -k 5 "$run_to" ./prog >got 2>&1)
+    fi
     rc=$?
+    # A spawn target's children are the same binary; a timed-out run leaves them
+    # behind, so they are reaped before the next case.
+    pkill -9 -f "$out/prog" >/dev/null 2>&1 || true
     if [ -n "$panic_text" ]; then
         if [ "$rc" -ne 0 ] && grep -qF "$panic_text" "$out/got"; then
             pass=$((pass + 1))
@@ -70,6 +79,8 @@ for d in "$@"; do
             fail=$((fail + 1))
             failed+=("$name (panic)")
         fi
+    elif [ ! -f "$d/expect" ]; then
+        echo "  SKIP $name (no expect)"
     elif diff -u "$d/expect" "$out/got" >"$out/diff" 2>&1; then
         pass=$((pass + 1))
     else

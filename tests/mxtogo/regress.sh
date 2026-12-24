@@ -11,7 +11,8 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 MTO=${MTO:-$HOME/mxc-builds/mxtogo}
 WORK=${WORK:-$HOME/mxc-builds/mxtogo-regress}
-SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-21b}
+GOROOTPATH=${MOXIE_GOROOT_PATH:-$HOME/mxc-builds/moxie-goroot}
+SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-22}
 LIMIT=${LIMIT:-0}
 
 if [ $# -gt 0 ]; then
@@ -43,7 +44,7 @@ for src in "${CASES[@]}"; do
     if ! MOXIEROOT=$SNAPSHOT MOXIEPATH=$overlay "$MTO" emit -o "$dir/out" "$dir" >"$dir/emit.log" 2>&1; then
         echo "FAIL $base (emit)"; fail=$((fail + 1)); continue
     fi
-    if ! (cd "$dir/out" && "$ROOT"/scripts/moxbox.sh /tmp/moxie-goroot/bin/go build ./... >"$dir/build.log" 2>&1); then
+    if ! (cd "$dir/out" && "$ROOT"/scripts/moxbox.sh "$GOROOTPATH"/bin/go build ./... >"$dir/build.log" 2>&1); then
         echo "FAIL $base (build)"; fail=$((fail + 1)); continue
     fi
     pass=$((pass + 1))

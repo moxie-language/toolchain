@@ -1,13 +1,13 @@
-// mxcgen is the first stage of the distillation: it removes generics from
-// Moxie source, emitting monomorphic declarations and rewriting every use to
-// the generated name.
+// mxcgen is the first stage of the distillation: it removes generics from Moxie
+// source, emitting monomorphic declarations and rewriting every use to the
+// generated name.
 //
 // Usage:
 //
-//	mxcgen [-o outdir] <package-dir>
-//	mxcgen -root <source-root> -target <import-path> [-o outdir]
-//	mxcgen stage generics -root <source-root> -target <import-path> \
-//	    [-cache <cache-root>] [-mxh-cache <compiler-cache>] [-verify]
+// 	mxcgen [-o outdir] <package-dir> 	mxcgen -root <source-root> -target
+// <import-path> [-o outdir] 	mxcgen stage generics -root <source-root> -target
+// <import-path> \ 	 [-cache <cache-root>] [-mxh-cache <compiler-cache>]
+// [-verify]
 //
 // The stage mode writes <cache>/1/generics/<stage-key>/{src,link,meta}; the
 // manifest is written last so a tree without it is not a cache hit. A package
@@ -40,116 +40,118 @@ import (
 	"moxielang.dev/pkg/mxutil"
 )
 
-type edit struct {
+type edit struct{
 	start int32
-	end   int32
-	text  string
+	end int32
+	text string
 }
 
-type fileRec struct {
-	state   *state
-	name    string
+type fileRec struct{
+	state *state
+	name string
 	pkgPath string
 	pkgName string
-	pkgDir  string
-	outDir  string
-	others  []string
-	src     []byte
+	pkgDir string
+	outDir string
+	others []string
+	src []byte
 	lineOff []int32
-	ast     *syntax.File
-	edits   []edit
-}
-
-type gfunc struct {
-	fr       *fileRec
-	decl     *syntax.FuncDecl
-	name     string
-	pkgPath  string
-	tparams  []string
-	start    int32
-	end      int32
-	tpStart  int32
-	tpEnd    int32
-	insts    []*instance
-}
-
-type instance struct {
-	gf    *gfunc
-	args  []string
-	key   string
-	name  string
-	state int32 // 1 building, 2 done
+	ast *syntax.File
 	edits []edit
 }
 
-type mtup struct {
+type gfunc struct{
+	fr *fileRec
+	decl *syntax.FuncDecl
+	name string
+	pkgPath string
+	tparams []string
+	start int32
+	end int32
+	tpStart int32
+	tpEnd int32
+	insts []*instance
+}
+
+type instance struct{
+	gf *gfunc
+	args []string
+	key string
+	name string
+	state int32
+	edits []edit
+}
+
+// 1 building, 2 done
+type mtup struct{
 	args []string
 	site string
 }
 
-type gtype struct {
-	fr      *fileRec
-	decl    *syntax.TypeDecl
-	name    string
+type gtype struct{
+	fr *fileRec
+	decl *syntax.TypeDecl
+	name string
 	pkgPath string
 	tparams []string
-	start   int32
-	end     int32
+	start int32
+	end int32
 	tpStart int32
-	tpEnd   int32
-	insts   []*tinst
+	tpEnd int32
+	insts []*tinst
 	methods []*gmethod
 }
 
-type tinst struct {
-	gt   *gtype
+type tinst struct{
+	gt *gtype
 	args []string
-	key  string
+	key string
 	name string
 	sink *instance
 }
 
-type gmethod struct {
-	gt    *gtype
-	decl  *syntax.FuncDecl
+type gmethod struct{
+	gt *gtype
+	decl *syntax.FuncDecl
 	start int32
-	end   int32
+	end int32
 	insts []*minst
 }
 
-type minst struct {
-	ti   *tinst
+type minst struct{
+	ti *tinst
 	sink *instance
 }
 
-type state struct {
-	arena    *runtime.Arena
-	dir      string
-	root     string
-	outRoot  string
-	pkgName  string
-	pkgs     map[string]bool
+type state struct{
+	arena *runtime.Arena
+	dir string
+	root string
+	outRoot string
+	pkgName string
+	pkgs map[string]bool
 	cacheDir string
 	cacheKey string
 	useCache bool
-	stage    bool
+	stage bool
 	stageRoot string
-	target   string
-	triple   string
+	target string
+	triple string
 	mxhCache string
-	pkgDeps  map[string][]string
+	pkgDeps map[string][]string
 	manifest map[string][]mtup
-	files    []*fileRec
-	others   []string
+	files []*fileRec
+	others []string
 	generics map[string]*gfunc
-	gtypes   map[string]*gtype
-	tinsts   map[string]*tinst
-	insts    map[string]*instance
-	names    map[string]string
-	reused   map[string]string // package path -> stage root its source was copied from
-	failed   bool
+	gtypes map[string]*gtype
+	tinsts map[string]*tinst
+	insts map[string]*instance
+	names map[string]string
+	reused map[string]string
+	failed bool
 }
 
+// package path -> stage root its source was copied from
 func fail(g *state, msg string) {
 	g.failed = true
 	mxutil.WriteStr(2, "mxcgen: " | msg | "\n")
@@ -166,48 +168,36 @@ func rootAlloc(g *state, n uintptr) (p unsafe.Pointer) {
 }
 
 func rootStr(g *state, s string) (r string) {
-	if len(s) == 0 {
-		return ""
-	}
+	if len(s) == 0 { return "" }
 	b := unsafe.Slice((*byte)(rootAlloc(g, uintptr(len(s)))), len(s))
 	copy(b, s)
 	return string(b)
 }
 
 func rootBytes(g *state, b []byte) (r []byte) {
-	if len(b) == 0 {
-		return nil
-	}
+	if len(b) == 0 { return nil }
 	r = unsafe.Slice((*byte)(rootAlloc(g, uintptr(len(b)))), len(b))
 	copy(r, b)
 	return r
 }
 
 func rootI32s(g *state, xs []int32) (r []int32) {
-	if len(xs) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((*int32)(rootAlloc(g, uintptr(len(xs))*unsafe.Sizeof(int32(0)))), len(xs))
+	if len(xs) == 0 { return nil }
+	r = unsafe.Slice((*int32)(rootAlloc(g, uintptr(len(xs)) * unsafe.Sizeof(int32(0)))), len(xs))
 	copy(r, xs)
 	return r
 }
 
 func rootStrs(g *state, ss []string) (r []string) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((*string)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof(""))), len(ss))
-	for i := 0; i < len(ss); i++ {
-		r[i] = rootStr(g, ss[i])
-	}
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((*string)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof(""))), len(ss))
+	for i := 0; i < len(ss); i++ { r[i] = rootStr(g, ss[i]) }
 	return r
 }
 
 func rootEdits(g *state, es []edit) (r []edit) {
-	if len(es) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((*edit)(rootAlloc(g, uintptr(len(es))*unsafe.Sizeof(edit{}))), len(es))
+	if len(es) == 0 { return nil }
+	r = unsafe.Slice((*edit)(rootAlloc(g, uintptr(len(es)) * unsafe.Sizeof(edit{}))), len(es))
 	for i := 0; i < len(es); i++ {
 		r[i] = edit{es[i].start, es[i].end, rootStr(g, es[i].text)}
 	}
@@ -215,55 +205,43 @@ func rootEdits(g *state, es []edit) (r []edit) {
 }
 
 func rootInstances(g *state, ss []*instance) (r []*instance) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((**instance)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof((*instance)(nil)))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((**instance)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof((*instance)(nil)))), len(ss))
 	copy(r, ss)
 	return r
 }
 
 func rootTinsts(g *state, ss []*tinst) (r []*tinst) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((**tinst)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof((*tinst)(nil)))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((**tinst)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof((*tinst)(nil)))), len(ss))
 	copy(r, ss)
 	return r
 }
 
 func rootMethods(g *state, ss []*gmethod) (r []*gmethod) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((**gmethod)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof((*gmethod)(nil)))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((**gmethod)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof((*gmethod)(nil)))), len(ss))
 	copy(r, ss)
 	return r
 }
 
 func rootMinsts(g *state, ss []*minst) (r []*minst) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((**minst)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof((*minst)(nil)))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((**minst)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof((*minst)(nil)))), len(ss))
 	copy(r, ss)
 	return r
 }
 
 func rootFiles(g *state, ss []*fileRec) (r []*fileRec) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((**fileRec)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof((*fileRec)(nil)))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((**fileRec)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof((*fileRec)(nil)))), len(ss))
 	copy(r, ss)
 	return r
 }
 
 func rootMtups(g *state, ss []mtup) (r []mtup) {
-	if len(ss) == 0 {
-		return nil
-	}
-	r = unsafe.Slice((*mtup)(rootAlloc(g, uintptr(len(ss))*unsafe.Sizeof(mtup{}))), len(ss))
+	if len(ss) == 0 { return nil }
+	r = unsafe.Slice((*mtup)(rootAlloc(g, uintptr(len(ss)) * unsafe.Sizeof(mtup{}))), len(ss))
 	for i := 0; i < len(ss); i++ {
 		r[i] = mtup{rootStrs(g, ss[i].args), rootStr(g, ss[i].site)}
 	}
@@ -276,7 +254,7 @@ func lineOffsets(src []byte) (off []int32) {
 	for i := int32(0); i < int32(len(src)); i++ {
 		if src[i] == '\n' {
 			off = mxutil.Ensure(off, 1)
-			off = push(off, i+1)
+			off = push(off, i + 1)
 		}
 	}
 	return off
@@ -284,20 +262,14 @@ func lineOffsets(src []byte) (off []int32) {
 
 func offset(fr *fileRec, p token.Pos) (n int32) {
 	ln := int32(p.Line())
-	if ln <= 0 || ln > int32(len(fr.lineOff)) {
-		return -1
-	}
-	return fr.lineOff[ln-1] + int32(p.Col()) - 1
+	if ln <= 0 || ln > int32(len(fr.lineOff)) { return -1 }
+	return fr.lineOff[ln - 1] + int32(p.Col()) - 1
 }
 
-func strContains(s, sub string) (ok bool) {
-	if len(sub) == 0 {
-		return true
-	}
-	for i := int32(0); i+int32(len(sub)) <= int32(len(s)); i++ {
-		if s[i:i+int32(len(sub))] == sub {
-			return true
-		}
+func strContains(s string, sub string) (ok bool) {
+	if len(sub) == 0 { return true }
+	for i := int32(0); i + int32(len(sub)) <= int32(len(s)); i++ {
+		if s[i:i + int32(len(sub))] == sub { return true }
 	}
 	return false
 }
@@ -306,24 +278,19 @@ func isIdentByte(b byte) (ok bool) {
 	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
 
-// skipLitOrComment advances past a comment or quoted literal at i, or returns i.
+// skipLitOrComment advances past a comment or quoted literal at i, or returns
+// i.
 func skipLitOrComment(src []byte, i int32) (next int32) {
 	n := int32(len(src))
-	if i+1 < n && src[i] == '/' && src[i+1] == '/' {
+	if i + 1 < n && src[i] == '/' && src[i + 1] == '/' {
 		i += 2
-		for i < n && src[i] != '\n' {
-			i++
-		}
+		for i < n && src[i] != '\n' { i++ }
 		return i
 	}
-	if i+1 < n && src[i] == '/' && src[i+1] == '*' {
+	if i + 1 < n && src[i] == '/' && src[i + 1] == '*' {
 		i += 2
-		for i+1 < n && !(src[i] == '*' && src[i+1] == '/') {
-			i++
-		}
-		if i+1 < n {
-			i += 2
-		}
+		for i + 1 < n && !(src[i] == '*' && src[i + 1] == '/') { i++ }
+		if i + 1 < n { i += 2 }
 		return i
 	}
 	if src[i] == '"' || src[i] == '\'' {
@@ -334,21 +301,15 @@ func skipLitOrComment(src []byte, i int32) (next int32) {
 				i += 2
 				continue
 			}
-			if src[i] == q {
-				return i + 1
-			}
+			if src[i] == q { return i + 1 }
 			i++
 		}
 		return i
 	}
 	if src[i] == '`' {
 		i++
-		for i < n && src[i] != '`' {
-			i++
-		}
-		if i < n {
-			i++
-		}
+		for i < n && src[i] != '`' { i++ }
+		if i < n { i++ }
 		return i
 	}
 	return i
@@ -364,13 +325,9 @@ func findClose(src []byte, open int32, ob byte, cb byte) (idx int32) {
 			i = j
 			continue
 		}
-		if src[i] == ob {
-			depth++
-		} else if src[i] == cb {
+		if src[i] == ob { depth++ } else if src[i] == cb {
 			depth--
-			if depth == 0 {
-				return i
-			}
+			if depth == 0 { return i }
 		}
 		i++
 	}
@@ -386,9 +343,7 @@ func findByteOutside(src []byte, from int32, want byte) (idx int32) {
 			i = j
 			continue
 		}
-		if src[i] == want {
-			return i
-		}
+		if src[i] == want { return i }
 		i++
 	}
 	return -1
@@ -400,8 +355,8 @@ func declStart(fr *fileRec, fd *syntax.FuncDecl) (start int32) {
 	// not immediately before the name. Find it on the declaration's line.
 	lineS := lineStartAt(fr.src, nm)
 	start = nm
-	for i := lineS; i+4 <= nm; i++ {
-		if string(fr.src[i:i+4]) == "func" && (i+4 == int32(len(fr.src)) || !isIdentByte(fr.src[i+4])) {
+	for i := lineS; i + 4 <= nm; i++ {
+		if string(fr.src[i:i + 4]) == "func" && (i + 4 == int32(len(fr.src)) || !isIdentByte(fr.src[i + 4])) {
 			start = i
 			break
 		}
@@ -410,17 +365,13 @@ func declStart(fr *fileRec, fd *syntax.FuncDecl) (start int32) {
 	// //:build or //:linkdata behind would attach it to the next declaration.
 	for start > 0 {
 		ls := lineStartAt(fr.src, start)
-		if ls == 0 {
-			break
-		}
+		if ls == 0 { break }
 		prevEnd := ls - 1
 		prevStart := lineStartAt(fr.src, prevEnd)
 		line := trim(string(fr.src[prevStart:prevEnd]))
 		if len(line) >= 2 && line[0] == '/' && line[1] == '/' {
 			start = prevStart
-		} else {
-			break
-		}
+		} else { break }
 	}
 	return start
 }
@@ -431,9 +382,7 @@ func declEnd(fr *fileRec, fd *syntax.FuncDecl) (end int32) {
 		b := offset(fr, fd.Body.Pos())
 		if b >= 0 {
 			closeIdx := findClose(fr.src, b, '{', '}')
-			if closeIdx >= 0 {
-				return closeIdx + 1
-			}
+			if closeIdx >= 0 { return closeIdx + 1 }
 		}
 	}
 	// Bodyless signature: end at the newline at depth 0.
@@ -447,31 +396,21 @@ func declEnd(fr *fileRec, fd *syntax.FuncDecl) (end int32) {
 			continue
 		}
 		c := fr.src[i]
-		if c == '(' || c == '[' || c == '{' {
-			depth++
-		} else if c == ')' || c == ']' || c == '}' {
+		if c == '(' || c == '[' || c == '{' { depth++ } else if c == ')' || c == ']' || c == '}' {
 			depth--
-		} else if c == '\n' && depth == 0 {
-			return i
-		}
+		} else if c == '\n' && depth == 0 { return i }
 		i++
 	}
 	return n
 }
 
 func tparamSpan(fr *fileRec, fd *syntax.FuncDecl) (start int32, end int32) {
-	if fd.Name == nil {
-		return -1, -1
-	}
+	if fd.Name == nil { return -1, -1 }
 	from := offset(fr, fd.Name.Pos()) + int32(len(fd.Name.Value))
 	lb := findByteOutside(fr.src, from, '[')
-	if lb < 0 {
-		return -1, -1
-	}
+	if lb < 0 { return -1, -1 }
 	rb := findClose(fr.src, lb, '[', ']')
-	if rb < 0 {
-		return -1, -1
-	}
+	if rb < 0 { return -1, -1 }
 	return lb, rb + 1
 }
 
@@ -481,7 +420,7 @@ func trim(s string) (out string) {
 	for a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r') {
 		a++
 	}
-	for b > a && (s[b-1] == ' ' || s[b-1] == '\t' || s[b-1] == '\n' || s[b-1] == '\r') {
+	for b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\n' || s[b - 1] == '\r') {
 		b--
 	}
 	return s[a:b]
@@ -498,9 +437,7 @@ func splitArgs(src []byte) (out []string) {
 			continue
 		}
 		c := src[i]
-		if c == '(' || c == '[' || c == '{' {
-			depth++
-		} else if c == ')' || c == ']' || c == '}' {
+		if c == '(' || c == '[' || c == '{' { depth++ } else if c == ')' || c == ']' || c == '}' {
 			depth--
 		} else if c == ',' && depth == 0 {
 			out = mxutil.Ensure(out, 1)
@@ -518,26 +455,18 @@ func splitArgs(src []byte) (out []string) {
 
 func typeArgText(fr *fileRec, ie *syntax.IndexExpr) (texts []string, openPos int32, closePos int32, ok bool) {
 	start := offset(fr, ie.Pos())
-	if start < 0 {
-		return nil, -1, -1, false
-	}
+	if start < 0 { return nil, -1, -1, false }
 	lb := findByteOutside(fr.src, start, '[')
-	if lb < 0 {
-		return nil, -1, -1, false
-	}
+	if lb < 0 { return nil, -1, -1, false }
 	rb := findClose(fr.src, lb, '[', ']')
-	if rb < 0 {
-		return nil, -1, -1, false
-	}
-	return splitArgs(fr.src[lb+1 : rb]), lb, rb + 1, true
+	if rb < 0 { return nil, -1, -1, false }
+	return splitArgs(fr.src[lb + 1:rb]), lb, rb + 1, true
 }
 
 func join(ss []string, sep string) (r string) {
 	r := ""
 	for i := 0; i < len(ss); i++ {
-		if i > 0 {
-			r = r | sep
-		}
+		if i > 0 { r = r | sep }
 		r = r | ss[i]
 	}
 	return r
@@ -556,7 +485,7 @@ func hex16(v uint64) (s string) {
 	var hexdigits = "0123456789abcdef"
 	var b [16]byte
 	for i := int32(15); i >= 0; i-- {
-		b[i] = hexdigits[v&15]
+		b[i] = hexdigits[v & 15]
 		v = v >> 4
 	}
 	return string(b[:])
@@ -566,9 +495,7 @@ func stripSpaces(s string) (r string) {
 	r := ""
 	for i := int32(0); i < int32(len(s)); i++ {
 		c := s[i]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			continue
-		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' { continue }
 		r = r | string([]byte{c})
 	}
 	return r
@@ -585,13 +512,9 @@ func packageNameTaken(g *state, name string) (ok bool) {
 		for di := 0; di < len(ds); di++ {
 			switch d := ds[di].(type) {
 			case *syntax.FuncDecl:
-				if d.Name != nil && d.Name.Value == name {
-					return true
-				}
+				if d.Name != nil && d.Name.Value == name { return true }
 			case *syntax.TypeDecl:
-				if d.Name != nil && d.Name.Value == name {
-					return true
-				}
+				if d.Name != nil && d.Name.Value == name { return true }
 			case *syntax.VarDecl:
 				for ni := 0; ni < len(d.NameList); ni++ {
 					if d.NameList[ni] != nil && d.NameList[ni].Value == name {
@@ -614,17 +537,11 @@ func substText(s string, subst map[string]string) (r string) {
 	r := ""
 	i := int32(0)
 	for i < int32(len(s)) {
-		if isIdentByte(s[i]) && (i == 0 || !isIdentByte(s[i-1])) {
+		if isIdentByte(s[i]) && (i == 0 || !isIdentByte(s[i - 1])) {
 			j := i
-			for j < int32(len(s)) && isIdentByte(s[j]) {
-				j++
-			}
+			for j < int32(len(s)) && isIdentByte(s[j]) { j++ }
 			w := s[i:j]
-			if v, ok := subst[w]; ok {
-				r = r | v
-			} else {
-				r = r | w
-			}
+			if v, ok := subst[w]; ok { r = r | v } else { r = r | w }
 			i = j
 			continue
 		}
@@ -634,7 +551,7 @@ func substText(s string, subst map[string]string) (r string) {
 	return r
 }
 
-func addEdit(ins *instance, fr *fileRec, start, end int32, text string) {
+func addEdit(ins *instance, fr *fileRec, start int32, end int32, text string) {
 	if start < 0 || end < start {
 		fail(fr.state, "bad edit span")
 		return
@@ -673,13 +590,11 @@ func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 		x, _ := syntax.AsName(e)
 		if v, ok := subst[x.Value]; ok {
 			s := offset(fr, x.Pos())
-			addEdit(ins, fr, s, s+int32(len(x.Value)), v)
+			addEdit(ins, fr, s, s + int32(len(x.Value)), v)
 		}
 	case syntax.ExprOperation:
 		x, _ := syntax.AsOperation(e)
-		if x.Y == nil && x.Op == token.Mul {
-			walkType(ins, fr, subst, x.X)
-		}
+		if x.Y == nil && x.Op == token.Mul { walkType(ins, fr, subst, x.X) }
 	case syntax.ExprSliceType:
 		x, _ := syntax.AsSliceType(e)
 		walkType(ins, fr, subst, x.Elem)
@@ -714,9 +629,7 @@ func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 		if gt == nil {
 			if _, isSel := syntax.AsSelectorExpr(x.X); isSel {
 				fail(fr.state, "cross-package generic type use: unsupported")
-			} else {
-				fail(fr.state, "unsupported type expression")
-			}
+			} else { fail(fr.state, "unsupported type expression") }
 			return
 		}
 		texts, _, end, okArgs := typeArgText(fr, x)
@@ -725,9 +638,7 @@ func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 			return
 		}
 		args := concreteArgs(texts, subst)
-		if !checkTypeArgs(fr.state, gt.name, args) {
-			return
-		}
+		if !checkTypeArgs(fr.state, gt.name, args) { return }
 		ti := instantiateType(fr.state, gt, args)
 		if ti != nil {
 			start := offset(fr, x.X.Pos())
@@ -739,8 +650,8 @@ func walkType(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 			addEdit(ins, fr, start, end, repl)
 		}
 	case syntax.ExprSelector:
-		// package-qualified type; no local substitution
 	}
+	// package-qualified type; no local substitution
 }
 
 func walkFields(ins *instance, fr *fileRec, subst map[string]string, fs []*syntax.Field) {
@@ -754,30 +665,22 @@ func walkFields(ins *instance, fr *fileRec, subst map[string]string, fs []*synta
 func isPkgAlias(fr *fileRec, name string) (ok bool) {
 	for i := 0; i < len(fr.ast.DeclList); i++ {
 		d, isImport := fr.ast.DeclList[i].(*syntax.ImportDecl)
-		if !isImport {
-			continue
-		}
+		if !isImport { continue }
 		if d.LocalPkgName != nil {
-			if d.LocalPkgName.Value == name {
-				return true
-			}
+			if d.LocalPkgName.Value == name { return true }
 		} else if d.Path != nil {
-			if pathBaseName(unquote(d.Path.Value)) == name {
-				return true
-			}
+			if pathBaseName(unquote(d.Path.Value)) == name { return true }
 		}
 	}
 	return false
 }
 
-func genKey(pkgPath, name string) (k string) {
+func genKey(pkgPath string, name string) (k string) {
 	return pkgPath | "|" | name
 }
 
 func basicTypeArg(a string) (ok bool) {
-	if a == "" {
-		return false
-	}
+	if a == "" { return false }
 	for i := int32(0); i < int32(len(a)); i++ {
 		c := a[i]
 		if c == '.' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' {
@@ -791,23 +694,17 @@ func basicTypeArg(a string) (ok bool) {
 	return false
 }
 
-func genericByName(g *state, pkgPath, name string) (gf *gfunc) {
+func genericByName(g *state, pkgPath string, name string) (gf *gfunc) {
 	return g.generics[genKey(pkgPath, name)]
 }
 
 func importPath(fr *fileRec, alias string) (p string) {
 	for i := 0; i < len(fr.ast.DeclList); i++ {
 		d, isImp := fr.ast.DeclList[i].(*syntax.ImportDecl)
-		if !isImp || d.Path == nil {
-			continue
-		}
+		if !isImp || d.Path == nil { continue }
 		local := pathBaseName(unquote(d.Path.Value))
-		if d.LocalPkgName != nil {
-			local = d.LocalPkgName.Value
-		}
-		if local == alias {
-			return unquote(d.Path.Value)
-		}
+		if d.LocalPkgName != nil { local = d.LocalPkgName.Value }
+		if local == alias { return unquote(d.Path.Value) }
 	}
 	return ""
 }
@@ -821,17 +718,14 @@ func genericUse(g *state, fr *fileRec, e syntax.Expr) (gf *gfunc, qual string) {
 	case syntax.ExprSelector:
 		x, _ := syntax.AsSelectorExpr(e)
 		base, isName := syntax.AsName(x.X)
-		if !isName {
-			return nil, ""
-		}
+		if !isName { return nil, "" }
 		p := importPath(fr, base.Value)
-		if p == "" {
-			return nil, ""
-		}
+		if p == "" { return nil, "" }
 		return genericByName(g, p, x.Sel.Value), base.Value | "."
 	}
 	return nil, ""
 }
+
 func checkTypeArgs(g *state, what string, args []string) (ok bool) {
 	for i := 0; i < len(args); i++ {
 		if strContains(args[i], "[") {
@@ -870,9 +764,7 @@ func splitCommas(s string) (out []string) {
 	start := int32(0)
 	for i := int32(0); i < int32(len(s)); i++ {
 		c := s[i]
-		if c == '[' || c == '(' || c == '{' {
-			depth++
-		} else if c == ']' || c == ')' || c == '}' {
+		if c == '[' || c == '(' || c == '{' { depth++ } else if c == ']' || c == ')' || c == '}' {
 			depth--
 		} else if c == ',' && depth == 0 {
 			out = mxutil.Ensure(out, 1)
@@ -895,21 +787,13 @@ func loadManifest(g *state, path string) {
 	lines := splitLines(data)
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if line == "" {
-			continue
-		}
+		if line == "" { continue }
 		fs := splitTabs(line)
-		if len(fs) < 6 || fs[0] != "F" {
-			continue
-		}
-		if fs[1] != g.pkgName {
-			continue
-		}
+		if len(fs) < 6 || fs[0] != "F" { continue }
+		if fs[1] != g.pkgName { continue }
 		args := splitCommas(fs[5])
 		site := ""
-		if len(fs) > 6 {
-			site = fs[6]
-		}
+		if len(fs) > 6 { site = fs[6] }
 		mk := rootStr(g, fs[2])
 		dup := false
 		for j := 0; j < len(g.manifest[mk]); j++ {
@@ -923,9 +807,7 @@ func loadManifest(g *state, path string) {
 			g.manifest[mk] = push(g.manifest[mk], mtup{args, site})
 		}
 	}
-	for k, v := range g.manifest {
-		g.manifest[k] = rootMtups(g, v)
-	}
+	for k, v := range g.manifest { g.manifest[k] = rootMtups(g, v) }
 }
 
 func splitLines(data []byte) (out []string) {
@@ -953,20 +835,16 @@ func siteLine(site string) (file string, line int32) {
 			last = i
 		}
 	}
-	if last < 0 || prev < 0 {
-		return "", -1
-	}
+	if last < 0 || prev < 0 { return "", -1 }
 	file = site[:prev]
-	line = parseI32(site[prev+1 : last])
+	line = parseI32(site[prev + 1:last])
 	return file, line
 }
 
 func parseI32(s string) (n int32) {
 	for i := int32(0); i < int32(len(s)); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return n
-		}
-		n = n*10 + int32(s[i]-'0')
+		if s[i] < '0' || s[i] > '9' { return n }
+		n = n * 10 + int32(s[i] - '0')
 	}
 	return n
 }
@@ -974,50 +852,34 @@ func parseI32(s string) (n int32) {
 func baseName(p string) (s string) {
 	n := int32(-1)
 	for i := int32(0); i < int32(len(p)); i++ {
-		if p[i] == '/' {
-			n = i
-		}
+		if p[i] == '/' { n = i }
 	}
-	return p[n+1:]
+	return p[n + 1:]
 }
 
 func manifestArgs(g *state, name string, fr *fileRec, pos token.Pos) (args []string, ok bool) {
 	ts := g.manifest[name]
-	if len(ts) == 0 {
-		return nil, false
-	}
+	if len(ts) == 0 { return nil, false }
 	line := int32(pos.Line())
 	match := int32(-1)
 	for i := 0; i < len(ts); i++ {
 		f, l := siteLine(ts[i].site)
 		if f != "" && baseName(f) == fr.name && l == line {
-			if match >= 0 {
-				return nil, false
-			}
+			if match >= 0 { return nil, false }
 			match = int32(i)
 		}
 	}
-	if match < 0 && len(ts) == 1 {
-		match = 0
-	}
-	if match < 0 {
-		return nil, false
-	}
+	if match < 0 && len(ts) == 1 { match = 0 }
+	if match < 0 { return nil, false }
 	out := []string{}
 	for i := 0; i < len(ts[match].args); i++ {
 		a := ts[match].args[i]
-		if a == "?" {
-			return nil, false
-		}
-		if len(a) > 8 && a[:8] == "untyped " {
-			a = a[8:]
-		}
+		if a == "?" { return nil, false }
+		if len(a) > 8 && a[:8] == "untyped " { a = a[8:] }
 		if dot := lastDot(a); dot >= 0 {
 			pfx := a[:dot]
-			if pfx != g.pkgName {
-				return nil, false
-			}
-			a = a[dot+1:]
+			if pfx != g.pkgName { return nil, false }
+			a = a[dot + 1:]
 		}
 		out = mxutil.Ensure(out, 1)
 		out = push(out, a)
@@ -1028,9 +890,7 @@ func manifestArgs(g *state, name string, fr *fileRec, pos token.Pos) (args []str
 func lastDot(s string) (n int32) {
 	n = -1
 	for i := int32(0); i < int32(len(s)); i++ {
-		if s[i] == '.' {
-			n = i
-		}
+		if s[i] == '.' { n = i }
 	}
 	return n
 }
@@ -1042,9 +902,7 @@ func instantiate(g *state, gf *gfunc, args []string) (ins *instance) {
 		norm = push(norm, stripSpaces(args[i]))
 	}
 	key := gf.name | "(" | join(norm, ",") | ")"
-	if ex, ok := g.insts[key]; ok {
-		return ex
-	}
+	if ex, ok := g.insts[key]; ok { return ex }
 	if len(args) != len(gf.tparams) {
 		fail(g, "wrong number of type arguments for " | gf.name)
 		return nil
@@ -1054,9 +912,7 @@ func instantiate(g *state, gf *gfunc, args []string) (ins *instance) {
 	ins.args = rootStrs(g, norm)
 	ins.key = rootStr(g, key)
 	ins.name = rootStr(g, mangled(gf.name, norm))
-	for packageNameTaken(g, ins.name) {
-		ins.name = ins.name | "_x"
-	}
+	for packageNameTaken(g, ins.name) { ins.name = ins.name | "_x" }
 	if prev, ok := g.names[ins.name]; ok && prev != key {
 		fail(g, "generated name collision: " | ins.name)
 		return nil
@@ -1068,9 +924,7 @@ func instantiate(g *state, gf *gfunc, args []string) (ins *instance) {
 	gf.insts = push(gf.insts, ins)
 	gf.insts = rootInstances(g, gf.insts)
 	subst := map[string]string{}
-	for i := 0; i < len(gf.tparams); i++ {
-		subst[gf.tparams[i]] = norm[i]
-	}
+	for i := 0; i < len(gf.tparams); i++ { subst[gf.tparams[i]] = norm[i] }
 	walkFields(ins, gf.fr, subst, gf.decl.Type.ParamList)
 	walkFields(ins, gf.fr, subst, gf.decl.Type.ResultList)
 	walkBlock(ins, gf.fr, subst, gf.decl.Body)
@@ -1081,18 +935,14 @@ func instantiate(g *state, gf *gfunc, args []string) (ins *instance) {
 
 func handleGenericIndex(ins *instance, fr *fileRec, subst map[string]string, ie *syntax.IndexExpr, record bool) {
 	gf, qual := genericUse(fr.state, fr, ie.X)
-	if gf == nil {
-		return
-	}
+	if gf == nil { return }
 	texts, _, end, ok := typeArgText(fr, ie)
 	if !ok {
 		fail(fr.state, "cannot read type arguments of " | gf.name)
 		return
 	}
 	args := concreteArgs(texts, subst)
-	if !checkTypeArgs(fr.state, gf.name, args) {
-		return
-	}
+	if !checkTypeArgs(fr.state, gf.name, args) { return }
 	if gf.pkgPath != fr.pkgPath {
 		for ai := 0; ai < len(args); ai++ {
 			if !basicTypeArg(args[ai]) {
@@ -1102,9 +952,7 @@ func handleGenericIndex(ins *instance, fr *fileRec, subst map[string]string, ie 
 		}
 	}
 	nested := instantiate(fr.state, gf, args)
-	if nested == nil || !record {
-		return
-	}
+	if nested == nil || !record { return }
 	start := offset(fr, ie.X.Pos())
 	repl := qual | nested.name
 	if sel, isSel := syntax.AsSelectorExpr(ie.X); isSel {
@@ -1115,9 +963,7 @@ func handleGenericIndex(ins *instance, fr *fileRec, subst map[string]string, ie 
 }
 
 func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr) {
-	if e == nil {
-		return
-	}
+	if e == nil { return }
 	switch e.KindOf() {
 	case *syntax.Name, *syntax.BasicLit:
 	case syntax.ExprParen:
@@ -1143,49 +989,39 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 	case syntax.ExprCall:
 		x, _ := syntax.AsCallExpr(e)
 		if n, isName := syntax.AsName(x.Fun); isName && (n.Value == "__slicealloc" || n.Value == "__ptralloc") {
-			if len(x.ArgList) > 0 {
-				walkType(ins, fr, subst, x.ArgList[0])
-			}
+			if len(x.ArgList) > 0 { walkType(ins, fr, subst, x.ArgList[0]) }
 			for i := 1; i < len(x.ArgList); i++ {
 				walkExpr(ins, fr, subst, x.ArgList[i])
 			}
 			return
 		}
 		if gf, qual := genericUse(fr.state, fr, x.Fun); gf != nil {
-			// Inferred call: use the compiler's resolved tuple when it is unique
-			// for this declaration in this package. Ambiguity is an error, not a
-			// guess.
+			// Inferred call: use the compiler's resolved tuple when it is
+			// unique for this declaration in this package. Ambiguity is an
+			// error, not a guess.
 			args, okArgs := manifestArgs(fr.state, gf.name, fr, x.Fun.Pos())
 			if !okArgs {
 				fail(fr.state, "no unique manifest type arguments for " | gf.name | "; pass -manifest or use explicit type arguments")
 				return
 			}
 			nested := instantiate(fr.state, gf, args)
-			if nested == nil {
-				return
-			}
+			if nested == nil { return }
 			s := offset(fr, x.Fun.Pos())
-			addEdit(ins, fr, s, s+int32(len(gf.name)), qual | nested.name)
+			addEdit(ins, fr, s, s + int32(len(gf.name)), qual | nested.name)
 		} else if ie, isIdx := syntax.AsIndexExpr(x.Fun); isIdx {
 			handleGenericIndex(ins, fr, subst, ie, true)
 		} else if n, isName := syntax.AsName(x.Fun); isName {
 			if v, isParam := subst[n.Value]; isParam {
 				s := offset(fr, n.Pos())
-				addEdit(ins, fr, s, s+int32(len(n.Value)), v)
-			} else {
-				walkExpr(ins, fr, subst, x.Fun)
-			}
-		} else {
-			walkExpr(ins, fr, subst, x.Fun)
-		}
+				addEdit(ins, fr, s, s + int32(len(n.Value)), v)
+			} else { walkExpr(ins, fr, subst, x.Fun) }
+		} else { walkExpr(ins, fr, subst, x.Fun) }
 		for i := 0; i < len(x.ArgList); i++ {
 			walkExpr(ins, fr, subst, x.ArgList[i])
 		}
 	case syntax.ExprCompositeLit:
 		x, _ := syntax.AsCompositeLit(e)
-		if x.Type != nil {
-			walkType(ins, fr, subst, x.Type)
-		}
+		if x.Type != nil { walkType(ins, fr, subst, x.Type) }
 		for i := 0; i < len(x.ElemList); i++ {
 			walkExpr(ins, fr, subst, x.ElemList[i])
 		}
@@ -1203,9 +1039,7 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 		walkExpr(ins, fr, subst, x.X)
 	case syntax.ExprFuncLit:
 		x, _ := syntax.AsFuncLit(e)
-		if x.Type != nil {
-			walkType(ins, fr, subst, x.Type)
-		}
+		if x.Type != nil { walkType(ins, fr, subst, x.Type) }
 		walkBlock(ins, fr, subst, x.Body)
 	case syntax.ExprList:
 		x, _ := syntax.AsListExpr(e)
@@ -1219,9 +1053,7 @@ func walkExpr(ins *instance, fr *fileRec, subst map[string]string, e syntax.Expr
 }
 
 func walkSimple(ins *instance, fr *fileRec, subst map[string]string, s syntax.SimpleStmt) {
-	if s == nil {
-		return
-	}
+	if s == nil { return }
 	switch x := s.(type) {
 	case *syntax.AssignStmt:
 		walkExpr(ins, fr, subst, x.Lhs)
@@ -1242,9 +1074,7 @@ func walkSimple(ins *instance, fr *fileRec, subst map[string]string, s syntax.Si
 }
 
 func walkStmt(ins *instance, fr *fileRec, subst map[string]string, s syntax.Stmt) {
-	if s == nil {
-		return
-	}
+	if s == nil { return }
 	switch x := s.(type) {
 	case *syntax.BlockStmt:
 		walkBlock(ins, fr, subst, x)
@@ -1296,29 +1126,21 @@ func walkStmt(ins *instance, fr *fileRec, subst map[string]string, s syntax.Stmt
 }
 
 func walkBlock(ins *instance, fr *fileRec, subst map[string]string, b *syntax.BlockStmt) {
-	if b == nil {
-		return
-	}
-	for i := 0; i < len(b.List); i++ {
-		walkStmt(ins, fr, subst, b.List[i])
-	}
+	if b == nil { return }
+	for i := 0; i < len(b.List); i++ { walkStmt(ins, fr, subst, b.List[i]) }
 }
 
 func walkDecl(ins *instance, fr *fileRec, subst map[string]string, d syntax.Decl) {
 	switch x := d.(type) {
 	case *syntax.FuncDecl:
-		if len(x.TParamList) > 0 {
-			return
-		}
+		if len(x.TParamList) > 0 { return }
 		if x.Type != nil {
 			walkFields(ins, fr, subst, x.Type.ParamList)
 			walkFields(ins, fr, subst, x.Type.ResultList)
 		}
 		walkBlock(ins, fr, subst, x.Body)
 	case *syntax.TypeDecl:
-		if len(x.TParamList) > 0 {
-			return
-		}
+		if len(x.TParamList) > 0 { return }
 		walkType(ins, fr, subst, x.Type)
 	case *syntax.VarDecl:
 		walkType(ins, fr, subst, x.Type)
@@ -1332,18 +1154,12 @@ func walkDecl(ins *instance, fr *fileRec, subst map[string]string, d syntax.Decl
 func packageImports(fr *fileRec) (out []string) {
 	for i := 0; i < len(fr.ast.DeclList); i++ {
 		d, isImp := fr.ast.DeclList[i].(*syntax.ImportDecl)
-		if !isImp || d.Path == nil {
-			continue
-		}
+		if !isImp || d.Path == nil { continue }
 		p := unquote(d.Path.Value)
-		if p == "unsafe" || p == "C" {
-			continue
-		}
+		if p == "unsafe" || p == "C" { continue }
 		dup := false
 		for j := 0; j < len(out); j++ {
-			if out[j] == p {
-				dup = true
-			}
+			if out[j] == p { dup = true }
 		}
 		if !dup {
 			out = mxutil.Ensure(out, 1)
@@ -1359,13 +1175,9 @@ func packageImports(fr *fileRec) (out []string) {
 // Keeping the declaration pointers into a copy made in this frame would leave
 // every generic declaration pointing at a dead frame the moment this returns.
 func loadPackageOne(g *state, path string) (asts []*syntax.File, imports []string) {
-	if g.pkgs[path] {
-		return nil, nil
-	}
+	if g.pkgs[path] { return nil, nil }
 	dir := g.root | "/src/" | path
-	if path == "." {
-		dir = g.root
-	}
+	if path == "." { dir = g.root }
 	g.pkgs[rootStr(g, path)] = true
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -1375,11 +1187,9 @@ func loadPackageOne(g *state, path string) (asts []*syntax.File, imports []strin
 	names := []string{}
 	others := []string{}
 	for k := 0; k < len(entries); k++ {
-		if entries[k].IsDir() {
-			continue
-		}
+		if entries[k].IsDir() { continue }
 		n := entries[k].Name()
-		if len(n) > 3 && n[len(n)-3:] == ".mx" {
+		if len(n) > 3 && n[len(n) - 3:] == ".mx" {
 			names = mxutil.Ensure(names, 1)
 			names = push(names, n)
 		} else {
@@ -1388,22 +1198,18 @@ func loadPackageOne(g *state, path string) (asts []*syntax.File, imports []strin
 		}
 	}
 	for si := 1; si < len(names); si++ {
-		for sj := si; sj > 0 && names[sj] < names[sj-1]; sj-- {
-			names[sj], names[sj-1] = names[sj-1], names[sj]
+		for sj := si; sj > 0 && names[sj] < names[sj - 1]; sj-- {
+			names[sj], names[sj - 1] = names[sj - 1], names[sj]
 		}
 	}
 	for nk := 0; nk < len(names); nk++ {
 		fr, ast := loadFile(g, dir, names[nk])
-		if fr == nil {
-			continue
-		}
+		if fr == nil { continue }
 		fr.ast = ast
 		fr.pkgPath = rootStr(g, path)
 		fr.pkgDir = rootStr(g, dir)
 		fr.outDir = rootStr(g, g.outRoot | "/src/" | path)
-		if path == "." {
-			fr.outDir = rootStr(g, g.outRoot)
-		}
+		if path == "." { fr.outDir = rootStr(g, g.outRoot) }
 		if fr.ast.PkgName != nil {
 			fr.pkgName = rootStr(g, fr.ast.PkgName.Value)
 		}
@@ -1420,9 +1226,7 @@ func loadPackageOne(g *state, path string) (asts []*syntax.File, imports []strin
 		for ii := 0; ii < len(imps); ii++ {
 			dup := false
 			for ij := 0; ij < len(imports); ij++ {
-				if imports[ij] == imps[ii] {
-					dup = true
-				}
+				if imports[ij] == imps[ii] { dup = true }
 			}
 			if !dup {
 				imports = mxutil.Ensure(imports, 1)
@@ -1435,7 +1239,7 @@ func loadPackageOne(g *state, path string) (asts []*syntax.File, imports []strin
 	return asts, imports
 }
 
-func loadFile(g *state, dir, name string) (fr *fileRec, ast *syntax.File) {
+func loadFile(g *state, dir string, name string) (fr *fileRec, ast *syntax.File) {
 	path := dir | "/" | name
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -1448,17 +1252,18 @@ func loadFile(g *state, dir, name string) (fr *fileRec, ast *syntax.File) {
 	data = mxsrc.RewriteChanMakeLiterals(data)
 	data = mxsrc.RewriteSliceMakeLiterals(data)
 	// The parser's Name.Value strings alias the source buffer it was given, so
-	// the buffer must already be the long-lived copy. Parsing the frame copy and
-	// copying afterwards leaves every identifier pointing at a dead frame.
+	// the buffer must already be the long-lived copy. Parsing the frame copy
+	// and copying afterwards leaves every identifier pointing at a dead frame.
 	data = rootBytes(g, data)
-	// A parser allocates node structs from its arena but builds every declaration
-	// and body SLICE with push(), which uses the function frame. Copying that AST
-	// with the return protocol relocates the slices but not the interface-typed
-	// pointees inside them, and the frame is recycled - the observed SIGSEGV in
-	// walkFields read a garbage MethodList. ParseBytesArenaInto takes the arena
-	// explicitly, so the whole AST (nodes, slices and strings) is built in one
-	// arena that lives for the run, and the tree is written through the caller's
-	// pointer instead of being returned (a returned *File is deep-copied).
+	// A parser allocates node structs from its arena but builds every
+	// declaration and body SLICE with push(), which uses the function frame.
+	// Copying that AST with the return protocol relocates the slices but not
+	// the interface-typed pointees inside them, and the frame is recycled - the
+	// observed SIGSEGV in walkFields read a garbage MethodList.
+	// ParseBytesArenaInto takes the arena explicitly, so the whole AST (nodes,
+	// slices and strings) is built in one arena that lives for the run, and the
+	// tree is written through the caller's pointer instead of being returned (a
+	// returned *File is deep-copied).
 	var f *syntax.File
 	syntax.ParseBytesArenaInto(&f, token.NewFileBase(path), data, nil, nil, 0, g.arena)
 	if f == nil {
@@ -1475,26 +1280,18 @@ func loadFile(g *state, dir, name string) (fr *fileRec, ast *syntax.File) {
 }
 
 func bracketSpan(fr *fileRec, namePos int32, nameLen int32) (start int32, end int32) {
-	lb := findByteOutside(fr.src, namePos+nameLen, '[')
-	if lb < 0 {
-		return -1, -1
-	}
+	lb := findByteOutside(fr.src, namePos + nameLen, '[')
+	if lb < 0 { return -1, -1 }
 	rb := findClose(fr.src, lb, '[', ']')
-	if rb < 0 {
-		return -1, -1
-	}
+	if rb < 0 { return -1, -1 }
 	return lb, rb + 1
 }
 
 func typeDeclStart(fr *fileRec, td *syntax.TypeDecl) (start int32) {
 	nm := offset(fr, td.Name.Pos())
 	i := nm - 1
-	for i >= 0 && (fr.src[i] == ' ' || fr.src[i] == '\t') {
-		i--
-	}
-	if i >= 3 && string(fr.src[i-3:i+1]) == "type" {
-		return i - 3
-	}
+	for i >= 0 && (fr.src[i] == ' ' || fr.src[i] == '\t') { i-- }
+	if i >= 3 && string(fr.src[i - 3:i + 1]) == "type" { return i - 3 }
 	return nm
 }
 
@@ -1507,17 +1304,13 @@ func typeDeclEnd(fr *fileRec, td *syntax.TypeDecl) (end int32) {
 				lb := findByteOutside(fr.src, p, '{')
 				if lb >= 0 {
 					closeIdx := findClose(fr.src, lb, '{', '}')
-					if closeIdx >= 0 {
-						return closeIdx + 1
-					}
+					if closeIdx >= 0 { return closeIdx + 1 }
 				}
 			}
 		}
 	}
 	at := offset(fr, td.Pos())
-	if at < 0 {
-		at = typeDeclStart(fr, td)
-	}
+	if at < 0 { at = typeDeclStart(fr, td) }
 	return lineEndAt(fr.src, at)
 }
 
@@ -1529,17 +1322,14 @@ func genericTypeUse(g *state, fr *fileRec, e syntax.Expr) (gt *gtype, qual strin
 	case syntax.ExprSelector:
 		x, _ := syntax.AsSelectorExpr(e)
 		base, isName := syntax.AsName(x.X)
-		if !isName {
-			return nil, ""
-		}
+		if !isName { return nil, "" }
 		p := importPath(fr, base.Value)
-		if p == "" {
-			return nil, ""
-		}
+		if p == "" { return nil, "" }
 		return g.gtypes[genKey(p, x.Sel.Value)], base.Value | "."
 	}
 	return nil, ""
 }
+
 func instantiateType(g *state, gt *gtype, args []string) (ti *tinst) {
 	norm := []string{}
 	for i := 0; i < len(args); i++ {
@@ -1547,9 +1337,7 @@ func instantiateType(g *state, gt *gtype, args []string) (ti *tinst) {
 		norm = push(norm, stripSpaces(args[i]))
 	}
 	key := "T:" | gt.name | "(" | join(norm, ",") | ")"
-	if ex, ok := g.tinsts[key]; ok {
-		return ex
-	}
+	if ex, ok := g.tinsts[key]; ok { return ex }
 	if len(args) != len(gt.tparams) {
 		fail(g, "wrong number of type arguments for type " | gt.name)
 		return nil
@@ -1559,18 +1347,14 @@ func instantiateType(g *state, gt *gtype, args []string) (ti *tinst) {
 	ti.args = rootStrs(g, norm)
 	ti.key = rootStr(g, key)
 	ti.name = rootStr(g, "GT_" | gt.name | "_" | hex16(fnv64(key)))
-	for packageNameTaken(g, ti.name) {
-		ti.name = rootStr(g, ti.name | "_x")
-	}
+	for packageNameTaken(g, ti.name) { ti.name = rootStr(g, ti.name | "_x") }
 	ti.sink = (*instance)(rootAlloc(g, unsafe.Sizeof(instance{})))
 	g.tinsts[key] = ti
 	gt.insts = mxutil.Ensure(gt.insts, 1)
 	gt.insts = push(gt.insts, ti)
 	gt.insts = rootTinsts(g, gt.insts)
 	subst := map[string]string{}
-	for i := 0; i < len(gt.tparams); i++ {
-		subst[gt.tparams[i]] = norm[i]
-	}
+	for i := 0; i < len(gt.tparams); i++ { subst[gt.tparams[i]] = norm[i] }
 	walkType(ti.sink, gt.fr, subst, gt.decl.Type)
 	ti.sink.edits = rootEdits(g, ti.sink.edits)
 	for mi := 0; mi < len(gt.methods); mi++ {
@@ -1591,21 +1375,15 @@ func instantiateType(g *state, gt *gtype, args []string) (ti *tinst) {
 }
 
 func genericRecvType(g *state, fr *fileRec, recv *syntax.Field) (gt *gtype) {
-	if recv == nil || recv.Type == nil {
-		return nil
-	}
+	if recv == nil || recv.Type == nil { return nil }
 	t := recv.Type
 	if op, isOp := syntax.AsOperation(t); isOp && op.Y == nil && op.Op == token.Mul {
 		t = op.X
 	}
 	ie, isIdx := syntax.AsIndexExpr(t)
-	if !isIdx {
-		return nil
-	}
+	if !isIdx { return nil }
 	n, isName := syntax.AsName(ie.X)
-	if !isName {
-		return nil
-	}
+	if !isName { return nil }
 	return g.gtypes[genKey(fr.pkgPath, n.Value)]
 }
 
@@ -1614,13 +1392,9 @@ func collectMethods(g *state) {
 		fr := g.files[fi]
 		for i := 0; i < len(fr.ast.DeclList); i++ {
 			fd, isFd := fr.ast.DeclList[i].(*syntax.FuncDecl)
-			if !isFd || fd.Recv == nil {
-				continue
-			}
+			if !isFd || fd.Recv == nil { continue }
 			gt := genericRecvType(g, fr, fd.Recv)
-			if gt == nil {
-				continue
-			}
+			if gt == nil { continue }
 			if len(fd.TParamList) > 0 {
 				fail(g, "methods with their own type parameters are not implemented: " | fd.Name.Value)
 				continue
@@ -1634,9 +1408,7 @@ func collectMethods(g *state) {
 			gt.methods = push(gt.methods, m)
 		}
 	}
-	for _, gt := range g.gtypes {
-		gt.methods = rootMethods(g, gt.methods)
-	}
+	for _, gt := range g.gtypes { gt.methods = rootMethods(g, gt.methods) }
 }
 
 func collectGenerics(fr *fileRec) {
@@ -1673,15 +1445,9 @@ func collectGenerics(fr *fileRec) {
 			continue
 		}
 		fd, isFd := d.(*syntax.FuncDecl)
-		if !isFd {
-			continue
-		}
-		if fd.Recv != nil {
-			continue
-		}
-		if len(fd.TParamList) == 0 {
-			continue
-		}
+		if !isFd { continue }
+		if fd.Recv != nil { continue }
+		if len(fd.TParamList) == 0 { continue }
 		if fd.Body == nil {
 			fail(fr.state, "bodyless generic function is not implemented: " | fd.Name.Value)
 			continue
@@ -1724,13 +1490,9 @@ func collectUses(fr *fileRec) {
 	for i := 0; i < len(fr.ast.DeclList); i++ {
 		d := fr.ast.DeclList[i]
 		if fd, ok := d.(*syntax.FuncDecl); ok {
-			if len(fd.TParamList) > 0 {
-				continue
-			}
+			if len(fd.TParamList) > 0 { continue }
 			if fd.Recv != nil {
-				if genericRecvType(fr.state, fr, fd.Recv) != nil {
-					continue
-				}
+				if genericRecvType(fr.state, fr, fd.Recv) != nil { continue }
 			}
 			if fd.Type != nil {
 				walkFields(nil, fr, map[string]string{}, fd.Type.ParamList)
@@ -1748,8 +1510,8 @@ func applyEdits(g *state, src []byte, edits []edit) (out []byte) {
 	// insertion sort by start descending
 	es := edits
 	for i := 1; i < len(es); i++ {
-		for j := i; j > 0 && es[j].start > es[j-1].start; j-- {
-			es[j], es[j-1] = es[j-1], es[j]
+		for j := i; j > 0 && es[j].start > es[j - 1].start; j-- {
+			es[j], es[j - 1] = es[j - 1], es[j]
 		}
 	}
 	res := src
@@ -1776,26 +1538,20 @@ func applyEdits(g *state, src []byte, edits []edit) (out []byte) {
 
 func lineStartAt(src []byte, at int32) (start int32) {
 	i := at
-	for i > 0 && src[i-1] != '\n' {
-		i--
-	}
+	for i > 0 && src[i - 1] != '\n' { i-- }
 	return i
 }
 
 func lineEndAt(src []byte, at int32) (end int32) {
 	i := at
-	for i < int32(len(src)) && src[i] != '\n' {
-		i++
-	}
-	if i < int32(len(src)) {
-		return i + 1
-	}
+	for i < int32(len(src)) && src[i] != '\n' { i++ }
+	if i < int32(len(src)) { return i + 1 }
 	return i
 }
 
 func unquote(s string) (r string) {
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return s[1 : len(s)-1]
+	if len(s) >= 2 && s[0] == '"' && s[len(s) - 1] == '"' {
+		return s[1:len(s) - 1]
 	}
 	return s
 }
@@ -1803,24 +1559,18 @@ func unquote(s string) (r string) {
 func pathBaseName(p string) (r string) {
 	last := int32(-1)
 	for i := int32(0); i < int32(len(p)); i++ {
-		if p[i] == '/' {
-			last = i
-		}
+		if p[i] == '/' { last = i }
 	}
-	return p[last+1:]
+	return p[last + 1:]
 }
 
 func importLocal(d *syntax.ImportDecl) (name string, skip bool) {
 	if d.LocalPkgName != nil {
 		name = d.LocalPkgName.Value
-		if name == "_" || name == "." {
-			return name, true
-		}
+		if name == "_" || name == "." { return name, true }
 		return name, false
 	}
-	if d.Path == nil {
-		return "", true
-	}
+	if d.Path == nil { return "", true }
 	return pathBaseName(unquote(d.Path.Value)), false
 }
 
@@ -1828,9 +1578,7 @@ func importLocal(d *syntax.ImportDecl) (name string, skip bool) {
 // outside comments and literals. A conservative yes is safe: it keeps an import
 // the compiler will then judge.
 func usedName(src []byte, name string) (ok bool) {
-	if name == "" {
-		return true
-	}
+	if name == "" { return true }
 	i := int32(0)
 	n := int32(len(src))
 	for i < n {
@@ -1839,20 +1587,14 @@ func usedName(src []byte, name string) (ok bool) {
 			i = j
 			continue
 		}
-		if isIdentByte(src[i]) && (i == 0 || !isIdentByte(src[i-1])) {
+		if isIdentByte(src[i]) && (i == 0 || !isIdentByte(src[i - 1])) {
 			k := i
-			for k < n && isIdentByte(src[k]) {
-				k++
-			}
+			for k < n && isIdentByte(src[k]) { k++ }
 			word := string(src[i:k])
 			if word == name {
 				m := k
-				for m < n && (src[m] == ' ' || src[m] == '\t') {
-					m++
-				}
-				if m < n && src[m] == '.' {
-					return true
-				}
+				for m < n && (src[m] == ' ' || src[m] == '\t') { m++ }
+				if m < n && src[m] == '.' { return true }
 			}
 			i = k
 			continue
@@ -1865,25 +1607,15 @@ func usedName(src []byte, name string) (ok bool) {
 func importEdits(fr *fileRec, out []byte) (es []edit) {
 	for i := 0; i < len(fr.ast.DeclList); i++ {
 		d, isImport := fr.ast.DeclList[i].(*syntax.ImportDecl)
-		if !isImport {
-			continue
-		}
+		if !isImport { continue }
 		name, skip := importLocal(d)
-		if skip {
-			continue
-		}
-		if usedName(out, name) {
-			continue
-		}
+		if skip { continue }
+		if usedName(out, name) { continue }
 		at := int32(0)
-		if d.LocalPkgName != nil {
-			at = offset(fr, d.LocalPkgName.Pos())
-		} else if d.Path != nil {
+		if d.LocalPkgName != nil { at = offset(fr, d.LocalPkgName.Pos()) } else if d.Path != nil {
 			at = offset(fr, d.Path.Pos())
 		}
-		if at < 0 {
-			continue
-		}
+		if at < 0 { continue }
 		es = mxutil.Ensure(es, 1)
 		es = push(es, edit{lineStartAt(fr.src, at), lineEndAt(fr.src, at), ""})
 	}
@@ -1962,13 +1694,11 @@ func closureKey(g *state) (k string) {
 		paths = push(paths, p)
 	}
 	for i := 1; i < len(paths); i++ {
-		for j := i; j > 0 && paths[j] < paths[j-1]; j-- {
-			paths[j], paths[j-1] = paths[j-1], paths[j]
+		for j := i; j > 0 && paths[j] < paths[j - 1]; j-- {
+			paths[j], paths[j - 1] = paths[j - 1], paths[j]
 		}
 	}
-	for i := 0; i < len(paths); i++ {
-		hashBytes(&h, []byte(paths[i]))
-	}
+	for i := 0; i < len(paths); i++ { hashBytes(&h, []byte(paths[i])) }
 	for i := 0; i < len(g.files); i++ {
 		hashBytes(&h, []byte(g.files[i].pkgPath))
 		hashBytes(&h, g.files[i].src)
@@ -1976,69 +1706,53 @@ func closureKey(g *state) (k string) {
 	return hex16(h)
 }
 
-func copyTree(src, dst string) {
+func copyTree(src string, dst string) {
 	os.MkdirAll(dst, 0755)
 	entries, err := os.ReadDir(src)
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	for i := 0; i < len(entries); i++ {
 		n := entries[i].Name()
 		if entries[i].IsDir() {
-			copyTree(src|"/"|n, dst|"/"|n)
+			copyTree(src | "/" | n, dst | "/" | n)
 			continue
 		}
-		data, rerr := os.ReadFile(src|"/"|n)
-		if rerr == nil {
-			os.WriteFile(dst|"/"|n, data, 0644)
-		}
+		data, rerr := os.ReadFile(src | "/" | n)
+		if rerr == nil { os.WriteFile(dst | "/" | n, data, 0644) }
 	}
 }
 
 func cachePath(g *state) (p string) {
-	if g.cacheDir == "" || g.cacheKey == "" {
-		return ""
-	}
+	if g.cacheDir == "" || g.cacheKey == "" { return "" }
 	return g.cacheDir | "/" | g.cacheKey
 }
 
 func writePackage(g *state) {
-	type outFile struct {
-		dir  string
+	type outFile struct{
+		dir string
 		name string
 		data []byte
 	}
 	outs := []outFile{}
 	for fi := 0; fi < len(g.files); fi++ {
 		fr := g.files[fi]
-		if g.reused[fr.pkgPath] != "" {
-			continue
-		}
+		if g.reused[fr.pkgPath] != "" { continue }
 		edits := fr.edits
 		// generic declarations: replace each with its instances or remove it
 		for _, gf := range g.generics {
-			if gf.fr != fr {
-				continue
-			}
+			if gf.fr != fr { continue }
 			txt := ""
 			for ii := 0; ii < len(gf.insts); ii++ {
-				if ii > 0 {
-					txt = txt | "\n\n"
-				}
+				if ii > 0 { txt = txt | "\n\n" }
 				txt = txt | instanceText(gf.insts[ii])
 			}
 			edits = mxutil.Ensure(edits, 1)
 			edits = push(edits, edit{gf.start, gf.end, txt})
 		}
 		for _, gt := range g.gtypes {
-			if gt.fr != fr {
-				continue
-			}
+			if gt.fr != fr { continue }
 			txt := ""
 			for ii := 0; ii < len(gt.insts); ii++ {
-				if ii > 0 {
-					txt = txt | "\n\n"
-				}
+				if ii > 0 { txt = txt | "\n\n" }
 				txt = txt | typeInstanceText(gt.insts[ii])
 			}
 			edits = mxutil.Ensure(edits, 1)
@@ -2047,14 +1761,10 @@ func writePackage(g *state) {
 		for _, gt := range g.gtypes {
 			for mi := 0; mi < len(gt.methods); mi++ {
 				m := gt.methods[mi]
-				if m.gt.fr != fr {
-					continue
-				}
+				if m.gt.fr != fr { continue }
 				txt := ""
 				for ii := 0; ii < len(m.insts); ii++ {
-					if ii > 0 {
-						txt = txt | "\n\n"
-					}
+					if ii > 0 { txt = txt | "\n\n" }
 					txt = txt | methodInstanceText(m, m.insts[ii])
 				}
 				edits = mxutil.Ensure(edits, 1)
@@ -2073,14 +1783,10 @@ func writePackage(g *state) {
 		outs = mxutil.Ensure(outs, 1)
 		outs = push(outs, outFile{fr.outDir, fr.name, out})
 	}
-	if g.failed {
-		return
-	}
+	if g.failed { return }
 	for i := 0; i < len(g.files); i++ {
 		fr := g.files[i]
-		if g.reused[fr.pkgPath] != "" {
-			continue
-		}
+		if g.reused[fr.pkgPath] != "" { continue }
 		os.MkdirAll(fr.outDir, 0755)
 		for oi := 0; oi < len(fr.others); oi++ {
 			data, err := os.ReadFile(fr.pkgDir | "/" | fr.others[oi])
@@ -2100,8 +1806,8 @@ func sortedPkgPaths(g *state) (paths []string) {
 		paths = push(paths, p)
 	}
 	for i := 1; i < len(paths); i++ {
-		for j := i; j > 0 && paths[j] < paths[j-1]; j-- {
-			paths[j], paths[j-1] = paths[j-1], paths[j]
+		for j := i; j > 0 && paths[j] < paths[j - 1]; j-- {
+			paths[j], paths[j - 1] = paths[j - 1], paths[j]
 		}
 	}
 	return paths
@@ -2110,9 +1816,7 @@ func sortedPkgPaths(g *state) (paths []string) {
 func pkgSrcHash(g *state, path string) (k string) {
 	var h uint64 = 14695981039346656037
 	for fi := 0; fi < len(g.files); fi++ {
-		if g.files[fi].pkgPath != path {
-			continue
-		}
+		if g.files[fi].pkgPath != path { continue }
 		hashBytes(&h, []byte(g.files[fi].name))
 		hashBytes(&h, g.files[fi].src)
 	}
@@ -2129,9 +1833,7 @@ func stageKeyOf(g *state, target string) (k string) {
 	hashBytes(&h, []byte(target))
 	hashBytes(&h, []byte(g.triple))
 	paths := sortedPkgPaths(g)
-	for i := 0; i < len(paths); i++ {
-		hashBytes(&h, []byte(paths[i]))
-	}
+	for i := 0; i < len(paths); i++ { hashBytes(&h, []byte(paths[i])) }
 	for fi := 0; fi < len(g.files); fi++ {
 		hashBytes(&h, []byte(g.files[fi].pkgPath))
 		hashBytes(&h, g.files[fi].src)
@@ -2142,54 +1844,34 @@ func stageKeyOf(g *state, target string) (k string) {
 func safePkgName(pkg string) (s string) {
 	b := []byte{:len(pkg)}
 	for i := int32(0); i < int32(len(pkg)); i++ {
-		if pkg[i] == '/' {
-			b[i] = '_'
-		} else {
-			b[i] = pkg[i]
-		}
+		if pkg[i] == '/' { b[i] = '_' } else { b[i] = pkg[i] }
 	}
 	return string(b)
 }
 
-func writeStrFile(path, s string) {
-	os.WriteFile(path, []byte(s), 0644)
-}
+func writeStrFile(path string, s string) { os.WriteFile(path, []byte(s), 0644) }
 
 // copyMxh copies the compiler's own export blobs into meta/. The blob is the
 // compiler's answer for the emitted source; the stage never writes one itself.
 func copyMxh(g *state, root string) {
-	if g.mxhCache == "" {
-		return
-	}
+	if g.mxhCache == "" { return }
 	paths := sortedPkgPaths(g)
 	for i := 0; i < len(paths); i++ {
 		srcDir := g.mxhCache | "/pkg/" | safePkgName(paths[i])
 		entries, err := os.ReadDir(srcDir)
-		if err != nil {
-			continue
-		}
+		if err != nil { continue }
 		newest := ""
 		for e := 0; e < len(entries); e++ {
 			n := entries[e].Name()
-			if len(n) > 4 && n[len(n)-4:] == ".mxh" {
-				newest = n
-			}
+			if len(n) > 4 && n[len(n) - 4:] == ".mxh" { newest = n }
 		}
-		if newest == "" {
-			continue
-		}
+		if newest == "" { continue }
 		data, rerr := os.ReadFile(srcDir | "/" | newest)
-		if rerr != nil {
-			continue
-		}
-		if paths[i] == "." {
-			continue
-		}
+		if rerr != nil { continue }
+		if paths[i] == "." { continue }
 		out := root | "/meta/" | paths[i] | ".mxh"
 		d := lastSlash(paths[i])
-		if d >= 0 {
-			os.MkdirAll(root | "/meta/" | paths[i][:d+1], 0755)
-		} else {
+		if d >= 0 { os.MkdirAll(root | "/meta/" | paths[i][:d + 1], 0755) } else {
 			os.MkdirAll(root | "/meta", 0755)
 		}
 		os.WriteFile(out, data, 0644)
@@ -2199,27 +1881,21 @@ func copyMxh(g *state, root string) {
 func lastSlash(p string) (n int32) {
 	n = -1
 	for i := int32(0); i < int32(len(p)); i++ {
-		if p[i] == '/' {
-			n = i
-		}
+		if p[i] == '/' { n = i }
 	}
 	return n
 }
 
 func ownSymbols(g *state, path string) (own []string) {
 	for _, ins := range g.insts {
-		if ins.gf.pkgPath == path {
-			own = push(own, ins.name)
-		}
+		if ins.gf.pkgPath == path { own = push(own, ins.name) }
 	}
 	for _, ti := range g.tinsts {
-		if ti.gt.pkgPath == path {
-			own = push(own, ti.name)
-		}
+		if ti.gt.pkgPath == path { own = push(own, ti.name) }
 	}
 	for i := 1; i < len(own); i++ {
-		for j := i; j > 0 && own[j] < own[j-1]; j-- {
-			own[j], own[j-1] = own[j-1], own[j]
+		for j := i; j > 0 && own[j] < own[j - 1]; j-- {
+			own[j], own[j - 1] = own[j - 1], own[j]
 		}
 	}
 	return own
@@ -2234,8 +1910,8 @@ func depHashOf(g *state, path string) (k string) {
 		deps = push(deps, g.pkgDeps[path][i])
 	}
 	for i := 1; i < len(deps); i++ {
-		for j := i; j > 0 && deps[j] < deps[j-1]; j-- {
-			deps[j], deps[j-1] = deps[j-1], deps[j]
+		for j := i; j > 0 && deps[j] < deps[j - 1]; j-- {
+			deps[j], deps[j - 1] = deps[j - 1], deps[j]
 		}
 	}
 	var h uint64 = 14695981039346656037
@@ -2246,25 +1922,21 @@ func depHashOf(g *state, path string) (k string) {
 	return hex16(h)
 }
 
-type manEntry struct {
-	path    string
+type manEntry struct{
+	path string
 	srcHash string
 	depHash string
-	syms    string
-	stage   string
+	syms string
+	stage string
 }
 
 func readStageManifest(root string) (es []manEntry) {
 	data, err := os.ReadFile(root | "/link/manifest")
-	if err != nil {
-		return nil
-	}
+	if err != nil { return nil }
 	lines := splitLines(data)
 	for i := 0; i < len(lines); i++ {
 		fs := splitTabs(lines[i])
-		if len(fs) < 5 || fs[4] != "stage=generics/2" {
-			continue
-		}
+		if len(fs) < 5 || fs[4] != "stage=generics/2" { continue }
 		es = push(es, manEntry{fs[0], fs[1], fs[2], fs[3], fs[4]})
 	}
 	return es
@@ -2278,35 +1950,25 @@ func readStageManifest(root string) (es []manEntry) {
 func tryReuse(g *state, tmp string) {
 	base := g.cacheDir | "/1/generics"
 	entries, err := os.ReadDir(base)
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	roots := []string{}
 	for i := 0; i < len(entries); i++ {
-		if !entries[i].IsDir() {
-			continue
-		}
+		if !entries[i].IsDir() { continue }
 		n := entries[i].Name()
-		if strContains(n, ".tmp-") {
-			continue
-		}
+		if strContains(n, ".tmp-") { continue }
 		r := base | "/" | n
-		if _, serr := os.Stat(r | "/link/manifest"); serr != nil {
-			continue
-		}
+		if _, serr := os.Stat(r | "/link/manifest"); serr != nil { continue }
 		roots = push(roots, r)
 	}
 	for i := 1; i < len(roots); i++ {
-		for j := i; j > 0 && roots[j] < roots[j-1]; j-- {
-			roots[j], roots[j-1] = roots[j-1], roots[j]
+		for j := i; j > 0 && roots[j] < roots[j - 1]; j-- {
+			roots[j], roots[j - 1] = roots[j - 1], roots[j]
 		}
 	}
 	paths := sortedPkgPaths(g)
 	for pi := 0; pi < len(paths); pi++ {
 		p := paths[pi]
-		if p == "." {
-			continue
-		}
+		if p == "." { continue }
 		curSrc := pkgSrcHash(g, p)
 		curDep := depHashOf(g, p)
 		curSyms := join(ownSymbols(g, p), ",")
@@ -2320,21 +1982,15 @@ func tryReuse(g *state, tmp string) {
 					break
 				}
 			}
-			if !match {
-				continue
-			}
+			if !match { continue }
 			oldSrc := roots[ri] | "/src/" | p
 			st, serr := os.Stat(oldSrc)
-			if serr != nil || !st.IsDir() {
-				continue
-			}
+			if serr != nil || !st.IsDir() { continue }
 			copyTree(oldSrc, tmp | "/src/" | p)
 			oldMeta := roots[ri] | "/meta/" | p | ".mxh"
 			if _, merr := os.Stat(oldMeta); merr == nil {
 				d := lastSlash(p)
-				if d >= 0 {
-					os.MkdirAll(tmp | "/meta/" | p[:d+1], 0755)
-				} else {
+				if d >= 0 { os.MkdirAll(tmp | "/meta/" | p[:d + 1], 0755) } else {
 					os.MkdirAll(tmp | "/meta", 0755)
 				}
 				data, rerr := os.ReadFile(oldMeta)
@@ -2366,8 +2022,8 @@ func writeStageLinks(g *state, root string) {
 		syms = push(syms, ti.name | "\t" | ti.gt.pkgPath | "\tT")
 	}
 	for i := 1; i < len(syms); i++ {
-		for j := i; j > 0 && syms[j] < syms[j-1]; j-- {
-			syms[j], syms[j-1] = syms[j-1], syms[j]
+		for j := i; j > 0 && syms[j] < syms[j - 1]; j-- {
+			syms[j], syms[j - 1] = syms[j - 1], syms[j]
 		}
 	}
 	writeStrFile(root | "/link/symbols.txt", join(syms, "\n") | "\n")
@@ -2376,9 +2032,7 @@ func writeStageLinks(g *state, root string) {
 	for i := 0; i < len(paths); i++ {
 		own := ownSymbols(g, paths[i])
 		mark := "\tstage=generics/2"
-		if g.reused[paths[i]] != "" {
-			mark = mark | "\treused=1"
-		}
+		if g.reused[paths[i]] != "" { mark = mark | "\treused=1" }
 		man = push(man, paths[i] | "\t" | pkgSrcHash(g, paths[i]) | "\t" | depHashOf(g, paths[i]) | "\t" | join(own, ",") | mark)
 	}
 	writeStrFile(root | "/link/manifest", join(man, "\n") | "\n")
@@ -2390,12 +2044,8 @@ func writeStageLinks(g *state, root string) {
 // the files the stage just wrote, not its own model of them.
 func verifyOutput(g *state) {
 	names := []string{}
-	for _, gf := range g.generics {
-		names = push(names, gf.name)
-	}
-	for _, gt := range g.gtypes {
-		names = push(names, gt.name)
-	}
+	for _, gf := range g.generics { names = push(names, gf.name) }
+	for _, gt := range g.gtypes { names = push(names, gt.name) }
 	for fi := 0; fi < len(g.files); fi++ {
 		fr := g.files[fi]
 		path := fr.outDir | "/" | fr.name
@@ -2439,16 +2089,16 @@ func main() {
 	}
 	g := &state{}
 	g.arena = runtime.ArenaNew(16 * 1024 * 1024)
-	// One process-lifetime arena for the whole run: every map and record created
-	// below is allocated here and lives until the process exits. This is not a
-	// cache - it
-	// is what makes a pointer returned from a helper (a gfunc from the registry,
-	// a File from the parser) an alias rather than a deep copy relocated into a
-	// frame. The copy was the bug: instantiate() appended instances to a copy of
-	// the declaration and writePackage() emitted a slice with a nil in it.
+	// One process-lifetime arena for the whole run: every map and record
+	// created below is allocated here and lives until the process exits. This
+	// is not a cache - it is what makes a pointer returned from a helper (a
+	// gfunc from the registry, a File from the parser) an alias rather than a
+	// deep copy relocated into a frame. The copy was the bug: instantiate()
+	// appended instances to a copy of the declaration and writePackage()
+	// emitted a slice with a nil in it.
 	// SetCurrentArena replaces the TOP fnStack slot, so these literals land in
-	// g.arena; a nested helper call pushes its own frame above it and is freed at
-	// its return. UNRESOLVED (A1): that makes the destination a property of
+	// g.arena; a nested helper call pushes its own frame above it and is freed
+	// at its return. UNRESOLVED (A1): that makes the destination a property of
 	// global stack state rather than of the code, which is the pattern the
 	// memory gate denies. The permitted repair is to thread *Arena into the
 	// constructors and allocate with ArenaAlloc.
@@ -2484,17 +2134,17 @@ func main() {
 		argi = 3
 	}
 	for argi < int32(len(args)) {
-		if args[argi] == "-o" && argi+1 < int32(len(args)) {
-			outDir = args[argi+1]
+		if args[argi] == "-o" && argi + 1 < int32(len(args)) {
+			outDir = args[argi + 1]
 			argi += 2
-		} else if args[argi] == "-manifest" && argi+1 < int32(len(args)) {
-			manifestPath = args[argi+1]
+		} else if args[argi] == "-manifest" && argi + 1 < int32(len(args)) {
+			manifestPath = args[argi + 1]
 			argi += 2
-		} else if args[argi] == "-cache" && argi+1 < int32(len(args)) {
-			cacheDir = args[argi+1]
+		} else if args[argi] == "-cache" && argi + 1 < int32(len(args)) {
+			cacheDir = args[argi + 1]
 			argi += 2
-		} else if args[argi] == "-mxh-cache" && argi+1 < int32(len(args)) {
-			mxhCache = args[argi+1]
+		} else if args[argi] == "-mxh-cache" && argi + 1 < int32(len(args)) {
+			mxhCache = args[argi + 1]
 			argi += 2
 		} else if args[argi] == "-no-cache" {
 			useCache = false
@@ -2502,11 +2152,11 @@ func main() {
 		} else if args[argi] == "-verify" {
 			verify = true
 			argi++
-		} else if args[argi] == "-root" && argi+1 < int32(len(args)) {
-			root = args[argi+1]
+		} else if args[argi] == "-root" && argi + 1 < int32(len(args)) {
+			root = args[argi + 1]
 			argi += 2
-		} else if args[argi] == "-target" && argi+1 < int32(len(args)) {
-			target = args[argi+1]
+		} else if args[argi] == "-target" && argi + 1 < int32(len(args)) {
+			target = args[argi + 1]
 			argi += 2
 		} else {
 			dir = args[argi]
@@ -2551,15 +2201,13 @@ func main() {
 			// declaration pointers must be taken from these, not from the
 			// short-lived copies inside loadPackageOne.
 			for ai := 0; ai < len(asts); ai++ {
-				g.files[start+int32(ai)].ast = asts[ai]
-				collectGenerics(g.files[start+int32(ai)])
+				g.files[start + int32(ai)].ast = asts[ai]
+				collectGenerics(g.files[start + int32(ai)])
 			}
 			for ii := 0; ii < len(imps); ii++ {
 				queued := false
 				for qj := 0; qj < len(queue); qj++ {
-					if queue[qj] == imps[ii] {
-						queued = true
-					}
+					if queue[qj] == imps[ii] { queued = true }
 				}
 				if !queued {
 					queue = mxutil.Ensure(queue, 1)
@@ -2576,11 +2224,9 @@ func main() {
 		}
 		names := []string{}
 		for k := 0; k < len(entries); k++ {
-			if entries[k].IsDir() {
-				continue
-			}
+			if entries[k].IsDir() { continue }
 			n := entries[k].Name()
-			if len(n) > 3 && n[len(n)-3:] == ".mx" {
+			if len(n) > 3 && n[len(n) - 3:] == ".mx" {
 				names = mxutil.Ensure(names, 1)
 				names = push(names, n)
 			} else {
@@ -2589,8 +2235,8 @@ func main() {
 			}
 		}
 		for si := 1; si < len(names); si++ {
-			for sj := si; sj > 0 && names[sj] < names[sj-1]; sj-- {
-				names[sj], names[sj-1] = names[sj-1], names[sj]
+			for sj := si; sj > 0 && names[sj] < names[sj - 1]; sj-- {
+				names[sj], names[sj - 1] = names[sj - 1], names[sj]
 			}
 		}
 		for nk := 0; nk < len(names); nk++ {
@@ -2600,25 +2246,19 @@ func main() {
 				fr.pkgPath = "."
 				fr.pkgDir = dir
 				fr.outDir = outDir
-				if fr.ast.PkgName != nil {
-					fr.pkgName = fr.ast.PkgName.Value
-				}
+				if fr.ast.PkgName != nil { fr.pkgName = fr.ast.PkgName.Value }
 				g.files = mxutil.Ensure(g.files, 1)
 				g.files = push(g.files, fr)
 				collectGenerics(fr)
 			}
 		}
 	}
-	if g.failed {
-		os.Exit(1)
-	}
+	if g.failed { os.Exit(1) }
 	g.useCache = useCache
 	if useCache && !staged {
 		if cacheDir == "" {
 			home := os.Getenv("HOME")
-			if home == "" {
-				home = "/tmp"
-			}
+			if home == "" { home = "/tmp" }
 			cacheDir = home | "/.cache/moxie/lower/generics"
 		}
 		g.cacheDir = cacheDir
@@ -2627,9 +2267,9 @@ func main() {
 		if cp != "" {
 			if st, err := os.Stat(cp); err == nil && st.IsDir() {
 				os.RemoveAll(outDir)
-				copyTree(cp, outDir|"/src")
+				copyTree(cp, outDir | "/src")
 				if g.root != "" {
-					os.Symlink(g.root|"/sysroot", outDir|"/sysroot")
+					os.Symlink(g.root | "/sysroot", outDir | "/sysroot")
 				}
 				mxutil.WriteStr(2, "mxcgen: cache hit " | g.cacheKey | "\n")
 				mxutil.WriteStr(1, outDir | "\n")
@@ -2641,35 +2281,21 @@ func main() {
 		cacheDir = os.Getenv("MOXIECACHE")
 		if cacheDir == "" {
 			home := os.Getenv("HOME")
-			if home == "" {
-				home = "/tmp"
-			}
+			if home == "" { home = "/tmp" }
 			cacheDir = home | "/.cache/moxie"
 		}
 	}
-	if staged {
-		g.cacheDir = cacheDir
-	}
+	if staged { g.cacheDir = cacheDir }
 	collectMethods(g)
-	if g.failed {
-		os.Exit(1)
-	}
+	if g.failed { os.Exit(1) }
 	if len(g.files) > 0 && g.files[0].ast.PkgName != nil {
 		g.pkgName = g.files[0].ast.PkgName.Value
 	}
-	if manifestPath != "" {
-		loadManifest(g, manifestPath)
-	}
-	for fi := 0; fi < len(g.files); fi++ {
-		collectUses(g.files[fi])
-	}
-	if g.failed {
-		os.Exit(1)
-	}
+	if manifestPath != "" { loadManifest(g, manifestPath) }
+	for fi := 0; fi < len(g.files); fi++ { collectUses(g.files[fi]) }
+	if g.failed { os.Exit(1) }
 	tins := int32(0)
-	for _, gt := range g.gtypes {
-		tins += int32(len(gt.insts))
-	}
+	for _, gt := range g.gtypes { tins += int32(len(gt.insts)) }
 	mxutil.WriteStr(2, "mxcgen: " | simpleItoa(int32(len(g.generics))) | " generic functions, " | simpleItoa(int32(len(g.gtypes))) | " generic types, " | simpleItoa(int32(len(g.insts))) | " function instances, " | simpleItoa(tins) | " type instances\n")
 	if staged {
 		key := stageKeyOf(g, target)
@@ -2689,60 +2315,44 @@ func main() {
 		os.RemoveAll(tmp)
 		g.outRoot = tmp
 		for fi := 0; fi < len(g.files); fi++ {
-			if g.files[fi].pkgPath == "." {
-				g.files[fi].outDir = tmp
-			} else {
+			if g.files[fi].pkgPath == "." { g.files[fi].outDir = tmp } else {
 				g.files[fi].outDir = tmp | "/src/" | g.files[fi].pkgPath
 			}
 		}
 		tryReuse(g, tmp)
 		writePackage(g)
 		writeStageLinks(g, tmp)
-		if verify && !g.failed {
-			verifyOutput(g)
-		}
+		if verify && !g.failed { verifyOutput(g) }
 		os.RemoveAll(sroot)
 		os.Rename(tmp, sroot)
-		if g.root != "" {
-			os.Symlink(g.root | "/sysroot", sroot | "/sysroot")
-		}
+		if g.root != "" { os.Symlink(g.root | "/sysroot", sroot | "/sysroot") }
 		mxutil.WriteStr(1, sroot | "\n")
 		return
 	}
 	os.RemoveAll(outDir)
 	writePackage(g)
-	if verify && !g.failed {
-		verifyOutput(g)
-	}
+	if verify && !g.failed { verifyOutput(g) }
 	if g.useCache && g.cacheKey != "" {
 		cp := cachePath(g)
 		if cp != "" {
 			os.MkdirAll(cp, 0755)
-			copyTree(outDir|"/src", cp)
+			copyTree(outDir | "/src", cp)
 		}
 	}
-	if g.root != "" {
-		os.Symlink(g.root|"/sysroot", outDir|"/sysroot")
-	}
+	if g.root != "" { os.Symlink(g.root | "/sysroot", outDir | "/sysroot") }
 	mxutil.WriteStr(1, outDir | "\n")
-	if g.failed {
-		os.Exit(1)
-	}
+	if g.failed { os.Exit(1) }
 }
 
 func simpleItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	var b [16]byte
 	i := int32(16)
 	for n > 0 {
 		i--
-		b[i] = byte('0' + n%10)
+		b[i] = byte('0' + n % 10)
 		n = n / 10
 	}
 	if neg {

@@ -1,0 +1,154 @@
+package main
+
+import (
+	"moxielang.dev/pkg/syntax"
+	"moxielang.dev/pkg/token"
+	"os"
+)
+
+// moxiefmt reprints Moxie source in the canonical layout of docs/style.md.
+//
+// 	moxiefmt FILE... print the formatted file to stdout 	moxiefmt -w FILE...
+// rewrite in place, only when the text changed 	moxiefmt -l FILE... print the
+// name of each file that would change 	moxiefmt -d FILE... print a unified diff
+//
+// It refuses to write a file it cannot print in full: a partial rewrite is
+// corruption, and a formatter that silently drops a construct is worse than one
+// that stops.
+type opts struct{
+	write bool
+	list bool
+	diff bool
+	files []string
+	strict bool
+}
+
+func main() {
+	o := parseArgs()
+	if len(o.files) == 0 {
+		usage()
+		os.Exit(2)
+	}
+	changed := false
+	for i := int32(0); i < int32(len(o.files)); i++ {
+		path := o.files[i]
+		src, err := os.ReadFile(path)
+		if err != nil { die("read " | path) }
+		out, perr := format(src, path)
+		if perr != nil { die("parse " | path | ": " | perr.Error()) }
+		same := bytesEqual(src, out)
+		if !same { changed = true }
+		if o.list {
+			if !same { println(path) }
+			continue
+		}
+		if o.diff {
+			if !same { writeDiff(path, src, out) }
+			continue
+		}
+		if o.write {
+			if same { continue }
+			if err := os.WriteFile(path, out, 0o644); err != nil {
+				die("write " | path)
+			}
+			continue
+		}
+		writeOut(1, out)
+	}
+	if o.list && changed { os.Exit(1) }
+}
+
+// format parses and prints one source text.
+func format(src []byte, name string) (out []byte, first error) {
+	base := token.NewFileBase(name)
+	var f *syntax.File
+	f, first = syntax.ParseBytesArena(base, src, silent, nil, syntax.KeepComments, nil)
+	if first != nil || f == nil { return nil, first }
+	// The printer panics on a node it does not know. There is no recover in the
+	// language, so an unknown construct kills the process before any write -
+	// which is the behaviour this tool wants.
+	return printFile(f, int32(len(src)) + int32(len(src)) / 2), nil
+}
+
+func silent(err error) {
+}
+
+func writeOut(fd int32, b []byte) { os.Stdout.Write(b) }
+
+func die(msg string) {
+	os.Stderr.WriteString("moxiefmt: " | msg | "\n")
+	os.Exit(1)
+}
+
+func usage() { os.Stderr.WriteString("usage: moxiefmt [-w|-l|-d] FILE...\n") }
+
+func parseArgs() (o opts) {
+	args := os.Args
+	for i := int32(1); i < int32(len(args)); i++ {
+		a := args[i]
+		if a == "-w" {
+			o.write = true
+			continue
+		}
+		if a == "-l" {
+			o.list = true
+			continue
+		}
+		if a == "-d" {
+			o.diff = true
+			continue
+		}
+		if len(a) > 1 && a[0] == '-' {
+			usage()
+			os.Exit(2)
+		}
+		o.files = push(o.files, a)
+	}
+	return o
+}
+
+func bytesEqual(a []byte, b []byte) (ok bool) {
+	if len(a) != len(b) { return false }
+	for i := int32(0); i < len(a); i++ {
+		if a[i] != b[i] { return false }
+	}
+	return true
+}
+
+// writeDiff prints a line diff. It is a plain LCS-free comparison of lines so
+// that it never lies about what changed; the cost only matters on a file whose
+// line count is large, and a formatter diff is a review aid.
+func writeDiff(path string, a []byte, b []byte) {
+	println("--- " | path)
+	println("+++ " | path)
+	al := splitLines(a)
+	bl := splitLines(b)
+	i, j := int32(0), int32(0)
+	for i < int32(len(al)) || j < int32(len(bl)) {
+		if i < int32(len(al)) && j < int32(len(bl)) && bytesEqual(al[i], bl[j]) {
+			i++
+			j++
+			continue
+		}
+		if i < int32(len(al)) {
+			println("-" | string(al[i]))
+			i++
+		}
+		if j < int32(len(bl)) {
+			println("+" | string(bl[j]))
+			j++
+		}
+	}
+}
+
+func splitLines(b []byte) (lines [][]byte) {
+	start := int32(0)
+	for i := int32(0); i < len(b); i++ {
+		if b[i] == '\n' {
+			lines = push(lines, b[start:i])
+			start = i + 1
+		}
+	}
+	if start < len(b) { lines = push(lines, b[start:]) }
+	return lines
+}

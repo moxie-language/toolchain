@@ -15,7 +15,12 @@ type Mode uint
 
 // Modes supported by the parser.
 const (
-	CheckBranches Mode = 1 << iota // check correct use of labels, break, continue, and goto statements
+	// check correct use of labels, break, continue, and goto statements
+	CheckBranches Mode = 1 << iota
+	// KeepComments collects every comment on the returned File. Off by
+	// default: the compiler parses every file on every build and has no use
+	// for them, and a formatter turns it on.
+	KeepComments
 )
 
 // Error describes a syntax error. Error implements the error interface.

@@ -1,24 +1,23 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
-// Package asn1 implements parsing of DER-encoded ASN.1 data structures,
-// as defined in ITU-T Rec X.690.
+// Package asn1 implements parsing of DER-encoded ASN.1 data structures, as
+// defined in ITU-T Rec X.690.
 //
 // See also "A Layman's Guide to a Subset of ASN.1, BER, and DER,"
 // http://luca.ntop.org/Teaching/Appunti/asn1.html.
 package asn1
 
 // ASN.1 is a syntax for specifying abstract objects and BER, DER, PER, XER etc
-// are different encoding formats for those objects. Here, we'll be dealing
-// with DER, the Distinguished Encoding Rules. DER is used in X.509 because
-// it's fast to parse and, unlike BER, has a unique encoding for every object.
-// When calculating hashes over objects, it's important that the resulting
-// bytes be the same at both ends and DER removes this margin of error.
+// are different encoding formats for those objects. Here, we'll be dealing with
+// DER, the Distinguished Encoding Rules. DER is used in X.509 because it's fast
+// to parse and, unlike BER, has a unique encoding for every object.
+// When calculating hashes over objects, it's important that the resulting bytes
+// be the same at both ends and DER removes this margin of error.
 //
 // ASN.1 is very complex and this package doesn't attempt to implement
 // everything by any means.
-
 import (
 	"runtime"
 	"errors"
@@ -37,34 +36,38 @@ import (
 
 // A StructuralError suggests that the ASN.1 data is valid, but the Go type
 // which is receiving it doesn't match.
-type StructuralError struct {
+type StructuralError struct{
 	Msg []byte
 }
 
-func (e *StructuralError) Error() (msg string)  { return "asn1: structure error: " | e.Msg }
+func (e *StructuralError) Error() (msg string) {
+	return "asn1: structure error: " | e.Msg
+}
+
 func (e *StructuralError) String() (s string) { return e.Error() }
 
 // A SyntaxError suggests that the ASN.1 data is invalid.
-type SyntaxError struct {
+type SyntaxError struct{
 	Msg []byte
 }
 
-func (e *SyntaxError) Error() (msg string)  { return "asn1: syntax error: " | e.Msg }
+func (e *SyntaxError) Error() (msg string) {
+	return "asn1: syntax error: " | e.Msg
+}
+
 func (e *SyntaxError) String() (s string) { return e.Error() }
 
 // We start by dealing with each of the primitive types in turn.
 
 // BOOLEAN
-
 func parseBool(der []byte) (ret bool, err error) {
 	if len(der) != 1 {
 		err = &SyntaxError{"invalid boolean"}
 		return
 	}
-
-	// DER demands that "If the encoding represents the boolean value TRUE,
-	// its single contents octet shall have all eight bits set to one."
-	// Thus only 0 and 255 are valid encoded values.
+	// DER demands that "If the encoding represents the boolean value TRUE, its
+	// single contents octet shall have all eight bits set to one." Thus only 0
+	// and 255 are valid encoded values.
 	switch der[0] {
 	case 0:
 		ret = false
@@ -73,34 +76,27 @@ func parseBool(der []byte) (ret bool, err error) {
 	default:
 		err = &SyntaxError{"invalid boolean"}
 	}
-
 	return
 }
 
 // INTEGER
 
-// checkInteger returns nil if the given bytes are a valid DER-encoded
-// INTEGER and an error otherwise.
+// checkInteger returns nil if the given bytes are a valid DER-encoded INTEGER
+// and an error otherwise.
 func checkInteger(der []byte) (derr error) {
-	if len(der) == 0 {
-		return &StructuralError{"empty integer"}
-	}
-	if len(der) == 1 {
-		return nil
-	}
-	if (der[0] == 0 && der[1]&0x80 == 0) || (der[0] == 0xff && der[1]&0x80 == 0x80) {
+	if len(der) == 0 { return &StructuralError{"empty integer"} }
+	if len(der) == 1 { return nil }
+	if (der[0] == 0 && der[1] & 0x80 == 0) || (der[0] == 0xff && der[1] & 0x80 == 0x80) {
 		return &StructuralError{"integer not minimally-encoded"}
 	}
 	return nil
 }
 
-// parseInt64 treats the given bytes as a big-endian, signed integer and
-// returns the result.
+// parseInt64 treats the given bytes as a big-endian, signed integer and returns
+// the result.
 func parseInt64(der []byte) (ret int64, err error) {
 	err = checkInteger(der)
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	if len(der) > 8 {
 		// We'll overflow an int64 in this case.
 		err = &StructuralError{"integer too large"}
@@ -110,23 +106,18 @@ func parseInt64(der []byte) (ret int64, err error) {
 		ret <<= 8
 		ret |= int64(der[bytesRead])
 	}
-
 	// Shift up and down in order to sign extend the result.
-	ret <<= 64 - uint8(len(der))*8
-	ret >>= 64 - uint8(len(der))*8
+	ret <<= 64 - uint8(len(der)) * 8
+	ret >>= 64 - uint8(len(der)) * 8
 	return
 }
 
 // parseInt32 treats the given bytes as a big-endian, signed integer and returns
 // the result.
 func parseInt32(der []byte) (out int32, derr error) {
-	if cerr := checkInteger(der); cerr != nil {
-		return 0, cerr
-	}
+	if cerr := checkInteger(der); cerr != nil { return 0, cerr }
 	ret64, err := parseInt64(der)
-	if err != nil {
-		return 0, err
-	}
+	if err != nil { return 0, err }
 	if ret64 != int64(int32(ret64)) {
 		return 0, &StructuralError{"integer too large"}
 	}
@@ -146,15 +137,11 @@ func parseInt32(der []byte) (out int32, derr error) {
 // before the memory was overwritten again, which is why RSA keys verified on
 // some connections and not others.
 func setBigInt(ret *big.Int, der []byte) (derr error) {
-	if err := checkInteger(der); err != nil {
-		return err
-	}
-	if len(der) > 0 && der[0]&0x80 == 0x80 {
+	if err := checkInteger(der); err != nil { return err }
+	if len(der) > 0 && der[0] & 0x80 == 0x80 {
 		// This is a negative number.
 		notBytes := []byte{:len(der)}
-		for i := range notBytes {
-			notBytes[i] = ^der[i]
-		}
+		for i := range notBytes { notBytes[i] = ^der[i] }
 		ret.SetBytes(notBytes)
 		ret.Add(ret, big.NewInt(1))
 		ret.Neg(ret)
@@ -167,62 +154,57 @@ func setBigInt(ret *big.Int, der []byte) (derr error) {
 // BIT STRING
 
 // BitString is the structure to use when you want an ASN.1 BIT STRING type. A
-// bit string is padded up to the nearest byte in memory and the number of
-// valid bits is recorded. Padding bits will be zero.
-type BitString struct {
-	Bytes     []byte // bits packed into bytes.
-	BitLength int32    // length in bits.
+// bit string is padded up to the nearest byte in memory and the number of valid
+// bits is recorded. Padding bits will be zero.
+type BitString struct{
+	Bytes []byte
+	BitLength int32
 }
+
+// bits packed into bytes.
+// length in bits.
 
 // At returns the bit at the given index. If the index is out of range it
 // returns 0.
 func (b *BitString) At(i int32) (out int32) {
-	if i < 0 || i >= b.BitLength {
-		return 0
-	}
+	if i < 0 || i >= b.BitLength { return 0 }
 	x := i / 8
-	y := 7 - uint32(i%8)
-	return int32(b.Bytes[x]>>y) & 1
+	y := 7 - uint32(i % 8)
+	return int32(b.Bytes[x] >> y) & 1
 }
 
 // RightAlign returns a slice where the padding bits are at the beginning. The
 // slice may share memory with the BitString.
 func (b *BitString) RightAlign() (out []byte) {
 	shift := uint32(8 - (b.BitLength % 8))
-	if shift == 8 || len(b.Bytes) == 0 {
-		return b.Bytes
-	}
-
+	if shift == 8 || len(b.Bytes) == 0 { return b.Bytes }
 	a := []byte{:len(b.Bytes)}
 	a[0] = b.Bytes[0] >> shift
 	for i := 1; i < len(b.Bytes); i++ {
-		a[i] = b.Bytes[i-1] << (8 - shift)
+		a[i] = b.Bytes[i - 1] << (8 - shift)
 		a[i] |= b.Bytes[i] >> shift
 	}
-
 	return a
 }
 
-// parseBitString parses an ASN.1 bit string from the given byte slice and returns it.
+// parseBitString parses an ASN.1 bit string from the given byte slice and
+// returns it.
 func parseBitString(der []byte) (ret BitString, err error) {
 	if len(der) == 0 {
 		err = &SyntaxError{"zero length BIT STRING"}
 		return
 	}
 	paddingBits := int32(der[0])
-	if paddingBits > 7 ||
-		len(der) == 1 && paddingBits > 0 ||
-		der[len(der)-1]&((1<<der[0])-1) != 0 {
+	if paddingBits > 7 || len(der) == 1 && paddingBits > 0 || der[len(der) - 1] & ((1 << der[0]) - 1) != 0 {
 		err = &SyntaxError{"invalid padding bits in BIT STRING"}
 		return
 	}
-	ret.BitLength = (len(der)-1)*8 - paddingBits
+	ret.BitLength = (len(der) - 1) * 8 - paddingBits
 	ret.Bytes = der[1:]
 	return
 }
 
 // NULL
-
 func NullRawValue() (v RawValue) { return RawValue{Tag: TagNull} }
 
 func NullBytes() (out []byte) { return []byte{byte(TagNull), 0} }
@@ -240,15 +222,11 @@ func (oi *ObjectIdentifier) Equal(other ObjectIdentifier) (ok bool) {
 func (oi *ObjectIdentifier) String() (out string) {
 	var s bytes.Buffer
 	s.Grow(32)
-
 	buf := []byte{:0:19}
 	for i, v := range *oi {
-		if i > 0 {
-			s.WriteByte('.')
-		}
+		if i > 0 { s.WriteByte('.') }
 		s.Write(strconv.AppendInt(buf, int64(v), 10))
 	}
-
 	return s.String()
 }
 
@@ -260,19 +238,15 @@ func parseObjectIdentifier(der []byte) (s ObjectIdentifier, err error) {
 		err = &SyntaxError{"zero length OBJECT IDENTIFIER"}
 		return
 	}
-
 	// In the worst case, we get two elements from the first byte (which is
 	// encoded differently) and then every varint is a single byte long.
 	oid := []int32{:len(der) + 1}
-
 	// The first varint is 40*value1 + value2:
 	// According to this packing, value1 can take the values 0, 1 and 2 only.
 	// When value1 = 0 or value1 = 1, then value2 is <= 39. When value1 = 2,
 	// then there are no restrictions on value2.
 	v, offset, err := parseBase128Int(der, 0)
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	if v < 80 {
 		oid[0] = v / 40
 		oid[1] = v % 40
@@ -280,13 +254,10 @@ func parseObjectIdentifier(der []byte) (s ObjectIdentifier, err error) {
 		oid[0] = 2
 		oid[1] = v - 80
 	}
-
 	i := 2
 	for ; offset < len(der); i++ {
 		v, offset, err = parseBase128Int(der, offset)
-		if err != nil {
-			return
-		}
+		if err != nil { return }
 		oid[i] = v
 	}
 	s = ObjectIdentifier(oid[0:i])
@@ -305,12 +276,12 @@ type Flag bool
 
 // parseBase128Int parses a base-128 encoded int32 from the given offset in the
 // given byte slice. It returns the value and the new offset.
-func parseBase128Int(der []byte, initOffset int32) (ret, offset int32, err error) {
+func parseBase128Int(der []byte, initOffset int32) (ret int32, offset int32, err error) {
 	offset = initOffset
 	var ret64 int64
 	for shifted := 0; offset < len(der); shifted++ {
-		// 5 * 7 bits per byte == 35 bits of data
-		// Thus the representation is either non-minimal or too large for an int32
+		// 5 * 7 bits per byte == 35 bits of data Thus the representation is
+		// either non-minimal or too large for an int32
 		if shifted == 5 {
 			err = &StructuralError{"base 128 integer too large"}
 			return
@@ -325,7 +296,7 @@ func parseBase128Int(der []byte, initOffset int32) (ret, offset int32, err error
 		}
 		ret64 |= int64(b & 0x7f)
 		offset++
-		if b&0x80 == 0 {
+		if b & 0x80 == 0 {
 			ret = int32(ret64)
 			// Ensure that the returned value fits in an int32 on all platforms
 			if ret64 > int64(math.MaxInt32) {
@@ -339,47 +310,36 @@ func parseBase128Int(der []byte, initOffset int32) (ret, offset int32, err error
 }
 
 // UTCTime
-
 func parseUTCTime(der []byte) (ret time.Time, err error) {
 	s := []byte(der)
-
 	formatStr := "0601021504Z0700"
 	ret, err = time.Parse(formatStr, s)
 	if err != nil {
 		formatStr = "060102150405Z0700"
 		ret, err = time.Parse(formatStr, s)
 	}
-	if err != nil {
-		return
-	}
-
+	if err != nil { return }
 	if serialized := ret.Format(formatStr); serialized != s {
 		err = fmt.Errorf("asn1: time did not serialize back to the original value and may be invalid: given %q, but serialized as %q", s, serialized)
 		return
 	}
-
 	if ret.Year() >= 2050 {
-		// UTCTime only encodes times prior to 2050. See https://tools.ietf.org/html/rfc5280#section-4.1.2.5.1
+		// UTCTime only encodes times prior to 2050. See
+		// https://tools.ietf.org/html/rfc5280#section-4.1.2.5.1
 		ret = ret.AddDate(-100, 0, 0)
 	}
-
 	return
 }
 
-// parseGeneralizedTime parses the GeneralizedTime from the given byte slice
-// and returns the resulting time.
+// parseGeneralizedTime parses the GeneralizedTime from the given byte slice and
+// returns the resulting time.
 func parseGeneralizedTime(der []byte) (ret time.Time, err error) {
 	var formatStr = "20060102150405.999999999Z0700"
 	s := []byte(der)
-
-	if ret, err = time.Parse(formatStr, s); err != nil {
-		return
-	}
-
+	if ret, err = time.Parse(formatStr, s); err != nil { return }
 	if serialized := ret.Format(formatStr); serialized != s {
 		err = fmt.Errorf("asn1: time did not serialize back to the original value and may be invalid: given %q, but serialized as %q", s, serialized)
 	}
-
 	return
 }
 
@@ -397,10 +357,7 @@ func parseNumericString(der []byte) (ret []byte, err error) {
 }
 
 // isNumeric reports whether the given b is in the ASN.1 NumericString set.
-func isNumeric(b byte) (ok bool) {
-	return '0' <= b && b <= '9' ||
-		b == ' '
-}
+func isNumeric(b byte) (ok bool) { return '0' <= b && b <= '9' || b == ' ' }
 
 // PrintableString
 
@@ -418,42 +375,35 @@ func parsePrintableString(der []byte) (ret []byte, err error) {
 }
 
 type asteriskFlag bool
+
 type ampersandFlag bool
 
-allowAsterisk  asteriskFlag = true
+allowAsterisk asteriskFlag = true
+
 rejectAsterisk asteriskFlag = false
 
-allowAmpersand  ampersandFlag = true
+allowAmpersand ampersandFlag = true
+
 rejectAmpersand ampersandFlag = false
 
 // isPrintable reports whether the given b is in the ASN.1 PrintableString set.
 // If asterisk is allowAsterisk then '*' is also allowed, reflecting existing
 // practice. If ampersand is allowAmpersand then '&' is allowed as well.
 func isPrintable(b byte, asterisk asteriskFlag, ampersand ampersandFlag) (ok bool) {
-	return 'a' <= b && b <= 'z' ||
-		'A' <= b && b <= 'Z' ||
-		'0' <= b && b <= '9' ||
-		'\'' <= b && b <= ')' ||
-		'+' <= b && b <= '/' ||
-		b == ' ' ||
-		b == ':' ||
-		b == '=' ||
-		b == '?' ||
-		// This is technically not allowed in a PrintableString.
-		// However, x509 certificates with wildcard strings don't
-		// always use the correct string type so we permit it.
-		(bool(asterisk) && b == '*') ||
-		// This is not technically allowed either. However, not
-		// only is it relatively common, but there are also a
-		// handful of CA certificates that contain it. At least
-		// one of which will not expire until 2027.
-		(bool(ampersand) && b == '&')
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || '\'' <= b && b <= ')' || '+' <= b && b <= '/' || b == ' ' || b == ':' || b == '=' || b == '?' || (bool(asterisk) && b == '*') || (bool(ampersand) && b == '&')
+	// This is technically not allowed in a PrintableString.
+	// However, x509 certificates with wildcard strings don't always use the
+	// correct string type so we permit it.
+
+	// This is not technically allowed either. However, not only is it
+	// relatively common, but there are also a handful of CA certificates that
+	// contain it. At least one of which will not expire until 2027.
 }
 
 // IA5String
 
-// parseIA5String parses an ASN.1 IA5String (ASCII string) from the given
-// byte slice and returns it.
+// parseIA5String parses an ASN.1 IA5String (ASCII string) from the given byte
+// slice and returns it.
 func parseIA5String(der []byte) (ret []byte, err error) {
 	for _, b := range der {
 		if b >= utf8.RuneSelf {
@@ -471,10 +421,9 @@ func parseIA5String(der []byte) (ret []byte, err error) {
 // byte slice and returns it.
 func parseT61String(der []byte) (ret []byte, err error) {
 	// T.61 is a defunct ITU 8-bit character encoding which preceded Unicode.
-	// T.61 uses a code page layout that _almost_ exactly maps to the code
-	// page layout of the ISO 8859-1 (Latin-1) character encoding, with the
-	// exception that a number of characters in Latin-1 are not present
-	// in T.61.
+	// T.61 uses a code page layout that _almost_ exactly maps to the code page
+	// layout of the ISO 8859-1 (Latin-1) character encoding, with the exception
+	// that a number of characters in Latin-1 are not present in T.61.
 	//
 	// Instead of mapping which characters are present in Latin-1 but not T.61,
 	// we just treat these strings as being encoded using Latin-1. This matches
@@ -492,9 +441,7 @@ func parseT61String(der []byte) (ret []byte, err error) {
 // parseUTF8String parses an ASN.1 UTF8String (raw UTF-8) from the given byte
 // array and returns it.
 func parseUTF8String(der []byte) (ret []byte, err error) {
-	if !utf8.Valid(der) {
-		return "", errors.New("asn1: invalid UTF-8 string")
-	}
+	if !utf8.Valid(der) { return "", errors.New("asn1: invalid UTF-8 string") }
 	return []byte(der), nil
 }
 
@@ -503,40 +450,30 @@ func parseUTF8String(der []byte) (ret []byte, err error) {
 // parseBMPString parses an ASN.1 BMPString (Basic Multilingual Plane of
 // ISO/IEC/ITU 10646-1) from the given byte slice and returns it.
 func parseBMPString(bmpString []byte) (out []byte, rerr error) {
-	// BMPString uses the defunct UCS-2 16-bit character encoding, which
-	// covers the Basic Multilingual Plane (BMP). UTF-16 was an extension of
-	// UCS-2, containing all of the same code points, but also including
-	// multi-code point characters (by using surrogate code points). We can
-	// treat a UCS-2 encoded string as a UTF-16 encoded string, as long as
-	// we reject out the UTF-16 specific code points. This matches the
-	// BoringSSL behavior.
-
-	if len(bmpString)%2 != 0 {
-		return "", errors.New("invalid BMPString")
-	}
-
+	// BMPString uses the defunct UCS-2 16-bit character encoding, which covers
+	// the Basic Multilingual Plane (BMP). UTF-16 was an extension of UCS-2,
+	// containing all of the same code points, but also including multi-code
+	// point characters (by using surrogate code points). We can treat a UCS-2
+	// encoded string as a UTF-16 encoded string, as long as we reject out the
+	// UTF-16 specific code points. This matches the BoringSSL behavior.
+	if len(bmpString) % 2 != 0 { return "", errors.New("invalid BMPString") }
 	// Strip terminator if present.
-	if l := len(bmpString); l >= 2 && bmpString[l-1] == 0 && bmpString[l-2] == 0 {
-		bmpString = resize(bmpString, l-2)
+	if l := len(bmpString); l >= 2 && bmpString[l - 1] == 0 && bmpString[l - 2] == 0 {
+		bmpString = resize(bmpString, l - 2)
 	}
-
-	s := []uint16{:0:len(bmpString)/2}
+	s := []uint16{:0:len(bmpString) / 2}
 	for len(bmpString) > 0 {
-		point := uint16(bmpString[0])<<8 + uint16(bmpString[1])
-		// Reject UTF-16 code points that are permanently reserved
-		// noncharacters (0xfffe, 0xffff, and 0xfdd0-0xfdef) and surrogates
-		// (0xd800-0xdfff).
-		if point == 0xfffe || point == 0xffff ||
-			(point >= 0xfdd0 && point <= 0xfdef) ||
-			(point >= 0xd800 && point <= 0xdfff) {
+		point := uint16(bmpString[0]) << 8 + uint16(bmpString[1])
+		// Reject UTF-16 code points that are permanently reserved noncharacters
+		// (0xfffe, 0xffff, and 0xfdd0-0xfdef) and surrogates (0xd800-0xdfff).
+		if point == 0xfffe || point == 0xffff || (point >= 0xfdd0 && point <= 0xfdef) || (point >= 0xd800 && point <= 0xdfff) {
 			return "", errors.New("invalid BMPString")
 		}
 		s = push(s, point)
 		bmpString = bmpString[2:]
 	}
-
 	runes := utf16.Decode(s)
-	buf := []byte{:0:len(runes)*3}
+	buf := []byte{:0:len(runes) * 3}
 	tmp := []byte{:4} // utf8.UTFMax
 	for _, r := range runes {
 		n := utf8.EncodeRuneAt(tmp, 0, r)
@@ -546,12 +483,15 @@ func parseBMPString(bmpString []byte) (out []byte, rerr error) {
 }
 
 // A RawValue represents an undecoded ASN.1 object.
-type RawValue struct {
-	Class, Tag int32
+type RawValue struct{
+	Class int32
+	Tag int32
 	IsCompound bool
-	Bytes      []byte
-	FullBytes  []byte // includes the tag and length
+	Bytes []byte
+	FullBytes []byte
 }
+
+// includes the tag and length
 
 // RawContent is used to signal that the undecoded, DER data needs to be
 // preserved for a struct. To use it, the first field of the struct must have
@@ -564,13 +504,13 @@ type RawContent []byte
 // Tagging
 
 // parseTagAndLength parses an ASN.1 tag and length pair from the given offset
-// into a byte slice. It returns the parsed data and the new offset. SET and
-// SET OF (tag 17) are mapped to SEQUENCE and SEQUENCE OF (tag 16) since we
-// don't distinguish between ordered and unordered objects in this code.
+// into a byte slice. It returns the parsed data and the new offset. SET and SET
+// OF (tag 17) are mapped to SEQUENCE and SEQUENCE OF (tag 16) since we don't
+// distinguish between ordered and unordered objects in this code.
 func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset int32, err error) {
 	offset = initOffset
-	// parseTagAndLength should not be called without at least a single
-	// byte to read. Thus this check is for robustness:
+	// parseTagAndLength should not be called without at least a single byte to
+	// read. Thus this check is for robustness:
 	if offset >= len(der) {
 		err = errors.New("asn1: internal error in parseTagAndLength")
 		return
@@ -578,16 +518,13 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 	b := der[offset]
 	offset++
 	ret.class = int32(b >> 6)
-	ret.isCompound = b&0x20 == 0x20
+	ret.isCompound = b & 0x20 == 0x20
 	ret.tag = int32(b & 0x1f)
-
 	// If the bottom five bits are set, then the tag number is actually base 128
 	// encoded afterwards
 	if ret.tag == 0x1f {
 		ret.tag, offset, err = parseBase128Int(der, offset)
-		if err != nil {
-			return
-		}
+		if err != nil { return }
 		// Tags should be encoded in minimal form.
 		if ret.tag < 0x1f {
 			err = &SyntaxError{"non-minimal tag"}
@@ -600,7 +537,7 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 	}
 	b = der[offset]
 	offset++
-	if b&0x80 == 0 {
+	if b & 0x80 == 0 {
 		// The length is encoded in the bottom 7 bits.
 		ret.length = int32(b & 0x7f)
 	} else {
@@ -618,9 +555,8 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 			}
 			b = der[offset]
 			offset++
-			if ret.length >= 1<<23 {
-				// We can't shift ret.length up without
-				// overflowing.
+			if ret.length >= 1 << 23 {
+				// We can't shift ret.length up without overflowing.
 				err = &StructuralError{"length too large"}
 				return
 			}
@@ -638,7 +574,6 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 			return
 		}
 	}
-
 	return
 }
 
@@ -646,30 +581,36 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 // one parseFieldUnsafe call did up to the point where it must descend, and
 // records which container the frame now iterates. The loop in parseFieldUnsafe
 // pushes one child frame at a time; a completed frame writes its returned
-// cursor into its parent's off, which is the `innerOffset = parseFieldUnsafe(..)`
-// assignment the recursion spelled.
+// cursor into its parent's off, which is the `innerOffset =
+// parseFieldUnsafe(..)` assignment the recursion spelled.
 //
 // The reason this is not merely a style change: with the recursion every nested
 // call was a function frame with its own arena, popped on the way out, so the
 // parser had to route every allocation back into the destination's arena by
 // hand. One frame and one explicit arena `a` means the parse has no per-call
 // arena at all: everything it builds lands where the caller will read it.
-pkDone   = 0
-pkStruct = 1
-pkSeq    = 2
+pkDone = 0
 
-type parseFrame struct {
-	typ   *_rawType
-	ptr   unsafe.Pointer
-	elem  *_rawType      // pkSeq: element type
-	slice unsafe.Pointer // pkSeq: destination slice header
-	inner []byte         // bytes the children are parsed from
-	off   int32          // cursor for the next child
-	ret   int32          // cursor this frame hands back to its parent
-	index int32          // next child index
-	count int32          // pkSeq: element count
-	kind  int32
+pkStruct = 1
+
+pkSeq = 2
+
+type parseFrame struct{
+	typ *_rawType
+	ptr unsafe.Pointer
+	elem *_rawType
+	slice unsafe.Pointer
+	inner []byte
+	off int32
+	ret int32
+	index int32
+	count int32
+	kind int32
 }
+
+// pkSeq: element type pkSeq: destination slice header bytes the children are
+// parsed from cursor for the next child cursor this frame hands back to its
+// parent next child index pkSeq: element count
 
 // parseSeqSetup is parseSequenceOf: it validates the element tags, counts them,
 // and allocates the destination slice in a. The elements themselves are parsed
@@ -680,22 +621,17 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 		err = &StructuralError{"unknown Go type for slice"}
 		return
 	}
-
 	numElements := int32(0)
 	off := int32(0)
 	for off < len(data) {
 		var t tagAndLength
 		t, off, err = parseTagAndLength(data, off)
-		if err != nil {
-			return
-		}
+		if err != nil { return }
 		switch t.tag {
 		case TagIA5String, TagGeneralString, TagT61String, TagUTF8String, TagNumericString, TagBMPString, TagPrintableString:
 			// akBytes elements (string or []byte) accept the OCTET STRING
 			// encoding and every character string encoding.
-			if elemType.kind() == akBytes {
-				t.tag = TagOctetString
-			} else {
+			if elemType.kind() == akBytes { t.tag = TagOctetString } else {
 				t.tag = TagPrintableString
 			}
 		case TagGeneralizedTime, TagUTCTime:
@@ -712,14 +648,12 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 		off += t.length
 		numElements++
 	}
-
 	elemSize := uint64(elemType.size())
 	safeCap := saferio.SliceCapWithSize(elemSize, uint64(numElements))
 	if safeCap < 0 {
 		err = &SyntaxError{fmt.Sprintf("slice too big: %d elements of %d bytes", numElements, elemSize)}
 		return
 	}
-
 	fr.slice = makeSliceOf(a, elemType, numElements, safeCap)
 	fr.elem = elemType
 	fr.count = numElements
@@ -730,41 +664,33 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 	return
 }
 
-// parseFrameInit parses one value up to the point where it is either written
-// (a leaf) or must descend into children. fr.ret is the cursor the parent's
-// next sibling starts at: exactly the value the recursive call returned.
+// parseFrameInit parses one value up to the point where it is either written (a
+// leaf) or must descend into children. fr.ret is the cursor the parent's next
+// sibling starts at: exactly the value the recursive call returned.
 func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.Pointer, data []byte, initOffset int32, params fieldParameters) (err error) {
 	offset := initOffset
 	fr.typ = typ
 	fr.ptr = ptr
 	fr.kind = pkDone
 	fr.ret = initOffset
-
 	if offset == len(data) {
 		if !setDefaultValueUnsafe(typ, ptr, params) {
 			err = &SyntaxError{"sequence truncated"}
 		}
 		return
 	}
-
-	// The empty interface is absent in Moxie; interface{} (ANY) fields are
-	// not representable, so decoding into one is a compile-time-unreachable
-	// error.
+	// The empty interface is absent in Moxie; interface{} (ANY) fields are not
+	// representable, so decoding into one is a compile-time-unreachable error.
 	if typ.kind() == akInterface {
 		err = &StructuralError{"asn1: interface{} fields are not supported in Moxie"}
 		return
 	}
-
 	var t tagAndLength
 	t, offset, err = parseTagAndLength(data, offset)
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	if params.explicit {
 		wantClass := ClassContextSpecific
-		if params.application {
-			wantClass = ClassApplication
-		}
+		if params.application { wantClass = ClassApplication }
 		if offset == len(data) {
 			err = &StructuralError{"explicit tag has no child"}
 			return
@@ -774,9 +700,7 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 				// The inner element should not be parsed for RawValues.
 			} else if t.length > 0 {
 				t, offset, err = parseTagAndLength(data, offset)
-				if err != nil {
-					return
-				}
+				if err != nil { return }
 			} else {
 				if typ != _flagTC() {
 					err = &StructuralError{"zero length explicit tag was not an asn1.Flag"}
@@ -788,22 +712,18 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 			}
 		} else {
 			ok := setDefaultValueUnsafe(typ, ptr, params)
-			if ok {
-				offset = initOffset
-			} else {
+			if ok { offset = initOffset } else {
 				err = &StructuralError{"explicitly tagged member didn't match"}
 			}
 			fr.ret = offset
 			return
 		}
 	}
-
 	matchAny, universalTag, compoundType, ok1 := getUniversalType(typ)
 	if !ok1 {
 		err = &StructuralError{fmt.Sprintf("unknown Go type (kind %d)", typ.kind())}
 		return
 	}
-
 	// Special case for strings: akBytes is the unified string=[]byte type, so
 	// an OCTET STRING or any ASN.1 character string on the wire fills the same
 	// Go value. getUniversalType returns OCTET STRING for akBytes; accept the
@@ -814,56 +734,38 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 			case TagIA5String, TagGeneralString, TagT61String, TagUTF8String, TagNumericString, TagBMPString, TagPrintableString:
 				universalTag = t.tag
 			}
-		} else if params.stringType != 0 {
-			universalTag = params.stringType
-		}
+		} else if params.stringType != 0 { universalTag = params.stringType }
 	}
-
-	// Special case for time: UTCTime and GeneralizedTime both map to the
-	// Go type time.Time.
+	// Special case for time: UTCTime and GeneralizedTime both map to the Go
+	// type time.Time.
 	if universalTag == TagUTCTime {
 		if t.class == ClassUniversal {
-			if t.tag == TagGeneralizedTime {
-				universalTag = t.tag
-			}
-		} else if params.timeType != 0 {
-			universalTag = params.timeType
-		}
+			if t.tag == TagGeneralizedTime { universalTag = t.tag }
+		} else if params.timeType != 0 { universalTag = params.timeType }
 	}
-
-	if params.set {
-		universalTag = TagSet
-	}
-
+	if params.set { universalTag = TagSet }
 	matchAnyClassAndTag := matchAny
 	expectedClass := ClassUniversal
 	expectedTag := universalTag
-
 	if !params.explicit && params.hasTag {
 		expectedClass = ClassContextSpecific
 		expectedTag = params.tag
 		matchAnyClassAndTag = false
 	}
-
 	if !params.explicit && params.application && params.hasTag {
 		expectedClass = ClassApplication
 		expectedTag = params.tag
 		matchAnyClassAndTag = false
 	}
-
 	if !params.explicit && params.private && params.hasTag {
 		expectedClass = ClassPrivate
 		expectedTag = params.tag
 		matchAnyClassAndTag = false
 	}
-
 	// We have unwrapped any explicit tagging at this point.
-	if !matchAnyClassAndTag && (t.class != expectedClass || t.tag != expectedTag) ||
-		(!matchAny && t.isCompound != compoundType) {
+	if !matchAnyClassAndTag && (t.class != expectedClass || t.tag != expectedTag) || (!matchAny && t.isCompound != compoundType) {
 		ok := setDefaultValueUnsafe(typ, ptr, params)
-		if ok {
-			offset = initOffset
-		} else {
+		if ok { offset = initOffset } else {
 			err = &StructuralError{fmt.Sprintf("tags don't match (%d vs %+v) %+v %s @%d", expectedTag, t, params, typ.typeName(), offset)}
 		}
 		fr.ret = offset
@@ -873,9 +775,8 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 		err = &SyntaxError{"data truncated"}
 		return
 	}
-	innerBytes := data[offset : offset+t.length]
+	innerBytes := data[offset:offset + t.length]
 	offset += t.length
-
 	// Known concrete types by type code pointer comparison.
 	if typ == _rawValueTC() {
 		*(*RawValue)(ptr) = RawValue{t.class, t.tag, t.isCompound, arenaBytes(a, innerBytes), arenaBytes(a, data[initOffset:offset])}
@@ -906,9 +807,7 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 	if typ == _timeTC() {
 		var tv time.Time
 		var e error
-		if universalTag == TagUTCTime {
-			tv, e = parseUTCTime(innerBytes)
-		} else {
+		if universalTag == TagUTCTime { tv, e = parseUTCTime(innerBytes) } else {
 			tv, e = parseGeneralizedTime(innerBytes)
 		}
 		if e != nil {
@@ -935,16 +834,14 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 		return
 	}
 	if typ == _bigIntPtrTC() {
-		// Build the value inside the field's own big.Int, which the caller
-		// owns and which outlives this frame.
+		// Build the value inside the field's own big.Int, which the caller owns
+		// and which outlives this frame.
 		//
 		// A nil field means the struct slot itself has to be created, and it is
 		// created in the memory the parser was given for it - the pointer is
 		// written through ptr, so the storage came from the caller's side.
 		slot := (**big.Int)(ptr)
-		if *slot == nil {
-			*slot = (*big.Int)(makeZero(a, _bigIntTC()))
-		}
+		if *slot == nil { *slot = (*big.Int)(makeZero(a, _bigIntTC())) }
 		// The value is built in a LOCAL first and the field slot is written
 		// last, so the field is never a live pointer argument while a call
 		// runs: a call in between would make the field an argument the return
@@ -957,29 +854,22 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 		fr.ret = offset
 		return
 	}
-
 	// Kind-based dispatch for primitive types.
 	switch typ.kind() {
 	case akBool:
 		bv, e := parseBool(innerBytes)
-		if e == nil {
-			*(*bool)(ptr) = bv
-		}
+		if e == nil { *(*bool)(ptr) = bv }
 		err = e
 		fr.ret = offset
 		return
 	case akInt, akInt32, akInt64:
 		if typ.size() == 4 {
 			iv, e := parseInt32(innerBytes)
-			if e == nil {
-				*(*int32)(ptr) = iv
-			}
+			if e == nil { *(*int32)(ptr) = iv }
 			err = e
 		} else {
 			iv, e := parseInt64(innerBytes)
-			if e == nil {
-				*(*int64)(ptr) = iv
-			}
+			if e == nil { *(*int64)(ptr) = iv }
 			err = e
 		}
 		fr.ret = offset
@@ -991,14 +881,12 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 				return
 			}
 		}
-
 		start := int32(0)
 		if typ.numField() > 0 && typ.fieldType(0) == _rawContentsTC() {
 			rc := RawContent(arenaBytes(a, data[initOffset:offset]))
 			*(*RawContent)(unsafe.Add(ptr, typ.fieldOffset(0))) = rc
 			start = 1
 		}
-
 		fr.inner = innerBytes
 		fr.off = 0
 		fr.index = start
@@ -1036,9 +924,7 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 		default:
 			err = &SyntaxError{fmt.Sprintf("internal error: unknown string type %d", universalTag)}
 		}
-		if err == nil {
-			*(*[]byte)(ptr) = arenaBytes(a, sv)
-		}
+		if err == nil { *(*[]byte)(ptr) = arenaBytes(a, sv) }
 		fr.ret = offset
 		return
 	}
@@ -1055,26 +941,20 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 func parseFieldUnsafe(a *runtime.Arena, typ *_rawType, ptr unsafe.Pointer, data []byte, initOffset int32, params fieldParameters) (offset int32, err error) {
 	stack := []parseFrame{:8}
 	err = parseFrameInit(a, &stack[0], typ, ptr, data, initOffset, params)
-	if err != nil {
-		return 0, err
-	}
+	if err != nil { return 0, err }
 	top := int32(0)
-	for {
+	for  {
 		f := &stack[top]
 		if f.kind == pkDone {
 			// The frame's cursor belongs to its parent now.
 			ret := f.ret
-			if top == 0 {
-				return ret, nil
-			}
+			if top == 0 { return ret, nil }
 			top--
 			stack[top].off = ret
 			continue
 		}
 		n := f.count
-		if f.kind == pkStruct {
-			n = f.typ.numField()
-		}
+		if f.kind == pkStruct { n = f.typ.numField() }
 		if f.index >= n {
 			f.kind = pkDone
 			continue
@@ -1098,54 +978,70 @@ func parseFieldUnsafe(a *runtime.Arena, typ *_rawType, ptr unsafe.Pointer, data 
 		stack = push(stack, parseFrame{})
 		top++
 		err = parseFrameInit(a, &stack[top], ft, fp, inner, cur, childParams)
-		if err != nil {
-			return 0, err
-		}
+		if err != nil { return 0, err }
 	}
 }
 
-// Type code pointers for known ASN.1 types. Obtained by decomposing
-// a nil pointer interface to extract the compiler's type descriptor.
-func _bitStringTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*BitString)(nil))).elem() }
-func _objectIdentifierTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*ObjectIdentifier)(nil))).elem() }
-func _enumeratedTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*Enumerated)(nil))).elem() }
-func _flagTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*Flag)(nil))).elem() }
-func _timeTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*time.Time)(nil))).elem() }
-func _rawValueTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*RawValue)(nil))).elem() }
-func _rawContentsTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((*RawContent)(nil))).elem() }
-func _bigIntPtrTC() (t *_rawType) { return (*_rawType)(unsafe.TypeOf((**big.Int)(nil))).elem() }
-func _bigIntTC() (t *_rawType)    { return (*_rawType)(unsafe.TypeOf((*big.Int)(nil))).elem() }
+// Type code pointers for known ASN.1 types. Obtained by decomposing a nil
+// pointer interface to extract the compiler's type descriptor.
+func _bitStringTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*BitString)(nil))).elem()
+}
+
+func _objectIdentifierTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*ObjectIdentifier)(nil))).elem()
+}
+
+func _enumeratedTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*Enumerated)(nil))).elem()
+}
+
+func _flagTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*Flag)(nil))).elem()
+}
+
+func _timeTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*time.Time)(nil))).elem()
+}
+
+func _rawValueTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*RawValue)(nil))).elem()
+}
+
+func _rawContentsTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*RawContent)(nil))).elem()
+}
+
+func _bigIntPtrTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((**big.Int)(nil))).elem()
+}
+
+func _bigIntTC() (t *_rawType) {
+	return (*_rawType)(unsafe.TypeOf((*big.Int)(nil))).elem()
+}
 
 // invalidLength reports whether offset + length > sliceLength, or if the
 // addition would overflow.
-func invalidLength(offset, length, sliceLength int32) (ok bool) {
-	return offset+length < offset || offset+length > sliceLength
+func invalidLength(offset int32, length int32, sliceLength int32) (ok bool) {
+	return offset + length < offset || offset + length > sliceLength
 }
 
 // getASN1Tag extracts the "asn1" value from a raw struct tag string.
 func getASN1Tag(tag []byte) (out []byte) {
 	key := []byte(`asn1:"`)
 	i := bytes.Index(tag, key)
-	if i < 0 {
-		return nil
-	}
-	tag = tag[i+len(key):]
+	if i < 0 { return nil }
+	tag = tag[i + len(key):]
 	j := bytes.IndexByte(tag, '"')
-	if j < 0 {
-		return tag
-	}
+	if j < 0 { return tag }
 	return tag[:j]
 }
 
 // setDefaultValueUnsafe installs a default value from tag parameters.
 // Returns true if the field was optional (even if no default was set).
 func setDefaultValueUnsafe(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (ok bool) {
-	if !params.optional {
-		return false
-	}
-	if !params.hasDefault {
-		return true
-	}
+	if !params.optional { return false }
+	if !params.hasDefault { return true }
 	switch typ.kind() {
 	case akInt, akInt8, akInt16, akInt32, akInt64:
 		switch typ.size() {
@@ -1162,19 +1058,19 @@ func setDefaultValueUnsafe(typ *_rawType, ptr unsafe.Pointer, params fieldParame
 	return true
 }
 
-// Unmarshal parses the DER-encoded ASN.1 data structure b
-// and fills in an arbitrary value pointed at by val.
-// Unmarshal parses b into the value at data, whose static type is described
-// by typ. typ must be the descriptor (unsafe.TypeOf) of the pointed-to type,
-// and data must be a non-nil pointer to the destination.
-func Unmarshal(b []byte, typ, data unsafe.Pointer) (rest []byte, err error) {
+// Unmarshal parses the DER-encoded ASN.1 data structure b and fills in an
+// arbitrary value pointed at by val.
+// Unmarshal parses b into the value at data, whose static type is described by
+// typ. typ must be the descriptor (unsafe.TypeOf) of the pointed-to type, and
+// data must be a non-nil pointer to the destination.
+func Unmarshal(b []byte, typ unsafe.Pointer, data unsafe.Pointer) (rest []byte, err error) {
 	return UnmarshalWithParams(b, typ, data, "")
 }
 
 // invalidUnmarshalError describes an invalid argument passed to Unmarshal.
-type invalidUnmarshalError struct {
+type invalidUnmarshalError struct{
 	typeName []byte
-	isNil    bool
+	isNil bool
 	isNonPtr bool
 }
 
@@ -1190,34 +1086,28 @@ func (e *invalidUnmarshalError) Error() (msg string) {
 
 func (e *invalidUnmarshalError) String() (s string) { return e.Error() }
 
-// UnmarshalWithParams allows field parameters to be specified for the
-// top-level element. The form of the params is the same as the field tags.
-func UnmarshalWithParams(b []byte, typ, data unsafe.Pointer, params []byte) (rest []byte, err error) {
+// UnmarshalWithParams allows field parameters to be specified for the top-level
+// element. The form of the params is the same as the field tags.
+func UnmarshalWithParams(b []byte, typ unsafe.Pointer, data unsafe.Pointer, params []byte) (rest []byte, err error) {
 	elemType := (*_rawType)(typ)
 	if data == nil {
 		name := []byte("unknown")
 		if elemType != nil {
-			if n := elemType.typeName(); len(n) > 0 {
-				name = n
-			}
+			if n := elemType.typeName(); len(n) > 0 { name = n }
 		}
 		return nil, &invalidUnmarshalError{typeName: name, isNil: true}
 	}
 	// The destination is reached through an unsafe pointer, so nothing this
 	// parse produces is ever returned or relocated: the return protocol only
 	// moves return values and receiver fields. Everything the parse creates is
-	// therefore allocated EXPLICITLY in the arena that owns the destination - the
-	// arena the caller will read it from - so no parse frame can hand back memory
-	// that is released as the recursion unwinds. A destination that no arena
-	// owns (a stack local or a static) is parsed into the current arena.
+	// therefore allocated EXPLICITLY in the arena that owns the destination -
+	// the arena the caller will read it from - so no parse frame can hand back
+	// memory that is released as the recursion unwinds. A destination that no
+	// arena owns (a stack local or a static) is parsed into the current arena.
 	offset := int32(0)
 	own := runtime.ArenaOwning(uintptr(data))
-	if own == nil {
-		own = runtime.CurrentArena()
-	}
+	if own == nil { own = runtime.CurrentArena() }
 	offset, err = parseFieldUnsafe(own, elemType, data, b, 0, parseFieldParameters(params))
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	return b[offset:], nil
 }

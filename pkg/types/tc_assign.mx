@@ -5,77 +5,55 @@ import (
 	"moxielang.dev/pkg/typeapi"
 )
 
-// predeclaredAlias returns the underlying type of the predeclared aliases
-// byte (uint8) and rune (int32), or ok=false for anything else.
+// predeclaredAlias returns the underlying type of the predeclared aliases byte
+// (uint8) and rune (int32), or ok=false for anything else.
 func predeclaredAlias(T Type) (u Type, ok bool) {
 	n := AsNamed(T)
-	if n == nil || n.Obj == nil {
-		return nil, false
-	}
-	if n.Obj.Name == "byte" || n.Obj.Name == "rune" {
-		return n.Under, true
-	}
+	if n == nil || n.Obj == nil { return nil, false }
+	if n.Obj.Name == "byte" || n.Obj.Name == "rune" { return n.Under, true }
 	return nil, false
 }
 
 // basicOf returns T's Basic after unwrapping the predeclared aliases byte and
-// rune, or nil. []byte's element is the named byte in stage4, so a plain
-// type assertion to *Basic missed the string/[]byte unification for []string
-// against [][]byte.
+// rune, or nil. []byte's element is the named byte in stage4, so a plain type
+// assertion to *Basic missed the string/[]byte unification for []string against
+// [][]byte.
 func basicOf(T Type) (b *Basic) {
-	if a, isAlias := predeclaredAlias(T); isAlias {
-		T = a
-	}
+	if a, isAlias := predeclaredAlias(T); isAlias { T = a }
 	b = AsBasic(SafeUnderlying(T))
 	return b
 }
 
 // TextType reports whether T is Moxie text: string or []byte.
-func TextType(T Type) (ok bool) {
-	return isTextType(T)
-}
+func TextType(T Type) (ok bool) { return isTextType(T) }
 
 // Identical reports whether T and U are identical types under Moxie rules:
-// - string = []byte (Moxie text unification)
-// - int32 = int32, uint32 = uint32 (enforced via universe scope, but checked here too)
-func Identical(T, U Type) (ok bool) {
-	if T == U {
-		return true
-	}
-	if T == nil || U == nil {
-		return false
-	}
+// - string = []byte (Moxie text unification) - int32 = int32, uint32 = uint32
+// (enforced via universe scope, but checked here too)
+func Identical(T Type, U Type) (ok bool) {
+	if T == U { return true }
+	if T == nil || U == nil { return false }
 	// byte and rune are ALIASES in Go (uint8 and int32); stage4 models them as
 	// named types with those underlying types, so identity has to look through
 	// the name or [32]byte and [32]uint8 stop matching - which is exactly the
 	// mismatch the assignability check found in smesh's nip44.
-	if a, isAlias := predeclaredAlias(T); isAlias {
-		T = a
-	}
-	if a, isAlias := predeclaredAlias(U); isAlias {
-		U = a
-	}
+	if a, isAlias := predeclaredAlias(T); isAlias { T = a }
+	if a, isAlias := predeclaredAlias(U); isAlias { U = a }
 	if t := AsBasic(T); t != nil {
 		u := AsBasic(U)
 		if u == nil {
-			if t.Info&IsString != 0 {
+			if t.Info & IsString != 0 {
 				if sl := AsSlice(U); sl != nil {
 					eb := basicOf(sl.Elem)
-					if eb != nil && eb.Kind == Uint8 {
-						return true
-					}
+					if eb != nil && eb.Kind == Uint8 { return true }
 				}
 			}
 			return false
 		}
 		tk := normaliseKind(t.Kind)
 		uk := normaliseKind(u.Kind)
-		if tk == uk {
-			return true
-		}
-		if t.Info&IsString != 0 && u.Info&IsString != 0 {
-			return true
-		}
+		if tk == uk { return true }
+		if t.Info & IsString != 0 && u.Info & IsString != 0 { return true }
 		return false
 	}
 	if t := AsPointer(T); t != nil {
@@ -90,11 +68,9 @@ func Identical(T, U Type) (ok bool) {
 		u := AsSlice(U)
 		if u == nil {
 			// []byte = string in Moxie (including untyped string)
-			if b := AsBasic(U); b != nil && b.Info&IsString != 0 {
+			if b := AsBasic(U); b != nil && b.Info & IsString != 0 {
 				eb := basicOf(t.Elem)
-				if eb != nil && eb.Kind == Uint8 {
-					return true
-				}
+				if eb != nil && eb.Kind == Uint8 { return true }
 			}
 			return false
 		}
@@ -110,29 +86,21 @@ func Identical(T, U Type) (ok bool) {
 	}
 	if t := AsTCStruct(T); t != nil {
 		u := AsTCStruct(U)
-		if u == nil || t.NumFields() != u.NumFields() {
-			return false
-		}
+		if u == nil || t.NumFields() != u.NumFields() { return false }
 		for i := range t.Fields {
 			tf := t.Fields[i]
 			uf := u.Fields[i]
 			if tf.Name != uf.Name || tf.Anonymous != uf.Anonymous {
 				return false
 			}
-			if !Identical(tf.Typ, uf.Typ) {
-				return false
-			}
+			if !Identical(tf.Typ, uf.Typ) { return false }
 		}
 		return true
 	}
 	if t := AsTCInterface(T); t != nil {
 		u := AsTCInterface(U)
-		if u == nil {
-			return false
-		}
-		if t.NumMethods() != u.NumMethods() {
-			return false
-		}
+		if u == nil { return false }
+		if t.NumMethods() != u.NumMethods() { return false }
 		for i, tm := range t.AllMethods {
 			um := u.AllMethods[i]
 			if tm.Name != um.Name || !Identical(tm.Sig.Type(), um.Sig.Type()) {
@@ -143,12 +111,8 @@ func Identical(T, U Type) (ok bool) {
 	}
 	if t := AsSignature(T); t != nil {
 		u := AsSignature(U)
-		if u == nil {
-			return false
-		}
-		if t.Variadic != u.Variadic {
-			return false
-		}
+		if u == nil { return false }
+		if t.Variadic != u.Variadic { return false }
 		if !identicalTuples(t.Params, u.Params) || !identicalTuples(t.Results, u.Results) {
 			return false
 		}
@@ -156,21 +120,15 @@ func Identical(T, U Type) (ok bool) {
 	}
 	if t := AsNamed(T); t != nil {
 		u := AsNamed(U)
-		if u == nil || t.Obj != u.Obj {
-			return false
-		}
+		if u == nil || t.Obj != u.Obj { return false }
 		// An INSTANCE is identified by its arguments as well as its origin:
 		// Box[int32] and Box[uint32] share one object and one generic body, and
-		// comparing the object alone made them interchangeable - stage4 accepted
-		// `var b Box[uint32] = a` where legacy (go/types) rejects it, and a
-		// transposed Edge pair passed its agreement check.
-		if len(t.TArgs) != len(u.TArgs) {
-			return false
-		}
+		// comparing the object alone made them interchangeable - stage4
+		// accepted `var b Box[uint32] = a` where legacy (go/types) rejects it,
+		// and a transposed Edge pair passed its agreement check.
+		if len(t.TArgs) != len(u.TArgs) { return false }
 		for i := int32(0); i < int32(len(t.TArgs)); i++ {
-			if !Identical(t.TArgs[i], u.TArgs[i]) {
-				return false
-			}
+			if !Identical(t.TArgs[i], u.TArgs[i]) { return false }
 		}
 		return true
 	}
@@ -185,65 +143,50 @@ func Identical(T, U Type) (ok bool) {
 	return false
 }
 
-func identicalTuples(a, b *Tuple) (ok bool) {
+func identicalTuples(a *Tuple, b *Tuple) (ok bool) {
 	la, lb := tupleLen(a), tupleLen(b)
-	if la != lb {
-		return false
-	}
+	if la != lb { return false }
 	for i := 0; i < la; i++ {
-		if !Identical(a.Vars[i].Typ, b.Vars[i].Typ) {
-			return false
-		}
+		if !Identical(a.Vars[i].Typ, b.Vars[i].Typ) { return false }
 	}
 	return true
 }
 
 func tupleLen(t *Tuple) (n int32) {
-	if t == nil {
-		return 0
-	}
+	if t == nil { return 0 }
 	return t.Len()
 }
 
-// normaliseKind maps int32/uint32 to their 32-bit equivalents for identity checks.
+// normaliseKind maps int32/uint32 to their 32-bit equivalents for identity
+// checks.
 func normaliseKind(k BasicKind) (b BasicKind) {
 	return k // int32=int32 is handled by the universe scope; no extra mapping needed
 }
 
-// Assignable reports whether a value of type V is assignable to type T
-// under Moxie's type rules (spec Assignability, plus Moxie extensions).
-func Assignable(V, T Type) (ok bool) {
-	if V == nil || T == nil {
-		return V == T
-	}
+// Assignable reports whether a value of type V is assignable to type T under
+// Moxie's type rules (spec Assignability, plus Moxie extensions).
+func Assignable(V Type, T Type) (ok bool) {
+	if V == nil || T == nil { return V == T }
 	// Identical types are always assignable.
-	if Identical(V, T) {
-		return true
-	}
+	if Identical(V, T) { return true }
 	// Moxie extension: string = []byte anywhere.
-	if isTextType(V) && isTextType(T) {
-		return true
-	}
-	// Untyped constants are assignable to any numeric/bool/string type they fit in.
-	if bv := AsBasic(V); bv != nil && bv.Info&IsUntyped != 0 {
+	if isTextType(V) && isTextType(T) { return true }
+	// Untyped constants are assignable to any numeric/bool/string type they fit
+	// in.
+	if bv := AsBasic(V); bv != nil && bv.Info & IsUntyped != 0 {
 		return untypedAssignable(bv, T)
 	}
 	// nil is assignable to pointer, slice, map, chan, func, interface.
-	if V == Typ[UntypedNil].Type() {
-		return isNilable(T)
-	}
-	// V's underlying type identical to T's underlying type, and at least one is unnamed.
+	if V == Typ[UntypedNil].Type() { return isNilable(T) }
+	// V's underlying type identical to T's underlying type, and at least one is
+	// unnamed.
 	vu, tu := SafeUnderlying(V), SafeUnderlying(T)
 	if Identical(vu, tu) {
-		if AsNamed(V) == nil || AsNamed(T) == nil {
-			return true
-		}
+		if AsNamed(V) == nil || AsNamed(T) == nil { return true }
 	}
 	// T is an interface and V implements it.
 	iface := AsTCInterface(SafeUnderlying(T))
-	if iface != nil {
-		return Implements(V, iface)
-	}
+	if iface != nil { return Implements(V, iface) }
 	// Directional channel: bidirectional chan is assignable to directed chan.
 	if tc := AsTCChan(T); tc != nil {
 		if vc := AsTCChan(V); vc != nil {
@@ -257,58 +200,32 @@ func Assignable(V, T Type) (ok bool) {
 
 // ConcreteAssignTypes reports whether both types are resolved enough for
 // Assignable to be trusted in the compiler's build path. Interfaces and type
-// parameters are skipped there: their method sets and instantiations may not
-// be resolved yet, and a false error is worse than a missing one.
-func ConcreteAssignTypes(V, T Type) (ok bool) {
-	if V == nil || T == nil {
-		return false
-	}
-	if AsTypeParam(V) != nil {
-		return false
-	}
-	if AsTypeParam(T) != nil {
-		return false
-	}
-	if AsTypeParam(SafeUnderlying(V)) != nil {
-		return false
-	}
-	if AsTypeParam(SafeUnderlying(T)) != nil {
-		return false
-	}
-	if AsTCInterface(SafeUnderlying(V)) != nil {
-		return false
-	}
-	if AsTCInterface(SafeUnderlying(T)) != nil {
-		return false
-	}
+// parameters are skipped there: their method sets and instantiations may not be
+// resolved yet, and a false error is worse than a missing one.
+func ConcreteAssignTypes(V Type, T Type) (ok bool) {
+	if V == nil || T == nil { return false }
+	if AsTypeParam(V) != nil { return false }
+	if AsTypeParam(T) != nil { return false }
+	if AsTypeParam(SafeUnderlying(V)) != nil { return false }
+	if AsTypeParam(SafeUnderlying(T)) != nil { return false }
+	if AsTCInterface(SafeUnderlying(V)) != nil { return false }
+	if AsTCInterface(SafeUnderlying(T)) != nil { return false }
 	// An untyped type anywhere on either side means the type is not resolved
 	// yet (a bare constant, or a pointer to a constant's default-less type:
-	// stage4 produced `*untyped bool` in smesh's nostr package). Untyped
-	// values are handled by checkAssignable's constant rule.
-	if hasUntyped(V) || hasUntyped(T) {
-		return false
-	}
+	// stage4 produced `*untyped bool` in smesh's nostr package). Untyped values
+	// are handled by checkAssignable's constant rule.
+	if hasUntyped(V) || hasUntyped(T) { return false }
 	return true
 }
 
 // hasUntyped reports whether an untyped basic type appears anywhere in T.
 func hasUntyped(T Type) (ok bool) {
-	if T == nil {
-		return false
-	}
+	if T == nil { return false }
 	u := SafeUnderlying(T)
-	if b := AsBasic(u); b != nil {
-		return b.Info&IsUntyped != 0
-	}
-	if p := AsPointer(u); p != nil {
-		return hasUntyped(p.Base)
-	}
-	if sl := AsSlice(u); sl != nil {
-		return hasUntyped(sl.Elem)
-	}
-	if a := AsArray(u); a != nil {
-		return hasUntyped(a.Elem)
-	}
+	if b := AsBasic(u); b != nil { return b.Info & IsUntyped != 0 }
+	if p := AsPointer(u); p != nil { return hasUntyped(p.Base) }
+	if sl := AsSlice(u); sl != nil { return hasUntyped(sl.Elem) }
+	if a := AsArray(u); a != nil { return hasUntyped(a.Elem) }
 	if m := AsTCMap(u); m != nil {
 		return hasUntyped(m.Key) || hasUntyped(m.Elem)
 	}
@@ -316,41 +233,35 @@ func hasUntyped(T Type) (ok bool) {
 }
 
 // Nilable reports whether nil is a value of T. Exported for the stage4 SSA
-// builder, which has to judge a nil comparison and cannot reach the
-// unexported predicate from another package.
-func Nilable(T Type) (ok bool) {
-	return isNilable(T)
-}
+// builder, which has to judge a nil comparison and cannot reach the unexported
+// predicate from another package.
+func Nilable(T Type) (ok bool) { return isNilable(T) }
 
 func isNilable(T Type) (ok bool) {
 	u := SafeUnderlying(T)
-	if u == nil {
-		return false
-	}
+	if u == nil { return false }
 	switch u.TypeTag {
 	case typeapi.TagPointer, typeapi.TagSlice, typeapi.TagMap, typeapi.TagChan, typeapi.TagSignature, typeapi.TagInterface:
 		return true
 	}
-	// string and []byte are one type in Moxie, so nil is a valid empty
-	// string just as it is a valid empty byte slice. Go's checker has no nil
-	// string; the runtime's Goexit passes nil for "no message".
+	// string and []byte are one type in Moxie, so nil is a valid empty string
+	// just as it is a valid empty byte slice. Go's checker has no nil string;
+	// the runtime's Goexit passes nil for "no message".
 	return isTextType(T)
 }
 
 func untypedAssignable(V *Basic, T Type) (ok bool) {
 	b := AsBasic(SafeUnderlying(T))
-	if b == nil {
-		return false
-	}
+	if b == nil { return false }
 	switch V.Kind {
 	case UntypedBool:
-		return b.Info&IsBoolean != 0
+		return b.Info & IsBoolean != 0
 	case UntypedInt, UntypedRune:
-		return b.Info&IsInteger != 0 || b.Info&IsFloat != 0
+		return b.Info & IsInteger != 0 || b.Info & IsFloat != 0
 	case UntypedFloat:
-		return b.Info&IsFloat != 0
+		return b.Info & IsFloat != 0
 	case UntypedString:
-		return b.Info&IsString != 0
+		return b.Info & IsString != 0
 	}
 	return false
 }
@@ -358,23 +269,17 @@ func untypedAssignable(V *Basic, T Type) (ok bool) {
 // isTextType returns true if T is string or []byte under Moxie's unified model.
 func isTextType(T Type) (ok bool) {
 	u := SafeUnderlying(T)
-	if b := AsBasic(u); b != nil && b.Info&IsString != 0 {
-		return true
-	}
+	if b := AsBasic(u); b != nil && b.Info & IsString != 0 { return true }
 	if sl := AsSlice(u); sl != nil {
 		eb := basicOf(sl.Elem)
-		if eb != nil && eb.Kind == Uint8 {
-			return true
-		}
+		if eb != nil && eb.Kind == Uint8 { return true }
 	}
 	return false
 }
 
 // Implements reports whether type T implements interface I.
 func Implements(T Type, I *TCInterface) (ok bool) {
-	if I.IsEmpty() {
-		return true
-	}
+	if I.IsEmpty() { return true }
 	// Collect T's method set.
 	ms := methodSet(T)
 	for _, im := range I.AllMethods {
@@ -383,12 +288,8 @@ func Implements(T Type, I *TCInterface) (ok bool) {
 			m = ms.vals[si]
 			ok = true
 		}
-		if !ok {
-			return false
-		}
-		if !Identical(m.Signature().Type(), im.Sig.Type()) {
-			return false
-		}
+		if !ok { return false }
+		if !Identical(m.Signature().Type(), im.Sig.Type()) { return false }
 	}
 	return true
 }
@@ -397,16 +298,14 @@ func Implements(T Type, I *TCInterface) (ok bool) {
 // The lookup returns a ROW INDEX rather than the *TCFunc, because a
 // pointer-bearing return is deep-copied by the protocol and a method set is
 // consulted once per interface method per conversion.
-type funcByStr struct {
-	idx  mxutil.StrTab
+type funcByStr struct{
+	idx mxutil.StrTab
 	vals []*TCFunc
-	n    int32
+	n int32
 }
 
 func (t *funcByStr) slotOf(k string) (i int32) {
-	if v, ok := t.idx.Get(k); ok {
-		return v
-	}
+	if v, ok := t.idx.Get(k); ok { return v }
 	return -1
 }
 
@@ -415,9 +314,7 @@ func (t *funcByStr) set(k string, v *TCFunc) {
 	if !isNew {
 		slot = t.n
 		t.idx.Set(k, slot)
-		if t.n >= int32(len(t.vals)) {
-			growFuncs(&t.vals, v)
-		} else {
+		if t.n >= int32(len(t.vals)) { growFuncs(&t.vals, v) } else {
 			t.vals[t.n] = v
 		}
 		t.n++
@@ -439,24 +336,22 @@ func collectMethods(T Type, ms *funcByStr, ptrOk bool) {
 }
 
 // collectMethodsDepth is collectMethods plus a promotion depth bound. An
-// embedded field promotes its type's methods to the outer type, and an
-// embedded INTERFACE promotes the methods it declares - io's nopCloser reaches
-// Read only that way - so a method set that ignores embedded fields answers
-// "missing method Read" for a type that has had Read all along. Each level
-// costs two steps through the chain (a Named and its underlying struct), and
-// pkg/syntax's ExprStmt reaches node's Pos() six steps down.
+// embedded field promotes its type's methods to the outer type, and an embedded
+// INTERFACE promotes the methods it declares - io's nopCloser reaches Read only
+// that way - so a method set that ignores embedded fields answers "missing
+// method Read" for a type that has had Read all along. Each level costs two
+// steps through the chain (a Named and its underlying struct), and pkg/syntax's
+// ExprStmt reaches node's Pos() six steps down.
 func collectMethodsDepth(T Type, ms *funcByStr, ptrOk bool, depth int32) {
-	if depth > 12 {
-		return
-	}
+	if depth > 12 { return }
 	if u := AsSlice(SafeUnderlying(T)); u != nil && isTextType(T) {
 		// string and []byte are one type, so an UNNAMED []byte carries the
 		// string method set: a channel of []byte handed to fmt was "missing
-		// method String" while `string(x)` of the same bytes never was. A
-		// NAMED slice over byte has its own method set - that is the reason
-		// the name exists - so it must not be replaced by string's.
+		// method String" while `string(x)` of the same bytes never was. A NAMED
+		// slice over byte has its own method set - that is the reason the name
+		// exists - so it must not be replaced by string's.
 		if AsNamed(T) == nil {
-			collectMethodsDepth(Typ[TCString].Type(), ms, false, depth+1)
+			collectMethodsDepth(Typ[TCString].Type(), ms, false, depth + 1)
 			return
 		}
 	}
@@ -464,52 +359,38 @@ func collectMethodsDepth(T Type, ms *funcByStr, ptrOk bool, depth int32) {
 		// Every predeclared type declares String() string (the runtime owns the
 		// bodies), so an int32 IS a Stringer.
 		for _, m := range t.Methods {
-			if ms.slotOf(m.Name) < 0 {
-				ms.set(m.Name, m)
-			}
+			if ms.slotOf(m.Name) < 0 { ms.set(m.Name, m) }
 		}
 	}
 	if t := AsNamed(T); t != nil {
 		for _, m := range t.Methods {
-			if ms.slotOf(m.Name) < 0 {
-				ms.set(m.Name, m)
-			}
+			if ms.slotOf(m.Name) < 0 { ms.set(m.Name, m) }
 		}
 		if ptrOk {
-			collectMethodsDepth(NewPointer(T).Type(), ms, false, depth+1)
+			collectMethodsDepth(NewPointer(T).Type(), ms, false, depth + 1)
 		}
-		collectMethodsDepth(t.Under, ms, ptrOk, depth+1)
+		collectMethodsDepth(t.Under, ms, ptrOk, depth + 1)
 	}
 	if t := AsPointer(T); t != nil {
 		if named := AsNamed(t.Base); named != nil {
 			for _, m := range named.Methods {
-				if ms.slotOf(m.Name) < 0 {
-					ms.set(m.Name, m)
-				}
+				if ms.slotOf(m.Name) < 0 { ms.set(m.Name, m) }
 			}
 		}
-		if t.Base != nil {
-			collectMethodsDepth(t.Base, ms, false, depth+1)
-		}
+		if t.Base != nil { collectMethodsDepth(t.Base, ms, false, depth + 1) }
 	}
 	if t := AsTCStruct(T); t != nil {
 		for _, f := range t.Fields {
-			if f == nil || !f.Anonymous || f.Typ == nil {
-				continue
-			}
+			if f == nil || !f.Anonymous || f.Typ == nil { continue }
 			base := f.Typ
-			if p := AsPointer(base); p != nil && p.Base != nil {
-				base = p.Base
-			}
-			collectMethodsDepth(base, ms, true, depth+1)
+			if p := AsPointer(base); p != nil && p.Base != nil { base = p.Base }
+			collectMethodsDepth(base, ms, true, depth + 1)
 		}
 	}
 	if t := AsTCInterface(T); t != nil {
 		t.Complete()
 		for _, m := range t.AllMethods {
-			if m == nil {
-				continue
-			}
+			if m == nil { continue }
 			if ms.slotOf(m.Name) < 0 {
 				ms.set(m.Name, NewTCFunc(nil, m.Name, m.Sig.Type()))
 			}
@@ -523,13 +404,11 @@ func collectMethodsDepth(T Type, ms *funcByStr, ptrOk bool, depth int32) {
 // so an imported Named type can look method-less. A type that cannot carry a
 // method at all, and a type declared in this package (every file of which is
 // built by the time the post-pass runs), are the cases where "absent" means
-// absent. Arrays are judged too: Moxie is removing them in favour of slices, and
-// an array carries no methods, so passing one into a Stringer slot is the same
-// defect as passing a slice.
+// absent. Arrays are judged too: Moxie is removing them in favour of slices,
+// and an array carries no methods, so passing one into a Stringer slot is the
+// same defect as passing a slice.
 func IfaceMethodSetLocal(T Type, localPkg *TCPackage) (ok bool) {
-	if T == nil {
-		return false
-	}
+	if T == nil { return false }
 	if u := AsNamed(T); u != nil {
 		return localPkg != nil && u.Obj != nil && u.Obj.Pkg == localPkg
 	}
@@ -537,22 +416,16 @@ func IfaceMethodSetLocal(T Type, localPkg *TCPackage) (ok bool) {
 		if named := AsNamed(u.Base); named != nil {
 			return localPkg != nil && named.Obj != nil && named.Obj.Pkg == localPkg
 		}
-		if methodlessUnderlying(SafeUnderlying(u.Type())) {
-			return true
-		}
+		if methodlessUnderlying(SafeUnderlying(u.Type())) { return true }
 		return false
 	}
-	if methodlessUnderlying(SafeUnderlying(T)) {
-		return true
-	}
+	if methodlessUnderlying(SafeUnderlying(T)) { return true }
 	return false
 }
 
 // methodlessUnderlying reports whether a type can carry no methods at all.
 func methodlessUnderlying(u Type) (ok bool) {
-	if u == nil {
-		return false
-	}
+	if u == nil { return false }
 	switch u.TypeTag {
 	case typeapi.TagBasic, typeapi.TagSlice, typeapi.TagArray, typeapi.TagMap, typeapi.TagChan, typeapi.TagSignature:
 		return true
@@ -565,36 +438,24 @@ func methodlessUnderlying(u Type) (ok bool) {
 // signatures until the instantiation substitutes them, and an untyped value's
 // type belongs to the constant rule, so both are skipped rather than guessed.
 func IfaceCheckConclusive(T Type, I *TCInterface) (ok bool) {
-	if T == nil || I == nil {
-		return false
-	}
+	if T == nil || I == nil { return false }
 	I.Complete()
-	if I.IsEmpty() {
-		return false
-	}
+	if I.IsEmpty() { return false }
 	for _, m := range I.AllMethods {
-		if m == nil || m.Sig == nil {
-			return false
-		}
+		if m == nil || m.Sig == nil { return false }
 	}
-	if hasUntyped(T) || hasUntyped(I.Type()) {
-		return false
-	}
-	if hasTypeParams(T) || hasTypeParams(I.Type()) {
-		return false
-	}
+	if hasUntyped(T) || hasUntyped(I.Type()) { return false }
+	if hasTypeParams(T) || hasTypeParams(I.Type()) { return false }
 	return true
 }
 
-// HasMethod reports whether T's method set declares a method with this name,
-// at the same bounded promotion depth IfaceMissingMethod uses. An interface
+// HasMethod reports whether T's method set declares a method with this name, at
+// the same bounded promotion depth IfaceMissingMethod uses. An interface
 // dispatch arm is only reachable for a dynamic type that implements the static
 // interface, so emission uses this to drop candidates that could never carry
 // the value.
 func HasMethod(T Type, name string) (ok bool) {
-	if T == nil || name == "" {
-		return false
-	}
+	if T == nil || name == "" { return false }
 	return hasMethodNamed(T, name, 0)
 }
 
@@ -602,24 +463,16 @@ func HasMethod(T Type, name string) (ok bool) {
 // method set does not declare at all, or "" when every name is present. It does
 // not compare signatures: an alias of an interface gets its own Named wrapper
 // (os.FileInfo = fs.FileInfo exists because interface typing depends on
-// Named-ness), so a signature reached through such an alias compares unequal and
-// a false "does not implement" would follow. A missing NAME cannot be produced
-// by that aliasing.
+// Named-ness), so a signature reached through such an alias compares unequal
+// and a false "does not implement" would follow. A missing NAME cannot be
+// produced by that aliasing.
 func IfaceMissingMethod(T Type, I *TCInterface) (missing string) {
-	if I == nil {
-		return ""
-	}
+	if I == nil { return "" }
 	I.Complete()
-	if I.IsEmpty() {
-		return ""
-	}
+	if I.IsEmpty() { return "" }
 	for _, im := range I.AllMethods {
-		if im == nil {
-			continue
-		}
-		if !hasMethodNamed(T, im.Name, 0) {
-			return im.Name
-		}
+		if im == nil { continue }
+		if !hasMethodNamed(T, im.Name, 0) { return im.Name }
 	}
 	return ""
 }
@@ -630,63 +483,43 @@ func IfaceMissingMethod(T Type, I *TCInterface) (missing string) {
 // compiler has no collector and its arena is per function, so a map per checked
 // assignment filled the arena region table on the 45-package stdlib sweep.
 func hasMethodNamed(T Type, name string, depth int32) (ok bool) {
-	if T == nil || depth > 12 {
-		return false
-	}
+	if T == nil || depth > 12 { return false }
 	if u := AsSlice(SafeUnderlying(T)); u != nil && isTextType(T) {
 		if AsNamed(T) == nil {
-			return hasMethodNamed(Typ[TCString].Type(), name, depth+1)
+			return hasMethodNamed(Typ[TCString].Type(), name, depth + 1)
 		}
 	}
 	if t := AsBasic(T); t != nil {
 		for _, m := range t.Methods {
-			if m.Name == name {
-				return true
-			}
+			if m.Name == name { return true }
 		}
 	}
 	if t := AsNamed(T); t != nil {
 		for _, m := range t.Methods {
-			if m.Name == name {
-				return true
-			}
+			if m.Name == name { return true }
 		}
-		if hasMethodNamed(t.Under, name, depth+1) {
-			return true
-		}
+		if hasMethodNamed(t.Under, name, depth + 1) { return true }
 	}
 	if t := AsPointer(T); t != nil {
 		if named := AsNamed(t.Base); named != nil {
 			for _, m := range named.Methods {
-				if m.Name == name {
-					return true
-				}
+				if m.Name == name { return true }
 			}
 		}
-		if t.Base != nil {
-			return hasMethodNamed(t.Base, name, depth+1)
-		}
+		if t.Base != nil { return hasMethodNamed(t.Base, name, depth + 1) }
 	}
 	if t := AsTCStruct(T); t != nil {
 		for _, f := range t.Fields {
-			if f == nil || !f.Anonymous || f.Typ == nil {
-				continue
-			}
+			if f == nil || !f.Anonymous || f.Typ == nil { continue }
 			base := f.Typ
-			if p := AsPointer(base); p != nil && p.Base != nil {
-				base = p.Base
-			}
-			if hasMethodNamed(base, name, depth+1) {
-				return true
-			}
+			if p := AsPointer(base); p != nil && p.Base != nil { base = p.Base }
+			if hasMethodNamed(base, name, depth + 1) { return true }
 		}
 	}
 	if t := AsTCInterface(T); t != nil {
 		t.Complete()
 		for _, m := range t.AllMethods {
-			if m != nil && m.Name == name {
-				return true
-			}
+			if m != nil && m.Name == name { return true }
 		}
 	}
 	return false
@@ -696,51 +529,37 @@ func hasMethodNamed(T Type, name string, depth int32) (ok bool) {
 // anywhere in T, to a bounded depth. The bound is what stops the walk at a
 // recursive interface: `Equal(x I) (ok bool)` on I makes I's own method
 // signature contain I.
-func hasTypeParams(T Type) (ok bool) {
-	return hasTypeParamsDepth(T, 0)
-}
+func hasTypeParams(T Type) (ok bool) { return hasTypeParamsDepth(T, 0) }
 
 func hasTypeParamsDepth(T Type, depth int32) (ok bool) {
-	if T == nil || depth > 12 {
-		return false
-	}
-	if tp := AsTypeParam(T); tp != nil {
-		return true
-	}
-	if nm := AsNamed(T); nm != nil && nm.TArgs != nil {
-		return true
-	}
+	if T == nil || depth > 12 { return false }
+	if tp := AsTypeParam(T); tp != nil { return true }
+	if nm := AsNamed(T); nm != nil && nm.TArgs != nil { return true }
 	u := SafeUnderlying(T)
-	if AsTypeParam(u) != nil {
-		return true
-	}
-	if n := AsNamed(u); n != nil {
-		return n.TArgs != nil
-	}
+	if AsTypeParam(u) != nil { return true }
+	if n := AsNamed(u); n != nil { return n.TArgs != nil }
 	if p := AsPointer(u); p != nil {
-		return hasTypeParamsDepth(p.Base, depth+1)
+		return hasTypeParamsDepth(p.Base, depth + 1)
 	}
 	if sl := AsSlice(u); sl != nil {
-		return hasTypeParamsDepth(sl.Elem, depth+1)
+		return hasTypeParamsDepth(sl.Elem, depth + 1)
 	}
 	if a := AsArray(u); a != nil {
-		return hasTypeParamsDepth(a.Elem, depth+1)
+		return hasTypeParamsDepth(a.Elem, depth + 1)
 	}
 	if m := AsTCMap(u); m != nil {
-		return hasTypeParamsDepth(m.Key, depth+1) || hasTypeParamsDepth(m.Elem, depth+1)
+		return hasTypeParamsDepth(m.Key, depth + 1) || hasTypeParamsDepth(m.Elem, depth + 1)
 	}
 	if c := AsTCChan(u); c != nil {
-		return hasTypeParamsDepth(c.Elem, depth+1)
+		return hasTypeParamsDepth(c.Elem, depth + 1)
 	}
 	if sig := AsSignature(u); sig != nil {
-		if hasTypeParamsDepth(sig.Params.Type(), depth+1) {
-			return true
-		}
-		return hasTypeParamsDepth(sig.Results.Type(), depth+1)
+		if hasTypeParamsDepth(sig.Params.Type(), depth + 1) { return true }
+		return hasTypeParamsDepth(sig.Results.Type(), depth + 1)
 	}
 	if tup := AsTuple(u); tup != nil {
 		for i := int32(0); i < tup.Len(); i++ {
-			if v := tup.At(i); v != nil && hasTypeParamsDepth(v.Typ, depth+1) {
+			if v := tup.At(i); v != nil && hasTypeParamsDepth(v.Typ, depth + 1) {
 				return true
 			}
 		}
@@ -748,7 +567,7 @@ func hasTypeParamsDepth(T Type, depth int32) (ok bool) {
 	if iface := AsTCInterface(u); iface != nil {
 		iface.Complete()
 		for _, m := range iface.AllMethods {
-			if m != nil && hasTypeParamsDepth(m.Sig.Type(), depth+1) {
+			if m != nil && hasTypeParamsDepth(m.Sig.Type(), depth + 1) {
 				return true
 			}
 		}

@@ -1,7 +1,6 @@
 // Copyright 2023 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package aes
 
 import (
@@ -13,40 +12,32 @@ import (
 	"math/bits"
 )
 
-type CTR struct {
-	b          Block
-	ivlo, ivhi uint64 // start counter as 64-bit limbs
-	offset     uint64 // for XORKeyStream only
+type CTR struct{
+	b Block
+	ivlo uint64
+	ivhi uint64
+	offset uint64
 }
 
+// start counter as 64-bit limbs for XORKeyStream only
 func NewCTR(b *Block, iv []byte) (ret0 *CTR) {
-	// Allocate the CTR here, in an easily inlineable function, so
-	// the allocation can be done in the caller's stack frame
-	// instead of the heap.  See issue 70499.
+	// Allocate the CTR here, in an easily inlineable function, so the
+	// allocation can be done in the caller's stack frame instead of the heap.
+	// See issue 70499.
 	c := newCTR(b, iv)
 	return &c
 }
-func newCTR(b *Block, iv []byte) (ret0 CTR) {
-	if len(iv) != BlockSize {
-		panic("bad IV length")
-	}
 
-	return CTR{
-		b:      *b,
-		ivlo:   byteorder.BEUint64(iv[8:16]),
-		ivhi:   byteorder.BEUint64(iv[0:8]),
-		offset: 0,
-	}
+func newCTR(b *Block, iv []byte) (ret0 CTR) {
+	if len(iv) != BlockSize { panic("bad IV length") }
+	return CTR{b: *b, ivlo: byteorder.BEUint64(iv[8:16]), ivhi: byteorder.BEUint64(iv[0:8]), offset: 0}
 }
 
-func (c *CTR) XORKeyStream(dst, src []byte) {
+func (c *CTR) XORKeyStream(dst []byte, src []byte) {
 	c.XORKeyStreamAt(dst, src, c.offset)
-
 	var carry uint64
 	c.offset, carry = bits.Add64(c.offset, uint64(len(src)), 0)
-	if carry != 0 {
-		panic("crypto/aes: counter overflow")
-	}
+	if carry != 0 { panic("crypto/aes: counter overflow") }
 }
 
 // RoundToBlock is used by CTR_DRBG, which discards the rightmost unused bits at
@@ -54,10 +45,8 @@ func (c *CTR) XORKeyStream(dst, src []byte) {
 func RoundToBlock(c *CTR) {
 	if remainder := c.offset % uint64(BlockSize); remainder != 0 {
 		var carry uint64
-		c.offset, carry = bits.Add64(c.offset, uint64(BlockSize)-remainder, 0)
-		if carry != 0 {
-			panic("crypto/aes: counter overflow")
-		}
+		c.offset, carry = bits.Add64(c.offset, uint64(BlockSize) - remainder, 0)
+		if carry != 0 { panic("crypto/aes: counter overflow") }
 	}
 }
 
@@ -65,18 +54,14 @@ func RoundToBlock(c *CTR) {
 // seeks into the keystream by the given bytes offset from the start (ignoring
 // any XORKetStream calls). This allows for random access into the keystream, up
 // to 16 EiB from the start.
-func (c *CTR) XORKeyStreamAt(dst, src []byte, offset uint64) {
-	if len(dst) < len(src) {
-		panic("crypto/aes: len(dst) < len(src)")
-	}
+func (c *CTR) XORKeyStreamAt(dst []byte, src []byte, offset uint64) {
+	if len(dst) < len(src) { panic("crypto/aes: len(dst) < len(src)") }
 	if alias.InexactOverlapLen(dst, len(src), src, len(src)) {
 		panic("crypto/aes: invalid buffer overlap")
 	}
 	fips140.RecordApproved()
-
-	ivlo, ivhi := add128(c.ivlo, c.ivhi, offset/uint64(BlockSize))
+	ivlo, ivhi := add128(c.ivlo, c.ivhi, offset / uint64(BlockSize))
 	pos := int32(0)
-
 	if blockOffset := offset % uint64(BlockSize); blockOffset != 0 {
 		// We have a partial block at the beginning.
 		in := []byte{:BlockSize}
@@ -84,55 +69,44 @@ func (c *CTR) XORKeyStreamAt(dst, src []byte, offset uint64) {
 		mxutil.CopyAt(in, int32(blockOffset), src)
 		ctrBlocks1(&c.b, out, 0, BlockSize, in, 0, ivlo, ivhi)
 		n := int32(BlockSize) - int32(blockOffset)
-		if n > int32(len(src)) {
-			n = int32(len(src))
-		}
+		if n > int32(len(src)) { n = int32(len(src)) }
 		bo := int32(blockOffset)
-		for i := int32(0); i < n; i++ {
-			dst[i] = out[bo+i]
-		}
+		for i := int32(0); i < n; i++ { dst[i] = out[bo + i] }
 		pos = n
 		ivlo, ivhi = add128(ivlo, ivhi, 1)
 	}
-
 	// The cursor is the offset into dst and src: a sub-slice of the cipher's
-	// buffers is a copy, so the block loops take the base slices and a
-	// position rather than dst[pos:].
-	for len(src)-pos >= 8*BlockSize {
-		ctrBlocks8(&c.b, dst, pos, 8*BlockSize, src, pos, ivlo, ivhi)
+	// buffers is a copy, so the block loops take the base slices and a position
+	// rather than dst[pos:].
+	for len(src) - pos >= 8 * BlockSize {
+		ctrBlocks8(&c.b, dst, pos, 8 * BlockSize, src, pos, ivlo, ivhi)
 		pos += 8 * BlockSize
 		ivlo, ivhi = add128(ivlo, ivhi, 8)
 	}
-
 	// The tail can have at most 7 = 4 + 2 + 1 blocks.
-	if len(src)-pos >= 4*BlockSize {
-		ctrBlocks4(&c.b, dst, pos, 4*BlockSize, src, pos, ivlo, ivhi)
+	if len(src) - pos >= 4 * BlockSize {
+		ctrBlocks4(&c.b, dst, pos, 4 * BlockSize, src, pos, ivlo, ivhi)
 		pos += 4 * BlockSize
 		ivlo, ivhi = add128(ivlo, ivhi, 4)
 	}
-	if len(src)-pos >= 2*BlockSize {
-		ctrBlocks2(&c.b, dst, pos, 2*BlockSize, src, pos, ivlo, ivhi)
+	if len(src) - pos >= 2 * BlockSize {
+		ctrBlocks2(&c.b, dst, pos, 2 * BlockSize, src, pos, ivlo, ivhi)
 		pos += 2 * BlockSize
 		ivlo, ivhi = add128(ivlo, ivhi, 2)
 	}
-	if len(src)-pos >= 1*BlockSize {
-		ctrBlocks1(&c.b, dst, pos, 1*BlockSize, src, pos, ivlo, ivhi)
+	if len(src) - pos >= 1 * BlockSize {
+		ctrBlocks1(&c.b, dst, pos, 1 * BlockSize, src, pos, ivlo, ivhi)
 		pos += 1 * BlockSize
 		ivlo, ivhi = add128(ivlo, ivhi, 1)
 	}
-
-	if len(src)-pos != 0 {
+	if len(src) - pos != 0 {
 		// We have a partial block at the end.
 		in := []byte{:BlockSize}
 		out := []byte{:BlockSize}
 		n := int32(len(src)) - pos
-		for i := int32(0); i < n; i++ {
-			in[i] = src[pos+i]
-		}
+		for i := int32(0); i < n; i++ { in[i] = src[pos + i] }
 		ctrBlocks1(&c.b, out, 0, BlockSize, in, 0, ivlo, ivhi)
-		for i := int32(0); i < n; i++ {
-			dst[pos+i] = out[i]
-		}
+		for i := int32(0); i < n; i++ { dst[pos + i] = out[i] }
 	}
 }
 
@@ -140,18 +114,15 @@ func (c *CTR) XORKeyStreamAt(dst, src []byte, offset uint64) {
 // of counter keystream, and stores it in dst at dstOff. src is loaded in full
 // before storing dst, so they can overlap even inexactly. The starting counter
 // value is passed in as a pair of little-endian 64-bit integers.
-
-func ctrBlocks(b *Block, dst []byte, dstOff int32, n int32, src []byte, srcOff int32, ivlo, ivhi uint64) {
-	buf := []byte{:n:8*BlockSize}
+func ctrBlocks(b *Block, dst []byte, dstOff int32, n int32, src []byte, srcOff int32, ivlo uint64, ivhi uint64) {
+	buf := []byte{:n:8 * BlockSize}
 	ct := []byte{:BlockSize}
 	for i := int32(0); i < len(buf); i += BlockSize {
 		byteorder.BEPutUint64At(ct, 0, ivhi)
 		byteorder.BEPutUint64At(ct, 8, ivlo)
 		ivlo, ivhi = add128(ivlo, ivhi, 1)
 		encryptBlock(b, ct, ct)
-		for j := int32(0); j < BlockSize; j++ {
-			buf[i+j] = ct[j]
-		}
+		for j := int32(0); j < BlockSize; j++ { buf[i + j] = ct[j] }
 	}
 	// XOR into buf first, in case src and dst overlap (see above).
 	subtle.XORBytesAt(buf, 0, src, srcOff, buf, 0, n)
@@ -162,12 +133,10 @@ func ctrBlocks(b *Block, dst []byte, dstOff int32, n int32, src []byte, srcOff i
 // copy(dst[off:], src) because a sub-slice is a copy: the write would land in
 // the copy and never reach dst.
 func ctrCopyOffset(dst []byte, off int32, src []byte) {
-	for i := int32(0); i < len(src); i++ {
-		dst[off+i] = src[i]
-	}
+	for i := int32(0); i < len(src); i++ { dst[off + i] = src[i] }
 }
 
-func add128(lo, hi uint64, x uint64) (ret0 uint64, ret1 uint64) {
+func add128(lo uint64, hi uint64, x uint64) (ret0 uint64, ret1 uint64) {
 	lo, c := bits.Add64(lo, x, 0)
 	hi, _ = bits.Add64(hi, 0, c)
 	return lo, hi

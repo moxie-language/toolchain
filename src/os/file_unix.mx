@@ -1,12 +1,11 @@
 //:build linux && !baremetal && !wasm_unknown && !nintendoswitch
 
-// target wasi sets GOOS=linux and thus the +linux build tag,
-// even though it doesn't show up in "moxie info target -wasi"
+// target wasi sets GOOS=linux and thus the +linux build tag, even though it
+// doesn't show up in "moxie info target -wasi"
 
 // Portions copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package os
 
 import (
@@ -19,30 +18,27 @@ DevNull = "/dev/null"
 type syscallFd = int32
 
 // fixLongPath is a noop on non-Windows platforms.
-func fixLongPath(path string) (rs string) {
-	return path
-}
+func fixLongPath(path string) (rs string) { return path }
 
-func rename(oldname, newname string) (rerr error) {
+func rename(oldname string, newname string) (rerr error) {
 	// TODO: import rest of upstream tests, handle fancy cases
 	err := syscall.Rename(oldname, newname)
-	if err != nil {
-		return &LinkError{"rename", oldname, newname, err}
-	}
+	if err != nil { return &LinkError{"rename", oldname, newname, err} }
 	return nil
 }
 
 // file is the real representation of *File.
-// The extra level of indirection ensures that no clients of os
-// can overwrite this data, which could cause the finalizer
-// to close the wrong file descriptor.
-type file struct {
-	handle     FileHandle
-	name       string
-	dirinfo    *dirInfo // nil unless directory being read
+// The extra level of indirection ensures that no clients of os can overwrite
+// this data, which could cause the finalizer to close the wrong file
+// descriptor.
+type file struct{
+	handle FileHandle
+	name string
+	dirinfo *dirInfo
 	appendMode bool
 }
 
+// nil unless directory being read
 func (f *file) close() (err error) {
 	if f.dirinfo != nil {
 		f.dirinfo.close()
@@ -60,9 +56,7 @@ func NewFile(h uintptr, name string) (rfile *File) {
 // If there is an error, it will be of type *PathError.
 func Truncate(name string, size int64) (rerr error) {
 	e := truncateEINTR(name, size)
-	if e != nil {
-		return &PathError{Op: "truncate", Path: name, Err: e}
-	}
+	if e != nil { return &PathError{Op: "truncate", Path: name, Err: e} }
 	return nil
 }
 
@@ -71,9 +65,7 @@ func Pipe() (r *File, w *File, err error) {
 	// two fds through this backing array.
 	p := []int32{:2}
 	err = handleSyscallError(pipe(p))
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	r = NewFile(uintptr(p[0]), "|0")
 	w = NewFile(uintptr(p[1]), "|1")
 	return
@@ -81,32 +73,25 @@ func Pipe() (r *File, w *File, err error) {
 
 func tempDir() (rs string) {
 	dir := Getenv("TMPDIR")
-	if dir == "" {
-		dir = "/tmp"
-	}
+	if dir == "" { dir = "/tmp" }
 	return dir
 }
 
 // Link creates newname as a hard link to the oldname file.
 // If there is an error, it will be of type *LinkError.
-func Link(oldname, newname string) (rerr error) {
+func Link(oldname string, newname string) (rerr error) {
 	e := linkEINTR(oldname, newname)
-
-	if e != nil {
-		return &LinkError{"link", oldname, newname, e}
-	}
+	if e != nil { return &LinkError{"link", oldname, newname, e} }
 	return nil
 }
 
 // Symlink creates newname as a symbolic link to oldname.
-// On Windows, a symlink to a non-existent oldname creates a file symlink;
-// if oldname is later created as a directory the symlink will not work.
+// On Windows, a symlink to a non-existent oldname creates a file symlink; if
+// oldname is later created as a directory the symlink will not work.
 // If there is an error, it will be of type *LinkError.
-func Symlink(oldname, newname string) (rerr error) {
+func Symlink(oldname string, newname string) (rerr error) {
 	e := symlinkEINTR(oldname, newname)
-	if e != nil {
-		return &LinkError{"symlink", oldname, newname, e}
-	}
+	if e != nil { return &LinkError{"symlink", oldname, newname, e} }
 	return nil
 }
 
@@ -119,18 +104,14 @@ func Readlink(name string) (rs string, rerr error) {
 			n int32
 			e error
 		)
-		for {
+		for  {
 			n, e = fixCount(syscall.Readlink(name, b))
-			if e != syscall.EINTR {
-				break
-			}
+			if e != syscall.EINTR { break }
 		}
 		if e != nil {
 			return "", &PathError{Op: "readlink", Path: name, Err: e}
 		}
-		if n < size {
-			return string(b[0:n]), nil
-		}
+		if n < size { return string(b[0:n]), nil }
 	}
 }
 
@@ -139,50 +120,37 @@ func Readlink(name string) (rs string, rerr error) {
 // If there is an error, it will be of type *PathError.
 // Alternatively just use 'raw' syscall by file name
 func (f *File) Truncate(size int64) (err error) {
-	if f.handle == nil {
-		return ErrClosed
-	}
-
+	if f.handle == nil { return ErrClosed }
 	return Truncate(f.name, size)
 }
 
 func (f *File) chmod(mode FileMode) (rerr error) {
-	if f.handle == nil {
-		return ErrClosed
-	}
-
+	if f.handle == nil { return ErrClosed }
 	longName := fixLongPath(f.name)
 	e := chmodEINTR(longName, syscallMode(mode))
-	if e != nil {
-		return &PathError{Op: "chmod", Path: f.name, Err: e}
-	}
+	if e != nil { return &PathError{Op: "chmod", Path: f.name, Err: e} }
 	return nil
 }
 
 func (f *File) chdir() (rerr error) {
-	if f.handle == nil {
-		return ErrClosed
-	}
-
+	if f.handle == nil { return ErrClosed }
 	// TODO: use syscall.Fchdir instead
 	longName := fixLongPath(f.name)
 	e := chdirEINTR(longName)
-	if e != nil {
-		return &PathError{Op: "chdir", Path: f.name, Err: e}
-	}
+	if e != nil { return &PathError{Op: "chdir", Path: f.name, Err: e} }
 	return nil
 }
 
-// ReadAt reads up to len(b) bytes from the File starting at the given absolute offset.
-// It returns the number of bytes read and any error encountered, possibly io.EOF.
+// ReadAt reads up to len(b) bytes from the File starting at the given absolute
+// offset.
+// It returns the number of bytes read and any error encountered, possibly
+// io.EOF.
 // At end of file, Pread returns 0, io.EOF.
 // TODO: move to file_anyos once ReadAt is implemented for windows
 func (f *unixFileHandle) ReadAt(b []byte, offset int64) (n int32, err error) {
 	n, err = syscall.Pread(syscallFd(*f), b, offset)
 	err = handleSyscallError(err)
-	if n == 0 && len(b) > 0 && err == nil {
-		err = io.EOF
-	}
+	if n == 0 && len(b) > 0 && err == nil { err = io.EOF }
 	return
 }
 
@@ -209,39 +177,29 @@ func (f *unixFileHandle) Sync() (rerr error) {
 	return handleSyscallError(err)
 }
 
-type unixDirent struct {
+type unixDirent struct{
 	parent string
-	name   string
-	typ    FileMode
-	info   FileInfo
+	name string
+	typ FileMode
+	info FileInfo
 }
 
 func (d *unixDirent) Name() (rs string) { return d.name }
+
 func (d *unixDirent) IsDir() (rok bool) { return d.typ.IsDir() }
+
 func (d *unixDirent) Type() (rfileMode FileMode) { return d.typ }
 
 func (d *unixDirent) Info() (rfileInfo FileInfo, rerr error) {
-	if d.info != nil {
-		return d.info, nil
-	}
+	if d.info != nil { return d.info, nil }
 	return Lstat(d.parent | "/" | d.name)
 }
 
-func newUnixDirent(parent, name string, typ FileMode) (rdirEntry DirEntry, rerr error) {
-	ude := &unixDirent{
-		parent: parent,
-		name:   name,
-		typ:    typ,
-	}
-	if typ != ^FileMode(0) {
-		return ude, nil
-	}
-
+func newUnixDirent(parent string, name string, typ FileMode) (rdirEntry DirEntry, rerr error) {
+	ude := &unixDirent{parent: parent, name: name, typ: typ}
+	if typ != ^FileMode(0) { return ude, nil }
 	info, err := Lstat(parent | "/" | name)
-	if err != nil {
-		return nil, err
-	}
-
+	if err != nil { return nil, err }
 	m := info.Mode()
 	ude.typ = m.Type()
 	ude.info = info
@@ -253,10 +211,7 @@ func newUnixDirent(parent, name string, typ FileMode) (rdirEntry DirEntry, rerr 
 //
 //:linkname net_newUnixFile net.newUnixFile
 func net_newUnixFile(h int32, name string) (rfile *File) {
-	if h < 0 {
-		panic("invalid FD")
-	}
-
+	if h < 0 { panic("invalid FD") }
 	// see src/os/file_unix.go:162 newFile for the original implementation.
 	// return newFile(fd, name, kindSock, true)
 	return NewFile(uintptr(h), name)

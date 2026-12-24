@@ -2,27 +2,24 @@ package testing
 
 import (
 	"fmt"
-	"os"
 )
 
 // Moxie has no exceptions: panic is fatal and recover does not exist, so
 // testing cannot unwind a test body the way Go's FailNow/SkipNow do.
-//   FailNow marks the test failed and exits the run (a failing run is a failing
-//   run, and it stops loudly instead of continuing on broken state).
-//   SkipNow marks the test skipped and returns, so a test that skips must
-//   `return` right after it.
+// FailNow marks the test failed and exits the run (a failing run is a failing
+// run, and it stops loudly instead of continuing on broken state).
+// SkipNow marks the test skipped and returns, so a test that skips must
+// `return` right after it.
 // A panicking test body is fatal for the whole run.
-type T struct {
-	name    string
-	failed  bool
+type T struct{
+	name string
+	failed bool
 	skipped bool
 }
 
 // run executes one test body. A test that panics is FATAL: Moxie has no
 // recover, so FailNow and SkipNow cannot unwind the body the way Go's do.
-func run(f func(*T), t *T) {
-	f(t)
-}
+func run(f func(*T), t *T) { f(t) }
 
 // FailNow marks the test failed and ENDS THE RUN. Without recover there is no
 // way to unwind just this test body, and a failing run is the correct outcome
@@ -30,7 +27,11 @@ func run(f func(*T), t *T) {
 func (t *T) FailNow() {
 	t.failed = true
 	fmt.Println("--- FAIL:", t.name, "(FailNow)")
-	os.Exit(1)
+	// A failing run ends here. panic is death in Moxie, which is the same
+	// outcome as exiting, and it keeps this package free of os: every package
+	// whose tests import testing would otherwise pull in os and its shims,
+	// which is an import cycle for the packages os itself depends on.
+	panic("testing: test failed")
 }
 
 func (t *T) Fatal(args ...fmt.Stringer) {
@@ -70,20 +71,14 @@ func (t *T) Logf(format string, args ...fmt.Stringer) {
 	fmt.Println()
 }
 
-func (t *T) Name() (out string) {
-	return t.name
-}
+func (t *T) Name() (out string) { return t.name }
 
-func (t *T) Failed() (out bool) {
-	return t.failed
-}
+func (t *T) Failed() (out bool) { return t.failed }
 
 // SkipNow marks the test skipped and RETURNS. Go reaches for a panic here to
 // stop the body; Moxie has no recover, so a test that skips must return after
 // calling this. The runner reports the skip either way.
-func (t *T) SkipNow() {
-	t.skipped = true
-}
+func (t *T) SkipNow() { t.skipped = true }
 
 func (t *T) Skip(args ...fmt.Stringer) {
 	fmt.Print("    SKIP: ")
@@ -98,16 +93,17 @@ func (t *T) Skipf(format string, args ...fmt.Stringer) {
 	t.SkipNow()
 }
 
-func (t *T) Helper() {}
+func (t *T) Helper() {
+}
 
 // Short reports whether the test run asked for the short form. Moxie's test
 // runner has no -short flag, so it is always false; the function exists so
 // tests written against Go's testing package compile unchanged.
 func Short() (out bool) { return false }
 
-type InternalTest struct {
+type InternalTest struct{
 	Name string
-	F    func(*T)
+	F func(*T)
 }
 
 func Main(tests []InternalTest) {
@@ -132,7 +128,7 @@ func Main(tests []InternalTest) {
 	fmt.Println()
 	if failed > 0 {
 		fmt.Println("FAIL:", passed, "passed,", failed, "failed,", skipped, "skipped")
-		os.Exit(1)
+		panic("testing: run failed")
 	}
 	fmt.Println("PASS:", passed, "passed,", skipped, "skipped")
 }

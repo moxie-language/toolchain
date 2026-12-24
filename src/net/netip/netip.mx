@@ -1,18 +1,16 @@
 // Copyright 2020 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // Package netip defines an IP address type that's a small value type.
-// Building on that [Addr] type, the package also defines [AddrPort] (an
-// IP address and a port) and [Prefix] (an IP address and a bit length
-// prefix).
+// Building on that [Addr] type, the package also defines [AddrPort] (an IP
+// address and a port) and [Prefix] (an IP address and a bit length prefix).
 //
 // Compared to the [net.IP] type, [Addr] type takes less memory, is immutable,
 // and is comparable (supports == and being a map key).
 package netip
 
 import (
-	"runtime"
 	"cmp"
 	"errors"
 	"internal/bytealg"
@@ -22,51 +20,55 @@ import (
 	"strconv"
 )
 
-// Sizes: (64-bit)
-//   net.IP:     24 byte slice header + {4, 16} = 28 to 40 bytes
-//   net.IPAddr: 40 byte slice header + {4, 16} = 44 to 56 bytes + zone length
-//   netip.Addr: 24 bytes (zone is per-name singleton, shared across all users)
+// Sizes: (64-bit) net.IP: 24 byte slice header + {4, 16} = 28 to 40 bytes
+// net.IPAddr: 40 byte slice header + {4, 16} = 44 to 56 bytes + zone length
+// netip.Addr: 24 bytes (zone is per-name singleton, shared across all users)
 
-// Addr represents an IPv4 or IPv6 address (with or without a scoped
-// addressing zone), similar to [net.IP] or [net.IPAddr].
+// Addr represents an IPv4 or IPv6 address (with or without a scoped addressing
+// zone), similar to [net.IP] or [net.IPAddr].
 //
-// Unlike [net.IP] or [net.IPAddr], Addr is a comparable value
-// type (it supports == and can be a map key) and is immutable.
+// Unlike [net.IP] or [net.IPAddr], Addr is a comparable value type (it supports
+// == and can be a map key) and is immutable.
 //
 // The zero Addr is not a valid IP address.
 // Addr{} is distinct from both 0.0.0.0 and ::.
-type Addr struct {
-	// addr is the hi and lo bits of an IPv6 address. If z==z4,
-	// hi and lo contain the IPv4-mapped IPv6 address.
-	//
-	// hi and lo are constructed by interpreting a 16-byte IPv6
-	// address as a big-endian 128-bit number. The most significant
-	// bits of that number go into hi, the rest into lo.
-	//
-	// For example, 0011:2233:4455:6677:8899:aabb:ccdd:eeff is stored as:
-	//  addr.hi = 0x0011223344556677
-	//  addr.lo = 0x8899aabbccddeeff
-	//
-	// We store IPs like this, rather than as [16]byte, because it
-	// turns most operations on IPs into arithmetic and bit-twiddling
-	// operations on 64-bit registers, which is much faster than
-	// bytewise processing.
+type Addr struct{
 	addr uint128
-
-	// Details about the address, wrapped up together and canonicalized.
 	z *addrDetail
 }
 
-// addrDetail represents the details of an Addr, like address family and IPv6 zone.
-type addrDetail struct {
-	isV6   bool   // IPv4 is false, IPv6 is true.
-	zoneV6 string // != "" only if IsV6 is true.
+// addr is the hi and lo bits of an IPv6 address. If z==z4, hi and lo contain
+// the IPv4-mapped IPv6 address.
+//
+// hi and lo are constructed by interpreting a 16-byte IPv6 address as a
+// big-endian 128-bit number. The most significant bits of that number go into
+// hi, the rest into lo.
+//
+// For example, 0011:2233:4455:6677:8899:aabb:ccdd:eeff is stored as:
+// addr.hi = 0x0011223344556677 addr.lo = 0x8899aabbccddeeff
+//
+// We store IPs like this, rather than as [16]byte, because it turns most
+// operations on IPs into arithmetic and bit-twiddling operations on 64-bit
+// registers, which is much faster than bytewise processing.
+
+// Details about the address, wrapped up together and canonicalized.
+
+// addrDetail represents the details of an Addr, like address family and IPv6
+// zone.
+type addrDetail struct{
+	isV6 bool
+	zoneV6 string
 }
+
+// IPv4 is false, IPv6 is true.
+// != "" only if IsV6 is true.
 
 // z0, z4, and z6noz are sentinel Addr.z values.
 // See the Addr type's field docs.
-z0    *addrDetail
-z4    *addrDetail
+z0 *addrDetail
+
+z4 *addrDetail
+
 z6noz *addrDetail
 
 func init() {
@@ -76,20 +78,21 @@ func init() {
 	// they dangled once that frame returned: net.ParseIP -> netip.Addr.Zone
 	// read a freed addrDetail (SIGSEGV inside (*Addr).Zone) on the relay's
 	// proxy dial path.
-	prev := runtime.CurrentArena()
-	runtime.SetCurrentArena(runtime.RootArena())
 	z4 = &addrDetail{}
 	z6noz = &addrDetail{isV6: true}
-	runtime.SetCurrentArena(prev)
 }
 
-// IPv6LinkLocalAllNodes returns the IPv6 link-local all nodes multicast
-// address ff02::1.
-func IPv6LinkLocalAllNodes() (raddr Addr) { return AddrFrom16([]byte{0: 0xff, 1: 0x02, 15: 0x01}) }
+// IPv6LinkLocalAllNodes returns the IPv6 link-local all nodes multicast address
+// ff02::1.
+func IPv6LinkLocalAllNodes() (raddr Addr) {
+	return AddrFrom16([]byte{0: 0xff, 1: 0x02, 15: 0x01})
+}
 
 // IPv6LinkLocalAllRouters returns the IPv6 link-local all routers multicast
 // address ff02::2.
-func IPv6LinkLocalAllRouters() (raddr Addr) { return AddrFrom16([]byte{0: 0xff, 1: 0x02, 15: 0x02}) }
+func IPv6LinkLocalAllRouters() (raddr Addr) {
+	return AddrFrom16([]byte{0: 0xff, 1: 0x02, 15: 0x02})
+}
 
 // IPv6Loopback returns the IPv6 loopback address ::1.
 func IPv6Loopback() (raddr Addr) { return AddrFrom16([]byte{15: 0x01}) }
@@ -106,28 +109,19 @@ func IPv4Unspecified() (raddr Addr) { return AddrFrom4([]byte{}) }
 // is not one - and a slice parameter lets AddrFromSlice and UnmarshalBinary
 // hand over their bytes without an array conversion.
 func AddrFrom4(addr []byte) (raddr Addr) {
-	return Addr{
-		addr: uint128{0, 0xffff00000000 | uint64(addr[0])<<24 | uint64(addr[1])<<16 | uint64(addr[2])<<8 | uint64(addr[3])},
-		z:    z4,
-	}
+	return Addr{addr: uint128{0, 0xffff00000000 | uint64(addr[0]) << 24 | uint64(addr[1]) << 16 | uint64(addr[2]) << 8 | uint64(addr[3])}, z: z4}
 }
 
 // AddrFrom16 returns the IPv6 address given by the bytes in addr.
 // An IPv4-mapped IPv6 address is left as an IPv6 address.
 // (Use Unmap to convert them if needed.)
 func AddrFrom16(addr []byte) (raddr Addr) {
-	return Addr{
-		addr: uint128{
-			byteorder.BEUint64At(addr, 0),
-			byteorder.BEUint64At(addr, 8),
-		},
-		z: z6noz,
-	}
+	return Addr{addr: uint128{byteorder.BEUint64At(addr, 0), byteorder.BEUint64At(addr, 8)}, z: z6noz}
 }
 
-// ParseAddr parses s as an IP address, returning the result. The string
-// s can be in dotted decimal ("192.0.2.1"), IPv6 ("2001:db8::68"),
-// or IPv6 with a scoped addressing zone ("fe80::1cc0:3e8c:119f:c2e1%ens18").
+// ParseAddr parses s as an IP address, returning the result. The string s can
+// be in dotted decimal ("192.0.2.1"), IPv6 ("2001:db8::68"), or IPv6 with a
+// scoped addressing zone ("fe80::1cc0:3e8c:119f:c2e1%ens18").
 func ParseAddr(s string) (raddr Addr, rerr error) {
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
@@ -136,8 +130,8 @@ func ParseAddr(s string) (raddr Addr, rerr error) {
 		case ':':
 			return parseIPv6(s)
 		case '%':
-			// Assume that this was trying to be an IPv6 address with
-			// a zone specifier, but the address is missing.
+			// Assume that this was trying to be an IPv6 address with a zone
+			// specifier, but the address is missing.
 			return Addr{}, &parseAddrError{in: s, msg: "missing IPv6 address"}
 		}
 	}
@@ -148,18 +142,18 @@ func ParseAddr(s string) (raddr Addr, rerr error) {
 // It is intended for use in tests with hard-coded strings.
 func MustParseAddr(s string) (raddr Addr) {
 	ip, err := ParseAddr(s)
-	if err != nil {
-		panic(err.Error())
-	}
+	if err != nil { panic(err.Error()) }
 	return ip
 }
 
-type parseAddrError struct {
-	in  string // the string given to ParseAddr
-	msg string // an explanation of the parse failure
-	at  string // optionally, the unparsed portion of in at which the error occurred.
+type parseAddrError struct{
+	in string
+	msg string
+	at string
 }
 
+// the string given to ParseAddr an explanation of the parse failure optionally,
+// the unparsed portion of in at which the error occurred.
 func (err *parseAddrError) Error() (rs string) {
 	if err.at != "" {
 		return "ParseAddr(" | strconv.Quote(err.in) | "): " | err.msg | " (at " | strconv.Quote(err.at) | ")"
@@ -169,14 +163,14 @@ func (err *parseAddrError) Error() (rs string) {
 
 func (err *parseAddrError) String() (rs string) { return err.Error() }
 
-func parseIPv4Fields(in string, off, end int32, fields []uint8) (rerr error) {
+func parseIPv4Fields(in string, off int32, end int32, fields []uint8) (rerr error) {
 	return parseIPv4FieldsAt(in, off, end, fields, 0)
 }
 
 // parseIPv4FieldsAt writes the four octets at fields[foff:foff+4]. The span
-// form exists because a sub-slice is a copy: the caller used to pass
-// ip[i:i+4], which wrote the copy and left the address zeroed.
-func parseIPv4FieldsAt(in string, off, end int32, fields []uint8, foff int32) (rerr error) {
+// form exists because a sub-slice is a copy: the caller used to pass ip[i:i+4],
+// which wrote the copy and left the address zeroed.
+func parseIPv4FieldsAt(in string, off int32, end int32, fields []uint8, foff int32) (rerr error) {
 	var val, pos int32
 	var digLen int32 // number of digits in current octet
 	for i := off; i < end; i++ {
@@ -184,23 +178,22 @@ func parseIPv4FieldsAt(in string, off, end int32, fields []uint8, foff int32) (r
 			if digLen == 1 && val == 0 {
 				return &parseAddrError{in: in, msg: "IPv4 field has octet with leading zero"}
 			}
-			val = val*10 + int32(in[i]) - '0'
+			val = val * 10 + int32(in[i]) - '0'
 			digLen++
 			if val > 255 {
 				return &parseAddrError{in: in, msg: "IPv4 field has value >255"}
 			}
 		} else if in[i] == '.' {
-			// .1.2.3
-			// 1.2.3.
+			// .1.2.3 1.2.3.
 			// 1..2.3
-			if i == off || i == end-1 || in[i-1] == '.' {
+			if i == off || i == end - 1 || in[i - 1] == '.' {
 				return &parseAddrError{in: in, msg: "IPv4 field must have at least one digit", at: in[i:]}
 			}
 			// 1.2.3.4.5
 			if pos == 3 {
 				return &parseAddrError{in: in, msg: "IPv4 address too long"}
 			}
-			fields[foff+pos] = uint8(val)
+			fields[foff + pos] = uint8(val)
 			pos++
 			val = 0
 			digLen = 0
@@ -208,10 +201,8 @@ func parseIPv4FieldsAt(in string, off, end int32, fields []uint8, foff int32) (r
 			return &parseAddrError{in: in, msg: "unexpected character", at: in[i:]}
 		}
 	}
-	if pos < 3 {
-		return &parseAddrError{in: in, msg: "IPv4 address too short"}
-	}
-	fields[foff+3] = uint8(val)
+	if pos < 3 { return &parseAddrError{in: in, msg: "IPv4 address too short"} }
+	fields[foff + 3] = uint8(val)
 	return nil
 }
 
@@ -219,63 +210,50 @@ func parseIPv4FieldsAt(in string, off, end int32, fields []uint8, foff int32) (r
 func parseIPv4(s string) (ip Addr, err error) {
 	fields := []byte{:4}
 	err = parseIPv4Fields(s, 0, len(s), fields)
-	if err != nil {
-		return Addr{}, err
-	}
+	if err != nil { return Addr{}, err }
 	return AddrFrom4(fields), nil
 }
 
 // parseIPv6 parses s as an IPv6 address (in form "2001:db8::68").
 func parseIPv6(in string) (raddr Addr, rerr error) {
 	s := in
-
-	// Split off the zone right from the start. Yes it's a second scan
-	// of the string, but trying to handle it inline makes a bunch of
-	// other inner loop conditionals more expensive, and it ends up
-	// being slower.
+	// Split off the zone right from the start. Yes it's a second scan of the
+	// string, but trying to handle it inline makes a bunch of other inner loop
+	// conditionals more expensive, and it ends up being slower.
 	zone := ""
 	i := bytealg.IndexByteString(s, '%')
 	if i != -1 {
-		s, zone = s[:i], s[i+1:]
+		s, zone = s[:i], s[i + 1:]
 		if zone == "" {
 			// Not allowed to have an empty zone if explicitly specified.
 			return Addr{}, &parseAddrError{in: in, msg: "zone must be a non-empty string"}
 		}
 	}
-
 	ip := []byte{:16}
 	ellipsis := -1 // position of ellipsis in ip
-
 	// Might have leading ellipsis
 	if len(s) >= 2 && s[0] == ':' && s[1] == ':' {
 		ellipsis = 0
 		s = s[2:]
 		// Might be only ellipsis
-		if len(s) == 0 {
-			return IPv6Unspecified().WithZone(zone), nil
-		}
+		if len(s) == 0 { return IPv6Unspecified().WithZone(zone), nil }
 	}
-
-	// Loop, parsing hex numbers followed by colon. sp walks s: the loop used
-	// to re-slice s after every field, which copies the rest of the address.
+	// Loop, parsing hex numbers followed by colon. sp walks s: the loop used to
+	// re-slice s after every field, which copies the rest of the address.
 	i = 0
 	sp := int32(0)
 	for i < 16 {
-		// Hex number. Similar to parseIPv4, inlining the hex number
-		// parsing yields a significant performance increase.
+		// Hex number. Similar to parseIPv4, inlining the hex number parsing
+		// yields a significant performance increase.
 		off := 0
 		acc := uint32(0)
-		for ; sp+off < len(s); off++ {
-			c := s[sp+off]
-			if c >= '0' && c <= '9' {
-				acc = (acc << 4) + uint32(c-'0')
-			} else if c >= 'a' && c <= 'f' {
-				acc = (acc << 4) + uint32(c-'a'+10)
+		for ; sp + off < len(s); off++ {
+			c := s[sp + off]
+			if c >= '0' && c <= '9' { acc = (acc << 4) + uint32(c - '0') } else if c >= 'a' && c <= 'f' {
+				acc = (acc << 4) + uint32(c - 'a' + 10)
 			} else if c >= 'A' && c <= 'F' {
-				acc = (acc << 4) + uint32(c-'A'+10)
-			} else {
-				break
-			}
+				acc = (acc << 4) + uint32(c - 'A' + 10)
+			} else { break }
 			if off > 3 {
 				//more than 4 digits in group, fail.
 				return Addr{}, &parseAddrError{in: in, msg: "each group must have 4 or less digits", at: s}
@@ -289,80 +267,64 @@ func parseIPv6(in string) (raddr Addr, rerr error) {
 			// No digits found, fail.
 			return Addr{}, &parseAddrError{in: in, msg: "each colon-separated field must have at least one digit", at: s}
 		}
-
 		// If followed by dot, might be in trailing IPv4.
-		if sp+off < len(s) && s[sp+off] == '.' {
+		if sp + off < len(s) && s[sp + off] == '.' {
 			if ellipsis < 0 && i != 12 {
 				// Not the right place.
 				return Addr{}, &parseAddrError{in: in, msg: "embedded IPv4 address must replace the final 2 fields of the address", at: s}
 			}
-			if i+4 > 16 {
+			if i + 4 > 16 {
 				// Not enough room.
 				return Addr{}, &parseAddrError{in: in, msg: "too many hex fields to fit an embedded IPv4 at the end of the address", at: s}
 			}
-
 			end := len(in)
-			if len(zone) > 0 {
-				end -= len(zone) + 1
-			}
-			err := parseIPv4FieldsAt(in, end-(len(s)-sp), end, ip, i)
-			if err != nil {
-				return Addr{}, err
-			}
+			if len(zone) > 0 { end -= len(zone) + 1 }
+			err := parseIPv4FieldsAt(in, end - (len(s) - sp), end, ip, i)
+			if err != nil { return Addr{}, err }
 			sp = len(s)
 			i += 4
 			break
 		}
-
 		// Save this 16-bit chunk.
 		ip[i] = byte(acc >> 8)
-		ip[i+1] = byte(acc)
+		ip[i + 1] = byte(acc)
 		i += 2
-
 		// Stop at end of string.
 		sp += off
-		if sp == len(s) {
-			break
-		}
-
+		if sp == len(s) { break }
 		// Otherwise must be followed by colon and more.
 		if s[sp] != ':' {
 			return Addr{}, &parseAddrError{in: in, msg: "unexpected character, want colon", at: s[sp:]}
-		} else if len(s)-sp == 1 {
+		} else if len(s) - sp == 1 {
 			return Addr{}, &parseAddrError{in: in, msg: "colon must be followed by more characters", at: s[sp:]}
 		}
 		sp++
-
 		// Look for ellipsis.
 		if s[sp] == ':' {
-			if ellipsis >= 0 { // already have one
+			if ellipsis >= 0 {
+				// already have one
 				return Addr{}, &parseAddrError{in: in, msg: "multiple :: in address", at: s[sp:]}
 			}
 			ellipsis = i
 			sp++
-			if sp == len(s) { // can be at end
+			if sp == len(s) {
+				// can be at end
 				break
 			}
 		}
 	}
-
 	// Must have used entire string.
 	if sp != len(s) {
 		return Addr{}, &parseAddrError{in: in, msg: "trailing garbage after address", at: s[sp:]}
 	}
-
 	// If didn't parse enough, expand ellipsis.
 	if i < 16 {
 		if ellipsis < 0 {
 			return Addr{}, &parseAddrError{in: in, msg: "address string too short"}
 		}
 		n := 16 - i
-		for j := i - 1; j >= ellipsis; j-- {
-			ip[j+n] = ip[j]
-		}
-		for j := ellipsis; j < ellipsis+n; j++ {
-			ip[j] = 0
-		}
+		for j := i - 1; j >= ellipsis; j-- { ip[j + n] = ip[j] }
+		for j := ellipsis; j < ellipsis + n; j++ { ip[j] = 0 }
 	} else if ellipsis >= 0 {
 		// Ellipsis must represent at least one 0 group.
 		return Addr{}, &parseAddrError{in: in, msg: "the :: must expand to at least one field of zeros"}
@@ -383,22 +345,22 @@ func AddrFromSlice(slice []byte) (ip Addr, ok bool) {
 	return Addr{}, false
 }
 
-// v4 returns the i'th byte of ip. If ip is not an IPv4, v4 returns
-// unspecified garbage.
+// v4 returns the i'th byte of ip. If ip is not an IPv4, v4 returns unspecified
+// garbage.
 func (ip *Addr) v4(i uint8) (rn uint8) {
 	return uint8(ip.addr.lo >> ((3 - i) * 8))
 }
 
-// v6 returns the i'th byte of ip. If ip is an IPv4 address, this
-// accesses the IPv4-mapped IPv6 address form of the IP.
+// v6 returns the i'th byte of ip. If ip is an IPv4 address, this accesses the
+// IPv4-mapped IPv6 address form of the IP.
 func (ip *Addr) v6(i uint8) (rn uint8) {
-	return uint8(*(ip.addr.halves()[(i/8)%2]) >> ((7 - i%8) * 8))
+	return uint8(*(ip.addr.halves()[(i / 8) % 2]) >> ((7 - i % 8) * 8))
 }
 
-// v6u16 returns the i'th 16-bit word of ip. If ip is an IPv4 address,
-// this accesses the IPv4-mapped IPv6 address form of the IP.
+// v6u16 returns the i'th 16-bit word of ip. If ip is an IPv4 address, this
+// accesses the IPv4-mapped IPv6 address form of the IP.
 func (ip *Addr) v6u16(i uint8) (rn uint16) {
-	return uint16(*(ip.addr.halves()[(i/4)%2]) >> ((3 - i%4) * 16))
+	return uint16(*(ip.addr.halves()[(i / 4) % 2]) >> ((3 - i % 4) * 16))
 }
 
 // isZero reports whether ip is the zero value of the IP type.
@@ -407,12 +369,13 @@ func (ip *Addr) v6u16(i uint8) (rn uint16) {
 // Note that "0.0.0.0" and "::" are not the zero value. Use IsUnspecified to
 // check for these values instead.
 func (ip *Addr) isZero() (rok bool) {
-	// Faster than comparing ip == Addr{}, but effectively equivalent,
-	// as there's no way to make an IP with a nil z from this package.
+	// Faster than comparing ip == Addr{}, but effectively equivalent, as
+	// there's no way to make an IP with a nil z from this package.
 	return ip.z == z0
 }
 
-// IsValid reports whether the [Addr] is an initialized address (not the zero Addr).
+// IsValid reports whether the [Addr] is an initialized address (not the zero
+// Addr).
 //
 // Note that "0.0.0.0" and "::" are both valid values.
 func (ip *Addr) IsValid() (rok bool) { return ip.z != z0 }
@@ -420,8 +383,8 @@ func (ip *Addr) IsValid() (rok bool) { return ip.z != z0 }
 // BitLen returns the number of bits in the IP address:
 // 128 for IPv6, 32 for IPv4, and 0 for the zero [Addr].
 //
-// Note that IPv4-mapped IPv6 addresses are considered IPv6 addresses
-// and therefore have bit length 128.
+// Note that IPv4-mapped IPv6 addresses are considered IPv6 addresses and
+// therefore have bit length 128.
 func (ip *Addr) BitLen() (rn int32) {
 	switch ip.z {
 	case z0:
@@ -434,9 +397,7 @@ func (ip *Addr) BitLen() (rn int32) {
 
 // Zone returns ip's IPv6 scoped addressing zone, if any.
 func (ip *Addr) Zone() (rs string) {
-	if ip.z == z0 {
-		return ""
-	}
+	if ip.z == z0 { return "" }
 	return ip.z.zoneV6
 }
 
@@ -445,34 +406,18 @@ func (ip *Addr) Zone() (rs string) {
 // The definition of "less than" is the same as the [Addr.Less] method.
 func (ip *Addr) Compare(ip2 Addr) (rn int32) {
 	f1, f2 := ip.BitLen(), ip2.BitLen()
-	if f1 < f2 {
-		return -1
-	}
-	if f1 > f2 {
-		return 1
-	}
+	if f1 < f2 { return -1 }
+	if f1 > f2 { return 1 }
 	hi1, hi2 := ip.addr.hi, ip2.addr.hi
-	if hi1 < hi2 {
-		return -1
-	}
-	if hi1 > hi2 {
-		return 1
-	}
+	if hi1 < hi2 { return -1 }
+	if hi1 > hi2 { return 1 }
 	lo1, lo2 := ip.addr.lo, ip2.addr.lo
-	if lo1 < lo2 {
-		return -1
-	}
-	if lo1 > lo2 {
-		return 1
-	}
+	if lo1 < lo2 { return -1 }
+	if lo1 > lo2 { return 1 }
 	if ip.Is6() {
 		za, zb := ip.Zone(), ip2.Zone()
-		if za < zb {
-			return -1
-		}
-		if za > zb {
-			return 1
-		}
+		if za < zb { return -1 }
+		if za > zb { return 1 }
 	}
 	return 0
 }
@@ -485,43 +430,35 @@ func (ip *Addr) Less(ip2 Addr) (rok bool) { return ip.Compare(ip2) == -1 }
 // Is4 reports whether ip is an IPv4 address.
 //
 // It returns false for IPv4-mapped IPv6 addresses. See [Addr.Unmap].
-func (ip *Addr) Is4() (rok bool) {
-	return ip.z == z4
-}
+func (ip *Addr) Is4() (rok bool) { return ip.z == z4 }
 
-// Is4In6 reports whether ip is an "IPv4-mapped IPv6 address"
-// as defined by RFC 4291.
+// Is4In6 reports whether ip is an "IPv4-mapped IPv6 address" as defined by RFC
+// 4291.
 // That is, it reports whether ip is in ::ffff:0:0/96.
 func (ip *Addr) Is4In6() (rok bool) {
-	return ip.Is6() && ip.addr.hi == 0 && ip.addr.lo>>32 == 0xffff
+	return ip.Is6() && ip.addr.hi == 0 && ip.addr.lo >> 32 == 0xffff
 }
 
-// Is6 reports whether ip is an IPv6 address, including IPv4-mapped
-// IPv6 addresses.
-func (ip *Addr) Is6() (rok bool) {
-	return ip.z != z0 && ip.z != z4
-}
+// Is6 reports whether ip is an IPv6 address, including IPv4-mapped IPv6
+// addresses.
+func (ip *Addr) Is6() (rok bool) { return ip.z != z0 && ip.z != z4 }
 
 // Unmap returns ip with any IPv4-mapped IPv6 address prefix removed.
 //
-// That is, if ip is an IPv6 address wrapping an IPv4 address, it
-// returns the wrapped IPv4 address. Otherwise it returns ip unmodified.
+// That is, if ip is an IPv6 address wrapping an IPv4 address, it returns the
+// wrapped IPv4 address. Otherwise it returns ip unmodified.
 func (ip *Addr) Unmap() (raddr Addr) {
 	out := *ip
-	if out.Is4In6() {
-		out.z = z4
-	}
+	if out.Is4In6() { out.z = z4 }
 	return out
 }
 
-// WithZone returns an IP that's the same as ip but with the provided
-// zone. If zone is empty, the zone is removed. If ip is an IPv4
-// address, WithZone is a no-op and returns ip unchanged.
+// WithZone returns an IP that's the same as ip but with the provided zone. If
+// zone is empty, the zone is removed. If ip is an IPv4 address, WithZone is a
+// no-op and returns ip unchanged.
 func (ip *Addr) WithZone(zone string) (raddr Addr) {
 	out := *ip
-	if !out.Is6() {
-		return out
-	}
+	if !out.Is6() { return out }
 	if zone == "" {
 		out.z = z6noz
 		return out
@@ -534,9 +471,7 @@ func (ip *Addr) WithZone(zone string) (raddr Addr) {
 // It's similar to WithZone, but small enough to be inlinable.
 func (ip *Addr) withoutZone() (raddr Addr) {
 	out := *ip
-	if !out.Is6() {
-		return out
-	}
+	if !out.Is6() { return out }
 	out.z = z6noz
 	return out
 }
@@ -549,50 +484,37 @@ func (ip *Addr) hasZone() (rok bool) {
 // IsLinkLocalUnicast reports whether ip is a link-local unicast address.
 func (ip *Addr) IsLinkLocalUnicast() (rok bool) {
 	ipv := ip.Unmap()
-
 	// Dynamic Configuration of IPv4 Link-Local Addresses
 	// https://datatracker.ietf.org/doc/html/rfc3927#section-2.1
-	if ipv.Is4() {
-		return ipv.v4(0) == 169 && ipv.v4(1) == 254
-	}
+	if ipv.Is4() { return ipv.v4(0) == 169 && ipv.v4(1) == 254 }
 	// IP Version 6 Addressing Architecture (2.4 Address Type Identification)
 	// https://datatracker.ietf.org/doc/html/rfc4291#section-2.4
-	if ipv.Is6() {
-		return ipv.v6u16(0)&0xffc0 == 0xfe80
-	}
+	if ipv.Is6() { return ipv.v6u16(0) & 0xffc0 == 0xfe80 }
 	return false // zero value
 }
 
 // IsLoopback reports whether ip is a loopback address.
 func (ip *Addr) IsLoopback() (rok bool) {
 	ipv := ip.Unmap()
-
-	// Requirements for Internet Hosts -- Communication Layers (3.2.1.3 Addressing)
-	// https://datatracker.ietf.org/doc/html/rfc1122#section-3.2.1.3
-	if ipv.Is4() {
-		return ipv.v4(0) == 127
-	}
+	// Requirements for Internet Hosts -- Communication Layers (3.2.1.3
+	// Addressing) https://datatracker.ietf.org/doc/html/rfc1122#section-3.2.1.3
+	if ipv.Is4() { return ipv.v4(0) == 127 }
 	// IP Version 6 Addressing Architecture (2.4 Address Type Identification)
 	// https://datatracker.ietf.org/doc/html/rfc4291#section-2.4
-	if ipv.Is6() {
-		return ipv.addr.hi == 0 && ipv.addr.lo == 1
-	}
+	if ipv.Is6() { return ipv.addr.hi == 0 && ipv.addr.lo == 1 }
 	return false // zero value
 }
 
 // IsMulticast reports whether ip is a multicast address.
 func (ip *Addr) IsMulticast() (rok bool) {
 	ipv := ip.Unmap()
-
 	// Host Extensions for IP Multicasting (4. HOST GROUP ADDRESSES)
 	// https://datatracker.ietf.org/doc/html/rfc1112#section-4
-	if ipv.Is4() {
-		return ipv.v4(0)&0xf0 == 0xe0
-	}
+	if ipv.Is4() { return ipv.v4(0) & 0xf0 == 0xe0 }
 	// IP Version 6 Addressing Architecture (2.4 Address Type Identification)
 	// https://datatracker.ietf.org/doc/html/rfc4291#section-2.4
 	if ipv.Is6() {
-		return ipv.addr.hi>>(64-8) == 0xff // ipv.v6(0) == 0xff
+		return ipv.addr.hi >> (64 - 8) == 0xff // ipv.v6(0) == 0xff
 	}
 	return false // zero value
 }
@@ -602,26 +524,19 @@ func (ip *Addr) IsMulticast() (rok bool) {
 func (ip *Addr) IsInterfaceLocalMulticast() (rok bool) {
 	// IPv6 Addressing Architecture (2.7.1. Pre-Defined Multicast Addresses)
 	// https://datatracker.ietf.org/doc/html/rfc4291#section-2.7.1
-	if ip.Is6() && !ip.Is4In6() {
-		return ip.v6u16(0)&0xff0f == 0xff01
-	}
+	if ip.Is6() && !ip.Is4In6() { return ip.v6u16(0) & 0xff0f == 0xff01 }
 	return false // zero value
 }
 
 // IsLinkLocalMulticast reports whether ip is a link-local multicast address.
 func (ip *Addr) IsLinkLocalMulticast() (rok bool) {
 	ipv := ip.Unmap()
-
 	// IPv4 Multicast Guidelines (4. Local Network Control Block (224.0.0/24))
 	// https://datatracker.ietf.org/doc/html/rfc5771#section-4
-	if ipv.Is4() {
-		return ipv.v4(0) == 224 && ipv.v4(1) == 0 && ipv.v4(2) == 0
-	}
+	if ipv.Is4() { return ipv.v4(0) == 224 && ipv.v4(1) == 0 && ipv.v4(2) == 0 }
 	// IPv6 Addressing Architecture (2.7.1. Pre-Defined Multicast Addresses)
 	// https://datatracker.ietf.org/doc/html/rfc4291#section-2.7.1
-	if ipv.Is6() {
-		return ipv.v6u16(0)&0xff0f == 0xff02
-	}
+	if ipv.Is6() { return ipv.v6u16(0) & 0xff0f == 0xff02 }
 	return false // zero value
 }
 
@@ -639,19 +554,13 @@ func (ip *Addr) IsGlobalUnicast() (rok bool) {
 		// Invalid or zero-value.
 		return false
 	}
-
 	ipv := ip.Unmap()
-
 	// Match package net's IsGlobalUnicast logic. Notably private IPv4 addresses
 	// and ULA IPv6 addresses are still considered "global unicast".
 	if ipv.Is4() && (ipv == IPv4Unspecified() || ipv == AddrFrom4([]byte{255, 255, 255, 255})) {
 		return false
 	}
-
-	return ipv != IPv6Unspecified() &&
-		!ipv.IsLoopback() &&
-		!ipv.IsMulticast() &&
-		!ipv.IsLinkLocalUnicast()
+	return ipv != IPv6Unspecified() && !ipv.IsLoopback() && !ipv.IsMulticast() && !ipv.IsLinkLocalUnicast()
 }
 
 // IsPrivate reports whether ip is a private address, according to RFC 1918
@@ -660,22 +569,17 @@ func (ip *Addr) IsGlobalUnicast() (rok bool) {
 // same as [net.IP.IsPrivate].
 func (ip *Addr) IsPrivate() (rok bool) {
 	ipv := ip.Unmap()
-
 	// Match the stdlib's IsPrivate logic.
 	if ipv.Is4() {
 		// RFC 1918 allocates 10.0.0.0/8, 172.16.0.0/12, and 192.168.0.0/16 as
 		// private IPv4 address subnets.
-		return ipv.v4(0) == 10 ||
-			(ipv.v4(0) == 172 && ipv.v4(1)&0xf0 == 16) ||
-			(ipv.v4(0) == 192 && ipv.v4(1) == 168)
+		return ipv.v4(0) == 10 || (ipv.v4(0) == 172 && ipv.v4(1) & 0xf0 == 16) || (ipv.v4(0) == 192 && ipv.v4(1) == 168)
 	}
-
 	if ipv.Is6() {
 		// RFC 4193 allocates fc00::/7 as the unique local unicast IPv6 address
 		// subnet.
-		return ipv.v6(0)&0xfe == 0xfc
+		return ipv.v6(0) & 0xfe == 0xfc
 	}
-
 	return false // zero value
 }
 
@@ -687,15 +591,13 @@ func (ip *Addr) IsUnspecified() (rok bool) {
 	return *ip == IPv4Unspecified() || *ip == IPv6Unspecified()
 }
 
-// Prefix keeps only the top b bits of IP, producing a Prefix
-// of the specified length.
+// Prefix keeps only the top b bits of IP, producing a Prefix of the specified
+// length.
 // If ip is a zero [Addr], Prefix always returns a zero Prefix and a nil error.
-// Otherwise, if bits is less than zero or greater than ip.BitLen(),
-// Prefix returns an error.
+// Otherwise, if bits is less than zero or greater than ip.BitLen(), Prefix
+// returns an error.
 func (ip *Addr) Prefix(b int32) (rprefix Prefix, rerr error) {
-	if b < 0 {
-		return Prefix{}, errors.New("negative Prefix bits")
-	}
+	if b < 0 { return Prefix{}, errors.New("negative Prefix bits") }
 	effectiveBits := b
 	switch ip.z {
 	case z0:
@@ -742,13 +644,12 @@ func (ip *Addr) As4() (a4 []byte) {
 		byteorder.BEPutUint32At(a4, 0, uint32(ip.addr.lo))
 		return a4
 	}
-	if ip.z == z0 {
-		panic("As4 called on IP zero value")
-	}
+	if ip.z == z0 { panic("As4 called on IP zero value") }
 	panic("As4 called on IPv6 address")
 }
 
-// AsSlice returns an IPv4 or IPv6 address in its respective 4-byte or 16-byte representation.
+// AsSlice returns an IPv4 or IPv6 address in its respective 4-byte or 16-byte
+// representation.
 func (ip *Addr) AsSlice() (rb []byte) {
 	switch ip.z {
 	case z0:
@@ -784,12 +685,8 @@ func (ip *Addr) Next() (raddr Addr) {
 func (ip *Addr) Prev() (raddr Addr) {
 	out := *ip
 	if out.Is4() {
-		if uint32(out.addr.lo) == 0 {
-			return Addr{}
-		}
-	} else if out.addr.isZero() {
-		return Addr{}
-	}
+		if uint32(out.addr.lo) == 0 { return Addr{} }
+	} else if out.addr.isZero() { return Addr{} }
 	out.addr = out.addr.subOne()
 	return out
 }
@@ -797,15 +694,12 @@ func (ip *Addr) Prev() (raddr Addr) {
 // String returns the string form of the IP address ip.
 // It returns one of 5 forms:
 //
-//   - "invalid IP", if ip is the zero [Addr]
-//   - IPv4 dotted decimal ("192.0.2.1")
-//   - IPv6 ("2001:db8::1")
-//   - "::ffff:1.2.3.4" (if [Addr.Is4In6])
-//   - IPv6 with zone ("fe80:db8::1%eth0")
+// - "invalid IP", if ip is the zero [Addr] - IPv4 dotted decimal ("192.0.2.1")
+// - IPv6 ("2001:db8::1") - "::ffff:1.2.3.4" (if [Addr.Is4In6]) - IPv6 with zone
+// ("fe80:db8::1%eth0")
 //
-// Note that unlike package net's IP.String method,
-// IPv4-mapped IPv6 addresses format with a "::ffff:"
-// prefix before the dotted quad.
+// Note that unlike package net's IP.String method, IPv4-mapped IPv6 addresses
+// format with a "::ffff:" prefix before the dotted quad.
 func (ip *Addr) String() (rs string) {
 	switch ip.z {
 	case z0:
@@ -813,15 +707,12 @@ func (ip *Addr) String() (rs string) {
 	case z4:
 		return ip.string4()
 	default:
-		if ip.Is4In6() {
-			return ip.string4In6()
-		}
+		if ip.Is4In6() { return ip.string4In6() }
 		return ip.string6()
 	}
 }
 
-// AppendTo appends a text encoding of ip,
-// as generated by [Addr.MarshalText],
+// AppendTo appends a text encoding of ip, as generated by [Addr.MarshalText],
 // to b and returns the extended buffer.
 func (ip *Addr) AppendTo(b []byte) (rb []byte) {
 	switch ip.z {
@@ -830,51 +721,37 @@ func (ip *Addr) AppendTo(b []byte) (rb []byte) {
 	case z4:
 		return ip.appendTo4(b)
 	default:
-		if ip.Is4In6() {
-			return ip.appendTo4In6(b)
-		}
+		if ip.Is4In6() { return ip.appendTo4In6(b) }
 		return ip.appendTo6(b)
 	}
 }
 
-// digits is a string of the hex digits from 0 to f. It's used in
-// appendDecimal and appendHex to format IP addresses.
+// digits is a string of the hex digits from 0 to f. It's used in appendDecimal
+// and appendHex to format IP addresses.
 digits = "0123456789abcdef"
 
 // appendDecimal appends the decimal string representation of x to b.
 func appendDecimal(b []byte, x uint8) (rb []byte) {
-	// Using this function rather than strconv.AppendUint makes IPv4
-	// string building 2x faster.
-
-	if x >= 100 {
-		b = push(b, digits[x/100])
-	}
-	if x >= 10 {
-		b = push(b, digits[x/10%10])
-	}
-	return push(b, digits[x%10])
+	// Using this function rather than strconv.AppendUint makes IPv4 string
+	// building 2x faster.
+	if x >= 100 { b = push(b, digits[x / 100]) }
+	if x >= 10 { b = push(b, digits[x / 10 % 10]) }
+	return push(b, digits[x % 10])
 }
 
 // appendHex appends the hex string representation of x to b.
 func appendHex(b []byte, x uint16) (rb []byte) {
-	// Using this function rather than strconv.AppendUint makes IPv6
-	// string building 2x faster.
-
-	if x >= 0x1000 {
-		b = push(b, digits[x>>12])
-	}
-	if x >= 0x100 {
-		b = push(b, digits[x>>8&0xf])
-	}
-	if x >= 0x10 {
-		b = push(b, digits[x>>4&0xf])
-	}
-	return push(b, digits[x&0xf])
+	// Using this function rather than strconv.AppendUint makes IPv6 string
+	// building 2x faster.
+	if x >= 0x1000 { b = push(b, digits[x >> 12]) }
+	if x >= 0x100 { b = push(b, digits[x >> 8 & 0xf]) }
+	if x >= 0x10 { b = push(b, digits[x >> 4 & 0xf]) }
+	return push(b, digits[x & 0xf])
 }
 
 // appendHexPad appends the fully padded hex string representation of x to b.
 func appendHexPad(b []byte, x uint16) (rb []byte) {
-	return push(b, digits[x>>12], digits[x>>8&0xf], digits[x>>4&0xf], digits[x&0xf])
+	return push(b, digits[x >> 12], digits[x >> 8 & 0xf], digits[x >> 4 & 0xf], digits[x & 0xf])
 }
 
 func (ip *Addr) string4() (rs string) {
@@ -912,19 +789,18 @@ func (ip *Addr) appendTo4In6(ret []byte) (rb []byte) {
 	return ret
 }
 
-// string6 formats ip in IPv6 textual representation. It follows the
-// guidelines in section 4 of RFC 5952
-// (https://tools.ietf.org/html/rfc5952#section-4): no unnecessary
-// zeros, use :: to elide the longest run of zeros, and don't use ::
+// string6 formats ip in IPv6 textual representation. It follows the guidelines
+// in section 4 of RFC 5952 (https://tools.ietf.org/html/rfc5952#section-4): no
+// unnecessary zeros, use :: to elide the longest run of zeros, and don't use ::
 // to compact a single zero field.
 func (ip *Addr) string6() (rs string) {
-	// Use a zone with a "plausibly long" name, so that most zone-ful
-	// IP addresses won't require additional allocation.
+	// Use a zone with a "plausibly long" name, so that most zone-ful IP
+	// addresses won't require additional allocation.
 	//
 	// The compiler does a cool optimization here, where ret ends up
-	// stack-allocated and so the only allocation this function does
-	// is to construct the returned string. As such, it's okay to be a
-	// bit greedy here, size-wise.
+	// stack-allocated and so the only allocation this function does is to
+	// construct the returned string. As such, it's okay to be a bit greedy
+	// here, size-wise.
 	var maxLen6 = len("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff%enp5s0")
 	ret := []byte{:0:maxLen6}
 	ret = ip.appendTo6(ret)
@@ -935,28 +811,19 @@ func (ip *Addr) appendTo6(ret []byte) (rb []byte) {
 	zeroStart, zeroEnd := uint8(255), uint8(255)
 	for i := uint8(0); i < 8; i++ {
 		j := i
-		for j < 8 && ip.v6u16(j) == 0 {
-			j++
-		}
-		if l := j - i; l >= 2 && l > zeroEnd-zeroStart {
+		for j < 8 && ip.v6u16(j) == 0 { j++ }
+		if l := j - i; l >= 2 && l > zeroEnd - zeroStart {
 			zeroStart, zeroEnd = i, j
 		}
 	}
-
 	for i := uint8(0); i < 8; i++ {
 		if i == zeroStart {
 			ret = push(ret, ':', ':')
 			i = zeroEnd
-			if i >= 8 {
-				break
-			}
-		} else if i > 0 {
-			ret = push(ret, ':')
-		}
-
+			if i >= 8 { break }
+		} else if i > 0 { ret = push(ret, ':') }
 		ret = appendHex(ret, ip.v6u16(i))
 	}
-
 	if ip.z != z6noz {
 		ret = push(ret, '%')
 		ret = push(ret, ip.Zone()...)
@@ -964,25 +831,20 @@ func (ip *Addr) appendTo6(ret []byte) (rb []byte) {
 	return ret
 }
 
-// StringExpanded is like [Addr.String] but IPv6 addresses are expanded with leading
-// zeroes and no "::" compression. For example, "2001:db8::1" becomes
+// StringExpanded is like [Addr.String] but IPv6 addresses are expanded with
+// leading zeroes and no "::" compression. For example, "2001:db8::1" becomes
 // "2001:0db8:0000:0000:0000:0000:0000:0001".
 func (ip *Addr) StringExpanded() (rs string) {
 	switch ip.z {
 	case z0, z4:
 		return ip.String()
 	}
-
 	var size = len("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
 	ret := []byte{:0:size}
 	for i := uint8(0); i < 8; i++ {
-		if i > 0 {
-			ret = push(ret, ':')
-		}
-
+		if i > 0 { ret = push(ret, ':') }
 		ret = appendHexPad(ret, ip.v6u16(i))
 	}
-
 	if ip.z != z6noz {
 		// The addition of a zone will cause a second allocation, but when there
 		// is no zone the ret slice will be stack allocated.
@@ -992,14 +854,14 @@ func (ip *Addr) StringExpanded() (rs string) {
 	return string(ret)
 }
 
-// AppendText implements the [encoding.TextAppender] interface,
-// It is the same as [Addr.AppendTo].
+// AppendText implements the [encoding.TextAppender] interface, It is the same
+// as [Addr.AppendTo].
 func (ip *Addr) AppendText(b []byte) (rb []byte, rerr error) {
 	return ip.AppendTo(b), nil
 }
 
-// MarshalText implements the [encoding.TextMarshaler] interface,
-// The encoding is the same as returned by [Addr.String], with one exception:
+// MarshalText implements the [encoding.TextMarshaler] interface, The encoding
+// is the same as returned by [Addr.String], with one exception:
 // If ip is the zero [Addr], the encoding is the empty string.
 func (ip *Addr) MarshalText() (rb []byte, rerr error) {
 	buf := []byte{}
@@ -1023,8 +885,8 @@ func (ip *Addr) MarshalText() (rb []byte, rerr error) {
 // UnmarshalText implements the encoding.TextUnmarshaler interface.
 // The IP address is expected in a form accepted by [ParseAddr].
 //
-// If text is empty, UnmarshalText sets *ip to the zero [Addr] and
-// returns no error.
+// If text is empty, UnmarshalText sets *ip to the zero [Addr] and returns no
+// error.
 func (ip *Addr) UnmarshalText(text []byte) (rerr error) {
 	if len(text) == 0 {
 		*ip = Addr{}
@@ -1061,9 +923,8 @@ func (ip *Addr) marshalBinarySize() (rn int32) {
 }
 
 // MarshalBinary implements the [encoding.BinaryMarshaler] interface.
-// It returns a zero-length slice for the zero [Addr],
-// the 4-byte form for an IPv4 address,
-// and the 16-byte form with zone appended for an IPv6 address.
+// It returns a zero-length slice for the zero [Addr], the 4-byte form for an
+// IPv4 address, and the 16-byte form with zone appended for an IPv6 address.
 func (ip *Addr) MarshalBinary() (rb []byte, rerr error) {
 	return ip.AppendBinary([]byte{:0:ip.marshalBinarySize()})
 }
@@ -1090,14 +951,16 @@ func (ip *Addr) UnmarshalBinary(b []byte) (rerr error) {
 }
 
 // AddrPort is an IP and a port number.
-type AddrPort struct {
-	ip   Addr
+type AddrPort struct{
+	ip Addr
 	port uint16
 }
 
 // AddrPortFrom returns an [AddrPort] with the provided IP and port.
 // It does not allocate.
-func AddrPortFrom(ip Addr, port uint16) (raddrPort AddrPort) { return AddrPort{ip: ip, port: port} }
+func AddrPortFrom(ip Addr, port uint16) (raddrPort AddrPort) {
+	return AddrPort{ip: ip, port: port}
+}
 
 // Addr returns p's IP address.
 func (p *AddrPort) Addr() (raddr Addr) { return p.ip }
@@ -1105,54 +968,41 @@ func (p *AddrPort) Addr() (raddr Addr) { return p.ip }
 // Port returns p's port.
 func (p *AddrPort) Port() (rn uint16) { return p.port }
 
-// splitAddrPort splits s into an IP address string and a port
-// string. It splits strings shaped like "foo:bar" or "[foo]:bar",
-// without further validating the substrings. v6 indicates whether the
-// ip string should parse as an IPv6 address or an IPv4 address, in
-// order for s to be a valid ip:port string.
-func splitAddrPort(s string) (ip, port string, v6 bool, err error) {
+// splitAddrPort splits s into an IP address string and a port string. It splits
+// strings shaped like "foo:bar" or "[foo]:bar", without further validating the
+// substrings. v6 indicates whether the ip string should parse as an IPv6
+// address or an IPv4 address, in order for s to be a valid ip:port string.
+func splitAddrPort(s string) (ip string, port string, v6 bool, err error) {
 	i := bytealg.LastIndexByteString(s, ':')
-	if i == -1 {
-		return "", "", false, errors.New("not an ip:port")
-	}
-
-	ip, port = s[:i], s[i+1:]
-	if len(ip) == 0 {
-		return "", "", false, errors.New("no IP")
-	}
-	if len(port) == 0 {
-		return "", "", false, errors.New("no port")
-	}
+	if i == -1 { return "", "", false, errors.New("not an ip:port") }
+	ip, port = s[:i], s[i + 1:]
+	if len(ip) == 0 { return "", "", false, errors.New("no IP") }
+	if len(port) == 0 { return "", "", false, errors.New("no port") }
 	if ip[0] == '[' {
-		if len(ip) < 2 || ip[len(ip)-1] != ']' {
+		if len(ip) < 2 || ip[len(ip) - 1] != ']' {
 			return "", "", false, errors.New("missing ]")
 		}
-		ip = ip[1 : len(ip)-1]
+		ip = ip[1:len(ip) - 1]
 		v6 = true
 	}
-
 	return ip, port, v6, nil
 }
 
 // ParseAddrPort parses s as an [AddrPort].
 //
-// It doesn't do any name resolution: both the address and the port
-// must be numeric.
+// It doesn't do any name resolution: both the address and the port must be
+// numeric.
 func ParseAddrPort(s string) (raddrPort AddrPort, rerr error) {
 	var ipp AddrPort
 	ip, port, v6, err := splitAddrPort(s)
-	if err != nil {
-		return ipp, err
-	}
+	if err != nil { return ipp, err }
 	port16, err := strconv.ParseUint(port, 10, 16)
 	if err != nil {
 		return ipp, errors.New("invalid port " | strconv.Quote(port) | " parsing " | strconv.Quote(s))
 	}
 	ipp.port = uint16(port16)
 	ipp.ip, err = ParseAddr(ip)
-	if err != nil {
-		return AddrPort{}, err
-	}
+	if err != nil { return AddrPort{}, err }
 	if v6 && ipp.ip.Is4() {
 		return AddrPort{}, errors.New("invalid ip:port " | strconv.Quote(s) | ", square brackets can only be used with IPv6 addresses")
 	} else if !v6 && ipp.ip.Is6() {
@@ -1165,9 +1015,7 @@ func ParseAddrPort(s string) (raddrPort AddrPort, rerr error) {
 // It is intended for use in tests with hard-coded strings.
 func MustParseAddrPort(s string) (raddrPort AddrPort) {
 	ip, err := ParseAddrPort(s)
-	if err != nil {
-		panic(err.Error())
-	}
+	if err != nil { panic(err.Error()) }
 	return ip
 }
 
@@ -1179,9 +1027,7 @@ func (p *AddrPort) IsValid() (rok bool) { return p.ip.IsValid() }
 // The result will be 0 if p == p2, -1 if p < p2, and +1 if p > p2.
 // AddrPorts sort first by IP address, then port.
 func (p *AddrPort) Compare(p2 AddrPort) (rn int32) {
-	if c := p.Addr().Compare(p2.Addr()); c != 0 {
-		return c
-	}
+	if c := p.Addr().Compare(p2.Addr()); c != 0 { return c }
 	return cmp.Compare(p.Port(), p2.Port())
 }
 
@@ -1213,9 +1059,8 @@ func (p *AddrPort) String() (rs string) {
 	return string(b)
 }
 
-// AppendTo appends a text encoding of p,
-// as generated by [AddrPort.MarshalText],
-// to b and returns the extended buffer.
+// AppendTo appends a text encoding of p, as generated by
+// [AddrPort.MarshalText], to b and returns the extended buffer.
 func (p *AddrPort) AppendTo(b []byte) (rb []byte) {
 	switch p.ip.z {
 	case z0:
@@ -1224,9 +1069,7 @@ func (p *AddrPort) AppendTo(b []byte) (rb []byte) {
 		b = p.ip.appendTo4(b)
 	default:
 		b = push(b, '[')
-		if p.ip.Is4In6() {
-			b = p.ip.appendTo4In6(b)
-		} else {
+		if p.ip.Is4In6() { b = p.ip.appendTo4In6(b) } else {
 			b = p.ip.appendTo6(b)
 		}
 		b = push(b, ']')
@@ -1236,15 +1079,15 @@ func (p *AddrPort) AppendTo(b []byte) (rb []byte) {
 	return b
 }
 
-// AppendText implements the [encoding.TextAppender] interface. The
-// encoding is the same as returned by [AddrPort.AppendTo].
+// AppendText implements the [encoding.TextAppender] interface. The encoding is
+// the same as returned by [AddrPort.AppendTo].
 func (p *AddrPort) AppendText(b []byte) (rb []byte, rerr error) {
 	return p.AppendTo(b), nil
 }
 
-// MarshalText implements the [encoding.TextMarshaler] interface. The
-// encoding is the same as returned by [AddrPort.String], with one exception: if
-// p.Addr() is the zero [Addr], the encoding is the empty string.
+// MarshalText implements the [encoding.TextMarshaler] interface. The encoding
+// is the same as returned by [AddrPort.String], with one exception: if p.Addr()
+// is the zero [Addr], the encoding is the empty string.
 func (p *AddrPort) MarshalText() (rb []byte, rerr error) {
 	buf := []byte{}
 	switch p.ip.z {
@@ -1259,9 +1102,9 @@ func (p *AddrPort) MarshalText() (rb []byte, rerr error) {
 	return p.AppendText(buf)
 }
 
-// UnmarshalText implements the encoding.TextUnmarshaler
-// interface. The [AddrPort] is expected in a form
-// generated by [AddrPort.MarshalText] or accepted by [ParseAddrPort].
+// UnmarshalText implements the encoding.TextUnmarshaler interface. The
+// [AddrPort] is expected in a form generated by [AddrPort.MarshalText] or
+// accepted by [ParseAddrPort].
 func (p *AddrPort) UnmarshalText(text []byte) (rerr error) {
 	if len(text) == 0 {
 		*p = AddrPort{}
@@ -1277,9 +1120,7 @@ func (p *AddrPort) UnmarshalText(text []byte) (rerr error) {
 // containing the port in little-endian.
 func (p *AddrPort) AppendBinary(b []byte) (rb []byte, rerr error) {
 	b, err := p.Addr().AppendBinary(b)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	return byteorder.LEAppendUint16(b, p.Port()), nil
 }
 
@@ -1287,53 +1128,47 @@ func (p *AddrPort) AppendBinary(b []byte) (rb []byte, rerr error) {
 // It returns [Addr.MarshalBinary] with an additional two bytes appended
 // containing the port in little-endian.
 func (p *AddrPort) MarshalBinary() (rb []byte, rerr error) {
-	return p.AppendBinary([]byte{:0:p.Addr().marshalBinarySize()+2})
+	return p.AppendBinary([]byte{:0:p.Addr().marshalBinarySize() + 2})
 }
 
 // UnmarshalBinary implements the [encoding.BinaryUnmarshaler] interface.
 // It expects data in the form generated by [AddrPort.MarshalBinary].
 func (p *AddrPort) UnmarshalBinary(b []byte) (rerr error) {
-	if len(b) < 2 {
-		return errors.New("unexpected slice size")
-	}
+	if len(b) < 2 { return errors.New("unexpected slice size") }
 	var addr Addr
-	err := addr.UnmarshalBinary(b[:len(b)-2])
-	if err != nil {
-		return err
-	}
-	*p = AddrPortFrom(addr, byteorder.LEUint16At(b, len(b)-2))
+	err := addr.UnmarshalBinary(b[:len(b) - 2])
+	if err != nil { return err }
+	*p = AddrPortFrom(addr, byteorder.LEUint16At(b, len(b) - 2))
 	return nil
 }
 
 // Prefix is an IP address prefix (CIDR) representing an IP network.
 //
-// The first [Prefix.Bits]() of [Addr]() are specified. The remaining bits match any address.
+// The first [Prefix.Bits]() of [Addr]() are specified. The remaining bits match
+// any address.
 // The range of Bits() is [0,32] for IPv4 or [0,128] for IPv6.
-type Prefix struct {
+type Prefix struct{
 	ip Addr
-
-	// bitsPlusOne stores the prefix bit length plus one.
-	// A Prefix is valid if and only if bitsPlusOne is non-zero.
 	bitsPlusOne uint8
 }
 
-// PrefixFrom returns a [Prefix] with the provided IP address and bit
-// prefix length.
+// bitsPlusOne stores the prefix bit length plus one.
+// A Prefix is valid if and only if bitsPlusOne is non-zero.
+
+// PrefixFrom returns a [Prefix] with the provided IP address and bit prefix
+// length.
 //
-// It does not allocate. Unlike [Addr.Prefix], [PrefixFrom] does not mask
-// off the host bits of ip.
+// It does not allocate. Unlike [Addr.Prefix], [PrefixFrom] does not mask off
+// the host bits of ip.
 //
-// If nbits is less than zero or greater than ip.BitLen, [Prefix.Bits]
-// will return an invalid value -1.
+// If nbits is less than zero or greater than ip.BitLen, [Prefix.Bits] will
+// return an invalid value -1.
 func PrefixFrom(ip Addr, nbits int32) (rprefix Prefix) {
 	var bitsPlusOne uint8
 	if !ip.isZero() && nbits >= 0 && nbits <= ip.BitLen() {
 		bitsPlusOne = uint8(nbits) + 1
 	}
-	return Prefix{
-		ip:          ip.withoutZone(),
-		bitsPlusOne: bitsPlusOne,
-	}
+	return Prefix{ip: ip.withoutZone(), bitsPlusOne: bitsPlusOne}
 }
 
 // Addr returns p's IP address.
@@ -1352,13 +1187,14 @@ func (p *Prefix) IsValid() (rok bool) { return p.bitsPlusOne > 0 }
 func (p *Prefix) isZero() (rok bool) { return *p == Prefix{} }
 
 // IsSingleIP reports whether p contains exactly one IP.
-func (p *Prefix) IsSingleIP() (rok bool) { return p.IsValid() && p.Bits() == p.ip.BitLen() }
+func (p *Prefix) IsSingleIP() (rok bool) {
+	return p.IsValid() && p.Bits() == p.ip.BitLen()
+}
 
 // compare returns an integer comparing two prefixes.
 // The result will be 0 if p == p2, -1 if p < p2, and +1 if p > p2.
-// Prefixes sort first by validity (invalid before valid), then
-// address family (IPv4 before IPv6), then prefix length, then
-// address.
+// Prefixes sort first by validity (invalid before valid), then address family
+// (IPv4 before IPv6), then prefix length, then address.
 //
 // Unexported for Go 1.22 because we may want to compare by p.Addr first.
 // See post-acceptance discussion on go.dev/issue/61642.
@@ -1366,17 +1202,16 @@ func (p *Prefix) compare(p2 Prefix) (rn int32) {
 	if c := cmp.Compare(p.Addr().BitLen(), p2.Addr().BitLen()); c != 0 {
 		return c
 	}
-	if c := cmp.Compare(p.Bits(), p2.Bits()); c != 0 {
-		return c
-	}
+	if c := cmp.Compare(p.Bits(), p2.Bits()); c != 0 { return c }
 	return p.Addr().Compare(p2.Addr())
 }
 
-type parsePrefixError struct {
-	in  string // the string given to ParsePrefix
-	msg string // an explanation of the parse failure
+type parsePrefixError struct{
+	in string
+	msg string
 }
 
+// the string given to ParsePrefix an explanation of the parse failure
 func (err *parsePrefixError) Error() (rs string) {
 	return "netip.ParsePrefix(" | strconv.Quote(err.in) | "): " | err.msg
 }
@@ -1384,17 +1219,15 @@ func (err *parsePrefixError) Error() (rs string) {
 func (err *parsePrefixError) String() (rs string) { return err.Error() }
 
 // ParsePrefix parses s as an IP address prefix.
-// The string can be in the form "192.168.1.0/24" or "2001:db8::/32",
-// the CIDR notation defined in RFC 4632 and RFC 4291.
+// The string can be in the form "192.168.1.0/24" or "2001:db8::/32", the CIDR
+// notation defined in RFC 4632 and RFC 4291.
 // IPv6 zones are not permitted in prefixes, and an error will be returned if a
 // zone is present.
 //
 // Note that masked address bits are not zeroed. Use Masked for that.
 func ParsePrefix(s string) (rprefix Prefix, rerr error) {
 	i := bytealg.LastIndexByteString(s, '/')
-	if i < 0 {
-		return Prefix{}, &parsePrefixError{in: s, msg: "no '/'"}
-	}
+	if i < 0 { return Prefix{}, &parsePrefixError{in: s, msg: "no '/'"} }
 	ip, err := ParseAddr(s[:i])
 	if err != nil {
 		return Prefix{}, &parsePrefixError{in: s, msg: err.String()}
@@ -1403,22 +1236,18 @@ func ParsePrefix(s string) (rprefix Prefix, rerr error) {
 	if ip.Is6() && ip.z != z6noz {
 		return Prefix{}, &parsePrefixError{in: s, msg: "IPv6 zones cannot be present in a prefix"}
 	}
-
-	bitsStr := s[i+1:]
-
-	// strconv.Atoi accepts a leading sign and leading zeroes, but we don't want that.
+	bitsStr := s[i + 1:]
+	// strconv.Atoi accepts a leading sign and leading zeroes, but we don't want
+	// that.
 	if len(bitsStr) > 1 && (bitsStr[0] < '1' || bitsStr[0] > '9') {
 		return Prefix{}, &parsePrefixError{in: s, msg: "bad bits after slash: " | strconv.Quote(bitsStr)}
 	}
-
 	nbits, err := strconv.Atoi(bitsStr)
 	if err != nil {
 		return Prefix{}, &parsePrefixError{in: s, msg: "bad bits after slash: " | strconv.Quote(bitsStr)}
 	}
 	maxBits := 32
-	if ip.Is6() {
-		maxBits = 128
-	}
+	if ip.Is6() { maxBits = 128 }
 	if nbits < 0 || nbits > maxBits {
 		return Prefix{}, &parsePrefixError{in: s, msg: "prefix length out of range"}
 	}
@@ -1429,14 +1258,12 @@ func ParsePrefix(s string) (rprefix Prefix, rerr error) {
 // It is intended for use in tests with hard-coded strings.
 func MustParsePrefix(s string) (rprefix Prefix) {
 	ip, err := ParsePrefix(s)
-	if err != nil {
-		panic(err.Error())
-	}
+	if err != nil { panic(err.Error()) }
 	return ip
 }
 
-// Masked returns p in its canonical form, with all but the high
-// p.Bits() bits of p.Addr() masked off.
+// Masked returns p in its canonical form, with all but the high p.Bits() bits
+// of p.Addr() masked off.
 //
 // If p is zero or otherwise invalid, Masked returns the zero [Prefix].
 func (p *Prefix) Masked() (rprefix Prefix) {
@@ -1449,25 +1276,22 @@ func (p *Prefix) Masked() (rprefix Prefix) {
 // An IPv4 address will not match an IPv6 prefix.
 // An IPv4-mapped IPv6 address will not match an IPv4 prefix.
 // A zero-value IP will not match any prefix.
-// If ip has an IPv6 zone, Contains returns false,
-// because Prefixes strip zones.
+// If ip has an IPv6 zone, Contains returns false, because Prefixes strip zones.
 func (p *Prefix) Contains(ip Addr) (rok bool) {
-	if !p.IsValid() || ip.hasZone() {
-		return false
-	}
+	if !p.IsValid() || ip.hasZone() { return false }
 	if f1, f2 := p.ip.BitLen(), ip.BitLen(); f1 == 0 || f2 == 0 || f1 != f2 {
 		return false
 	}
 	if ip.Is4() {
 		// xor the IP addresses together; mismatched bits are now ones.
 		// Shift away the number of bits we don't care about.
-		// Shifts in Go are more efficient if the compiler can prove
-		// that the shift amount is smaller than the width of the shifted type (64 here).
-		// We know that p.bits is in the range 0..32 because p is Valid;
-		// the compiler doesn't know that, so mask with 63 to help it.
+		// Shifts in Go are more efficient if the compiler can prove that the
+		// shift amount is smaller than the width of the shifted type (64 here).
+		// We know that p.bits is in the range 0..32 because p is Valid; the
+		// compiler doesn't know that, so mask with 63 to help it.
 		// Now truncate to 32 bits, because this is IPv4.
 		// If all the bits we care about are equal, the result will be zero.
-		return uint32((ip.addr.lo^p.ip.addr.lo)>>((32-p.Bits())&63)) == 0
+		return uint32((ip.addr.lo ^ p.ip.addr.lo) >> ((32 - p.Bits()) & 63)) == 0
 	} else {
 		// xor the IP addresses together.
 		// Mask away the bits we don't care about.
@@ -1478,66 +1302,41 @@ func (p *Prefix) Contains(ip Addr) (rok bool) {
 
 // Overlaps reports whether p and o contain any IP addresses in common.
 //
-// If p and o are of different address families or either have a zero
-// IP, it reports false. Like the Contains method, a prefix with an
-// IPv4-mapped IPv6 address is still treated as an IPv6 mask.
+// If p and o are of different address families or either have a zero IP, it
+// reports false. Like the Contains method, a prefix with an IPv4-mapped IPv6
+// address is still treated as an IPv6 mask.
 func (p *Prefix) Overlaps(o Prefix) (rok bool) {
-	if !p.IsValid() || !o.IsValid() {
-		return false
-	}
-	if *p == o {
-		return true
-	}
-	if p.ip.Is4() != o.ip.Is4() {
-		return false
-	}
+	if !p.IsValid() || !o.IsValid() { return false }
+	if *p == o { return true }
+	if p.ip.Is4() != o.ip.Is4() { return false }
 	var minBits int32
-	if pb, ob := p.Bits(), o.Bits(); pb < ob {
-		minBits = pb
-	} else {
+	if pb, ob := p.Bits(), o.Bits(); pb < ob { minBits = pb } else {
 		minBits = ob
 	}
-	if minBits == 0 {
-		return true
-	}
-	// One of these Prefix calls might look redundant, but we don't require
-	// that p and o values are normalized (via Prefix.Masked) first,
-	// so the Prefix call on the one that's already minBits serves to zero
-	// out any remaining bits in IP.
+	if minBits == 0 { return true }
+	// One of these Prefix calls might look redundant, but we don't require that
+	// p and o values are normalized (via Prefix.Masked) first, so the Prefix
+	// call on the one that's already minBits serves to zero out any remaining
+	// bits in IP.
 	pp, perr := p.ip.Prefix(minBits)
-	if perr != nil {
-		return false
-	}
+	if perr != nil { return false }
 	oo, oerr := o.ip.Prefix(minBits)
-	if oerr != nil {
-		return false
-	}
+	if oerr != nil { return false }
 	return pp.ip == oo.ip
 }
 
-// AppendTo appends a text encoding of p,
-// as generated by [Prefix.MarshalText],
+// AppendTo appends a text encoding of p, as generated by [Prefix.MarshalText],
 // to b and returns the extended buffer.
 func (p *Prefix) AppendTo(b []byte) (rb []byte) {
-	if p.isZero() {
-		return b
-	}
-	if !p.IsValid() {
-		return push(b, "invalid Prefix"...)
-	}
-
+	if p.isZero() { return b }
+	if !p.IsValid() { return push(b, "invalid Prefix"...) }
 	// p.ip is non-nil, because p is valid.
-	if p.ip.z == z4 {
-		b = p.ip.appendTo4(b)
-	} else {
+	if p.ip.z == z4 { b = p.ip.appendTo4(b) } else {
 		if p.ip.Is4In6() {
 			b = push(b, "::ffff:"...)
 			b = p.ip.Unmap().appendTo4(b)
-		} else {
-			b = p.ip.appendTo6(b)
-		}
+		} else { b = p.ip.appendTo6(b) }
 	}
-
 	b = push(b, '/')
 	b = appendDecimal(b, uint8(p.Bits()))
 	return b
@@ -1549,8 +1348,8 @@ func (p *Prefix) AppendText(b []byte) (rb []byte, rerr error) {
 	return p.AppendTo(b), nil
 }
 
-// MarshalText implements the [encoding.TextMarshaler] interface,
-// The encoding is the same as returned by [Prefix.String], with one exception:
+// MarshalText implements the [encoding.TextMarshaler] interface, The encoding
+// is the same as returned by [Prefix.String], with one exception:
 // If p is the zero value, the encoding is the empty string.
 func (p *Prefix) MarshalText() (rb []byte, rerr error) {
 	buf := []byte{}
@@ -1567,8 +1366,8 @@ func (p *Prefix) MarshalText() (rb []byte, rerr error) {
 }
 
 // UnmarshalText implements the encoding.TextUnmarshaler interface.
-// The IP address is expected in a form accepted by [ParsePrefix]
-// or generated by [Prefix.MarshalText].
+// The IP address is expected in a form accepted by [ParsePrefix] or generated
+// by [Prefix.MarshalText].
 func (p *Prefix) UnmarshalText(text []byte) (rerr error) {
 	if len(text) == 0 {
 		*p = Prefix{}
@@ -1580,43 +1379,35 @@ func (p *Prefix) UnmarshalText(text []byte) (rerr error) {
 }
 
 // AppendBinary implements the [encoding.AppendMarshaler] interface.
-// It returns [Addr.AppendBinary] with an additional byte appended
-// containing the prefix bits.
+// It returns [Addr.AppendBinary] with an additional byte appended containing
+// the prefix bits.
 func (p *Prefix) AppendBinary(b []byte) (rb []byte, rerr error) {
 	b, err := p.Addr().withoutZone().AppendBinary(b)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	return push(b, uint8(p.Bits())), nil
 }
 
 // MarshalBinary implements the [encoding.BinaryMarshaler] interface.
-// It returns [Addr.MarshalBinary] with an additional byte appended
-// containing the prefix bits.
+// It returns [Addr.MarshalBinary] with an additional byte appended containing
+// the prefix bits.
 func (p *Prefix) MarshalBinary() (rb []byte, rerr error) {
 	// without the zone the max length is 16, plus an additional byte is 17
-	return p.AppendBinary([]byte{:0:p.Addr().withoutZone().marshalBinarySize()+1})
+	return p.AppendBinary([]byte{:0:p.Addr().withoutZone().marshalBinarySize() + 1})
 }
 
 // UnmarshalBinary implements the [encoding.BinaryUnmarshaler] interface.
 // It expects data in the form generated by [Prefix.MarshalBinary].
 func (p *Prefix) UnmarshalBinary(b []byte) (rerr error) {
-	if len(b) < 1 {
-		return errors.New("unexpected slice size")
-	}
+	if len(b) < 1 { return errors.New("unexpected slice size") }
 	var addr Addr
-	err := addr.UnmarshalBinary(b[:len(b)-1])
-	if err != nil {
-		return err
-	}
-	*p = PrefixFrom(addr, int32(b[len(b)-1]))
+	err := addr.UnmarshalBinary(b[:len(b) - 1])
+	if err != nil { return err }
+	*p = PrefixFrom(addr, int32(b[len(b) - 1]))
 	return nil
 }
 
 // String returns the CIDR notation of p: "<ip>/<bits>".
 func (p *Prefix) String() (rs string) {
-	if !p.IsValid() {
-		return "invalid Prefix"
-	}
+	if !p.IsValid() { return "invalid Prefix" }
 	return p.ip.String() | "/" | itoa.Itoa(p.Bits())
 }

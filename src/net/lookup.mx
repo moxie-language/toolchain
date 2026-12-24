@@ -1,7 +1,6 @@
 // Copyright 2012 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package net
 
 import (
@@ -13,66 +12,55 @@ import (
 	"x/net/dns/dnsmessage"
 )
 
-// protocols contains minimal mappings between internet protocol
-// names and numbers for platforms that don't have a complete list of
-// protocol numbers.
+// protocols contains minimal mappings between internet protocol names and
+// numbers for platforms that don't have a complete list of protocol numbers.
 //
 // See https://www.iana.org/assignments/protocol-numbers
 //
 // On Unix, this map is augmented by readProtocols via lookupProtocol.
 protocols map[string]int32
-protocolsDone bool
 
-// The init prefix matters on both accessors: the maps live in package globals,
+// protocolsDone is the one-shot state for this package's lazy setup. It is
+// reached through a pointer so the flag is a field of an object, not a
+// rebinding of a package variable. // The init prefix matters on both
+// accessors: the maps live in package globals,
+type protocolsDoneState struct{
+	done bool
+}
+
+protocolsDone = &protocolsDoneState{}
+
 // and only initialisation code allocates in the root arena.
 func initProtocols() {
-	protocols = map[string]int32{
-		"icmp":      1,
-		"igmp":      2,
-		"tcp":       6,
-		"udp":       17,
-		"ipv6-icmp": 58,
-	}
+	protocols = map[string]int32{"icmp": 1, "igmp": 2, "tcp": 6, "udp": 17, "ipv6-icmp": 58}
 }
 
 func _protocols() (rm map[string]int32) {
-	if !protocolsDone {
-		protocolsDone = true
+	if !protocolsDone.done {
+		protocolsDone.done = true
 		initProtocols()
 	}
 	return protocols
 }
 
 services map[string]map[string]int32
-servicesDone bool
+
+// servicesDone is the one-shot state for this package's lazy setup. It is
+// reached through a pointer so the flag is a field of an object, not a
+// rebinding of a package variable.
+type servicesDoneState struct{
+	done bool
+}
+
+servicesDone = &servicesDoneState{}
 
 func initServices() {
-	services = map[string]map[string]int32{
-			"udp": {
-				"domain": 53,
-			},
-			"tcp": {
-				"ftp":         21,
-				"ftps":        990,
-				"gopher":      70,
-				"http":        80,
-				"https":       443,
-				"imap2":       143,
-				"imap3":       220,
-				"imaps":       993,
-				"pop3":        110,
-				"pop3s":       995,
-				"smtp":        25,
-				"submissions": 465,
-				"ssh":         22,
-				"telnet":      23,
-			},
-	}
+	services = map[string]map[string]int32{"udp": {"domain": 53}, "tcp": {"ftp": 21, "ftps": 990, "gopher": 70, "http": 80, "https": 443, "imap2": 143, "imap3": 220, "imaps": 993, "pop3": 110, "pop3s": 995, "smtp": 25, "submissions": 465, "ssh": 22, "telnet": 23}}
 }
 
 func _services() (rm map[string]map[string]int32) {
-	if !servicesDone {
-		servicesDone = true
+	if !servicesDone.done {
+		servicesDone.done = true
 		initServices()
 	}
 	return services
@@ -91,14 +79,14 @@ func lookupProtocolMap(name string) (rn int32, rerr error) {
 	return proto, nil
 }
 
-// maxPortBufSize is the longest reasonable name of a service
-// (non-numeric port).
-// Currently the longest known IANA-unregistered name is
-// "mobility-header", so we use that length, plus some slop in case
-// something longer is added in the future.
+// maxPortBufSize is the longest reasonable name of a service (non-numeric
+// port).
+// Currently the longest known IANA-unregistered name is "mobility-header", so
+// we use that length, plus some slop in case something longer is added in the
+// future.
 maxPortBufSize = len("mobility-header") + 10
 
-func lookupPortMap(network, service string) (port int32, err error) {
+func lookupPortMap(network string, service string) (port int32, err error) {
 	switch network {
 	case "ip": // no hints
 		if p, err1 := lookupPortMapWithNetwork("tcp", "ip", service); err1 == nil {
@@ -113,7 +101,7 @@ func lookupPortMap(network, service string) (port int32, err error) {
 	return 0, &DNSError{Err: "unknown network", Name: network | "/" | service}
 }
 
-func lookupPortMapWithNetwork(network, errNetwork, service string) (port int32, err error) {
+func lookupPortMapWithNetwork(network string, errNetwork string, service string) (port int32, err error) {
 	if m, ok2 := _services()[network]; ok2 {
 		lowerService := []byte{:maxPortBufSize}
 		n := copy(lowerService, service)
@@ -121,21 +109,17 @@ func lookupPortMapWithNetwork(network, errNetwork, service string) (port int32, 
 		if port1, ok1 := m[string(lowerService[:n])]; ok1 && n == len(service) {
 			return port1, nil
 		}
-		return 0, newDNSError(errUnknownPort(), errNetwork|"/"|service, "")
+		return 0, newDNSError(errUnknownPort(), errNetwork | "/" | service, "")
 	}
 	return 0, &DNSError{Err: "unknown network", Name: errNetwork | "/" | service}
 }
 
-// ipVersion returns the provided network's IP version: '4', '6' or 0
-// if network does not end in a '4' or '6' byte.
+// ipVersion returns the provided network's IP version: '4', '6' or 0 if network
+// does not end in a '4' or '6' byte.
 func ipVersion(network string) (rn byte) {
-	if network == "" {
-		return 0
-	}
-	n := network[len(network)-1]
-	if n != '4' && n != '6' {
-		n = 0
-	}
+	if network == "" { return 0 }
+	n := network[len(network) - 1]
+	if n != '4' && n != '6' { n = 0 }
 	return n
 }
 
@@ -148,41 +132,42 @@ func DefaultResolver() (rresolver *Resolver) { return &_defaultResolver }
 // A Resolver looks up names and numbers.
 //
 // A nil *Resolver is equivalent to a zero Resolver.
-type Resolver struct {
-	// PreferGo controls whether Go's built-in DNS resolver is preferred
-	// on platforms where it's available. It is equivalent to setting
-	// GODEBUG=netdns=go, but scoped to just this resolver.
+type Resolver struct{
 	PreferGo bool
-
-	// StrictErrors controls the behavior of temporary errors
-	// (including timeout, socket errors, and SERVFAIL) when using
-	// Go's built-in resolver. For a query composed of multiple
-	// sub-queries (such as an A+AAAA address lookup, or walking the
-	// DNS search list), this option causes such errors to abort the
-	// whole query instead of returning a partial result. This is
-	// not enabled by default because it may affect compatibility
-	// with resolvers that process AAAA queries incorrectly.
 	StrictErrors bool
-
-	// Dial optionally specifies an alternate dialer for use by
-	// Go's built-in DNS resolver to make TCP and UDP connections
-	// to DNS services. The host in the address parameter will
-	// always be a literal IP address and not a host name, and the
-	// port in the address parameter will be a literal port number
-	// and not a service name.
-	// If the Conn returned is also a PacketConn, sent and received DNS
-	// messages must adhere to RFC 1035 section 4.2.1, "UDP usage".
-	// Otherwise, DNS messages transmitted over Conn must adhere
-	// to RFC 7766 section 5, "Transport Protocol Selection".
-	// If nil, the default dialer is used.
-	Dial func(ctx context.Context, network, address string) (Conn, error)
-
-	// TODO(bradfitz): optional interface impl override hook
-	// TODO(bradfitz): Timeout time.Duration?
+	Dial func(ctx context.Context, network string, address string) (Conn, error)
 }
 
+// PreferGo controls whether Go's built-in DNS resolver is preferred on
+// platforms where it's available. It is equivalent to setting
+// GODEBUG=netdns=go, but scoped to just this resolver.
+
+// StrictErrors controls the behavior of temporary errors (including timeout,
+// socket errors, and SERVFAIL) when using Go's built-in resolver. For a query
+// composed of multiple sub-queries (such as an A+AAAA address lookup, or
+// walking the DNS search list), this option causes such errors to abort the
+// whole query instead of returning a partial result. This is not enabled by
+// default because it may affect compatibility with resolvers that process AAAA
+// queries incorrectly.
+
+// Dial optionally specifies an alternate dialer for use by Go's built-in DNS
+// resolver to make TCP and UDP connections to DNS services. The host in the
+// address parameter will always be a literal IP address and not a host name,
+// and the port in the address parameter will be a literal port number and not a
+// service name.
+// If the Conn returned is also a PacketConn, sent and received DNS messages
+// must adhere to RFC 1035 section 4.2.1, "UDP usage".
+// Otherwise, DNS messages transmitted over Conn must adhere to RFC 7766 section
+// 5, "Transport Protocol Selection".
+// If nil, the default dialer is used.
+
+// TODO(bradfitz): optional interface impl override hook TODO(bradfitz): Timeout
+// time.Duration?
 func (r *Resolver) preferGo() (rok bool) { return r != nil && r.PreferGo }
-func (r *Resolver) strictErrors() (rok bool) { return r != nil && r.StrictErrors }
+
+func (r *Resolver) strictErrors() (rok bool) {
+	return r != nil && r.StrictErrors
+}
 
 // LookupHost looks up the given host using the local resolver.
 // It returns a slice of that host's addresses.
@@ -197,9 +182,7 @@ func LookupHost(host string) (addrs [][]byte, err error) {
 // It returns a slice of that host's addresses.
 func (r *Resolver) LookupHost(ctx context.Context, host string) (addrs [][]byte, err error) {
 	// Make sure that no matter what we do later, host=="" is rejected.
-	if host == "" {
-		return nil, newDNSError(errNoSuchHost(), host, "")
-	}
+	if host == "" { return nil, newDNSError(errNoSuchHost(), host, "") }
 	if _, err1 := netip.ParseAddr(host); err1 == nil {
 		return [][]byte{host}, nil
 	}
@@ -210,13 +193,9 @@ func (r *Resolver) LookupHost(ctx context.Context, host string) (addrs [][]byte,
 // It returns a slice of that host's IPv4 and IPv6 addresses.
 func LookupIP(host string) (riP []IP, rerr error) {
 	addrs, err := DefaultResolver().LookupIPAddr(context.Background(), host)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	ips := []IP{:len(addrs)}
-	for i, ia := range addrs {
-		ips[i] = ia.IP
-	}
+	for i, ia := range addrs { ips[i] = ia.IP }
 	return ips, nil
 }
 
@@ -230,29 +209,19 @@ func (r *Resolver) LookupIPAddr(ctx context.Context, host string) (riPAddr []IPA
 // It returns a slice of that host's IP addresses of the type specified by
 // network.
 // network must be one of "ip", "ip4" or "ip6".
-func (r *Resolver) LookupIP(ctx context.Context, network, host string) (riP []IP, rerr error) {
+func (r *Resolver) LookupIP(ctx context.Context, network string, host string) (riP []IP, rerr error) {
 	afnet, _, err := parseNetwork(ctx, network, false)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	switch afnet {
 	case "ip", "ip4", "ip6":
 	default:
 		return nil, UnknownNetworkError(network)
 	}
-
-	if host == "" {
-		return nil, newDNSError(errNoSuchHost(), host, "")
-	}
+	if host == "" { return nil, newDNSError(errNoSuchHost(), host, "") }
 	addrs, err := r.internetAddrList(ctx, afnet, host)
-	if err != nil {
-		return nil, err
-	}
-
+	if err != nil { return nil, err }
 	ips := []IP{:0:len(addrs)}
-	for _, addr := range addrs {
-		ips = push(ips, addr.(*IPAddr).IP)
-	}
+	for _, addr := range addrs { ips = push(ips, addr.(*IPAddr).IP) }
 	return ips, nil
 }
 
@@ -260,20 +229,16 @@ func (r *Resolver) LookupIP(ctx context.Context, network, host string) (riP []IP
 // It returns a slice of that host's IP addresses of the type specified by
 // network.
 // The network must be one of "ip", "ip4" or "ip6".
-func (r *Resolver) LookupNetIP(ctx context.Context, network, host string) (raddr []netip.Addr, rerr error) {
-	// TODO(bradfitz): make this efficient, making the internal net package
-	// type throughout be netip.Addr and only converting to the net.IP slice
-	// version at the edge. But for now (2021-10-20), this is a wrapper around
-	// the old way.
+func (r *Resolver) LookupNetIP(ctx context.Context, network string, host string) (raddr []netip.Addr, rerr error) {
+	// TODO(bradfitz): make this efficient, making the internal net package type
+	// throughout be netip.Addr and only converting to the net.IP slice version
+	// at the edge. But for now (2021-10-20), this is a wrapper around the old
+	// way.
 	ips, err := r.LookupIP(ctx, network, host)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	ret := []netip.Addr{:0:len(ips)}
 	for _, ip := range ips {
-		if a, ok := netip.AddrFromSlice(ip); ok {
-			ret = push(ret, a)
-		}
+		if a, ok := netip.AddrFromSlice(ip); ok { ret = push(ret, a) }
 	}
 	return ret, nil
 }
@@ -289,11 +254,9 @@ func (r *Resolver) LookupNetIP(ctx context.Context, network, host string) (raddr
 // lookup handed its caller a DNSError whose Name pointed into a released frame,
 // and formatting it later killed the relay (SIGSEGV in runtime[sliceConcat]
 // under mediaproxy[fetchOnce]).
-func (r *Resolver) lookupIPAddr(ctx context.Context, network, host string) (riPAddr []IPAddr, rerr error) {
+func (r *Resolver) lookupIPAddr(ctx context.Context, network string, host string) (riPAddr []IPAddr, rerr error) {
 	// Make sure that no matter what we do later, host=="" is rejected.
-	if host == "" {
-		return nil, newDNSError(errNoSuchHost(), host, "")
-	}
+	if host == "" { return nil, newDNSError(errNoSuchHost(), host, "") }
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return []IPAddr{{IP: IP(ip.AsSlice()).To16(), Zone: ip.Zone()}}, nil
 	}
@@ -311,14 +274,15 @@ func (r *Resolver) lookupIPAddr(ctx context.Context, network, host string) (riPA
 //
 // LookupPort uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupPort].
-func LookupPort(network, service string) (port int32, err error) {
+func LookupPort(network string, service string) (port int32, err error) {
 	return DefaultResolver().LookupPort(context.Background(), network, service)
 }
 
 // LookupPort looks up the port for the given network and service.
 //
-// The network must be one of "tcp", "tcp4", "tcp6", "udp", "udp4", "udp6" or "ip".
-func (r *Resolver) LookupPort(ctx context.Context, network, service string) (port int32, err error) {
+// The network must be one of "tcp", "tcp4", "tcp6", "udp", "udp4", "udp6" or
+// "ip".
+func (r *Resolver) LookupPort(ctx context.Context, network string, service string) (port int32, err error) {
 	port, needsLookup := parsePort(service)
 	if needsLookup {
 		switch network {
@@ -329,9 +293,7 @@ func (r *Resolver) LookupPort(ctx context.Context, network, service string) (por
 			return 0, &AddrError{Err: "unknown network", Addr: network}
 		}
 		port, err = r.lookupPort(ctx, network, service)
-		if err != nil {
-			return 0, err
-		}
+		if err != nil { return 0, err }
 	}
 	if 0 > port || port > 65535 {
 		return 0, &AddrError{Err: "invalid port", Addr: service}
@@ -340,18 +302,17 @@ func (r *Resolver) LookupPort(ctx context.Context, network, service string) (por
 }
 
 // LookupCNAME returns the canonical name for the given host.
-// Callers that do not care about the canonical name can call
-// [LookupHost] or [LookupIP] directly; both take care of resolving
-// the canonical name as part of the lookup.
+// Callers that do not care about the canonical name can call [LookupHost] or
+// [LookupIP] directly; both take care of resolving the canonical name as part
+// of the lookup.
 //
-// A canonical name is the final name after following zero
-// or more CNAME records.
-// LookupCNAME does not return an error if host does not
-// contain DNS "CNAME" records, as long as host resolves to
-// address records.
+// A canonical name is the final name after following zero or more CNAME
+// records.
+// LookupCNAME does not return an error if host does not contain DNS "CNAME"
+// records, as long as host resolves to address records.
 //
-// The returned canonical name is validated to be a properly
-// formatted presentation-format domain name.
+// The returned canonical name is validated to be a properly formatted
+// presentation-format domain name.
 //
 // LookupCNAME uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupCNAME].
@@ -360,77 +321,68 @@ func LookupCNAME(host string) (cname string, err error) {
 }
 
 // LookupCNAME returns the canonical name for the given host.
-// Callers that do not care about the canonical name can call
-// [LookupHost] or [LookupIP] directly; both take care of resolving
-// the canonical name as part of the lookup.
+// Callers that do not care about the canonical name can call [LookupHost] or
+// [LookupIP] directly; both take care of resolving the canonical name as part
+// of the lookup.
 //
-// A canonical name is the final name after following zero
-// or more CNAME records.
-// LookupCNAME does not return an error if host does not
-// contain DNS "CNAME" records, as long as host resolves to
-// address records.
+// A canonical name is the final name after following zero or more CNAME
+// records.
+// LookupCNAME does not return an error if host does not contain DNS "CNAME"
+// records, as long as host resolves to address records.
 //
-// The returned canonical name is validated to be a properly
-// formatted presentation-format domain name.
+// The returned canonical name is validated to be a properly formatted
+// presentation-format domain name.
 func (r *Resolver) LookupCNAME(ctx context.Context, host string) (rs string, rerr error) {
 	cname, err := r.lookupCNAME(ctx, host)
-	if err != nil {
-		return "", err
-	}
+	if err != nil { return "", err }
 	if !isDomainName(cname) {
 		return "", &DNSError{Err: errMalformedDNSRecordsDetail, Name: host}
 	}
 	return cname, nil
 }
 
-// LookupSRV tries to resolve an [SRV] query of the given service,
-// protocol, and domain name. The proto is "tcp" or "udp".
-// The returned records are sorted by priority and randomized
-// by weight within a priority.
+// LookupSRV tries to resolve an [SRV] query of the given service, protocol, and
+// domain name. The proto is "tcp" or "udp".
+// The returned records are sorted by priority and randomized by weight within a
+// priority.
 //
 // LookupSRV constructs the DNS name to look up following RFC 2782.
-// That is, it looks up _service._proto.name. To accommodate services
-// publishing SRV records under non-standard names, if both service
-// and proto are empty strings, LookupSRV looks up name directly.
+// That is, it looks up _service._proto.name. To accommodate services publishing
+// SRV records under non-standard names, if both service and proto are empty
+// strings, LookupSRV looks up name directly.
 //
-// The returned service names are validated to be properly
-// formatted presentation-format domain names. If the response contains
-// invalid names, those records are filtered out and an error
-// will be returned alongside the remaining results, if any.
-func LookupSRV(service, proto, name string) (cname string, addrs []*SRV, err error) {
+// The returned service names are validated to be properly formatted
+// presentation-format domain names. If the response contains invalid names,
+// those records are filtered out and an error will be returned alongside the
+// remaining results, if any.
+func LookupSRV(service string, proto string, name string) (cname string, addrs []*SRV, err error) {
 	return DefaultResolver().LookupSRV(context.Background(), service, proto, name)
 }
 
-// LookupSRV tries to resolve an [SRV] query of the given service,
-// protocol, and domain name. The proto is "tcp" or "udp".
-// The returned records are sorted by priority and randomized
-// by weight within a priority.
+// LookupSRV tries to resolve an [SRV] query of the given service, protocol, and
+// domain name. The proto is "tcp" or "udp".
+// The returned records are sorted by priority and randomized by weight within a
+// priority.
 //
 // LookupSRV constructs the DNS name to look up following RFC 2782.
-// That is, it looks up _service._proto.name. To accommodate services
-// publishing SRV records under non-standard names, if both service
-// and proto are empty strings, LookupSRV looks up name directly.
+// That is, it looks up _service._proto.name. To accommodate services publishing
+// SRV records under non-standard names, if both service and proto are empty
+// strings, LookupSRV looks up name directly.
 //
-// The returned service names are validated to be properly
-// formatted presentation-format domain names. If the response contains
-// invalid names, those records are filtered out and an error
-// will be returned alongside the remaining results, if any.
-func (r *Resolver) LookupSRV(ctx context.Context, service, proto, name string) (rs string, rsRV []*SRV, rerr error) {
+// The returned service names are validated to be properly formatted
+// presentation-format domain names. If the response contains invalid names,
+// those records are filtered out and an error will be returned alongside the
+// remaining results, if any.
+func (r *Resolver) LookupSRV(ctx context.Context, service string, proto string, name string) (rs string, rsRV []*SRV, rerr error) {
 	cname, addrs, err := r.lookupSRV(ctx, service, proto, name)
-	if err != nil {
-		return "", nil, err
-	}
+	if err != nil { return "", nil, err }
 	if cname != "" && !isDomainName(cname) {
 		return "", nil, &DNSError{Err: "SRV header name is invalid", Name: name}
 	}
 	filteredAddrs := []*SRV{:0:len(addrs)}
 	for _, addr := range addrs {
-		if addr == nil {
-			continue
-		}
-		if !isDomainName(addr.Target) {
-			continue
-		}
+		if addr == nil { continue }
+		if !isDomainName(addr.Target) { continue }
 		filteredAddrs = push(filteredAddrs, addr)
 	}
 	if len(addrs) != len(filteredAddrs) {
@@ -439,12 +391,13 @@ func (r *Resolver) LookupSRV(ctx context.Context, service, proto, name string) (
 	return cname, filteredAddrs, nil
 }
 
-// LookupMX returns the DNS MX records for the given domain name sorted by preference.
+// LookupMX returns the DNS MX records for the given domain name sorted by
+// preference.
 //
-// The returned mail server names are validated to be properly
-// formatted presentation-format domain names, or numeric IP addresses.
-// If the response contains invalid names, those records are filtered out
-// and an error will be returned alongside the remaining results, if any.
+// The returned mail server names are validated to be properly formatted
+// presentation-format domain names, or numeric IP addresses.
+// If the response contains invalid names, those records are filtered out and an
+// error will be returned alongside the remaining results, if any.
 //
 // LookupMX uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupMX].
@@ -452,29 +405,24 @@ func LookupMX(name string) (rmX []*MX, rerr error) {
 	return DefaultResolver().LookupMX(context.Background(), name)
 }
 
-// LookupMX returns the DNS MX records for the given domain name sorted by preference.
+// LookupMX returns the DNS MX records for the given domain name sorted by
+// preference.
 //
-// The returned mail server names are validated to be properly
-// formatted presentation-format domain names, or numeric IP addresses.
-// If the response contains invalid names, those records are filtered out
-// and an error will be returned alongside the remaining results, if any.
+// The returned mail server names are validated to be properly formatted
+// presentation-format domain names, or numeric IP addresses.
+// If the response contains invalid names, those records are filtered out and an
+// error will be returned alongside the remaining results, if any.
 func (r *Resolver) LookupMX(ctx context.Context, name string) (rmX []*MX, rerr error) {
 	records, err2 := r.lookupMX(ctx, name)
-	if err2 != nil {
-		return nil, err2
-	}
+	if err2 != nil { return nil, err2 }
 	filteredMX := []*MX{:0:len(records)}
 	for _, mx := range records {
-		if mx == nil {
-			continue
-		}
+		if mx == nil { continue }
 		if !isDomainName(mx.Host) {
-			// Check for IP address. In practice we observe
-			// these with a trailing dot, so strip that.
+			// Check for IP address. In practice we observe these with a
+			// trailing dot, so strip that.
 			ip, err1 := netip.ParseAddr(stringslite.TrimSuffix(mx.Host, "."))
-			if err1 != nil || ip.Zone() != "" {
-				continue
-			}
+			if err1 != nil || ip.Zone() != "" { continue }
 		}
 		filteredMX = push(filteredMX, mx)
 	}
@@ -486,10 +434,10 @@ func (r *Resolver) LookupMX(ctx context.Context, name string) (rmX []*MX, rerr e
 
 // LookupNS returns the DNS NS records for the given domain name.
 //
-// The returned name server names are validated to be properly
-// formatted presentation-format domain names. If the response contains
-// invalid names, those records are filtered out and an error
-// will be returned alongside the remaining results, if any.
+// The returned name server names are validated to be properly formatted
+// presentation-format domain names. If the response contains invalid names,
+// those records are filtered out and an error will be returned alongside the
+// remaining results, if any.
 //
 // LookupNS uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupNS].
@@ -499,23 +447,17 @@ func LookupNS(name string) (rnS []*NS, rerr error) {
 
 // LookupNS returns the DNS NS records for the given domain name.
 //
-// The returned name server names are validated to be properly
-// formatted presentation-format domain names. If the response contains
-// invalid names, those records are filtered out and an error
-// will be returned alongside the remaining results, if any.
+// The returned name server names are validated to be properly formatted
+// presentation-format domain names. If the response contains invalid names,
+// those records are filtered out and an error will be returned alongside the
+// remaining results, if any.
 func (r *Resolver) LookupNS(ctx context.Context, name string) (rnS []*NS, rerr error) {
 	records, err := r.lookupNS(ctx, name)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	filteredNS := []*NS{:0:len(records)}
 	for _, ns := range records {
-		if ns == nil {
-			continue
-		}
-		if !isDomainName(ns.Host) {
-			continue
-		}
+		if ns == nil { continue }
+		if !isDomainName(ns.Host) { continue }
 		filteredNS = push(filteredNS, ns)
 	}
 	if len(records) != len(filteredNS) {
@@ -526,8 +468,8 @@ func (r *Resolver) LookupNS(ctx context.Context, name string) (rnS []*NS, rerr e
 
 // LookupTXT returns the DNS TXT records for the given domain name.
 //
-// If a DNS TXT record holds multiple strings, they are concatenated as a
-// single string.
+// If a DNS TXT record holds multiple strings, they are concatenated as a single
+// string.
 //
 // LookupTXT uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupTXT].
@@ -537,8 +479,8 @@ func LookupTXT(name string) (rbyte [][]byte, rerr error) {
 
 // LookupTXT returns the DNS TXT records for the given domain name.
 //
-// If a DNS TXT record holds multiple strings, they are concatenated as a
-// single string.
+// If a DNS TXT record holds multiple strings, they are concatenated as a single
+// string.
 func (r *Resolver) LookupTXT(ctx context.Context, name string) (rbyte [][]byte, rerr error) {
 	return r.lookupTXT(ctx, name)
 }
@@ -547,11 +489,12 @@ func (r *Resolver) LookupTXT(ctx context.Context, name string) (rbyte [][]byte, 
 // of names mapping to that address.
 //
 // The returned names are validated to be properly formatted presentation-format
-// domain names. If the response contains invalid names, those records are filtered
-// out and an error will be returned alongside the remaining results, if any.
+// domain names. If the response contains invalid names, those records are
+// filtered out and an error will be returned alongside the remaining results,
+// if any.
 //
-// When using the host C library resolver, at most one result will be
-// returned. To bypass the host resolver, use a custom [Resolver].
+// When using the host C library resolver, at most one result will be returned.
+// To bypass the host resolver, use a custom [Resolver].
 //
 // LookupAddr uses [context.Background] internally; to specify the context, use
 // [Resolver.LookupAddr].
@@ -563,18 +506,15 @@ func LookupAddr(addr string) (names [][]byte, err error) {
 // of names mapping to that address.
 //
 // The returned names are validated to be properly formatted presentation-format
-// domain names. If the response contains invalid names, those records are filtered
-// out and an error will be returned alongside the remaining results, if any.
+// domain names. If the response contains invalid names, those records are
+// filtered out and an error will be returned alongside the remaining results,
+// if any.
 func (r *Resolver) LookupAddr(ctx context.Context, addr string) (rbyte [][]byte, rerr error) {
 	names, err := r.lookupAddr(ctx, addr)
-	if err != nil {
-		return nil, err
-	}
+	if err != nil { return nil, err }
 	filteredNames := [][]byte{:0:len(names)}
 	for _, name := range names {
-		if isDomainName(name) {
-			filteredNames = push(filteredNames, name)
-		}
+		if isDomainName(name) { filteredNames = push(filteredNames, name) }
 	}
 	if len(names) != len(filteredNames) {
 		return filteredNames, &DNSError{Err: errMalformedDNSRecordsDetail, Name: addr}
@@ -582,86 +522,61 @@ func (r *Resolver) LookupAddr(ctx context.Context, addr string) (rbyte [][]byte,
 	return filteredNames, nil
 }
 
-// errMalformedDNSRecordsDetail is the DNSError detail which is returned when a Resolver.Lookup...
-// method receives DNS records which contain invalid DNS names. This may be returned alongside
-// results which have had the malformed records filtered out.
+// errMalformedDNSRecordsDetail is the DNSError detail which is returned when a
+// Resolver.Lookup...
+// method receives DNS records which contain invalid DNS names. This may be
+// returned alongside results which have had the malformed records filtered out.
 errMalformedDNSRecordsDetail = "DNS response contained records which contain invalid names"
 
-// dial makes a new connection to the provided server (which must be
-// an IP address) with the provided network type, using either r.Dial
-// (if both r and r.Dial are non-nil) or else Dialer.DialContext.
-func (r *Resolver) dial(ctx context.Context, network, server string) (rconn Conn, rerr error) {
-	// Calling Dial here is scary -- we have to be sure not to
-	// dial a name that will require a DNS lookup, or Dial will
-	// call back here to translate it. The DNS config parser has
-	// already checked that all the cfg.servers are IP
+// dial makes a new connection to the provided server (which must be an IP
+// address) with the provided network type, using either r.Dial (if both r and
+// r.Dial are non-nil) or else Dialer.DialContext.
+func (r *Resolver) dial(ctx context.Context, network string, server string) (rconn Conn, rerr error) {
+	// Calling Dial here is scary -- we have to be sure not to dial a name that
+	// will require a DNS lookup, or Dial will call back here to translate it.
+	// The DNS config parser has already checked that all the cfg.servers are IP
 	// addresses, which Dial will use without a DNS lookup.
 	var c Conn
 	var err1 error
-	if r != nil && r.Dial != nil {
-		c, err1 = r.Dial(ctx, network, server)
-	} else {
+	if r != nil && r.Dial != nil { c, err1 = r.Dial(ctx, network, server) } else {
 		var d Dialer
 		c, err1 = d.DialContext(ctx, network, server)
 	}
-	if err1 != nil {
-		return nil, mapErr(err1)
-	}
+	if err1 != nil { return nil, mapErr(err1) }
 	return c, nil
 }
 
-// goLookupSRV returns the SRV records for a target name, built either
-// from its component service ("sip"), protocol ("tcp"), and name
-// ("example.com."), or from name directly (if service and proto are
-// both empty).
+// goLookupSRV returns the SRV records for a target name, built either from its
+// component service ("sip"), protocol ("tcp"), and name ("example.com."), or
+// from name directly (if service and proto are both empty).
 //
-// In either case, the returned target name ("_sip._tcp.example.com.")
-// is also returned on success.
+// In either case, the returned target name ("_sip._tcp.example.com.") is also
+// returned on success.
 //
 // The records are sorted by weight.
-func (r *Resolver) goLookupSRV(ctx context.Context, service, proto, name string) (target string, srvs []*SRV, err error) {
-	if service == "" && proto == "" {
-		target = name
-	} else {
+func (r *Resolver) goLookupSRV(ctx context.Context, service string, proto string, name string) (target string, srvs []*SRV, err error) {
+	if service == "" && proto == "" { target = name } else {
 		target = "_" | service | "._" | proto | "." | name
 	}
 	p, server, err4 := r.lookup(ctx, target, dnsmessage.TypeSRV, nil)
-	if err4 != nil {
-		return "", nil, err4
-	}
+	if err4 != nil { return "", nil, err4 }
 	var cname dnsmessage.Name
-	for {
+	for  {
 		h, err3 := p.AnswerHeader()
-		if err3 == dnsmessage.ErrSectionDone {
-			break
-		}
+		if err3 == dnsmessage.ErrSectionDone { break }
 		if err3 != nil {
-			return "", nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return "", nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		if h.Type != dnsmessage.TypeSRV {
 			if err1 := p.SkipAnswer(); err1 != nil {
-				return "", nil, &DNSError{
-					Err:    "cannot unmarshal DNS message",
-					Name:   name,
-					Server: server,
-				}
+				return "", nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 			}
 			continue
 		}
-		if cname.Length == 0 && h.Name.Length != 0 {
-			cname = h.Name
-		}
+		if cname.Length == 0 && h.Name.Length != 0 { cname = h.Name }
 		srv, err2 := p.SRVResource()
 		if err2 != nil {
-			return "", nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return "", nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		srvs = push(srvs, &SRV{Target: srv.Target.String(), Port: srv.Port, Priority: srv.Priority, Weight: srv.Weight})
 	}
@@ -672,42 +587,25 @@ func (r *Resolver) goLookupSRV(ctx context.Context, service, proto, name string)
 // goLookupMX returns the MX records for name.
 func (r *Resolver) goLookupMX(ctx context.Context, name string) (rmX []*MX, rerr error) {
 	p, server, err4 := r.lookup(ctx, name, dnsmessage.TypeMX, nil)
-	if err4 != nil {
-		return nil, err4
-	}
+	if err4 != nil { return nil, err4 }
 	var mxs []*MX
-	for {
+	for  {
 		h, err3 := p.AnswerHeader()
-		if err3 == dnsmessage.ErrSectionDone {
-			break
-		}
+		if err3 == dnsmessage.ErrSectionDone { break }
 		if err3 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		if h.Type != dnsmessage.TypeMX {
 			if err1 := p.SkipAnswer(); err1 != nil {
-				return nil, &DNSError{
-					Err:    "cannot unmarshal DNS message",
-					Name:   name,
-					Server: server,
-				}
+				return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 			}
 			continue
 		}
 		mx, err2 := p.MXResource()
 		if err2 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		mxs = push(mxs, &MX{Host: mx.MX.String(), Pref: mx.Pref})
-
 	}
 	byPrefSort(mxs)
 	return mxs, nil
@@ -716,39 +614,23 @@ func (r *Resolver) goLookupMX(ctx context.Context, name string) (rmX []*MX, rerr
 // goLookupNS returns the NS records for name.
 func (r *Resolver) goLookupNS(ctx context.Context, name string) (rnS []*NS, rerr error) {
 	p, server, err4 := r.lookup(ctx, name, dnsmessage.TypeNS, nil)
-	if err4 != nil {
-		return nil, err4
-	}
+	if err4 != nil { return nil, err4 }
 	var nss []*NS
-	for {
+	for  {
 		h, err3 := p.AnswerHeader()
-		if err3 == dnsmessage.ErrSectionDone {
-			break
-		}
+		if err3 == dnsmessage.ErrSectionDone { break }
 		if err3 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		if h.Type != dnsmessage.TypeNS {
 			if err1 := p.SkipAnswer(); err1 != nil {
-				return nil, &DNSError{
-					Err:    "cannot unmarshal DNS message",
-					Name:   name,
-					Server: server,
-				}
+				return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 			}
 			continue
 		}
 		ns, err2 := p.NSResource()
 		if err2 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		nss = push(nss, &NS{Host: ns.NS.String()})
 	}
@@ -758,66 +640,39 @@ func (r *Resolver) goLookupNS(ctx context.Context, name string) (rnS []*NS, rerr
 // goLookupTXT returns the TXT records from name.
 func (r *Resolver) goLookupTXT(ctx context.Context, name string) (rbyte [][]byte, rerr error) {
 	p, server, err4 := r.lookup(ctx, name, dnsmessage.TypeTXT, nil)
-	if err4 != nil {
-		return nil, err4
-	}
+	if err4 != nil { return nil, err4 }
 	var txts [][]byte
-	for {
+	for  {
 		h, err3 := p.AnswerHeader()
-		if err3 == dnsmessage.ErrSectionDone {
-			break
-		}
+		if err3 == dnsmessage.ErrSectionDone { break }
 		if err3 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
 		if h.Type != dnsmessage.TypeTXT {
 			if err1 := p.SkipAnswer(); err1 != nil {
-				return nil, &DNSError{
-					Err:    "cannot unmarshal DNS message",
-					Name:   name,
-					Server: server,
-				}
+				return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 			}
 			continue
 		}
 		txt, err2 := p.TXTResource()
 		if err2 != nil {
-			return nil, &DNSError{
-				Err:    "cannot unmarshal DNS message",
-				Name:   name,
-				Server: server,
-			}
+			return nil, &DNSError{Err: "cannot unmarshal DNS message", Name: name, Server: server}
 		}
-		// Multiple strings in one TXT record need to be
-		// concatenated without separator to be consistent
-		// with previous Go resolver.
+		// Multiple strings in one TXT record need to be concatenated without
+		// separator to be consistent with previous Go resolver.
 		n := 0
-		for _, s := range txt.TXT {
-			n += len(s)
-		}
+		for _, s := range txt.TXT { n += len(s) }
 		txtJoin := []byte{:0:n}
-		for _, s := range txt.TXT {
-			txtJoin = push(txtJoin, s...)
-		}
-		if len(txts) == 0 {
-			txts = [][]byte{:0:1}
-		}
+		for _, s := range txt.TXT { txtJoin = push(txtJoin, s...) }
+		if len(txts) == 0 { txts = [][]byte{:0:1} }
 		txts = push(txts, string(txtJoin))
 	}
 	return txts, nil
 }
 
 func parseCNAMEFromResources(resources []dnsmessage.Resource) (rs string, rerr error) {
-	if len(resources) == 0 {
-		return "", errors.New("no CNAME record received")
-	}
+	if len(resources) == 0 { return "", errors.New("no CNAME record received") }
 	c, ok := resources[0].Body.(*dnsmessage.CNAMEResource)
-	if !ok {
-		return "", errors.New("could not parse CNAME record")
-	}
+	if !ok { return "", errors.New("could not parse CNAME record") }
 	return c.CNAME.String(), nil
 }

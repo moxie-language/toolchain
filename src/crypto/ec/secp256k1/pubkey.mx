@@ -187,11 +187,19 @@ func ParsePubKey(serialized []byte) (key *PublicKey, err error) {
 // SerializeUncompressed serializes a public key in the 65-byte uncompressed
 // format.
 func (p *PublicKey) SerializeUncompressed() (buf []byte) {
-	// 0x04 || 32-byte x coordinate || 32-byte y coordinate
+	// 0x04 || 32-byte x coordinate || 32-byte y coordinate. Both coordinates
+	// go through temporaries: a subslice is a copy, so a write through b[1:33]
+	// never reaches b.
 	b := []byte{:PubKeyBytesLenUncompressed}
 	b[0] = PubKeyFormatUncompressed
-	p.x.PutBytesUnchecked(b[1:33])
-	p.y.PutBytesUnchecked(b[33:65])
+	xb := []byte{:32}
+	yb := []byte{:32}
+	p.x.PutBytesUnchecked(xb)
+	p.y.PutBytesUnchecked(yb)
+	for i := int32(0); i < 32; i++ {
+		b[1+i] = xb[i]
+		b[33+i] = yb[i]
+	}
 	return b[:]
 }
 
@@ -202,10 +210,17 @@ func (p *PublicKey) SerializeCompressed() (buf []byte) {
 	if p.y.IsOdd() {
 		format = PubKeyFormatCompressedOdd
 	}
-	// 0x02 or 0x03 || 32-byte x coordinate
+	// 0x02 or 0x03 || 32-byte x coordinate.
+	//
+	// The coordinate goes through a temporary: b[1:33] is a subslice, and a
+	// subslice is a copy, so writing through it leaves b untouched.
 	b := []byte{:PubKeyBytesLenCompressed}
 	b[0] = format
-	p.x.PutBytesUnchecked(b[1:33])
+	xb := []byte{:32}
+	p.x.PutBytesUnchecked(xb)
+	for i := int32(0); i < 32; i++ {
+		b[1+i] = xb[i]
+	}
 	return b[:]
 }
 

@@ -1,11 +1,9 @@
 // Copyright 2011 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 
 // AMD64-specific hardware-assisted CRC32 algorithms. See crc32.go for a
-// description of the interface that each architecture-specific file
-// implements.
-
+// description of the interface that each architecture-specific file implements.
 package crc32
 
 import (
@@ -13,8 +11,8 @@ import (
 	"unsafe"
 )
 
-// This file contains the code to call the SSE 4.2 version of the Castagnoli
-// and IEEE CRC.
+// This file contains the code to call the SSE 4.2 version of the Castagnoli and
+// IEEE CRC.
 
 // The SSE 4.2 CRC32 instruction and the PCLMULQDQ kernels have no assembler
 // pass in this tree and their .s files were never ported, so these three used
@@ -27,37 +25,15 @@ import (
 // the same update is written out here in Moxie. What the hardware kernels
 // compute - and what archUpdateIEEE/archUpdateCastagnoli expect - is the
 // reflected register update with NO pre- or post-inversion; both callers invert
-// the value themselves (`^ieeeCLMUL(^crc, ...)`, `crc = ^crc; ...; return ^crc`),
-// so the raw form is what belongs here.
-
-// crcRawUpdate is one reflected CRC register update with no inversion.
-func crcRawUpdate(crc uint32, poly uint32, p []byte) (out uint32) {
-	return crcRawUpdateAt(crc, poly, p, 0, len(p))
-}
-
-// crcRawUpdateAt is crcRawUpdate over p[off:off+n]. The kernels below take
-// offsets because p[start:] would copy the whole remaining input at every
-// chunk once a sub-slice is a copy.
-func crcRawUpdateAt(crc uint32, poly uint32, p []byte, off int32, n int32) (out uint32) {
-	for i := off; i < off+n; i++ {
-		crc = crc ^ uint32(p[i])
-		for k := 0; k < 8; k++ {
-			if crc&1 != 0 {
-				crc = (crc >> 1) ^ poly
-			} else {
-				crc >>= 1
-			}
-		}
-	}
-	return crc
-}
+// the value themselves (`^ieeeCLMUL(^crc, ...)`, `crc = ^crc; ...; return
+// ^crc`), so the raw form is what belongs here.
 
 // castagnoliSSE42 updates one stream with Castagnoli's polynomial.
 func castagnoliSSE42(crc uint32, p []byte) (out uint32) {
 	return crcRawUpdate(crc, Castagnoli, p)
 }
 
-func castagnoliSSE42At(crc uint32, p []byte, off, n int32) (out uint32) {
+func castagnoliSSE42At(crc uint32, p []byte, off int32, n int32) (out uint32) {
 	return crcRawUpdateAt(crc, Castagnoli, p, off, n)
 }
 
@@ -65,29 +41,16 @@ func castagnoliSSE42At(crc uint32, p []byte, off, n int32) (out uint32) {
 // interleaves them for instruction-level parallelism; each stream is still a
 // sequential update over its own rounds*24 bytes, which is exactly how far the
 // caller advances p (castagnoliK2/24 * 24 == castagnoliK2).
-func castagnoliSSE42Triple(
-	crcA, crcB, crcC uint32,
-	a, b, c []byte,
-	rounds uint32,
-) (retA uint32, retB uint32, retC uint32) {
+func castagnoliSSE42Triple(crcA uint32, crcB uint32, crcC uint32, a []byte, b []byte, c []byte, rounds uint32) (retA uint32, retB uint32, retC uint32) {
 	nn := int32(rounds) * 24
-	return crcRawUpdate(crcA, Castagnoli, a[:nn]),
-		crcRawUpdate(crcB, Castagnoli, b[:nn]),
-		crcRawUpdate(crcC, Castagnoli, c[:nn])
+	return crcRawUpdate(crcA, Castagnoli, a[:nn]), crcRawUpdate(crcB, Castagnoli, b[:nn]), crcRawUpdate(crcC, Castagnoli, c[:nn])
 }
 
 // castagnoliSSE42TripleAt runs the three streams over a[offA:], a[offB:] and
 // a[offC:] without forming sub-slices of the caller's buffer.
-func castagnoliSSE42TripleAt(
-	crcA, crcB, crcC uint32,
-	a []byte,
-	offA, offB, offC int32,
-	rounds uint32,
-) (retA uint32, retB uint32, retC uint32) {
+func castagnoliSSE42TripleAt(crcA uint32, crcB uint32, crcC uint32, a []byte, offA int32, offB int32, offC int32, rounds uint32) (retA uint32, retB uint32, retC uint32) {
 	nn := int32(rounds) * 24
-	return crcRawUpdateAt(crcA, Castagnoli, a, offA, nn),
-		crcRawUpdateAt(crcB, Castagnoli, a, offB, nn),
-		crcRawUpdateAt(crcC, Castagnoli, a, offC, nn)
+	return crcRawUpdateAt(crcA, Castagnoli, a, offA, nn), crcRawUpdateAt(crcB, Castagnoli, a, offB, nn), crcRawUpdateAt(crcC, Castagnoli, a, offC, nn)
 }
 
 // ieeeCLMUL updates one stream with the IEEE polynomial.
@@ -95,35 +58,29 @@ func ieeeCLMUL(crc uint32, p []byte) (out uint32) {
 	return crcRawUpdate(crc, IEEE, p)
 }
 
-func ieeeCLMULAt(crc uint32, p []byte, off, n int32) (out uint32) {
+func ieeeCLMULAt(crc uint32, p []byte, off int32, n int32) (out uint32) {
 	return crcRawUpdateAt(crc, IEEE, p, off, n)
 }
 
 castagnoliK1 = 168
+
 castagnoliK2 = 1344
 
-type archState struct {
+type archState struct{
 	castagnoliSSE42TableK1 [][]uint32
 	castagnoliSSE42TableK2 [][]uint32
-	archIeeeTable8         [][]uint32
+	archIeeeTable8 [][]uint32
 }
 
-func archAvailableCastagnoli() (avail bool) {
-	return cpu.X86.HasSSE42
-}
+func archAvailableCastagnoli() (avail bool) { return cpu.X86.HasSSE42 }
 
 func (c *CRC32) archInitCastagnoli() {
-	if !cpu.X86.HasSSE42 {
-		panic("arch-specific Castagnoli not available")
-	}
+	if !cpu.X86.HasSSE42 { panic("arch-specific Castagnoli not available") }
 	k1 := [][]uint32{:4}
 	k2 := [][]uint32{:4}
 	// See description in archUpdateCastagnoli.
-	//    t[0][i] = CRC(i000, O)
-	//    t[1][i] = CRC(0i00, O)
-	//    t[2][i] = CRC(00i0, O)
-	//    t[3][i] = CRC(000i, O)
-	// where O is a sequence of K zeros.
+	// t[0][i] = CRC(i000, O) t[1][i] = CRC(0i00, O) t[2][i] = CRC(00i0, O)
+	// t[3][i] = CRC(000i, O) where O is a sequence of K zeros.
 	tmpK1 := []byte{:castagnoliK1}
 	tmpK2 := []byte{:castagnoliK2}
 	// Declared once, outside both loops: a declaration in a loop in a
@@ -134,7 +91,7 @@ func (c *CRC32) archInitCastagnoli() {
 		k1[b] = []uint32{:256}
 		k2[b] = []uint32{:256}
 		for i := 0; i < 256; i++ {
-			val = uint32(i) << uint32(b*8)
+			val = uint32(i) << uint32(b * 8)
 			k1[b][i] = castagnoliSSE42(val, tmpK1)
 			k2[b][i] = castagnoliSSE42(val, tmpK2)
 		}
@@ -144,26 +101,19 @@ func (c *CRC32) archInitCastagnoli() {
 }
 
 // castagnoliShift computes the CRC32-C of K1 or K2 zeroes (depending on the
-// table given) with the given initial crc value. This corresponds to
-// CRC(crc, O) in the description in archUpdateCastagnoli.
+// table given) with the given initial crc value. This corresponds to CRC(crc,
+// O) in the description in archUpdateCastagnoli.
 func castagnoliShift(table [][]uint32, crc uint32) (out uint32) {
-	return table[3][crc>>24] ^
-		table[2][(crc>>16)&0xFF] ^
-		table[1][(crc>>8)&0xFF] ^
-		table[0][crc&0xFF]
+	return table[3][crc >> 24] ^ table[2][(crc >> 16) & 0xFF] ^ table[1][(crc >> 8) & 0xFF] ^ table[0][crc & 0xFF]
 }
 
 func (c *CRC32) archUpdateCastagnoli(crc uint32, p []byte) (out uint32) {
-	if !cpu.X86.HasSSE42 {
-		panic("not available")
-	}
-
+	if !cpu.X86.HasSSE42 { panic("not available") }
 	crc = ^crc
-
-	// pos walks p: p = p[n:] per chunk, and p[K2:] / p[K2*2:] inside the
-	// triple call, would each copy the whole remaining input.
+	// pos walks p: p = p[n:] per chunk, and p[K2:] / p[K2*2:] inside the triple
+	// call, would each copy the whole remaining input.
 	pos := int32(0)
-	if len(p) >= castagnoliK1*3 {
+	if len(p) >= castagnoliK1 * 3 {
 		delta := int32(uintptr(unsafe.Pointer(&p[0])) & 7)
 		if delta != 0 {
 			delta = 8 - delta
@@ -171,30 +121,19 @@ func (c *CRC32) archUpdateCastagnoli(crc uint32, p []byte) (out uint32) {
 			pos = delta
 		}
 	}
-
-	for len(p)-pos >= castagnoliK2*3 {
-		crcA, crcB, crcC := castagnoliSSE42TripleAt(
-			crc, 0, 0,
-			p, pos, pos+castagnoliK2, pos+castagnoliK2*2,
-			uint32(castagnoliK2/24))
-
+	for len(p) - pos >= castagnoliK2 * 3 {
+		crcA, crcB, crcC := castagnoliSSE42TripleAt(crc, 0, 0, p, pos, pos + castagnoliK2, pos + castagnoliK2 * 2, uint32(castagnoliK2 / 24))
 		crcAB := castagnoliShift(c.castagnoliSSE42TableK2, crcA) ^ crcB
 		crc = castagnoliShift(c.castagnoliSSE42TableK2, crcAB) ^ crcC
 		pos += castagnoliK2 * 3
 	}
-
-	for len(p)-pos >= castagnoliK1*3 {
-		crcA, crcB, crcC := castagnoliSSE42TripleAt(
-			crc, 0, 0,
-			p, pos, pos+castagnoliK1, pos+castagnoliK1*2,
-			uint32(castagnoliK1/24))
-
+	for len(p) - pos >= castagnoliK1 * 3 {
+		crcA, crcB, crcC := castagnoliSSE42TripleAt(crc, 0, 0, p, pos, pos + castagnoliK1, pos + castagnoliK1 * 2, uint32(castagnoliK1 / 24))
 		crcAB := castagnoliShift(c.castagnoliSSE42TableK1, crcA) ^ crcB
 		crc = castagnoliShift(c.castagnoliSSE42TableK1, crcAB) ^ crcC
 		pos += castagnoliK1 * 3
 	}
-
-	crc = castagnoliSSE42At(crc, p, pos, int32(len(p))-pos)
+	crc = castagnoliSSE42At(crc, p, pos, int32(len(p)) - pos)
 	return ^crc
 }
 
@@ -203,17 +142,12 @@ func archAvailableIEEE() (avail bool) {
 }
 
 func (c *CRC32) archInitIEEE() {
-	if !cpu.X86.HasPCLMULQDQ || !cpu.X86.HasSSE41 {
-		panic("not available")
-	}
+	if !cpu.X86.HasPCLMULQDQ || !cpu.X86.HasSSE41 { panic("not available") }
 	c.archIeeeTable8 = slicingMakeTable(IEEE)
 }
 
 func (c *CRC32) archUpdateIEEE(crc uint32, p []byte) (out uint32) {
-	if !cpu.X86.HasPCLMULQDQ || !cpu.X86.HasSSE41 {
-		panic("not available")
-	}
-
+	if !cpu.X86.HasPCLMULQDQ || !cpu.X86.HasSSE41 { panic("not available") }
 	pos := int32(0)
 	if len(p) >= 64 {
 		left := int32(len(p)) & 15
@@ -221,8 +155,6 @@ func (c *CRC32) archUpdateIEEE(crc uint32, p []byte) (out uint32) {
 		crc = ^ieeeCLMULAt(^crc, p, 0, do)
 		pos = do
 	}
-	if len(p)-pos == 0 {
-		return crc
-	}
+	if len(p) - pos == 0 { return crc }
 	return slicingUpdateAt(crc, c.archIeeeTable8, p, pos)
 }

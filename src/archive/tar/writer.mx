@@ -1,7 +1,6 @@
 // Copyright 2009 The Go Authors. All rights reserved.
-// Use of this source code is governed by a BSD-style
-// license that can be found in the LICENSE file.
-
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
 package tar
 
 import (
@@ -17,42 +16,43 @@ import (
 )
 
 // Writer provides sequential writing of a tar archive.
-// [Writer.WriteHeader] begins a new file with the provided [Header],
-// and then Writer can be treated as an io.Writer to supply that file's data.
-type Writer struct {
-	w    io.Writer
-	pad  int64      // Amount of padding to write after current file entry
-	curr fileWriter // Writer for current file entry
-	hdr  Header     // Shallow copy of Header that is safe for mutations
-	blk  block      // Buffer to use as temporary local storage
-
-	// err is a persistent error.
-	// It is only the responsibility of every exported method of Writer to
-	// ensure that this error is sticky.
+// [Writer.WriteHeader] begins a new file with the provided [Header], and then
+// Writer can be treated as an io.Writer to supply that file's data.
+type Writer struct{
+	w io.Writer
+	pad int64
+	curr fileWriter
+	hdr Header
+	blk block
 	err error
 }
+
+// Amount of padding to write after current file entry Writer for current file
+// entry Shallow copy of Header that is safe for mutations Buffer to use as
+// temporary local storage
+
+// err is a persistent error.
+// It is only the responsibility of every exported method of Writer to ensure
+// that this error is sticky.
 
 // NewWriter creates a new Writer writing to w.
 func NewWriter(w io.Writer) (out *Writer) {
 	return &Writer{w: w, curr: &regFileWriter{w, 0}, blk: block{:blockSize}}
 }
 
-type fileWriter interface {
+type fileWriter interface{
 	io.Writer
 	fileState
-
 	ReadFrom(io.Reader) (int64, error)
 }
 
 // Flush finishes writing the current file's block padding.
 // The current file must be fully written before Flush can be called.
 //
-// This is unnecessary as the next call to [Writer.WriteHeader] or [Writer.Close]
-// will implicitly flush out the file's padding.
+// This is unnecessary as the next call to [Writer.WriteHeader] or
+// [Writer.Close] will implicitly flush out the file's padding.
 func (tw *Writer) Flush() (werr error) {
-	if tw.err != nil {
-		return tw.err
-	}
+	if tw.err != nil { return tw.err }
 	if nb := tw.curr.logicalRemaining(); nb > 0 {
 		return fmt.Errorf("archive/tar: missed writing %d bytes", nb)
 	}
@@ -69,32 +69,25 @@ func (tw *Writer) Flush() (werr error) {
 // This implicitly flushes any padding necessary before writing the header.
 func (tw *Writer) WriteHeader(hdr *Header) (werr error) {
 	err := tw.Flush()
-	if err != nil {
-		return err
-	}
+	if err != nil { return err }
 	tw.hdr = *hdr // Shallow copy of Header
-
-	// Avoid usage of the legacy TypeRegA flag, and automatically promote
-	// it to use TypeReg or TypeDir.
+	// Avoid usage of the legacy TypeRegA flag, and automatically promote it to
+	// use TypeReg or TypeDir.
 	if tw.hdr.Typeflag == TypeRegA {
-		if bytes.HasSuffix(tw.hdr.Name, "/") {
-			tw.hdr.Typeflag = TypeDir
-		} else {
+		if bytes.HasSuffix(tw.hdr.Name, "/") { tw.hdr.Typeflag = TypeDir } else {
 			tw.hdr.Typeflag = TypeReg
 		}
 	}
-
-	// Round ModTime and ignore AccessTime and ChangeTime unless
-	// the format is explicitly chosen.
+	// Round ModTime and ignore AccessTime and ChangeTime unless the format is
+	// explicitly chosen.
 	// This ensures nominal usage of WriteHeader (without specifying the format)
-	// does not always result in the PAX format being chosen, which
-	// causes a 1KiB increase to every header.
+	// does not always result in the PAX format being chosen, which causes a
+	// 1KiB increase to every header.
 	if tw.hdr.Format == FormatUnknown {
 		tw.hdr.ModTime = tw.hdr.ModTime.Round(time.Second)
 		tw.hdr.AccessTime = time.Time{}
 		tw.hdr.ChangeTime = time.Time{}
 	}
-
 	var allowedFormats Format
 	var paxHdrs map[string][]byte
 	allowedFormats, paxHdrs, err = tw.hdr.allowedFormats()
@@ -119,7 +112,6 @@ func (tw *Writer) writeUSTARHeader(hdr *Header) (werr error) {
 	if prefix, suffix, ok := splitUSTARPath(hdr.Name); ok {
 		namePrefix, hdr.Name = prefix, suffix
 	}
-
 	// Pack the main header.
 	var f formatter
 	blk := tw.templateV7Plus(hdr, &f, false, false)
@@ -133,7 +125,6 @@ func (tw *Writer) writeUSTARHeader(hdr *Header) (werr error) {
 
 func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr error) {
 	realName, realSize := hdr.Name, hdr.Size
-
 	// TODO(dsnet): Re-enable this when adding sparse support.
 	// See https://golang.org/issue/22735
 	/*
@@ -169,7 +160,6 @@ func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr e
 		}
 	*/
 	_ = realSize
-
 	// Write PAX records to the output.
 	isGlobal := hdr.Typeflag == TypeXGlobalHeader
 	if len(paxHdrs) > 0 || isGlobal {
@@ -177,26 +167,19 @@ func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr e
 		var buf bytes.Buffer
 		// Sort keys for deterministic ordering.
 		keys := [][]byte{:0:len(paxHdrs)}
-		for k := range paxHdrs {
-			push(keys, k)
-		}
+		for k := range paxHdrs { push(keys, k) }
 		sort.Strings(keys)
 		for _, k := range keys {
 			rec, err := formatPAXRecord(k, paxHdrs[k])
-			if err != nil {
-				return err
-			}
+			if err != nil { return err }
 			buf.WriteString(rec)
 		}
-
 		// Write the extended header file.
 		var name []byte
 		var flag byte
 		if isGlobal {
 			name = realName
-			if name == "" {
-				name = "GlobalHead.0.0"
-			}
+			if name == "" { name = "GlobalHead.0.0" }
 			flag = TypeXGlobalHeader
 		} else {
 			dir, file := path.Split(realName)
@@ -204,14 +187,11 @@ func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr e
 			flag = TypeXHeader
 		}
 		data := buf.String()
-		if len(data) > maxSpecialFileSize {
-			return ErrFieldTooLong
-		}
+		if len(data) > maxSpecialFileSize { return ErrFieldTooLong }
 		if err := tw.writeRawFile(name, data, flag, FormatPAX); err != nil || isGlobal {
 			return err // Global headers return here
 		}
 	}
-
 	// Pack the main header.
 	var f formatter // Ignore errors since they are expected
 	blk := tw.templateV7Plus(hdr, &f, true, false)
@@ -219,7 +199,6 @@ func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr e
 	if err := tw.writeRawHeader(blk, hdr.Size, hdr.Typeflag); err != nil {
 		return err
 	}
-
 	// TODO(dsnet): Re-enable this when adding sparse support.
 	// See https://golang.org/issue/22735
 	/*
@@ -250,7 +229,6 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 			return err
 		}
 	}
-
 	// Pack the main header.
 	var f formatter // Ignore errors since they are expected
 	var spd []sparseEntry
@@ -304,13 +282,10 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 	if err := tw.writeRawHeader(blk, hdr.Size, hdr.Typeflag); err != nil {
 		return err
 	}
-
 	// Write the extended sparse map and setup the sparse writer if necessary.
 	if len(spd) > 0 {
 		// Use tw.w since the sparse map is not accounted for in hdr.Size.
-		if _, err := tw.w.Write(spb); err != nil {
-			return err
-		}
+		if _, err := tw.w.Write(spb); err != nil { return err }
 		tw.curr = &sparseFileWriter{tw.curr, spd, 0}
 	}
 	return nil
@@ -322,23 +297,19 @@ type (
 )
 
 // templateV7Plus fills out the V7 fields of a block using values from hdr.
-// It also fills out fields (uname, gname, devmajor, devminor) that are
-// shared in the USTAR, PAX, and GNU formats using the provided formatters.
+// It also fills out fields (uname, gname, devmajor, devminor) that are shared
+// in the USTAR, PAX, and GNU formats using the provided formatters.
 //
-// The block returned is only valid until the next call to
-// templateV7Plus or writeRawFile.
+// The block returned is only valid until the next call to templateV7Plus or
+// writeRawFile.
 // ascii selects formatStringASCII for the path fields (PAX headers) and numeric
 // selects formatNumeric over formatOctal (GNU headers). The flags replace the
 // function values the Go original passed, which in Moxie would be method values
 // capturing the formatter receiver.
 func (tw *Writer) templateV7Plus(hdr *Header, f *formatter, ascii bool, numeric bool) (out *block) {
 	tw.blk.reset()
-
 	modTime := hdr.ModTime
-	if modTime.IsZero() {
-		modTime = time.Unix(0, 0)
-	}
-
+	if modTime.IsZero() { modTime = time.Unix(0, 0) }
 	v7 := tw.blk.toV7()
 	v7.typeFlag()[0] = hdr.Typeflag
 	if ascii {
@@ -361,7 +332,6 @@ func (tw *Writer) templateV7Plus(hdr *Header, f *formatter, ascii bool, numeric 
 		f.formatOctal(v7.size(), hdr.Size)
 		f.formatOctal(v7.modTime(), modTime.Unix())
 	}
-
 	ustar := tw.blk.toUSTAR()
 	if ascii {
 		f.formatStringASCII(ustar.userName(), hdr.Uname)
@@ -377,23 +347,18 @@ func (tw *Writer) templateV7Plus(hdr *Header, f *formatter, ascii bool, numeric 
 		f.formatOctal(ustar.devMajor(), hdr.Devmajor)
 		f.formatOctal(ustar.devMinor(), hdr.Devminor)
 	}
-
 	return &tw.blk
 }
 
 // writeRawFile writes a minimal file with the given name and flag type.
 // It uses format to encode the header format and will write data as the body.
 // It uses default values for all of the other fields (as BSD and GNU tar does).
-func (tw *Writer) writeRawFile(name, data []byte, flag byte, format Format) (werr error) {
+func (tw *Writer) writeRawFile(name []byte, data []byte, flag byte, format Format) (werr error) {
 	tw.blk.reset()
-
 	// Best effort for the filename.
 	name = toASCII(name)
-	if len(name) > nameSize {
-		name = resize(name, nameSize)
-	}
+	if len(name) > nameSize { name = resize(name, nameSize) }
 	name = bytes.TrimRight(name, "/")
-
 	var f formatter
 	v7 := tw.blk.toV7()
 	v7.typeFlag()[0] = flag
@@ -407,7 +372,6 @@ func (tw *Writer) writeRawFile(name, data []byte, flag byte, format Format) (wer
 	if f.err != nil {
 		return f.err // Only occurs if size condition is violated
 	}
-
 	// Write the header and data.
 	if err := tw.writeRawHeader(&tw.blk, int64(len(data)), flag); err != nil {
 		return err
@@ -420,15 +384,11 @@ func (tw *Writer) writeRawFile(name, data []byte, flag byte, format Format) (wer
 // It sets up the Writer such that it can accept a file of the given size.
 // If the flag is a special header-only flag, then the size is treated as zero.
 func (tw *Writer) writeRawHeader(blk *block, size int64, flag byte) (werr error) {
-	if err := tw.Flush(); err != nil {
-		return err
-	}
+	if err := tw.Flush(); err != nil { return err }
 	if _, err := tw.w.Write(unsafe.Slice(&(*blk)[0], blockSize)); err != nil {
 		return err
 	}
-	if isHeaderOnlyType(flag) {
-		size = 0
-	}
+	if isHeaderOnlyType(flag) { size = 0 }
 	tw.curr = &regFileWriter{tw.w, size}
 	tw.pad = blockPadding(size)
 	return nil
@@ -438,8 +398,8 @@ func (tw *Writer) writeRawHeader(blk *block, size int64, flag byte) (werr error)
 // capture nothing and a method value captures its receiver, so AddFS descends
 // the tree itself with ReadDir and these self-mutating methods instead of
 // handing fs.WalkDir a callback.
-type fsWalker struct {
-	tw   *Writer
+type fsWalker struct{
+	tw *Writer
 	fsys fs.FS
 }
 
@@ -447,18 +407,12 @@ type fsWalker struct {
 // entries sorted by name, which is the order fs.WalkDir visits them in).
 func (fw *fsWalker) addDir(dir string) (werr error) {
 	entries, derr := fs.ReadDir(fw.fsys, dir)
-	if derr != nil {
-		return derr
-	}
+	if derr != nil { return derr }
 	for _, d := range entries {
 		name := path.Join(dir, d.Name())
-		if err := fw.add(name, d); err != nil {
-			return err
-		}
+		if err := fw.add(name, d); err != nil { return err }
 		if d.IsDir() {
-			if err := fw.addDir(name); err != nil {
-				return err
-			}
+			if err := fw.addDir(name); err != nil { return err }
 		}
 	}
 	return nil
@@ -466,46 +420,32 @@ func (fw *fsWalker) addDir(dir string) (werr error) {
 
 func (fw *fsWalker) add(name []byte, d fs.DirEntry) (werr error) {
 	info, derr := d.Info()
-	if derr != nil {
-		return derr
-	}
+	if derr != nil { return derr }
 	linkTarget := ""
 	if typ := d.Type(); typ == fs.ModeSymlink {
 		var lerr error
 		linkTarget, lerr = fs.ReadLink(fw.fsys, name)
-		if lerr != nil {
-			return lerr
-		}
+		if lerr != nil { return lerr }
 	} else if !typ.IsRegular() && typ != fs.ModeDir {
 		return errors.New("tar: cannot add non-regular file")
 	}
 	h, herr := FileInfoHeader(info, linkTarget)
-	if herr != nil {
-		return herr
-	}
+	if herr != nil { return herr }
 	h.Name = name
-	if d.IsDir() {
-		h.Name = h.Name | "/"
-	}
-	if err := fw.tw.WriteHeader(h); err != nil {
-		return err
-	}
+	if d.IsDir() { h.Name = h.Name | "/" }
+	if err := fw.tw.WriteHeader(h); err != nil { return err }
 	ftyp := d.Type()
-	if !ftyp.IsRegular() {
-		return nil
-	}
+	if !ftyp.IsRegular() { return nil }
 	f, oerr := fw.fsys.Open(name)
-	if oerr != nil {
-		return oerr
-	}
+	if oerr != nil { return oerr }
 	defer f.Close()
 	_, cerr := io.Copy(fw.tw, f)
 	return cerr
 }
 
 // AddFS adds the files from fs.FS to the archive.
-// It walks the directory tree starting at the root of the filesystem
-// adding each file to the tar archive while maintaining the directory structure.
+// It walks the directory tree starting at the root of the filesystem adding
+// each file to the tar archive while maintaining the directory structure.
 func (tw *Writer) AddFS(fsys fs.FS) (werr error) {
 	var fw fsWalker
 	fw.tw = tw
@@ -515,97 +455,75 @@ func (tw *Writer) AddFS(fsys fs.FS) (werr error) {
 
 // splitUSTARPath splits a path according to USTAR prefix and suffix rules.
 // If the path is not splittable, then it will return ("", "", false).
-func splitUSTARPath(name []byte) (prefix, suffix []byte, ok bool) {
+func splitUSTARPath(name []byte) (prefix []byte, suffix []byte, ok bool) {
 	length := len(name)
-	if length <= nameSize || !isASCII(name) {
-		return "", "", false
-	} else if length > prefixSize+1 {
+	if length <= nameSize || !isASCII(name) { return "", "", false } else if length > prefixSize + 1 {
 		length = prefixSize + 1
-	} else if name[length-1] == '/' {
-		length--
-	}
-
+	} else if name[length - 1] == '/' { length-- }
 	i := bytes.LastIndex(name[:length], "/")
 	nlen := len(name) - i - 1 // nlen is length of suffix
-	plen := i                 // plen is length of prefix
+	plen := i // plen is length of prefix
 	if i <= 0 || nlen > nameSize || nlen == 0 || plen > prefixSize {
 		return "", "", false
 	}
-	return name[:i], name[i+1:], true
+	return name[:i], name[i + 1:], true
 }
 
 // Write writes to the current file in the tar archive.
-// Write returns the error [ErrWriteTooLong] if more than
-// Header.Size bytes are written after [Writer.WriteHeader].
+// Write returns the error [ErrWriteTooLong] if more than Header.Size bytes are
+// written after [Writer.WriteHeader].
 //
 // Calling Write on special types like [TypeLink], [TypeSymlink], [TypeChar],
-// [TypeBlock], [TypeDir], and [TypeFifo] returns (0, [ErrWriteTooLong]) regardless
-// of what the [Header.Size] claims.
+// [TypeBlock], [TypeDir], and [TypeFifo] returns (0, [ErrWriteTooLong])
+// regardless of what the [Header.Size] claims.
 func (tw *Writer) Write(b []byte) (wn int32, werr error) {
-	if tw.err != nil {
-		return 0, tw.err
-	}
+	if tw.err != nil { return 0, tw.err }
 	n, err := tw.curr.Write(b)
-	if err != nil && err != ErrWriteTooLong {
-		tw.err = err
-	}
+	if err != nil && err != ErrWriteTooLong { tw.err = err }
 	return n, err
 }
 
 // readFrom populates the content of the current file by reading from r.
 // The bytes read must match the number of remaining bytes in the current file.
 //
-// If the current file is sparse and r is an io.ReadSeeker,
-// then readFrom uses Seek to skip past holes defined in Header.SparseHoles,
-// assuming that skipped regions are all NULs.
+// If the current file is sparse and r is an io.ReadSeeker, then readFrom uses
+// Seek to skip past holes defined in Header.SparseHoles, assuming that skipped
+// regions are all NULs.
 // This always reads the last byte to ensure r is the right size.
 //
 // TODO(dsnet): Re-export this when adding sparse file support.
 // See https://golang.org/issue/22735
 func (tw *Writer) readFrom(r io.Reader) (rn int64, werr error) {
-	if tw.err != nil {
-		return 0, tw.err
-	}
+	if tw.err != nil { return 0, tw.err }
 	n, err := tw.curr.ReadFrom(r)
-	if err != nil && err != ErrWriteTooLong {
-		tw.err = err
-	}
+	if err != nil && err != ErrWriteTooLong { tw.err = err }
 	return n, err
 }
 
 // Close closes the tar archive by flushing the padding, and writing the footer.
-// If the current file (from a prior call to [Writer.WriteHeader]) is not fully written,
-// then this returns an error.
+// If the current file (from a prior call to [Writer.WriteHeader]) is not fully
+// written, then this returns an error.
 func (tw *Writer) Close() (werr error) {
-	if tw.err == ErrWriteAfterClose {
-		return nil
-	}
-	if tw.err != nil {
-		return tw.err
-	}
-
+	if tw.err == ErrWriteAfterClose { return nil }
+	if tw.err != nil { return tw.err }
 	// Trailer: two zero blocks.
 	err := tw.Flush()
-	for i := 0; i < 2 && err == nil; i++ {
-		_, err = tw.w.Write(_zeroBlock())
-	}
-
+	for i := 0; i < 2 && err == nil; i++ { _, err = tw.w.Write(_zeroBlock()) }
 	// Ensure all future actions are invalid.
 	tw.err = ErrWriteAfterClose
 	return err // Report IO errors
 }
 
 // regFileWriter is a fileWriter for writing data to a regular file entry.
-type regFileWriter struct {
-	w  io.Writer // Underlying Writer
-	nb int64     // Number of remaining bytes to write
+type regFileWriter struct{
+	w io.Writer
+	nb int64
 }
 
+// Underlying Writer Number of remaining bytes to write
 func (fw *regFileWriter) Write(b []byte) (n int32, err error) {
 	overwrite := int64(len(b)) > fw.nb
-	if overwrite {
-		b = resize(b, fw.nb)
-	}
+	if overwrite { b = resize(b, fw.nb) }
 	if len(b) > 0 {
 		n, err = fw.w.Write(b)
 		fw.nb -= int64(n)
@@ -620,33 +538,28 @@ func (fw *regFileWriter) Write(b []byte) (n int32, err error) {
 	}
 }
 
-func (fw *regFileWriter) ReadFrom(r io.Reader) (n int64, werr error) {
-	return io.Copy(struct{ io.Writer }{fw}, r)
-}
+func (fw *regFileWriter) ReadFrom(r io.Reader) (n int64, werr error) { return io.Copy(struct{
+	io.Writer
+}{fw}, r) }
 
 // logicalRemaining implements fileState.logicalRemaining.
-func (fw *regFileWriter) logicalRemaining() (n int64) {
-	return fw.nb
-}
+func (fw *regFileWriter) logicalRemaining() (n int64) { return fw.nb }
 
 // physicalRemaining implements fileState.physicalRemaining.
-func (fw *regFileWriter) physicalRemaining() (n int64) {
-	return fw.nb
-}
+func (fw *regFileWriter) physicalRemaining() (n int64) { return fw.nb }
 
 // sparseFileWriter is a fileWriter for writing data to a sparse file entry.
-type sparseFileWriter struct {
-	fw  fileWriter  // Underlying fileWriter
-	sp  []sparseEntry // Normalized list of data fragments
-	pos int64       // Current position in sparse file
+type sparseFileWriter struct{
+	fw fileWriter
+	sp []sparseEntry
+	pos int64
 }
 
+// Underlying fileWriter Normalized list of data fragments Current position in
+// sparse file
 func (sw *sparseFileWriter) Write(b []byte) (n int32, err error) {
 	overwrite := int64(len(b)) > sw.logicalRemaining()
-	if overwrite {
-		b = resize(b, sw.logicalRemaining())
-	}
-
+	if overwrite { b = resize(b, sw.logicalRemaining()) }
 	b0 := b
 	endPos := sw.pos + int64(len(b))
 	var nf int32 // Bytes written in fragment
@@ -661,17 +574,15 @@ func (sw *sparseFileWriter) Write(b []byte) (n int32, err error) {
 		// bo walks b: `b = b[nf:]` per fragment is a copy of the rest of the
 		// caller's buffer.
 		k = len(b) - bo
-		if sw.pos < dataStart { // In a hole fragment
-			if int64(k) > dataStart-sw.pos {
-				k = int32(dataStart - sw.pos)
-			}
-			bf = b[bo : bo+k]
+		if sw.pos < dataStart {
+			// In a hole fragment
+			if int64(k) > dataStart - sw.pos { k = int32(dataStart - sw.pos) }
+			bf = b[bo:bo + k]
 			nf, err = (&zeroWriter{}).Write(bf)
-		} else { // In a data fragment
-			if int64(k) > dataEnd-sw.pos {
-				k = int32(dataEnd - sw.pos)
-			}
-			bf = b[bo : bo+k]
+		} else {
+			// In a data fragment
+			if int64(k) > dataEnd - sw.pos { k = int32(dataEnd - sw.pos) }
+			bf = b[bo:bo + k]
 			nf, err = sw.fw.Write(bf)
 		}
 		bo += nf
@@ -680,7 +591,6 @@ func (sw *sparseFileWriter) Write(b []byte) (n int32, err error) {
 			sw.sp = sw.sp[1:] // Ensure last fragment always remains
 		}
 	}
-
 	n = bo
 	switch {
 	case err == ErrWriteTooLong:
@@ -703,10 +613,9 @@ func (sw *sparseFileWriter) ReadFrom(r io.Reader) (n int64, err error) {
 			ok = false // Not all io.Seeker can really seek
 		}
 	}
-	if !ok {
-		return io.Copy(struct{ io.Writer }{sw}, r)
-	}
-
+	if !ok { return io.Copy(struct{
+		io.Writer
+	}{sw}, r) }
 	var readLastByte bool
 	pos0 := sw.pos
 	var nf int64 // Size of fragment
@@ -715,14 +624,16 @@ func (sw *sparseFileWriter) ReadFrom(r io.Reader) (n int64, err error) {
 	for sw.logicalRemaining() > 0 && !readLastByte && err == nil {
 		sp0 = sw.sp[0]
 		dataStart, dataEnd = sp0.Offset, sp0.endOffset()
-		if sw.pos < dataStart { // In a hole fragment
+		if sw.pos < dataStart {
+			// In a hole fragment
 			nf = dataStart - sw.pos
 			if sw.physicalRemaining() == 0 {
 				readLastByte = true
 				nf--
 			}
 			_, err = rs.Seek(nf, io.SeekCurrent)
-		} else { // In a data fragment
+		} else {
+			// In a data fragment
 			nf = dataEnd - sw.pos
 			nf, err = io.CopyN(sw.fw, rs, nf)
 		}
@@ -731,14 +642,12 @@ func (sw *sparseFileWriter) ReadFrom(r io.Reader) (n int64, err error) {
 			sw.sp = sw.sp[1:] // Ensure last fragment always remains
 		}
 	}
-
-	// If the last fragment is a hole, then seek to 1-byte before EOF, and
-	// read a single byte to ensure the file is the right size.
+	// If the last fragment is a hole, then seek to 1-byte before EOF, and read
+	// a single byte to ensure the file is the right size.
 	if readLastByte && err == nil {
 		_, err = mustReadFull(rs, []byte{0})
 		sw.pos++
 	}
-
 	n = sw.pos - pos0
 	switch {
 	case err == io.EOF:
@@ -755,7 +664,7 @@ func (sw *sparseFileWriter) ReadFrom(r io.Reader) (n int64, err error) {
 }
 
 func (sw *sparseFileWriter) logicalRemaining() (n int64) {
-	last := sw.sp[len(sw.sp)-1]
+	last := sw.sp[len(sw.sp) - 1]
 	return last.endOffset() - sw.pos
 }
 
@@ -768,9 +677,7 @@ type zeroWriter struct{}
 
 func (zw *zeroWriter) Write(b []byte) (n int32, werr error) {
 	for i, c := range b {
-		if c != 0 {
-			return i, errWriteHole
-		}
+		if c != 0 { return i, errWriteHole }
 	}
 	return len(b), nil
 }

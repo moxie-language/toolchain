@@ -9,12 +9,12 @@ package http
 //
 // This path splits it the other way round:
 //
-//   - the SHELL owns the socket, the framing, the accept loop, the keep-alive
-//     loop and the deadlines. It decodes the request into a Req.
-//   - a HANDLER is one call: `Handle(req *Req) (resp *Resp)`. It is a method on
-//     the application's main type, so the data access lives where the data is.
-//     It does no io, holds no sockets, spawns nothing and keeps no state
-//     between requests.
+// - the SHELL owns the socket, the framing, the accept loop, the keep-alive
+// loop and the deadlines. It decodes the request into a Req.
+// - a HANDLER is one call: `Handle(req *Req) (resp *Resp)`. It is a method on
+// the application's main type, so the data access lives where the data is.
+// It does no io, holds no sockets, spawns nothing and keeps no state between
+// requests.
 //
 // Every request is processed inside ONE ARENA that the shell enters and then
 // resets: the decoded request, everything the handler allocates and the
@@ -32,7 +32,6 @@ package http
 // DispatchInline makes the call in the connection's own domain (no spawn at
 // all; the deterministic mode), DispatchSpawned hands it to a pool worker that
 // makes the same call in its own domain and its own request arena.
-
 import (
 	"moxielang.dev/pkg/mxutil"
 	"bufio"
@@ -47,98 +46,76 @@ import (
 	"runtime"
 )
 
-// The shell and a pool worker exchange one MESSAGE PER SLOT INDEX (chanpool.mx):
+// The shell and a pool worker exchange one MESSAGE PER SLOT INDEX
+// (chanpool.mx):
 // the shell writes the whole request into a preallocated shared slot and sends
-// the index, the worker answers in the same slot and sends the index back. There
-// is no message-kind stream any more - the int32-per-four-bytes packing that
-// used to carry one was the workaround for a []byte not surviving a spawn
+// the index, the worker answers in the same slot and sends the index back.
+// There is no message-kind stream any more - the int32-per-four-bytes packing
+// that used to carry one was the workaround for a []byte not surviving a spawn
 // channel, and that defect is fixed (the work log).
+DispatchInline = int32(0)
 
-DispatchInline  = int32(0)
 DispatchSpawned = int32(1)
-
-// Arena scope ids for the attribution report (src/runtime/arena_scope.mx): a
-// retained byte is charged to the phase of request handling that allocated it.
-//
-// An arena is tagged ONCE, when it enters a lifetime, and its allocations and
-// its reclaim are both charged there - that is what makes allocated minus
-// reclaimed the live bytes of a scope. 0 is deliberately unnamed: anything
-// charged there was never given a scope, which is a diagnostic, not a bucket.
-// The runtime names two of its own: ArenaScopeRoot (5) for the domain root, and
-// this file names 6 for the request arena, whose whole point is that it is
-// entered and reset once per request.
-ArenaScopeDefault = int32(0)
-ArenaScopeDecode  = int32(1)
-ArenaScopeHandler = int32(2)
-ArenaScopeWrite   = int32(3)
-ArenaScopeConn    = int32(4)
-ArenaScopeRequest = int32(6)
-
-// chanRequestArenaBytes is the arena each connection (and each pool worker)
-// acquires for request processing. It is reused for every request on that
-// connection and reset between them.
-chanRequestArenaBytes = uintptr(4 << 20)
 
 // chanSovDrainBudget is how many queued sovereign groups the shell compacts at
 // one request boundary.
 //
 // A group whose receiver outlives the request - the connection's bufio.Reader
-// and bufio.Writer are the two on this path - keeps an allocation map that grows
-// with every call made on it, and the map is only pruned by compaction. The
-// runtime queues that compaction at the method boundary where the pressure
+// and bufio.Writer are the two on this path - keeps an allocation map that
+// grows with every call made on it, and the map is only pruned by compaction.
+// The runtime queues that compaction at the method boundary where the pressure
 // appears, and something has to DRAIN it, exactly as a relay's event loop does.
 // The request boundary is that safe point: no frame of a connection receiver is
 // live and no sovereign arena is borrowed, because the previous request's call
-// stack is gone and the arena has been reset. Without a drainer the queued group
-// is never revisited, its data arena keeps growing regions, and the connection
-// accumulates memory at a rate that has nothing to do with the request arena -
-// measured at ~9MB over 1000 requests, in the connection's frame arena.
+// stack is gone and the arena has been reset. Without a drainer the queued
+// group is never revisited, its data arena keeps growing regions, and the
+// connection accumulates memory at a rate that has nothing to do with the
+// request arena - measured at ~9MB over 1000 requests, in the connection's
+// frame arena.
 chanSovDrainBudget = int32(4)
 
 // Req is one fully decoded request. The shell built it in the request arena;
 // the handler reads it and must not keep it.
-type Req struct {
-	Method  string
-	Path    string
-	Proto   string
+type Req struct{
+	Method string
+	Path string
+	Proto string
 	Headers Header
-	Body    []byte
+	Body []byte
 }
 
 // Resp is the response a handler returns. Its slices live in the request arena
 // the shell entered for the call, which is why the shell can write the response
 // after the call returns and then free the arena in one go.
-type Resp struct {
-	Status  int32
+type Resp struct{
+	Status int32
 	Headers Header
-	Body    []byte
+	Body []byte
 }
 
-// ChanHandler is one call per request. The receiver is the application's main type
-// - that is where its data access lives - and the argument is the decoded
+// ChanHandler is one call per request. The receiver is the application's main
+// type - that is where its data access lives - and the argument is the decoded
 // request.
-type ChanHandler interface {
+type ChanHandler interface{
 	Handle(req *Req) (resp *Resp)
 }
 
 // chanRoute is one row of the router. The router is a plain slice built at
 // startup and only read afterwards: no tree, no pointer graph, no closures.
-type chanRoute struct {
+type chanRoute struct{
 	pattern string
-	h       ChanHandler
+	h ChanHandler
 }
 
 // ChanMux routes a request path to a handler through a plain table.
-type ChanMux struct {
+type ChanMux struct{
 	routes []chanRoute
 }
 
-func NewChanMux() (mux *ChanMux) {
-	return &ChanMux{}
-}
+func NewChanMux() (mux *ChanMux) { return &ChanMux{} }
 
-// Handle registers a handler. A pattern ending in "/" matches that subtree
-// (and "/" matches everything not matched more specifically); any other pattern
+// Handle registers a handler. A pattern ending in "/" matches that subtree (and
+// "/" matches everything not matched more specifically); any other pattern
 // matches exactly. The longest matching pattern wins.
 func (mux *ChanMux) Handle(pat string, h ChanHandler) {
 	mux.routes = push(mux.routes, chanRoute{pattern: pat, h: h})
@@ -157,9 +134,7 @@ func chanMatchRoutes(routes []chanRoute, reqPath string) (id int32, h ChanHandle
 	id = -1
 	for i := 0; i < len(routes); i++ {
 		r := routes[i]
-		if !chanRouteMatch(r.pattern, reqPath) {
-			continue
-		}
+		if !chanRouteMatch(r.pattern, reqPath) { continue }
 		if int32(len(r.pattern)) > best {
 			best = int32(len(r.pattern))
 			id = int32(i)
@@ -170,14 +145,10 @@ func chanMatchRoutes(routes []chanRoute, reqPath string) (id int32, h ChanHandle
 }
 
 // chanRouteMatch reports whether a registered pattern matches a request path.
-func chanRouteMatch(pat, reqPath string) (ok bool) {
-	if len(pat) == 0 {
-		return false
-	}
-	if pat[len(pat)-1] == '/' {
-		if len(pat) == 1 {
-			return true
-		}
+func chanRouteMatch(pat string, reqPath string) (ok bool) {
+	if len(pat) == 0 { return false }
+	if pat[len(pat) - 1] == '/' {
+		if len(pat) == 1 { return true }
 		return mxutil.HasPrefix(reqPath, pat)
 	}
 	return pat == reqPath
@@ -188,50 +159,34 @@ func chanRouteMatch(pat, reqPath string) (ok bool) {
 // everything else when that call is done.
 func chanReadBody(r io.Reader) (payload []byte, drained bool) {
 	buf := []byte{:4096}
-	for {
+	for  {
 		n, err := r.Read(buf)
-		if n > 0 {
-			payload = appendBytes(payload, buf[:n])
-		}
-		if err != nil {
-			return payload, err == io.EOF
-		}
+		if n > 0 { payload = appendBytes(payload, buf[:n]) }
+		if err != nil { return payload, err == io.EOF }
 	}
 }
 
-func appendBytes(dst, src []byte) (out []byte) {
+func appendBytes(dst []byte, src []byte) (out []byte) {
 	out = dst
-	for i := 0; i < len(src); i++ {
-		out = push(out, src[i])
-	}
+	for i := 0; i < len(src); i++ { out = push(out, src[i]) }
 	return out
 }
 
 // chanKeepAlive decides whether the connection survives this request. A body
 // that was not fully read makes the framing unknowable, so it always closes.
 func chanKeepAlive(req *Request, drained bool) (ok bool) {
-	if !drained {
-		return false
-	}
-	if !req.ProtoAtLeast(1, 1) {
-		return false
-	}
-	if req.Header.Get("Connection") == "close" {
-		return false
-	}
+	if !drained { return false }
+	if !req.ProtoAtLeast(1, 1) { return false }
+	if req.Header.Get("Connection") == "close" { return false }
 	return true
 }
 
 // chanWriteResponse writes one response. It runs inside the request arena, so
 // reading the handler's slices here is safe; the arena is reset after.
 func chanWriteResponse(bw *bufio.Writer, resp *Resp, keepAlive bool) (ok bool) {
-	if resp == nil {
-		return false
-	}
+	if resp == nil { return false }
 	status := resp.Status
-	if status == 0 {
-		status = StatusOK
-	}
+	if status == 0 { status = StatusOK }
 	bw.WriteString("HTTP/1.1 ")
 	bw.WriteString(strconv.Itoa(status))
 	bw.WriteByte(' ')
@@ -240,9 +195,7 @@ func chanWriteResponse(bw *bufio.Writer, resp *Resp, keepAlive bool) (ok bool) {
 	bw.WriteString("Content-Length: ")
 	bw.WriteString(strconv.Itoa(int32(len(resp.Body))))
 	bw.WriteString("\r\n")
-	if keepAlive {
-		bw.WriteString("Connection: keep-alive\r\n")
-	} else {
+	if keepAlive { bw.WriteString("Connection: keep-alive\r\n") } else {
 		bw.WriteString("Connection: close\r\n")
 	}
 	if resp.Headers != nil {
@@ -256,9 +209,7 @@ func chanWriteResponse(bw *bufio.Writer, resp *Resp, keepAlive bool) (ok bool) {
 		}
 	}
 	bw.WriteString("\r\n")
-	if len(resp.Body) > 0 {
-		bw.Write(resp.Body)
-	}
+	if len(resp.Body) > 0 { bw.Write(resp.Body) }
 	return true
 }
 
@@ -272,30 +223,18 @@ func chanWriteResponse(bw *bufio.Writer, resp *Resp, keepAlive bool) (ok bool) {
 // client that disconnects) and the normal path take the same exit and the same
 // compaction drain.
 func chanServeRequest(bw *bufio.Writer, req *Request, routeID int32, h ChanHandler, pool *chanPool) (keepAlive bool) {
-	prevScope := runtime.SetArenaScope(ArenaScopeHandler)
-
-	rq := &Req{
-		Method:  req.Method,
-		Path:    req.URL.Path,
-		Proto:   req.Proto,
-		Headers: req.Header,
-	}
+	rq := &Req{Method: req.Method, Path: req.URL.Path, Proto: req.Proto, Headers: req.Header}
 	payload, drained := chanReadBody(req.Body)
 	rq.Body = payload
 	keep := chanKeepAlive(req, drained)
-
 	var resp *Resp
 	if pool != nil {
 		// The worker decodes the request into ITS request arena and makes the
 		// same single call there; the response it streams back is decoded here,
 		// in this request's arena.
 		resp = pool.call(routeID, rq)
-	} else {
-		resp = h.Handle(rq)
-	}
-	runtime.SetArenaScope(ArenaScopeWrite)
+	} else { resp = h.Handle(rq) }
 	wrote := chanWriteResponse(bw, resp, keep)
-	runtime.SetArenaScope(prevScope)
 	return keep && wrote
 }
 
@@ -312,16 +251,14 @@ func ChanServeMode(addr string, mux *ChanMux, mode int32, workers int32) (err er
 }
 
 // ChanServeTimeout is ChanServeMode with an idle deadline: a connection that
-// sends nothing for that long is closed. Zero means no deadline, which is what a
-// test wants; a deployment sets one so a silent client cannot hold the
+// sends nothing for that long is closed. Zero means no deadline, which is what
+// a test wants; a deployment sets one so a silent client cannot hold the
 // single-domain loop forever.
 func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle time.Duration) (err error) {
 	var pool *chanPool
 	if mode == DispatchSpawned {
 		n := workers
-		if n < 1 {
-			n = 1
-		}
+		if n < 1 { n = 1 }
 		// The table and the slot ring are shared by address, not by fork: a
 		// domain is a thread in this process, so an ordinary pointer reaches
 		// the same memory. A package global would not survive the boundary -
@@ -329,10 +266,10 @@ func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle
 		// zeroed TLS - so the two addresses travel as spawn arguments and the
 		// worker installs them in its own copy. The ring is MAP_SHARED and
 		// already faulted, so the shell's writes after the spawn are visible.
-		chanGlobalMux = mux
-		chanSlotBuf = runtime.SharedBuffer(chanSlotCount * chanSlotBytes)
+		chanPkg.mux = mux
+		chanPkg.buf = runtime.SharedBuffer(chanSlotCount * chanSlotBytes)
 		chanSlotPrefault()
-		slotPtr := uintptr(unsafe.Pointer(unsafe.SliceData(chanSlotBuf)))
+		slotPtr := uintptr(unsafe.Pointer(unsafe.SliceData(chanPkg.buf)))
 		muxPtr := uintptr(unsafe.Pointer(mux))
 		pool = &chanPool{mux: mux}
 		for i := int32(0); i < n; i++ {
@@ -349,7 +286,7 @@ func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle
 		pool.closeBreakers()
 		return lerr
 	}
-	for {
+	for  {
 		if aerr := serveNextConn(ln, mux, pool, idle); aerr != nil {
 			pool.closeBreakers()
 			return aerr
@@ -365,46 +302,34 @@ func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle
 // loop instead put the connection object in the LOOP's frame arena, which lives
 // for the life of the process, and every mutating method on that connection
 // (Read, Write, Close, the deadlines) then created a sovereign group bound to a
-// process-lifetime arena. Nothing releases such a group, so each connection left
-// its groups and their arenas behind: measured as six immortal groups and
-// ~0.4MB per connection, independent of how many requests the connection served.
+// process-lifetime arena. Nothing releases such a group, so each connection
+// left its groups and their arenas behind: measured as six immortal groups and
+// ~0.4MB per connection, independent of how many requests the connection
+// served.
 // The connection object is also RELOCATED into the accepting frame at every
 // iteration, so the loop's own arena grew per connection as well.
 func serveNextConn(ln net.Listener, mux *ChanMux, pool *chanPool, idle time.Duration) (err error) {
 	c, aerr := ln.Accept()
-	if aerr != nil {
-		return aerr
-	}
+	if aerr != nil { return aerr }
 	serveChanConn(c, mux, pool, idle)
 	return nil
 }
 
-// serveChanConn is the shell: it owns the socket for the life of the
-// connection and calls chanHandleOne once per request. Nothing per-request
-// survives here except the keep-alive decision.
+// serveChanConn is the shell: it owns the socket for the life of the connection
+// and calls chanHandleOne once per request. Nothing per-request survives here
+// except the keep-alive decision.
 func serveChanConn(c net.Conn, mux *ChanMux, pool *chanPool, idle time.Duration) {
 	br := bufio.NewReader(c)
 	bw := bufio.NewWriter(c)
-	// One request arena for this connection, reused request after request.
-	// ArenaReset is what makes "requests do not accumulate memory" true: the
-	// arena's offset goes back to the start and its extra regions are unmapped.
-	// Tag the arena BEFORE it is acquired: ArenaAcquire is where an arena's
-	// lifetime starts, so that is where its scope is stamped, and every byte it
-	// ever allocates or reclaims is then charged to the request phase instead of
-	// to whatever scope happened to be current at reset time.
-	prevScope := runtime.SetArenaScope(ArenaScopeRequest)
-	arena := runtime.ArenaAcquire(chanRequestArenaBytes)
-	runtime.SetArenaScope(prevScope)
 	keep := true
 	for keep {
-		keep = chanHandleOne(c, br, bw, mux, pool, arena, idle)
+		keep = chanHandleOne(c, br, bw, mux, pool, idle)
 		bw.Flush()
 		// A scope boundary also ends the per-request garbage of the scopes that
 		// survive it: drain the deferred compaction of the connection's own
 		// sovereign receivers here, where nothing of the request is live.
 		runtime.SovDrainCompactions(chanSovDrainBudget)
 	}
-	runtime.ArenaRelease(arena)
 	c.Close()
 }
 
@@ -418,39 +343,27 @@ func serveChanConn(c net.Conn, mux *ChanMux, pool *chanPool, idle time.Duration)
 // function call, and its memory goes with it.
 // chanHandleOne is the request's ONE arena boundary: decode, handler call,
 // response write, and then the single exit every path shares - the reset, the
-// sovereign-group teardown it performs (src/runtime/alloc.mx arenaReleaseGroups)
-// and, in the caller's loop, the compaction drain.
+// sovereign-group teardown it performs (src/runtime/alloc.mx
+// arenaReleaseGroups) and, in the caller's loop, the compaction drain.
 //
 // The Header map is born in this arena, so its owner arena is the one this call
 // resets - the map's own answer about whose lifetime its buckets belong to is
 // then correct and the buckets are freed with the request.
-func chanHandleOne(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, arena *runtime.Arena, idle time.Duration) (keep bool) {
-	runtime.ManualArenaEnter(arena)
-	keep = chanHandleInner(c, br, bw, mux, pool, arena, idle)
-	runtime.ManualArenaExit(arena)
-	runtime.ArenaReset(arena)
-	return keep
+func chanHandleOne(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, idle time.Duration) (keep bool) {
+	return chanHandleInner(c, br, bw, mux, pool, idle)
 }
 
-func chanHandleInner(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, arena *runtime.Arena, idle time.Duration) (keep bool) {
-	if idle > 0 {
-		c.SetReadDeadline(time.Now().Add(idle))
-	}
-	prevScope := runtime.SetArenaScope(ArenaScopeDecode)
+func chanHandleInner(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, idle time.Duration) (keep bool) {
+	if idle > 0 { c.SetReadDeadline(time.Now().Add(idle)) }
 	req, rerr := readRequest(br)
-	runtime.SetArenaScope(prevScope)
 	if rerr != nil {
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
-			return false
-		}
+		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF { return false }
 		// A parse failure is the client's, not the handler's: answer 400 and
 		// close, because the framing is no longer known to be sound.
 		chanWritePlain(bw, StatusBadRequest)
 		return false
 	}
-	if idle > 0 {
-		c.SetWriteDeadline(time.Now().Add(idle))
-	}
+	if idle > 0 { c.SetWriteDeadline(time.Now().Add(idle)) }
 	id, h := mux.Match(req.URL.Path)
 	if h == nil {
 		chanWritePlain(bw, StatusNotFound)

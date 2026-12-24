@@ -42,20 +42,26 @@ Files are included or excluded by name suffix and build constraints:
 - `_unix.mx` - included on all Unix targets
 - `_test.mx` - excluded from normal builds, included by `moxie test`
 
-Build constraints use `//go:build` syntax on the first line of the file (this
-directive syntax is inherited and will be changed in a future release):
+Build constraints use the Moxie spelling `//:build`, one expression per line.
+Several lines are combined with `&&`. The inherited `//go:build` spelling is
+still tolerated but is not the form new source should use:
 
 ```moxie
-//go:build linux && amd64
+//:build linux && amd64
+//:build !moxie.wasm
 ```
 
-The following build tags are always set by the compiler:
+The following build tags are set by the compiler:
 
 | Tag | Meaning |
 |-----|---------|
 | `moxie` | Moxie compiler (always set) |
-| `moxie.unicore` | Single-core cooperative execution |
-| `scheduler.none` | No preemptive scheduler |
+| `moxie.unicore` | Single-core execution; there is no scheduler |
+| `scheduler.none` | No preemptive or cooperative scheduler |
+| `purego` | No cgo path |
+| `osusergo` | Use the Go-style os/user implementation |
+| `math_big_pure_go` | Pure Go big-number implementation |
+| `moxie.wasm` | The js/wasm target |
 
 Standard platform tags (`linux`, `darwin`, `amd64`, `arm64`, `js`, `wasm`)
 are set according to the target.
@@ -64,14 +70,21 @@ are set according to the target.
 
 ## Modules
 
-A module is a directory tree of `.mx` source files rooted at a `moxie.mod`
-file. The module file declares the module path:
+There is no module file. Moxie removed modules, and a `moxie.mod` or `go.mod`
+sitting in a tree does not affect resolution.
 
-```
-module example.com/myproject
-```
+A package belongs to one of three roots, in this order:
 
-Each line is a directive. The only directive currently recognized is `module`.
+1. the toolchain tree, when its directory is under `MOXIEROOT`;
+2. a repository under `MOXIEPATH`, whose first two path components name the
+   module path;
+3. nothing, when it is outside both, which leaves it subject to the language
+   restrictions as user code.
+
+Imports resolve through that layout, the package's `vendor/` directory, and the
+installed-source cache. Version pins live in `MANIFEST`, which `moxie get`
+writes. A `moxie.mod` is still read in one place: the major version it declares
+is compared against the cached `.mxh` when the stable API is checked.
 
 ---
 
@@ -87,12 +100,17 @@ Each line is a directive. The only directive currently recognized is `module`.
 ### Keywords
 
 ```
-break    case     chan     const    continue
-default  defer    else    for      func
-goto     if       import  interface  map
-package  range    return  select   struct
-switch   type     var
+break    case     chan     continue  default
+defer    else     for      func      goto
+if       import   interface  map     package
+range    return   select   struct    switch
+type     var
 ```
+
+`const` is not part of the grammar. The compiler recognizes the token only to
+reject it with `const is not a declaration`; a positional constant block is
+`enum ( ... )` and a single value is a binding (see
+[Declarations and Scope](#declarations-and-scope)).
 
 ### Identifiers
 
@@ -145,10 +163,19 @@ identifier is a compile error.
 Types:
 
 ```
-bool    byte    error   float32   float64
-int8    int16   int32   int64     rune
-string  uint8   uint16  uint32    uint64
-comparable
+bool    byte    error     float32   float64
+int8    int16   int32     int64     rune
+string  uint8   uint16    uint32    uint64
+uintptr comparable
+```
+
+`Edge`, `Sender` and `Receiver` are predeclared generic types and are subject
+to the same no-shadowing rule:
+
+```
+Edge[In, Out]     a complementary pair: Recv In, Send Out
+Sender[T]         a send-only channel
+Receiver[T]       a receive-only channel
 ```
 
 Constants:
@@ -162,8 +189,19 @@ Functions:
 ```
 cap     clear   close   copy    delete  len
 max     min     panic   pop     print   println
-push    resize  spawn
+push    put     resize  spawn
 ```
+
+Words:
+
+```
+shutdown    closed
+```
+
+`shutdown` and `closed` are predeclared channel words, not identifiers a
+declaration may introduce. `shutdown` is the domain's termination channel;
+`closed` is the spawn target's breaker result (see
+[The Entry Point](#the-entry-point-main-spawn-targets-and-shutdown)).
 
 #### No Scope Shadowing
 
@@ -345,9 +383,10 @@ Values: `true`, `false`.
 | `byte` | 1 byte | Alias for `uint8` |
 | `rune` | 4 bytes | Alias for `int32` |
 
-`int` and `uint` are **illegal types** - they do not exist in Moxie. Always use
-explicit widths (`int32`, `int64`, `uint32`, `uint64`). Slice/array indexes and
-`len()`/`cap()` return `int32`.
+`int` and `uint` are **undefined**, not restricted: they are not predeclared,
+so `var x int` is `undefined: int` and a program may declare its own `int`
+type. Always use explicit widths (`int32`, `int64`, `uint32`, `uint64`) for
+real integers. Slice indexes and `len()`/`cap()` return `int32`.
 
 `uintptr` is a predeclared pointer-sized integer, the type used for pointer
 arithmetic with `unsafe.Pointer`; it is not a replacement for a typed pointer.
@@ -429,9 +468,16 @@ b := []string{"x", "y", "z"}
 as the array did: `len(a)` is 4, indexing and writing work, and `a == c` compares
 the elements. The difference is that `push` can extend it.
 
-The stdlib still contains array types. Those packages are exempt from the
-language's type rules and the conversion is a separate sweep; user code gets
-`fixed-size arrays are not a type` with the substitute in the message.
+The stdlib still contains real array types at this revision in 33 files (86
+declarations), concentrated in `crypto/internal/fips140/nistec` (31),
+`runtime` (20), `internal/coverage` (18), `crypto/ec/secp256k1` (7),
+`edwards25519` (4), the syscall definition tables, `internal/trace`, `embed` and
+`x/crypto/chacha20`. They are residue from the Go-derived tree, not an exemption
+from the rule; each is converted to a slice as its package is touched. The two
+shapes are a fixed hash or key carried by value (`[16]byte`, `[32]byte`) and a
+precomputed table struct. User code always gets `fixed-size arrays are not a
+type` with the substitute in the message, and no package the transpiler emits
+contains one.
 
 ### Slice Types
 
@@ -444,12 +490,10 @@ table := []int32{:0:100}      // length 0, capacity 100
 items := []string{"a", "b"}   // composite literal
 ```
 
-#### Package-Level Bindings That Hold a Constant
+#### Package-Level Bindings Used as Constants
 
-Moxie has no `const` keyword. A package-level binding whose initializer is an
-integer literal is nevertheless usable where a constant is required, because
-that is what the stdlib's tables are: `rngLen = 607` is the extent of
-`[rngLen]int64`, and the same shape appears in every generated table.
+A package-level binding whose initializer is an integer literal is usable where
+a constant is required, because that is what the stdlib's tables are:
 
 ```moxie
 rngLen = 607
@@ -462,19 +506,17 @@ type rngSource struct {
 }
 ```
 
-- **An array extent may name a binding.** The compiler resolves it from the
-  binding's literal initializer, so the extent is a constant as far as the type
-  is concerned.
 - **The value is the DECLARATION's.** A binding that `init` later reassigns
-  would still resolve to its declared value in a constant context. Go forbids
-  that program outright, because its binding would be a `const`; Moxie allows
-  the reassignment and uses the declared value wherever a constant is needed.
-  Do not write a binding that is both reassigned and used as an extent.
+  still resolves to its declared value in a constant context. Do not write a
+  binding that is both reassigned and used as one.
 - **State the type when the value does not fit `int32`.** An untyped integer
   binding takes `int32` at its declaration, so `rngMax = 1 << 63` overflows it
   and is refused. Write `rngMax = uint64(1) << 63`. This is the same rule as
   every other untyped constant in Moxie: it has a default type, and a value
   outside that type needs the type spelled out.
+- The array-extent use of such a binding is **stdlib-only**: user code has no
+  array types, so the only constant contexts left to it are the fixed-size
+  literal dimensions in exempt packages.
 
 ## Slice Equality
 
@@ -540,8 +582,8 @@ produce identical iteration sequences across runs and across machines.
 #### Map key types
 
 A key must be a type the map can store and compare on its own: a scalar, a
-string, an array, a struct of those, a pointer or a channel. `func` and `map`
-keys are refused (`invalid map key type func()`), because neither has `==`.
+string, a struct of those, a pointer or a channel. `func` and `map` keys are
+refused (`invalid map key type func()`), because neither has `==`.
 
 A **slice is refused as a key** even though `==` on two slices compares their
 elements. The map stores the key's header, so a second slice with the same
@@ -551,6 +593,42 @@ cannot fix it by copying the key, because the elements are the caller's storage.
 Copy the key to a string (`string(k)`) or to a comparable value when a keyed
 lookup is what is wanted.
 
+### Generic Types and Functions
+
+A type declaration or function may take type parameters. The syntax is Go's:
+
+```moxie
+type Handle[T comparable] struct {
+    v T
+}
+
+func Make[T comparable](value T) (out Handle[T]) {
+    out.v = value
+    return
+}
+
+func Clone[M ~map[K]V, K comparable, V comparable](m M) (out M) {
+    out = map[K]V{}
+    for k, v := range m {
+        out[k] = v
+    }
+    return
+}
+```
+
+A constraint names a type set or a method set, and it must be concrete and
+non-empty:
+
+- `comparable`, `cmp.Ordered`, or an interface with at least one method;
+- a term `T`, a tilde term `~T` (the type whose underlying type is `T`), and
+  unions of terms: `~int32 | ~int64`;
+- never `any` or `interface{}`. The empty interface is not predeclared and the
+  constraint would be rejected.
+
+Instantiation is written `Handle[int32]`, `Edge[Req, int32]`, `iter.Seq[V]`.
+A type parameter may not appear in a spawn frame path: no `cap` tag can bound
+it, and the codec cannot size an unknown type.
+
 ### Channel Types
 
 ```
@@ -559,7 +637,36 @@ chan<- T        // send-only
 <-chan T        // receive-only
 ```
 
-Channels are the primary synchronization mechanism within a domain.
+Channels are the primary synchronization mechanism within a domain. A channel
+value crosses a domain boundary as a handle, not as payload.
+
+### Edge Types
+
+An `Edge` is a declared pair of complementary one-way channels, created once
+and owned by one side:
+
+```moxie
+parent, child := edge[In, Out]{2}
+```
+
+`parent` has type `Edge[In, Out]`: `parent.Recv` receives `In` and
+`parent.Send` sends `Out`. `child` is the complement, `Edge[Out, In]`:
+`child.Recv` receives `Out` and `child.Send` sends `In`. The depth and the
+optional frame budget follow the channel literal rules:
+`edge[In, Out]{depth}`, `edge[In, Out]{depth, budget}`.
+
+`Sender[T]` and `Receiver[T]` are the predeclared one-direction types, usable
+as function parameters and struct fields:
+
+```moxie
+func publish(out Sender[Msg]) { out <- Msg{} }
+func consume(in Receiver[Msg]) { println(<-in) }
+```
+
+An `Edge` is **affine**: it has one owner and moves once. The permitted uses
+are field access, passing it to one `spawn`, or returning it from a function.
+It cannot be copied, stored in a struct, slice or channel, or passed to two
+spawns. Only the `Sender` end can be closed.
 
 ---
 
@@ -567,57 +674,71 @@ Channels are the primary synchronization mechanism within a domain.
 
 ### Package Scope Rules
 
-Package-level declarations follow strict rules:
+Package-level declarations follow strict rules. A package-scope variable is a
+**binding**, and it is written without `var`:
 
 **Allowed at package scope:**
-- `const` declarations (with or without values, including `iota`)
+
+- `Name Type` - zero-valued binding
+- `Name = Expr` - binding with an initializer
+- `Name Type = Expr` - binding with both
+- `enum ( ... )` - a positional constant block
 - `type` declarations
-- `func` declarations (including methods)
-- `var X T` - zero-value variable declarations (no initializer expression)
+- `func` declarations, including methods
+- the directives `//:linkdata`, `//:linkname` and `//:embed`
 
 **Not allowed at package scope:**
-- `var X = expr` - variable declarations with initializer expressions
-- `var X T = expr` - variable declarations with both type and initializer
 
-Zero-value `var` declarations are static storage placed by the linker in the
-`.bss` segment. No runtime code executes. Any package-scope variable that
-requires a non-zero initial value must be explicitly assigned in the package's
-`init()` function.
+- `var` in any form - `var` is a function-scope keyword
+- `const` in any form - the compiler rejects it; use `enum` or a binding
 
-### Constant Declarations
+A zero-valued binding is static storage placed by the linker in `.bss`; no
+runtime code runs for it. A binding with an initializer is evaluated during
+package initialization, in dependency order, before `init()`. A binding whose
+initializer is an integer literal is also usable where a constant is required
+(an array extent in the exempt stdlib), and its value is
+the declared one even if `init` later assigns to it.
+
+An untyped binding takes `int32` at its declaration. A value outside that range
+must spell the type: `Big uint32 = 0xC1059ED8`, not `Big = 0xC1059ED8`.
+
+### Enum Blocks
+
+A positional constant block is `enum ( ... )`:
 
 ```moxie
-const Pi = 3.14159
-const (
-    A = iota    // 0
-    B           // 1
-    C           // 2
+type Form int32
+
+enum (
+    NFC Form = iota
+    NFD
+    NFKC
+    NFKD
 )
-const Size int32 = 256
 ```
 
-`iota` is a monotonically incrementing counter within a `const` block. It
-starts at 0 and advances by 1 for each constant specification. The expression
-applied to `iota` is inherited by subsequent lines, so shifting, masking, and
-arithmetic expressions all work:
+The rules:
+
+- the block must contain `iota`, or it is not an enum block;
+- a text literal is not allowed in the block;
+- `iota` starts at 0 and advances by 1 for each line;
+- an expression applied to `iota` is inherited by the following lines, so
+  shifting, masking and arithmetic all work;
+- a name may spell its type on the first line and successors inherit it;
+- `_` skips a value.
 
 ```moxie
-const (
-    FlagRead  = 1 << iota  // 1
-    FlagWrite              // 2
-    FlagExec               // 4
-)
-
-const (
-    _        = iota        // skip 0
+enum (
+    _        = iota
     KB int64 = 1 << (10 * iota)  // 1024
     MB                           // 1048576
     GB                           // 1073741824
 )
 ```
 
-Untyped constants (no explicit type) have unlimited precision and are narrowed
-to the required type at use sites.
+Untyped constants have unlimited precision and are narrowed to the required
+type at the use site. A single named value that is not part of a block is a
+binding, not a constant: `Pi = 3.14159`.
 
 ### Type Declarations
 
@@ -628,9 +749,10 @@ type Reader interface { Read(p []byte) (n int, err error) }
 ```
 
 Named types may be declared over any type that can carry methods: numeric,
-bool, string, array, struct, slice, map and interface types. A name over a
-slice or map exists to give that type a METHOD SET, and that is a good reason
-to have the name:
+bool, text, struct, slice, map and interface types. A fixed-extent array is not
+a type, so it cannot be a base type either; a named slice carries the extent.
+A name over a slice or map exists to give that type a METHOD SET, and that is
+what makes the name worth having:
 
 ```moxie
 type Events []Event
@@ -640,28 +762,31 @@ type Index map[string]int32
 func (x *Index) Add(k string, n int32) { (*x)[k] = (*x)[k] + n }
 ```
 
-The receiver is a pointer, as for every Moxie method, and that is what makes
-the mutation real: `*e = push(*e, v)` writes the caller's variable and the new
-header survives the return. Go's value receiver is the reason a method on a
-named slice there looks like it "forks" its receiver: element writes reach the
-shared backing array while a rebinding of the receiver is lost, so some
-mutations persist and some vanish. Moxie does not have that split - value
-receivers are refused outright, and there is nothing concurrent here (one
-thread per domain, no shared mutable state) for the copy to protect. A slice
-or map is a pointer with metadata; a pointer receiver is exactly what it
-needs.
+A pointer receiver is what makes the mutation real: `*e = push(*e, v)` writes
+the caller's variable and the new header survives the return. Go's value
+receiver is the reason a method on a named slice there looks like it "forks"
+its receiver: element writes reach the shared backing array while a rebinding
+of the receiver is lost, so some mutations persist and some vanish. Moxie does
+not have that split. A value receiver on a named slice or map is a **reference
+receiver**: the receiver is a header for storage the caller owns, so the method
+body may reslice or push it and the caller sees the new header. The spelling is
+accepted and treated exactly like `*Name`. A value receiver on a struct is a
+compile error, because a struct value is a copy and the mutations would be
+lost.
 
 An alias of such a type is the same type, method set included:
 `type A = Names` makes `A` another spelling of `Names`, not a new type.
 
 ### Variable Declarations
 
-At package scope, only zero-value declarations:
+At package scope there is no `var`; the binding forms above are the whole
+syntax:
 
 ```moxie
-var counter int32
-var buf []byte
-var ready bool
+counter int32
+buf []byte
+ready bool
+defaultTimeout int64 = 5000
 ```
 
 Inside functions, full declaration syntax is available:
@@ -716,9 +841,8 @@ outside `init`, and a store through it - `Linkinfo[0] = 0` - is rejected as a
 package-global mutation, so a link-data slice cannot be written at all. Data
 that has to be written belongs in a slice the application creates: in `main`
 itself, or in an initializer function that something in `main` calls. A main
-package cannot declare `init()` - the entry point is `main` - so the setup is
-explicit and belongs to the application, not to a library's package scope.
-Reads copy from the bound slice into that storage.
+package may declare `init()` as well; it runs before `main`. Reads copy from
+the bound slice into that storage.
 
 Constraints:
 
@@ -813,7 +937,8 @@ An explicit `return x, y` assigns to the named returns and then returns.
 
 ### Method Declarations
 
-All methods must use pointer receivers. Value receivers are a compile error.
+A method on a struct or scalar type must use a pointer receiver. A value
+receiver there is a compile error.
 
 ```moxie
 func (p *Point) Translate(dx, dy float64) {
@@ -821,17 +946,22 @@ func (p *Point) Translate(dx, dy float64) {
     p.Y += dy
 }
 
-func (p Point) String() string {   // compile error: value receiver
+func (p Point) String() string {   // compile error: value receiver on a struct
     return "..."
 }
 ```
 
 A type with methods is state. The receiver is a reference to that state, not a
-copy of it. Value receivers create a hidden copy that silently discards
-mutations, splitting the caller's mental model between "this method changes
-the object" and "this method pretends to". Pointer receivers make the
-reference explicit and uniform - every method call is a mutation site or it
-isn't a method.
+copy of it. On a struct, a value receiver creates a hidden copy that silently
+discards mutations, splitting the caller's mental model between "this method
+changes the object" and "this method pretends to". Pointer receivers make the
+reference explicit and uniform.
+
+A named slice or map is the exception: its value is a header for storage the
+caller owns, so a value receiver is a **reference receiver** and is accepted.
+`func (e Events) Add(v Event)` may push onto `e` and the caller sees the new
+header, exactly as if the receiver were `*Events`. See
+[Type Declarations](#type-declarations).
 
 ---
 
@@ -852,7 +982,8 @@ A `package main` declaration defines an executable program. The entry point is
 
 Two functions in a process are special, and the compiler enforces both shapes.
 
-**`main`.** A main package cannot declare `init()`. The shape is:
+**`main`.** A main package may declare `init()`; it runs before `main`. The
+shape of `main` is:
 
 ```moxie
 func main() {
@@ -978,18 +1109,18 @@ types.
 
 ### init Functions
 
-Library packages (non-main) may declare at most one `init` function:
+Any package, main included, may declare at most one `init` function:
 
 ```moxie
 func init() {
-    // package initialization - assign non-zero values to package vars
+    // package initialization - assign non-zero values to package bindings
 }
 ```
 
 Rules:
 
-- **Main packages**: `init()` is not allowed. Use `main()` for program entry.
-- **Library packages**: at most one `init()` per package.
+- **All packages**: at most one `init()` per package. A main package's `init()`
+  runs before `main()`, exactly like a library package's.
 - **Body restrictions**: `init()` must not contain `spawn()` calls or
   `select` statements. It runs during the sequential package initialization
   phase before the program's event loop starts. No event dispatch or
@@ -999,10 +1130,11 @@ Rules:
   dependency order.
 
 The primary purpose of `init()` is to assign non-zero initial values to
-package-scope variables, since `var X = expr` at package scope is not allowed:
+package-scope bindings, since a binding's initializer is evaluated during
+package initialization and some values can only be built by a statement:
 
 ```moxie
-var defaultTimeout int64
+defaultTimeout int64
 
 func init() {
     defaultTimeout = 5000
@@ -1237,8 +1369,18 @@ defer f.Close()
 ```
 
 Deferred calls execute in LIFO order when the enclosing function returns,
-after all local variables have been freed but before return values are handed
-to the caller.
+before the frame's arena is released and before the return values are handed to
+the caller. A deferred call's arguments are evaluated at the `defer` statement,
+not at return.
+
+Defers do not run when a `panic` kills the domain: a panic is death, there is
+no `recover`, and the arena release and the deferred list both die with the
+thread. Cleanup that must happen on an involuntary exit has to be recoverable
+without running code.
+
+A method value is not a closure environment, so `defer c.Close()` is legal: the
+receiver travels as an argument on the defer record. `f := c.Close` is refused
+as a capture.
 
 ### Return Statement
 
@@ -1302,12 +1444,12 @@ cleanup:
 | `put` | `put(s []T, elems ...T)` | Stores at `len(s)` and advances the length. Never allocates: panics when the capacity cannot hold the elements. Statement, like `push`. |
 | `pop` | `pop(s []T) T`, `pop(s []T, elems ...T)` | **Function**: returns the element it removes and shortens the slice by one (`v := pop(s)`). The statement form discards the value. `pop(s, elems...)` removes `len(elems)` elements and returns nothing. Panics on an empty slice. Store-back is implicit. |
 | `resize` | `resize(s []T, n int32)` | Sets the slice length to n. Panics if n > cap or n < 0. Store-back is implicit. |
-| `cap` | `cap(v) int32` | Capacity of a slice, channel, or array |
+| `cap` | `cap(v) int32` | Capacity of a slice or channel |
 | `clear` | `clear(m)` | Clears a map, or zeroes a slice's elements in place (length unchanged) |
 | `close` | `close(ch)` | Closes a channel |
 | `copy` | `copy(dst, src []T) int32` | Copies elements between slices |
 | `delete` | `delete(m, key)` | Deletes a map entry by key |
-| `len` | `len(v) int32` | Length of a string, slice, array, map, or channel |
+| `len` | `len(v) int32` | Length of a string, slice, map, or channel |
 | `max` | `max(x, y...) T` | Maximum of comparable values |
 | `min` | `min(x, y...) T` | Minimum of comparable values |
 | `panic` | `panic(v error)` | Stops execution with an error value - FATAL, no recover |
@@ -1497,25 +1639,40 @@ function arena stack. The compiler emits:
 1. **Prologue**: `FnArenaPush(capacity)` - acquires an arena from the pool
    (or creates a new one via mmap) and pushes it onto `fnStack`.
 2. **Body**: all allocations go into this function's private arena.
-3. **Epilogue**: return values are relocated into the caller's arena via a
-   three-pass mark-compact algorithm, then the function's arena is popped
-   and released back to the pool.
+3. **Epilogue**: the named results and the receiver store-backs are encoded
+   into the callee's frame, `FnArenaPopFree` releases the frame, and the caller
+   decodes them into its own arena, rewriting every pointer. After the decode,
+   nothing in the callee's arena is reachable.
 
 ```moxie
 func buildPair(x, y int32) (result *Pair) {
     // compiler-emitted: FnArenaPush(65536)
     result = &Pair{X: x, Y: y}
-    // compiler-emitted: relocate result into caller's arena
-    // compiler-emitted: FnArenaPop + ArenaRelease
+    // compiler-emitted: encode result, FnArenaPopFree
+    // caller: decode into its arena, pointers rewritten
     return
 }
 ```
 
-The relocation pass walks the return value's type graph, identifies pointers
-into the function's arena, allocates fresh copies in the caller's arena, and
-patches all internal pointers. After relocation, the function's entire arena
-is released - either returned to the pool for reuse, or munmap'd if the pool
-is full.
+The encode/decode is the relocation. There is no mark-compact pass:
+`RelocInit`, `RelocMark`, `RelocForward`, `RelocCompact` and `RelocFixupAll`
+exist in `src/runtime/relocate.mx` as a description of the ownership model,
+but neither compiler emits them and nothing calls them.
+
+**The stable fast path.** A single result whose pointers are already stable is
+returned as-is, with no encode and no decode. A pointer is stable when it is
+not on the stack and it points into an arena that outlives the return: the
+receiver's arena (sovereign group or read-only stable registration), a manual
+phase arena, or the caller's own arena. A pointer into the callee's frame is
+not stable and is copied. This is why a read-only method can return a view into
+its receiver, and why a returned parameter aliases the caller's storage.
+
+**Two results are two messages.** Each named result is encoded and decoded on
+its own, so sharing *between* results is not preserved: a map and a pointer
+that named one object in the callee name two copies in the caller. Sharing
+*within* one result is preserved, because the codec registers a value before
+walking it and a back-edge becomes a back-reference. A cycle inside one result
+survives; identity across two results is not a thing the protocol promises.
 
 ### Arena Pool
 
@@ -1526,20 +1683,21 @@ mmap/munmap syscalls for short-lived function arenas. `ArenaAcquire` checks the 
 ### Ownership Boundaries
 
 Function boundaries are ownership boundaries. A function's allocations are
-invisible outside that function. Data escapes only through return values,
-which are explicitly relocated. This means:
+invisible outside that function. Data escapes only through return values and
+receiver store-backs, which the return protocol carries. This means:
 
 - No escape analysis needed
 - No pointer tracking across call boundaries
-- No use-after-free possible (returned data is always a fresh copy)
+- No use-after-free: a frame-owned result is copied, and a stable result points
+  into an arena that outlives the return
 - No dangling references into a called function's arena
 
 Three boundaries exist where memory changes hands:
 
 | Boundary | Mechanism | Direction |
 |----------|-----------|-----------|
-| Function return | Relocate into caller's arena | Callee -> Caller |
-| Spawn | value copy (or codec relocation) into the child arena | Parent -> Child |
+| Function return | encode results and store-backs, pop, decode; or stable as-is | Callee -> Caller |
+| Spawn or channel | value copy, or the type's codec, into the receiver | Sender -> Receiver |
 | Domain exit | munmap (bulk release) | Domain -> Kernel |
 
 ### Parameters
@@ -1561,7 +1719,7 @@ caller.
 
 The limit is lifetime, not permission: a callee that stores a pointer to its own
 frame through a parameter hands the caller a dangling pointer, because the
-callee's frame is released at return and the return protocol only relocates
+callee's frame is released at return and the return protocol only carries
 return values and receiver store-backs.
 
 Named return values are required (`func f() (n int32)`, never `func f() int32`),
@@ -1587,9 +1745,12 @@ Allocations inside the loop body accumulate unless managed:
 
 1. Factor allocation-heavy work into helper functions - their arena is
    released on return.
-2. `delete(map, key)` when entries are done.
-3. `slice = nil` releases the backing array reference.
-4. Monotonically growing maps need rotation or bounded-size policies.
+2. `delete(map, key)` when entries are done, and rotate maps that only grow.
+3. Setting a slice to nil does **not** release its storage. There is no free:
+   the bytes stay in the frame's arena until the frame returns, exactly like
+   every other dead allocation. The fix is a helper function, not `s = nil`.
+4. Monotonically growing maps and caches need rotation or bounded-size
+   policies; the arena will not reclaim them.
 
 ```moxie
 func eventLoop(ch chan Request) {
@@ -1656,9 +1817,14 @@ The compiler verifies at compile time:
 
 ### Spawn Boundary Rules
 
-Value arguments are **copied and frozen** at the call; channel arguments are
-**shared handles** (both domains hold the same channel object). There is no
-move: the parent may keep using a value after `spawn`.
+Value arguments are **copied and moved** at the call; channel arguments are
+**shared handles** (both domains hold the same channel object). The parent may
+not use a value after it has been passed to `spawn`: ownership has moved to the
+child domain. The compiler rejects a later read or write with "variable used
+after spawn". A constant, or a channel, is exempt.
+
+The move is what makes the copy sound without tracking: the child owns the
+value, and there is no second holder in the parent that could mutate it.
 
 Every variable-length dimension of a value type declares its size in a `cap`
 struct tag, one number per dimension, outermost first, counted in elements of
@@ -1723,8 +1889,8 @@ domain's breaker.
 ### Program Startup
 
 1. All packages are initialized in dependency order. For each package, the
-   zero-value `var` declarations establish static storage, then `init()` (if
-   present) runs.
+   zero-valued bindings establish static storage, the initialized bindings are
+   evaluated, then `init()` (if present) runs.
 2. `main()` in the `main` package is called. This is where event dispatch
    begins - `select` and `spawn` are available from this point forward.
 
@@ -1774,10 +1940,16 @@ value on a channel and A receives it - not through shared addressable state.
 
 ### I/O Model
 
-All I/O is non-blocking and buffered. The readiness backend in the tree is
-`epoll` (`src/runtime/poll.mx`); there is no `kqueue` implementation. No I/O
-operation blocks the domain's thread - all I/O is dispatched through the event
-loop via `select`.
+On Linux the readiness backend is `epoll` (`src/runtime/poll.mx`). The domain
+waits in the event loop rather than blocking inside an operation, and readiness
+is delivered to the loop as a `select` arm.
+
+There is no `kqueue` implementation. The darwin targets are configured in the
+toolchain, but they have no readiness backend in `src/runtime`: `poll.mx` is
+`//:build !moxie.wasm` and calls the epoll libc wrappers, which do not exist on
+darwin. A darwin build therefore does not provide the I/O model described here;
+treat darwin as a compile target without a netpoller until a kqueue backend
+exists.
 
 ---
 
@@ -1785,15 +1957,23 @@ loop via `select`.
 
 The runtime provides:
 
-- **Cooperative task scheduling**: FIFO round-robin for internal runtime tasks
-  (deferred I/O callbacks).
-- **Channel dispatch**: Lock-free select with atomic CAS for fairness.
-  Unbuffered channels transfer execution directly. Buffered channels use a
-  circular ring buffer.
-- **I/O polling**: `epoll` integration. I/O waits yield to the event
-  loop, not blocking the domain.
-- **Context switching**: Cooperative stack switching via saved register sets.
-  Stack overflow detected via canary values.
+- **One thread per domain.** There is no scheduler, no run queue, no task
+  switching and no preemption. `spawn` creates the thread; `select` is the
+  only place a domain waits.
+- **Channels.** A pair of shared SPSC ring buffers, one per direction, with a
+  declared message depth. A send copies its frame into the ring and parks on
+  the ring's read index (a futex, with bounded rechecks) only when the declared
+  depth is outstanding; the receiver's advance is the wake. Close is a flag on
+  the ring.
+- **Select.** Non-blocking probes over the arms in source order, so the first
+  ready arm wins; there is no random tie-break.
+- **I/O polling.** The epoll netpoller on Linux; the domain waits in
+  `epoll_wait` as part of its event loop.
+- **Arena memory.** The per-function arena stack and the codec return protocol
+  described above. There is no GC and no `free`.
+- **Termination.** The signal handler only raises a flag. Every wait point
+  polls it and closes `shutdown` in normal context, so a select arm on
+  `shutdown` fires like an arm on any closed channel.
 
 ---
 
@@ -1807,8 +1987,10 @@ The runtime provides:
 | darwin/arm64 | Mach-O | libSystem |
 | js/wasm | WASM + JS runtime | - |
 
-All native binaries are fully statically linked. No dynamic library
-dependencies at runtime.
+Linux binaries are fully statically linked and have no dynamic library
+dependency at runtime. The darwin targets link libSystem. The darwin rows are
+compile targets only for now: there is no kqueue netpoller, so the I/O model in
+this document is a Linux property.
 
 The WASM target outputs ES modules with a runtime library. Browser APIs (DOM,
 WebSocket, IndexedDB, Service Workers) are accessible via bridge packages in
@@ -1856,15 +2038,21 @@ Pure Moxie implementations that compile on both native and WASM:
 
 ## External Dependencies
 
-`moxie build` is network-free. It reads `.mxh` protocol headers from the cache
-to type-check against external packages, but never fetches source at build
-time.
+A package that is present is compiled from its source; the build does not
+require the network for it. A repository that is **absent** and not pinned is
+cloned from `https://<repo>` into `MOXIEPATH` on demand, and a failed clone
+stops the build with the URL and the reason. A repository pinned in `MANIFEST`
+is materialised under `$MOXIEPATH/.refs/<repo>/<ref>` and read at that commit,
+so the build never mutates the checkout being edited.
+
+`.mxh` protocol headers in the install cache describe installed packages and
+are used for type-checking and the stable-API check; they are not a fetch path.
 
 Dependencies are installed separately:
 
 ```sh
-moxie fetch                            # install all deps from moxie.mod
-moxie install git.example.com/somepkg  # install a single package
+moxie get git.example.com/somepkg      # fetch the repository and pin it in MANIFEST
+moxie install git.example.com/somepkg  # fetch, compile and cache the package + .mxh
 ```
 
 ### Protocol Headers (.mxh)
@@ -1883,23 +2071,19 @@ func (*Int32) EncodeTo(w io.Writer) (err error)
 func (*Int32) DecodeFrom(r io.Reader) (err error)
 ```
 
-The hash changes when any type layout changes. The compiler embeds this hash at
-cross-binary spawn sites and the runtime verifies it at spawn time.
+The hash changes when any type layout changes. It is how an installed package is
+checked for staleness against the source it was built from; `moxie install`
+again when it does not match.
 
-### Cross-Binary spawn
+### There Is No Cross-Binary spawn
 
-When a package is imported from the `.mxh` cache, `spawn` forks and execs the
-cached binary instead of forking the current process:
+`spawn` starts a thread in the current process. It does not exec a cached
+binary, open a socket to one, or exchange a protocol hash at spawn time. A
+package installed from the cache is a package like any other once it is linked;
+its `spawn` targets are local threads.
 
-```moxie
-import iskradb "git.example.com/iskradb"
-
-// same syntax whether iskradb is local source or cached .mxh
-done := spawn(iskradb.InsertTriple, key, val, results)
-```
-
-At spawn time, parent and child exchange `.mxh` hashes (5s timeout). Hash
-mismatch means the installed binary is stale - run `moxie install` again.
+The `.mxh` file is a type description and an API-stability witness, not a
+binary handoff format.
 
 ---
 
@@ -1942,23 +2126,27 @@ and are mutually assignable. The spelling is a hint to the code generator only.
 | Feature | Moxie |
 |---------|-------|
 | File extension | `.mx` |
-| Module file | `moxie.mod` |
+| Module file | none; MOXIEROOT/MOXIEPATH layout, `vendor/`, install cache; pins in `MANIFEST` |
+| Build constraint | `//:build expr`; `//go:build` is tolerated but not canonical |
 | Text type | `string = []byte`, mutable, `string` is a WASM representation pragma |
 | Text concatenation | `\|` operator |
-| Integer sizes | Explicit widths only; `int`/`uint` are illegal |
+| Integer sizes | Explicit widths only; `int`/`uint` are undefined |
+| Generics | Type parameters on types and functions, `~` terms, unions, `comparable` |
 | Concurrency | Channels + `select` within a domain, `spawn` for new domains |
+| Channel pairs | `edge[In, Out]{depth}`, affine, with `Send`/`Recv`; `Sender[T]`, `Receiver[T]` |
 | Domain isolation | `spawn(fn, args...)` creates a thread with its own TLS/arena tree; channel handles are the only shared capability |
 | Serialization | a value's own codec or the structural codec; pointer-free values move as bytes |
-| Memory model | Per-function arena (push/pop stack), relocate on return, bulk release at domain exit |
+| Memory model | Per-function arena stack; results encoded, frame popped, caller decodes; stable results as-is; bulk release at domain exit |
 | Domain memory | One address space, no addressable cross-domain state; channel rings are shared |
 | Slice equality | `==` for any comparable element type |
 | Slice literals | `[]T{:n}`, `[]T{:n:c}` |
-| Channel literals | `chan T{}` (one slot), `chan T{:N}` (N outstanding messages), `chan T{:N:bytes}` (declared frame budget) |
-| Named slice/map types | Compile error |
-| Value receivers | Compile error; pointer receivers only |
+| Channel literals | `chan T{}` (one slot), `chan T{:N}` (N outstanding messages), `chan T{N, bytes}` (declared frame budget) |
+| Named slice/map types | Legal; they carry methods |
+| Value receivers | Struct value receiver is a compile error; a value receiver on a named slice or map is a reference receiver |
 | Unnamed return values | Compile error; all returns must be named |
 | `any` / `interface{}` | Compile error; interfaces must have methods |
 | Scope shadowing | Compile error; no redeclaration of visible names |
-| Package scope vars | `var X T` only; `var X = expr` is a compile error |
-| `init()` | Library packages only, max one, no `select` or `spawn` |
-| Targets | linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, js/wasm |
+| Package scope | Bare bindings `Name Type`, `Name = Expr`, `Name Type = Expr`; no `var`, no `const` |
+| `enum ( ... )` | Positional constant block; must contain `iota`; no text |
+| `init()` | Every package including main, max one, no `select` or `spawn` |
+| Targets | linux/amd64, linux/arm64, darwin/amd64, darwin/arm64, js/wasm; darwin has no netpoller |

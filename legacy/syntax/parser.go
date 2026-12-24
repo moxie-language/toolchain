@@ -20,6 +20,10 @@ type Parser struct {
 	Errh  ErrorHandler
 	Mode  Mode
 	Pragh PragmaHandler
+	// Comments is every comment in the file, in source order. A formatter
+	// needs them and the type checker does not, so they are collected here
+	// rather than attached to declarations.
+	Comments []*Comment
 	Scanner
 
 	Base      *PosBase // current position base
@@ -56,8 +60,13 @@ func (p *Parser) init(File *PosBase, r io.Reader, Errh ErrorHandler, Pragh Pragm
 			// otherwise it must be a comment containing a line or go: directive.
 			// //line directives must be at the start of the line (column colbase).
 			// /*line*/ directives can be anywhere in the line.
+			//
+			// The handler is called where the scanner stopped, which for a
+			// comment is its last byte; a comment (and a directive attached to a
+			// declaration) is positioned at its first byte, like every token.
+			cline, ccol := commentStart(line, col, msg)
 			text := commentText(msg)
-			if (col == Colbase || msg[1] == '*') && strings.HasPrefix(text, "line ") {
+			if (ccol == Colbase || msg[1] == '*') && strings.HasPrefix(text, "line ") {
 				var pos Pos // position immediately following the comment
 				if msg[1] == '/' {
 					// line comment (newline is part of the comment)
@@ -69,7 +78,7 @@ func (p *Parser) init(File *PosBase, r io.Reader, Errh ErrorHandler, Pragh Pragm
 					// by updateBase)
 					pos = MakePos(p.File, line, col+uint32(len(msg)))
 				}
-				p.updateBase(pos, line, col+2+5, text[5:]) // +2 to skip over // or /*
+				p.updateBase(pos, line, ccol+2+5, text[5:]) // +2 to skip over // or /*
 				return
 			}
 
@@ -81,12 +90,15 @@ func (p *Parser) init(File *PosBase, r io.Reader, Errh ErrorHandler, Pragh Pragm
 					}
 				}
 				if Pragh != nil {
-					p.Pragma = Pragh(p.posAt(line, col+2), p.Scanner.Blank, text, p.Pragma) // +2 to skip over // or /*
+					p.Pragma = Pragh(p.posAt(cline, ccol), p.Scanner.Blank, text, p.Pragma)
 				}
 			} else if strings.HasPrefix(text, "export ") {
 				if Pragh != nil {
-					p.Pragma = Pragh(p.posAt(line, col+2), p.Scanner.Blank, text, p.Pragma)
+					p.Pragma = Pragh(p.posAt(cline, ccol), p.Scanner.Blank, text, p.Pragma)
 				}
+			}
+			if Mode&KeepComments != 0 {
+				p.Comments = append(p.Comments, &Comment{Slash: p.posAt(cline, ccol), Text: msg})
 			}
 		},
 		comments,
@@ -168,6 +180,24 @@ func (p *Parser) updateBase(pos Pos, tline, tcol uint32, text string) {
 	}
 
 	p.Base = NewLineBase(pos, filename, trimmed, line, col)
+}
+
+// commentStart returns the position of a comment's first byte, given the
+// position where the scanner stopped after reading it.
+func commentStart(line, col uint32, msg string) (l, c uint32) {
+	var nl uint32
+	for i := 0; i < len(msg); i++ {
+		if msg[i] == '\n' {
+			nl++
+		}
+	}
+	if nl == 0 {
+		if uint32(len(msg)) < col {
+			return line, col - uint32(len(msg))
+		}
+		return line, Colbase
+	}
+	return line - nl, Colbase
 }
 
 func commentText(s string) string {
@@ -477,6 +507,9 @@ func (p *Parser) fileOrNil() *File {
 
 	p.clearPragma()
 	f.EOF = p.pos()
+	// Comments land on the file rather than on declarations: a formatter
+	// interpolates them by offset, and the type checker never looks at them.
+	f.Comments = p.Comments
 
 	return f
 }
@@ -2297,6 +2330,7 @@ func (p *Parser) blockStmt(context string) *BlockStmt {
 
 	s := new(BlockStmt)
 	s.pos = p.pos()
+	ncomments := len(p.Comments)
 
 	// people coming from C may forget that braces are mandatory in Go
 	if !p.got(Lbrace) {
@@ -2311,6 +2345,7 @@ func (p *Parser) blockStmt(context string) *BlockStmt {
 	s.List = p.stmtList()
 	s.Rbrace = p.pos()
 	p.want(Rbrace)
+	s.HasComment = len(p.Comments) > ncomments
 
 	return s
 }

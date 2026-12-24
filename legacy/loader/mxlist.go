@@ -275,6 +275,29 @@ func (r *resolver) addTestMain(inputPkg string, wd string) ([]*PackageJSON, erro
 	return r.sorted, nil
 }
 
+// mxEmbedPatterns collects the //:embed names a package's .mx sources declare.
+// The Go build context only scans .go files, so EmbedPatterns is empty for a
+// Moxie package and the loader cannot match its directives without this.
+func mxEmbedPatterns(dir string, files []string) []string {
+	var out []string
+	for _, name := range files {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "//:embed ") {
+				continue
+			}
+			for _, f := range strings.Fields(strings.TrimPrefix(line, "//:embed ")) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
 // resolver walks the dependency graph, building PackageJSON entries.
 type resolver struct {
 	ctx          build.Context
@@ -311,6 +334,24 @@ func (r *resolver) walk(importPath string, srcDir string) error {
 		r.seen[importPath] = pj
 		r.sorted = append(r.sorted, pj)
 		return nil
+	}
+
+	// An absolute directory under the synthetic GOROOT is a stdlib package
+	// addressed by path; give it its import path so a test main does not end up
+	// importing "." from inside the toolchain tree.
+	if filepath.IsAbs(importPath) {
+		for _, root := range []string{
+			filepath.Join(r.goroot, "src"),
+			filepath.Join(r.moxieRoot, "src"),
+		} {
+			if root == "" || !withinDir(importPath, root) {
+				continue
+			}
+			rel := strings.TrimPrefix(importPath, root+string(filepath.Separator))
+			if rel != "" && rel != "." {
+				return r.walk(rel, root)
+			}
+		}
 	}
 
 	// Mark as seen (with nil) to break import cycles.
@@ -367,7 +408,7 @@ func (r *resolver) walk(importPath string, srcDir string) error {
 		CgoFiles:   goToMx(pkg.CgoFiles, dir),
 		CFiles:     pkg.CFiles,
 		Imports:    allImports,
-		EmbedFiles: pkg.EmbedPatterns,
+		EmbedFiles: mxEmbedPatterns(dir, goToMx(pkg.GoFiles, dir)),
 	}
 
 	// Set module info for packages within our module.

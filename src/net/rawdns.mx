@@ -1,5 +1,5 @@
-// Raw DNS resolver - bypasses dnsmessage which produces malformed
-// packets under moxie's string=[]byte runtime.
+// Raw DNS resolver - bypasses dnsmessage which produces malformed packets under
+// moxie's string=[]byte runtime.
 // Uses raw syscalls to avoid re-entering the net package.
 
 //:build unix
@@ -8,8 +8,8 @@
 // to inherit - and it needs one. It is raw sockets and raw syscalls
 // (syscall.Socket/Sendto/Recvfrom/SetsockoptTimeval), so js/wasm cannot use it:
 // every one of those returns ENOSYS there, and SetsockoptTimeval does not exist
-// for js at all in Go. rawdns_js.mx provides the js rawLookupHost, which reports
-// "no answer" so the caller's fallback simply does not fire.
+// for js at all in Go. rawdns_js.mx provides the js rawLookupHost, which
+// reports "no answer" so the caller's fallback simply does not fire.
 package net
 
 import (
@@ -18,36 +18,42 @@ import (
 	"syscall"
 )
 
-rawDNSAddr []byte
-rawDNSInited bool
+// rawDNS is the resolved nameserver, reached through a pointer so the lazy load
+// fills an object instead of rebinding a package variable.
+type rawDNSState struct{
+	addr []byte
+}
+
+rawDNSAddr = &rawDNSState{}
+
+// rawDNSInited is the one-shot state for this package's lazy setup. It is
+// reached through a pointer so the flag is a field of an object, not a
+// rebinding of a package variable.
+type rawDNSInitedState struct{
+	done bool
+}
+
+rawDNSInited = &rawDNSInitedState{}
 
 func ensureRawDNS() {
-	if rawDNSInited {
-		return
-	}
-	rawDNSInited = true
-	rawDNSAddr = []byte{127, 0, 0, 1}
+	if rawDNSInited.done { return }
+	rawDNSInited.done = true
+	rawDNSAddr.addr = []byte{127, 0, 0, 1}
 	data, err := os.ReadFile("/etc/resolv.conf")
-	if err != nil {
-		return
-	}
+	if err != nil { return }
 	i := 0
 	for i < len(data) {
 		start := i
-		for i < len(data) && data[i] != '\n' {
-			i++
-		}
+		for i < len(data) && data[i] != '\n' { i++ }
 		line := data[start:i]
-		if i < len(data) {
-			i++
-		}
+		if i < len(data) { i++ }
 		if len(line) > 11 && string(line[:11]) == "nameserver " {
 			ns := line[11:]
-			for len(ns) > 0 && (ns[len(ns)-1] == ' ' || ns[len(ns)-1] == '\t' || ns[len(ns)-1] == '\r') {
-				ns = resize(ns, len(ns)-1)
+			for len(ns) > 0 && (ns[len(ns) - 1] == ' ' || ns[len(ns) - 1] == '\t' || ns[len(ns) - 1] == '\r') {
+				ns = resize(ns, len(ns) - 1)
 			}
 			if ip := rawParseIPv4(ns); ip != nil {
-				rawDNSAddr = []byte{ip[0], ip[1], ip[2], ip[3]}
+				rawDNSAddr.addr = []byte{ip[0], ip[1], ip[2], ip[3]}
 				return
 			}
 		}
@@ -60,21 +66,15 @@ func rawParseIPv4(s []byte) (rb []byte) {
 	v := 0
 	for i := 0; i <= len(s); i++ {
 		if i == len(s) || s[i] == '.' {
-			if v > 255 || p > 3 {
-				return nil
-			}
+			if v > 255 || p > 3 { return nil }
 			parts[p] = byte(v)
 			p++
 			v = 0
-		} else if s[i] >= '0' && s[i] <= '9' {
-			v = v*10 + int32(s[i]-'0')
-		} else {
+		} else if s[i] >= '0' && s[i] <= '9' { v = v * 10 + int32(s[i] - '0') } else {
 			return nil
 		}
 	}
-	if p != 4 {
-		return nil
-	}
+	if p != 4 { return nil }
 	return parts
 }
 
@@ -82,56 +82,36 @@ func rawParseIPv4(s []byte) (rb []byte) {
 func rawLookupHost(host string) (rbyte [][]byte) {
 	ensureRawDNS()
 	fd, err4 := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
-	if err4 != nil {
-		return nil
-	}
+	if err4 != nil { return nil }
 	defer syscall.Close(fd)
-
 	tv := syscall.Timeval{Sec: 5}
 	syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
-
-	sa := &syscall.SockaddrInet4{Port: 53, Addr: rawDNSAddr}
-	if err3 := syscall.Connect(fd, sa); err3 != nil {
-		return nil
-	}
-
+	sa := &syscall.SockaddrInet4{Port: 53, Addr: rawDNSAddr.addr}
+	if err3 := syscall.Connect(fd, sa); err3 != nil { return nil }
 	// Build DNS A-record query.
 	var pkt []byte
 	pkt = push(pkt, 0xAB, 0xCD) // ID
 	pkt = push(pkt, 0x01, 0x00) // flags: recursion desired
 	pkt = push(pkt, 0x00, 0x01) // 1 question
 	pkt = push(pkt, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00) // 0 answer/auth/additional
-
 	// Encode QNAME.
 	j := 0
 	for j < len(host) {
 		dot := j
-		for dot < len(host) && host[dot] != '.' {
-			dot++
-		}
-		pkt = push(pkt, byte(dot-j))
+		for dot < len(host) && host[dot] != '.' { dot++ }
+		pkt = push(pkt, byte(dot - j))
 		pkt = push(pkt, host[j:dot]...)
 		j = dot + 1
 	}
-	pkt = push(pkt, 0x00)       // root
+	pkt = push(pkt, 0x00) // root
 	pkt = push(pkt, 0x00, 0x01) // QTYPE A
 	pkt = push(pkt, 0x00, 0x01) // QCLASS IN
-
-	if err2 := syscall.Sendto(fd, pkt, 0, sa); err2 != nil {
-		return nil
-	}
-
+	if err2 := syscall.Sendto(fd, pkt, 0, sa); err2 != nil { return nil }
 	buf := []byte{:512}
 	n, _, err1 := syscall.Recvfrom(fd, buf, 0)
-	if err1 != nil || n < 12 {
-		return nil
-	}
-
-	anCount := int32(buf[6])<<8 | int32(buf[7])
-	if anCount == 0 {
-		return nil
-	}
-
+	if err1 != nil || n < 12 { return nil }
+	anCount := int32(buf[6]) << 8 | int32(buf[7])
+	if anCount == 0 { return nil }
 	// Skip question section.
 	pos := 12
 	for pos < n {
@@ -139,33 +119,26 @@ func rawLookupHost(host string) (rbyte [][]byte) {
 			pos++
 			break
 		}
-		if buf[pos]&0xC0 == 0xC0 {
+		if buf[pos] & 0xC0 == 0xC0 {
 			pos += 2
 			break
 		}
 		pos += int32(buf[pos]) + 1
 	}
 	pos += 4 // QTYPE + QCLASS
-
 	// Parse answer records.
 	var addrs [][]byte
-	for a := 0; a < anCount && pos+10 < n; a++ {
-		if buf[pos]&0xC0 == 0xC0 {
-			pos += 2
-		} else {
-			for pos < n && buf[pos] != 0 {
-				pos += int32(buf[pos]) + 1
-			}
+	for a := 0; a < anCount && pos + 10 < n; a++ {
+		if buf[pos] & 0xC0 == 0xC0 { pos += 2 } else {
+			for pos < n && buf[pos] != 0 { pos += int32(buf[pos]) + 1 }
 			pos++
 		}
-		if pos+10 > n {
-			break
-		}
-		rtype := int32(buf[pos])<<8 | int32(buf[pos+1])
-		rdlen := int32(buf[pos+8])<<8 | int32(buf[pos+9])
+		if pos + 10 > n { break }
+		rtype := int32(buf[pos]) << 8 | int32(buf[pos + 1])
+		rdlen := int32(buf[pos + 8]) << 8 | int32(buf[pos + 9])
 		pos += 10
-		if rtype == 1 && rdlen == 4 && pos+4 <= n {
-			s := fmt.Sprintf("%d.%d.%d.%d", buf[pos], buf[pos+1], buf[pos+2], buf[pos+3])
+		if rtype == 1 && rdlen == 4 && pos + 4 <= n {
+			s := fmt.Sprintf("%d.%d.%d.%d", buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3])
 			addr := []byte{:len(s)}
 			copy(addr, s)
 			addrs = push(addrs, addr)

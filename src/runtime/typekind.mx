@@ -2,13 +2,12 @@ package runtime
 
 // Minimal type introspection for interface equality and hashmap hashing.
 // Replaces the reflectlite dependency in runtime.
-// These constants and types mirror internal/reflectlite but are defined
-// locally to break the runtime→reflectlite→runtime cycle.
+// These constants and types mirror internal/reflectlite but are defined locally
+// to break the runtime→reflectlite→runtime cycle.
 //
 // CRITICAL: struct layouts must exactly match those in
-// internal/reflectlite/type.mx - the compiler generates type descriptors
-// in that format.
-
+// internal/reflectlite/type.mx - the compiler generates type descriptors in
+// that format.
 import (
 	"array"
 	"unsafe"
@@ -46,80 +45,79 @@ enum (
 	KindStruct
 )
 
-kindMask       uint8 = 31
-flagNamed      uint8 = 32
+kindMask uint8 = 31
+
+flagNamed uint8 = 32
+
 flagComparable = 64
-flagIsBinary   = 128
+
+flagIsBinary = 128
 
 // RawType is the base type descriptor. All type descriptors start with this.
-type RawType struct {
+type RawType struct{
 	meta uint8
 }
 
 // rtElemType: named, chan, slice, array, map - types with elem pointer.
 // Layout: meta(1) pad(1) numMethod(2) pad(4) ptrTo(8) elem(8) = 24 bytes
-type rtElemType struct {
+type rtElemType struct{
 	RawType
 	numMethod uint16
-	ptrTo     *RawType
-	elem      *RawType
+	ptrTo *RawType
+	elem *RawType
 }
 
 // rtPtrType: pointer types - no ptrTo field.
 // Layout: meta(1) pad(1) numMethod(2) pad(4) elem(8) = 16 bytes
-type rtPtrType struct {
+type rtPtrType struct{
 	RawType
 	numMethod uint16
-	elem      *RawType
+	elem *RawType
 }
 
 // rtArrayType: array types.
-// Layout: meta(1) pad(1) numMethod(2) pad(4) ptrTo(8) elem(8) arrayLen(8) slicePtr(8) = 40 bytes
-type rtArrayType struct {
+// Layout: meta(1) pad(1) numMethod(2) pad(4) ptrTo(8) elem(8) arrayLen(8)
+// slicePtr(8) = 40 bytes
+type rtArrayType struct{
 	rtElemType
 	arrayLen uintptr
 	slicePtr *RawType
 }
 
 // rtStructType: struct types. Does NOT have elem field - has pkgpath instead.
-// Layout: meta(1) pad(1) numMethod(2) pad(4) ptrTo(8) pkgpath(8) size(4) numField(2) pad(2) fields(...)
-type rtStructType struct {
+// Layout: meta(1) pad(1) numMethod(2) pad(4) ptrTo(8) pkgpath(8) size(4)
+// numField(2) pad(2) fields(...)
+type rtStructType struct{
 	RawType
 	numMethod uint16
-	ptrTo     *RawType
-	pkgpath   *byte
-	size      uint32
-	numField  uint16
+	ptrTo *RawType
+	pkgpath *byte
+	size uint32
+	numField uint16
 }
 
 // structFieldBase is the address of a struct type's first field descriptor.
 // The descriptors follow the fixed header in the same allocation - a flexible
-// array member in C terms - so the offset is the struct's own size and no extent
-// appears in a type.
+// array member in C terms - so the offset is the struct's own size and no
+// extent appears in a type.
 func structFieldBase(t *rtStructType) (p unsafe.Pointer) {
 	return unsafe.Add(unsafe.Pointer(t), unsafe.Sizeof(rtStructType{}))
 }
 
 // rtStructFieldDesc is a struct field descriptor.
-type rtStructFieldDesc struct {
+type rtStructFieldDesc struct{
 	fieldType *RawType
-	data      unsafe.Pointer
+	data unsafe.Pointer
 }
 
 func (t *RawType) IsNamed() (r0 bool) {
-	if uintptr(unsafe.Pointer(t))&0b11 != 0 {
-		return false
-	}
-	return t.meta&flagNamed != 0
+	if uintptr(unsafe.Pointer(t)) & 0b11 != 0 { return false }
+	return t.meta & flagNamed != 0
 }
 
 func (t *RawType) Kind() (r0 Kind) {
-	if t == nil {
-		return Invalid
-	}
-	if tag := uintptr(unsafe.Pointer(t)) & 0b11; tag != 0 {
-		return KindPointer
-	}
+	if t == nil { return Invalid }
+	if tag := uintptr(unsafe.Pointer(t)) & 0b11; tag != 0 { return KindPointer }
 	return Kind(t.meta & kindMask)
 }
 
@@ -219,17 +217,13 @@ func (t *RawType) MaxLen() (r0 uintptr) {
 		return unsafe.Sizeof(uintptr(0))
 	case KindArray:
 		m := t.Elem().MaxLen()
-		if m == ^uintptr(0) {
-			return ^uintptr(0)
-		}
+		if m == ^uintptr(0) { return ^uintptr(0) }
 		return m * uintptr(t.ArrayLen())
 	case KindStruct:
 		var sum uintptr
 		for i := int32(0); i < t.NumField(); i++ {
 			m := t.StructFieldType(i).MaxLen()
-			if m == ^uintptr(0) {
-				return ^uintptr(0)
-			}
+			if m == ^uintptr(0) { return ^uintptr(0) }
 			sum += m
 		}
 		return sum
@@ -238,17 +232,15 @@ func (t *RawType) MaxLen() (r0 uintptr) {
 	}
 }
 
-// underlying returns the underlying type. For named types, follows the
-// elem pointer in the namedType/elemType layout to the underlying type.
+// underlying returns the underlying type. For named types, follows the elem
+// pointer in the namedType/elemType layout to the underlying type.
 func (t *RawType) Underlying() (r0 *RawType) {
-	// Follow the whole named chain: a type alias (type A = B) can emit
-	// A -> B -> struct, so one step is not enough for layout accessors.
+	// Follow the whole named chain: a type alias (type A = B) can emit A -> B
+	// -> struct, so one step is not enough for layout accessors.
 	for t.IsNamed() {
 		// namedType has same layout as elemType: elem is at the same offset.
 		t = (*rtElemType)(unsafe.Pointer(t)).elem
-		if t == nil {
-			return nil
-		}
+		if t == nil { return nil }
 	}
 	return t
 }
@@ -302,19 +294,15 @@ func (t *RawType) StructFieldName(i int32) (s string) {
 	// skip flags byte
 	p = (*uint8)(unsafe.Add(unsafe.Pointer(p), 1))
 	// skip varint-encoded offset
-	for {
+	for  {
 		b := *p
 		p = (*uint8)(unsafe.Add(unsafe.Pointer(p), 1))
-		if b&0x80 == 0 {
-			break
-		}
+		if b & 0x80 == 0 { break }
 	}
 	start := unsafe.Pointer(p)
 	n := int32(0)
-	for {
-		if *(*uint8)(unsafe.Add(start, uintptr(n))) == 0 {
-			break
-		}
+	for  {
+		if *(*uint8)(unsafe.Add(start, uintptr(n))) == 0 { break }
 		n++
 	}
 	out := []byte{:n}
@@ -335,12 +323,10 @@ func (t *RawType) StructFieldOffset(i int32) (r0 uintptr) {
 	// read varint-encoded offset
 	var offset uintptr
 	var shift uint32
-	for {
+	for  {
 		b := *p
-		offset |= uintptr(b&0x7f) << shift
-		if b&0x80 == 0 {
-			break
-		}
+		offset |= uintptr(b & 0x7f) << shift
+		if b & 0x80 == 0 { break }
 		shift += 7
 		p = (*uint8)(unsafe.Add(unsafe.Pointer(p), 1))
 	}

@@ -1,5 +1,4 @@
 //:build alloc_trace
-
 package runtime
 
 import (
@@ -14,8 +13,8 @@ import (
 // an instrumented build reports which source sites actually allocate.
 //
 // The whole file is selected by the alloc_trace tag, so a build that does not
-// ask for instrumentation carries neither the tables nor the exported
-// readers - alloc_trace_off.mx supplies the no-op logAlloc instead.
+// ask for instrumentation carries neither the tables nor the exported readers -
+// alloc_trace_off.mx supplies the no-op logAlloc instead.
 
 // maxAllocSites bounds the tables. -print-allocs numbers one site per matching
 // allocation, so this only has to exceed the number of distinct matched sites
@@ -27,17 +26,15 @@ maxAllocSites = int32(8192)
 // build that never calls logAlloc never pays for them, and the root arena
 // outlives every function frame (a frame arena is released at return).
 allocCounters []uint64
+
 allocSizes []uint64
+
 numAllocSites int32
 
 func allocTraceTables() {
-	if allocCounters != nil {
-		return
-	}
+	if allocCounters != nil { return }
 	a := RootArena()
-	if a == nil {
-		return
-	}
+	if a == nil { return }
 	bytes := uintptr(maxAllocSites) * 8
 	allocCounters = rawSliceU64(uintptr(ArenaAlloc(a, bytes)), maxAllocSites)
 	allocSizes = rawSliceU64(uintptr(ArenaAlloc(a, bytes)), maxAllocSites)
@@ -45,18 +42,12 @@ func allocTraceTables() {
 
 //:noinline
 func logAlloc(siteID int32, size uintptr) {
-	if siteID < 0 || siteID >= maxAllocSites {
-		return
-	}
+	if siteID < 0 || siteID >= maxAllocSites { return }
 	allocTraceTables()
-	if allocCounters == nil {
-		return
-	}
+	if allocCounters == nil { return }
 	allocCounters[siteID]++
 	allocSizes[siteID] += uint64(size)
-	if siteID >= numAllocSites {
-		numAllocSites = siteID + 1
-	}
+	if siteID >= numAllocSites { numAllocSites = siteID + 1 }
 }
 
 // PrintAllocCounters writes one line per site that recorded an allocation:
@@ -65,9 +56,7 @@ func logAlloc(siteID int32, size uintptr) {
 // instead reads the tables through the exported pointers below.
 func PrintAllocCounters() {
 	for i := int32(0); i < numAllocSites; i++ {
-		if allocCounters[i] == 0 {
-			continue
-		}
+		if allocCounters[i] == 0 { continue }
 		tracePuts(2, "allocsite ")
 		traceU64(2, uint64(i))
 		tracePuts(2, " count=")
@@ -99,9 +88,7 @@ func PrintTopAllocSites(k int32) {
 		var best int32 = -1
 		var bestBytes uint64
 		for i := int32(0); i < numAllocSites; i++ {
-			if allocCounters[i] == 0 {
-				continue
-			}
+			if allocCounters[i] == 0 { continue }
 			skip := false
 			for _, m := range marked {
 				if m == i {
@@ -109,17 +96,13 @@ func PrintTopAllocSites(k int32) {
 					break
 				}
 			}
-			if skip {
-				continue
-			}
+			if skip { continue }
 			if allocSizes[i] > bestBytes {
 				best = i
 				bestBytes = allocSizes[i]
 			}
 		}
-		if best < 0 {
-			break
-		}
+		if best < 0 { break }
 		tracePuts(2, "alloctop ")
 		traceU64(2, uint64(best))
 		tracePuts(2, " count=")
@@ -142,9 +125,7 @@ func PrintTopAllocSites(k int32) {
 // numbers it had collected. An instrument whose report is unreachable is not an
 // instrument.
 func allocBeforeExit() {
-	if allocCounters == nil || numAllocSites == 0 {
-		return
-	}
+	if allocCounters == nil || numAllocSites == 0 { return }
 	PrintAllocCounters()
 }
 
@@ -152,46 +133,34 @@ func allocBeforeExit() {
 
 //export __moxie_alloc_counters_ptr
 func allocCountersPtr() (p uintptr) {
-	if allocCounters == nil {
-		return 0
-	}
+	if allocCounters == nil { return 0 }
 	return uintptr(unsafe.Pointer(&allocCounters[0]))
 }
 
 //export __moxie_alloc_sizes_ptr
 func allocSizesPtr() (p uintptr) {
-	if allocSizes == nil {
-		return 0
-	}
+	if allocSizes == nil { return 0 }
 	return uintptr(unsafe.Pointer(&allocSizes[0]))
 }
 
 //export __moxie_alloc_n_sites
-func allocNSites() (n int32) {
-	return numAllocSites
-}
+func allocNSites() (n int32) { return numAllocSites }
 
 //export __moxie_total_alloc
-func allocTotalAlloc() (n uint64) {
-	return totalAlloc
-}
+func allocTotalAlloc() (n uint64) { return totalAlloc }
 
 //export __moxie_mallocs
-func allocMallocs() (n uint64) {
-	return mallocs
-}
+func allocMallocs() (n uint64) { return mallocs }
 
 // allocHeapPtr reports the bytes handed out in the arenas on the current
-// function arena stack - the live working set. There is no single heap break
-// in the arena model, and the OS-committed size is a reservation (the root
-// arena maps its full capacity up front), so the used offsets are the
-// meaningful quantity.
+// function arena stack - the live working set. There is no single heap break in
+// the arena model, and the OS-committed size is a reservation (the root arena
+// maps its full capacity up front), so the used offsets are the meaningful
+// quantity.
 //
 //export __moxie_heap_ptr
 func allocHeapPtr() (n uintptr) {
-	if domainRoot == nil {
-		return 0
-	}
+	if domainRoot == nil { return 0 }
 	for i := int32(0); i <= domainRoot.fnTop; i++ {
 		n += allocArenaUsed(domainRoot.fnStack[i])
 	}
@@ -199,18 +168,12 @@ func allocHeapPtr() (n uintptr) {
 }
 
 func allocArenaUsed(a *Arena) (n uintptr) {
-	if a == nil {
-		return 0
-	}
-	for i := int32(0); i < a.nregions; i++ {
-		n += a.regions[i].off
-	}
+	if a == nil { return 0 }
+	for i := int32(0); i < a.nregions; i++ { n += a.regions[i].off }
 	// Region 0's offset starts past the arena header and the region registry.
 	// dataOff is per arena: the root arena's first region carries the domain
 	// tables, so the process-wide standard offset would over-subtract it.
 	ov := a.dataOff
-	if n >= ov {
-		n -= ov
-	}
+	if n >= ov { n -= ov }
 	return n
 }

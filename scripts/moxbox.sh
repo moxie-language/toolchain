@@ -63,7 +63,13 @@ set -u
 # other, which is what the old single name forced.
 UNIT="${MXBOX_UNIT:-mxbuild}"
 systemctl --user stop "$UNIT.scope" 2>/dev/null
+# Build scratch goes to disk, never /tmp: /tmp is tmpfs here, and a Go build's
+# $WORK plus a linker's temporaries fill it.
+TMPDIR="${MXC_TMPDIR:-$HOME/mxc-builds/tmp}"
+mkdir -p "$TMPDIR" 2>/dev/null || true
+export TMPDIR
 if [ $# -eq 0 ]; then
 	exec systemd-run --user --scope --quiet --collect --unit="$UNIT" -- "${SHELL:-/bin/sh}"
 fi
+
 exec systemd-run --user --scope --quiet --collect --unit="$UNIT" -- "$@"

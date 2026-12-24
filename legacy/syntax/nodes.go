@@ -37,6 +37,8 @@ func (*node) aNode()           {}
 // package PkgName; DeclList[0], DeclList[1], ...
 type File struct {
 	Pragma    Pragma
+	// Comments is every comment in the file, in source order.
+	Comments  []*Comment
 	PkgName   *Name
 	DeclList  []Decl
 	EOF       Pos
@@ -355,6 +357,11 @@ type (
 		List   []Stmt
 		Rbrace Pos
 		stmt
+		// HasComment is set when a comment was collected between the braces. A
+		// printer cannot recover this from positions without depending on where
+		// the scanner happens to stop inside a comment, and a block that holds a
+		// comment cannot be printed on one line.
+		HasComment bool
 	}
 
 	ExprStmt struct {
@@ -481,7 +488,13 @@ const (
 )
 
 type Comment struct {
-	Kind CommentKind
+	// Slash is the position of the // or /* that opens the comment.
+	Slash Pos
+	// Text is the comment text including the opening // or /* and the
+	// closing */ for a block comment. It is verbatim: the printer decides
+	// where it goes and how it is wrapped, so nothing is normalised here.
 	Text string
+	// Kind is a hint the printer fills in; the parser leaves it Above.
+	Kind CommentKind
 	Next *Comment
 }

@@ -253,43 +253,51 @@ Flags:
   -print-ir      print LLVM IR to stdout
 ```
 
-External dependencies are auto-fetched during build if not present locally.
+A package that is present is resolved locally. A repository that is absent and
+**not pinned** is cloned from `https://<repo>` into `$MOXIEPATH` on demand; a
+failed clone stops the build with the URL and the reason. A pinned repository
+is read from `$MOXIEPATH/.refs/<repo>/<ref>` at the pinned commit.
+
 Package resolution order:
 
-1. Direct paths (`.`, `./`, `../`, absolute)
-2. `replace` directives from `moxie.mod`
-3. Module-relative paths (module prefix match)
-4. `~/moxie/<import-path>` (fetched git repos)
-5. `$MOXIEROOT/src/<import-path>` (stdlib)
-6. `$MOXIEROOT/src/vendor/<import-path>` (vendored)
+1. Direct paths (`.`, `./`, `../`, absolute) and bare directories
+2. `$MOXIEROOT/src/<import-path>` (stdlib)
+3. `$MOXIEROOT/src/vendor/<import-path>` (stdlib-vendored)
+4. The build root's own tree, relative to the repository root
+5. The repository layout: `$MOXIEPATH/<repo>` (default `~/moxie`), first two
+   components of the import path; a `MANIFEST` pin is materialised under
+   `$MOXIEPATH/.refs/<repo>/<ref>`, an absent unpinned repo is cloned here
+6. `vendor/` in the build root
+7. Installed source from the mxinstall cache
+8. `moxielang.dev/pkg/<path>` -> `$MOXIEROOT/pkg/<path>` (compiler support)
 
-### `moxie fetch`
+### `moxie get`
 
-Fetch all dependencies declared in `moxie.mod`.
-
-```
-moxie fetch
-```
-
-Reads `require` directives from `moxie.mod`, clones repos via HTTPS into
-`~/moxie/<import-path>`, checks out the specified version tag.
-Recursively fetches transitive dependencies.
-
-Per-repository lock files prevent concurrent version checkouts from parallel builds.
-
-### `moxie update`
-
-Remove cached build artifacts from older compiler versions.
+Fetch a repository and pin the revision in `MANIFEST`.
 
 ```
-moxie update          # remove old version caches
-moxie update --all    # also rebuild all packages with current compiler
+moxie get git.smesh.lol/nostr
 ```
 
-Cache is stored under `~/moxie/cache/mxc-<version>/`. When the compiler is
-updated, `moxie update` removes cache directories from previous versions.
-With `--all`, it also recompiles every cached package so subsequent builds
-are instant.
+The pin is a `require <repo> <ref>` line; `MANIFEST` may also carry a
+`require ( ... )` block. `moxie get` is the only command that writes a pin, and
+the build reads it to choose which checkout of a sibling repository to use.
+
+### `moxie install`
+
+Fetch, compile and cache one external package plus its `.mxh`.
+
+```
+moxie install git.smesh.lol/somepkg
+```
+
+The source is cloned under the mxinstall cache, compiled for the current
+target, and recorded with its source hash, compiler version and triple.
+`moxie cache list` shows what is installed; `moxie cache clean` removes it.
+
+There is no `moxie fetch` and no `moxie update`. A version bump removes stale
+build directories on the next run because the cache key includes the compiler
+version, the compiler hash, the compiler binary hash and the target.
 
 ### `moxie cache clean`
 
@@ -332,17 +340,29 @@ moxie/
 
 ```
 ~/moxie/
-  github.com/user/pkg/      fetched git repo (inspectable, cd-able)
-  git.smesh.lol/somepkg/    fetched git repo
+  git.smesh.lol/somepkg/    sibling repository checkout (inspectable, cd-able)
+  github.com/user/pkg/      sibling repository checkout
   cache/
-    mxc-1.7.0/              current compiler version cache
+    mxc-<version>-<compiler-hash>-<binary-hash>-<os>-<arch>/
       pkg/
         errors/
-          af275306.bc        compiled bitcode
-          af275306.mxh       type header (protocol)
+          <hash>.bc          compiled bitcode
+          <hash>.mxh         type header
         fmt/
           ...
-    mxc-1.6.0/              old version (removed by `moxie update`)
+```
+
+The exact cache directory name is produced by the compiler: version, compiler
+hash, compiler binary hash, target OS and target arch. A new compiler therefore
+never reads another compiler's objects.
+
+The install cache is separate, under `$GOCACHE/mxinstall`:
+
+```
+$GOCACHE/mxinstall/
+  src/<import-path>/          cloned source
+  protocols/<import-path>.mxh protocol header
+  <triple>/<import-path>/     cached binary and .meta
 ```
 
 ### Cache Files
@@ -352,27 +372,27 @@ moxie/
   exported types, functions, constants, and methods. Used to type-check
   against a dependency without recompiling its source.
 
-Versioned dependencies include the version tag in the filename:
-`<hash>_v1.2.3.bc`, `<hash>_v1.2.3.mxh`.
+## No Module File
 
-## Module File (`moxie.mod`)
+There is no module file. A `moxie.mod` or `go.mod` in the tree is ignored for
+resolution. A checkout belongs to the repository named by its first two path
+components under `MOXIEPATH` (default `~/moxie`), and its import path is that
+repository path plus the directory inside it.
+
+Revision pins live in `MANIFEST` at the build root:
 
 ```
-module github.com/user/myapp
+require git.smesh.lol/nostr v1.2.3
 
 require (
-    github.com/user/libfoo v0.3.0
-    git.smesh.lol/somepkg
-)
-
-replace (
-    github.com/user/libfoo => ../libfoo
+    git.smesh.lol/nostr   v1.2.3
+    git.smesh.lol/somepkg v0.3.0
 )
 ```
 
-- `module` - declares the module's import path
-- `require` - lists dependencies with optional version tags
-- `replace` - redirects imports to local paths or alternate repos
+`moxie get <repo>` fetches and writes the pin. A `vendor/` directory in the
+build root still takes precedence over the sibling checkout for the packages
+it contains.
 
 ## .mxh Format
 
