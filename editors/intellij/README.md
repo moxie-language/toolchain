@@ -53,10 +53,21 @@ One type, `Moxie`, with a target:
 - **native**: `mxtogo emit`, then `go build`, then runs the binary in the run
   console.
 
-Settings (Settings > Tools > ... via `MoxieSettings`, stored in `moxie.xml`):
-`mxtogo` path, `MOXIEROOT`, `tinygo` path, the Go 1.26 bin directory TinyGo
-needs, and the JS shim path. All default to something sensible: `mxtogo` and
-`tinygo` from `PATH`, `MOXIEROOT` at `~/moxie/git.smesh.lol/moxie`.
+Settings > Languages & Frameworks > Moxie (`MoxieConfigurable`, stored in
+`moxie.xml`): `mxtogo` path, `MOXIEROOT`, `tinygo` path, the Go 1.26 bin
+directory TinyGo needs, the JS shim path and `moxiefmt`. Empty means the default:
+`mxtogo`, `tinygo` and `moxiefmt` are looked for in `~/.local/bin`,
+`/usr/local/bin`, `/usr/bin` and `/bin`, `MOXIEROOT` is
+`~/moxie/git.smesh.lol/moxie`, and the shim is
+`<MOXIEROOT>/tests/mxtogo/moxie.js`.
+
+The Go bin directory is used for TinyGo only. `mxtogo` embeds the `go/types` of
+the toolchain that built it and refuses a newer `go` on PATH, so the two cannot
+share one.
+
+The native run target uses `mxtogo build`, so it benefits from the
+transpiled-source cache: an unchanged program is one `go build`, and a one-file
+edit recompiles only what changed.
 
 ## What the parser covers, and what it does not
 

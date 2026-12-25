@@ -35,6 +35,17 @@ cp -r "$here/resources/." "$out/classes/"
 version=$(sed -n 's/^version=//p' "$here/plugin.properties" 2>/dev/null || true)
 [ -n "${version:-}" ] || version=0.1.0
 
+# Stamp the version into the descriptor COPY. IntelliJ reads <version> from
+# META-INF/plugin.xml, not from the zip or jar name, and with no tag it shows
+# 0.0.0 - which makes "which build is loaded" unanswerable from the Plugins
+# list. The repository copy carries no version so it cannot go stale.
+sed -i "s|<vendor>moxie</vendor>|<vendor>moxie</vendor>\n    <version>${version}</version>|" \
+    "$out/classes/META-INF/plugin.xml"
+grep -q "<version>${version}</version>" "$out/classes/META-INF/plugin.xml" || {
+    echo "build: could not stamp the version into plugin.xml" >&2
+    exit 1
+}
+
 # Name the zip by the IDE it was built against: an IDE bumps
 # package-local API every release, so a jar that compiles on 242 is not
 # evidence that it loads on 243.
