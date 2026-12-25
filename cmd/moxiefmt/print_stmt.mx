@@ -112,8 +112,13 @@ func (p *printer) stmt(s syntax.Stmt) {
 	if s.IsNil() { return }
 	p.before(s.Pos())
 	p.indentTo(p.indent)
+	line0 := p.lines
 	p.stmtInline(s)
-	p.trailingComment(s.Pos().Line())
+	// A statement that wrapped cannot carry a comment at the end of its first
+	// line: on the next run the comment is on a line the statement no longer
+	// starts on, so it migrates. Leave it to the comment flush, which puts it
+	// above the following statement every time.
+	if p.lines == line0 { p.trailingComment(s.Pos().Line()) }
 	p.newline()
 	// Code has been printed since the last comment, so a later comment has no
 	// line gap to preserve against it.
@@ -134,6 +139,30 @@ func (p *printer) stmtInline(s syntax.Stmt) {
 	case syntax.StmtAssign: v, _ := syntax.AsAssignStmt(s); p.assignStmt(v)
 	case syntax.StmtReturn:
 		v, _ := syntax.AsReturnStmt(s)
+		// A return whose list runs past the margin puts the first value beside
+		// the keyword and every following one on its own indented line: the
+		// statement reads as one list, and no line leaves the margin.
+		if !v.Results.IsNil() && v.Results.KindOf() == syntax.ExprList {
+			l, _ := syntax.AsListExpr(v.Results)
+			if int32(len(l.ElemList)) > 1 {
+				t := newSub(p)
+				t.out([]byte("return "))
+				t.expr(v.Results)
+				fits := t.col <= maxWidth && t.next == p.next && t.lines == p.lines
+				t.releaseSub(t)
+				if !fits {
+					p.out([]byte("return "))
+					p.expr(l.ElemList[0])
+					for i := int32(1); i < int32(len(l.ElemList)); i++ {
+						p.out([]byte{','})
+						p.newline()
+						p.indentTo(p.indent + 1)
+						p.expr(l.ElemList[i])
+					}
+					return
+				}
+			}
+		}
 		p.out([]byte("return"))
 		if !v.Results.IsNil() {
 			p.out([]byte{' '})
