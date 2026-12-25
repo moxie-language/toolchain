@@ -115,12 +115,17 @@ public final class MoxieRunConfiguration extends RunConfigurationBase<RunConfigu
             tinygoCmd = "PATH=" + q(s.goBinDir()) + ":$PATH " + tinygoCmd;
         }
         b.append("cd ").append(q(state.programDir)).append('\n');
-        b.append(q(s.mxtogo())).append(" emit -o ").append(q(out)).append(" .\n");
-        b.append("cd ").append(q(out)).append('\n');
         if ("native".equals(state.target)) {
-            b.append("go build -o ./prog .\n");
-            b.append("./prog\n");
+            // mxtogo build keeps a transpiled-source cache keyed on the input
+            // closure: an unchanged program costs one `go build` (0.2 s) instead
+            // of a full transpile, and a one-file edit recompiles only what
+            // changed. The emitted Go lives in the cache's work directory, so
+            // the program directory no longer fills with generated source.
+            b.append(q(s.mxtogo())).append(" build -o ").append(q(out + "/prog")).append(" .\n");
+            b.append(q(out + "/prog")).append('\n');
         } else {
+            b.append(q(s.mxtogo())).append(" emit -o ").append(q(out)).append(" .\n");
+            b.append("cd ").append(q(out)).append('\n');
             b.append(tinygoCmd)
                     // wasm has no threads scheduler; TinyGo rejects the flag on
                     // this target, so it is native-only.

@@ -1,20 +1,51 @@
 // mxtogo is the Moxie to Go transpiler.
 //
-//	mxtogo ast <dir>    print the loaded package graph and the main package files
-//	mxtogo emit <dir>   transpile the package in <dir> to Go under -o
+//	mxtogo ast <dir>     print the loaded package graph and the main package files
+//	mxtogo emit <dir>    transpile the package in <dir> to Go under -o
+//	mxtogo build [dir]   transpile and compile, like `go build`
+//	mxtogo run [dir]     transpile, compile and run, like `go run`
+//
+// build and run keep a transpiled-source cache: emission is deterministic, so
+// unchanged inputs reuse the Go tree from a previous run and only `go build`
+// runs. See cache.go.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"go/format"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"moxie/mxtogo"
 )
 
 func usage() {
-	fmt.Fprintf(os.Stderr, "usage: %s <ast|emit> [flags] <dir>\n", os.Args[0])
+	fmt.Fprintf(os.Stderr, `usage: %[1]s <command> [flags] <dir>
+
+  ast    load the package in <dir> and print its files, or with -src its rewritten source
+  emit   transpile the package in <dir> to Go under -o
+  build  transpile and compile, like go build: -o names the binary
+  run    transpile, compile and run: the arguments after <dir> go to the program
+
+common flags:
+  -v            print every loaded package
+  -x            print the commands as they run
+  -target t     host (default), wasm, or a tinygo target name
+  -goos, -goarch
+  -test         include _test.mx files and the generated test main
+  -all          emit every loaded package (stdlib sweep)
+
+build and run only:
+  -o file       binary path (build); default is the directory name in the cwd
+  -cache dir    transpiled-source cache (default: $MOXIE_MXTOGO_CACHE, else
+                $XDG_CACHE_HOME/mxtogo, else ~/.cache/mxtogo)
+  -a            ignore the cache and transpile everything again
+
+`, os.Args[0])
 	os.Exit(2)
 }
 
@@ -23,8 +54,11 @@ func main() {
 		usage()
 	}
 	cmd := os.Args[1]
+	if cmd == "-h" || cmd == "--help" || cmd == "help" {
+		usage()
+	}
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	out := fs.String("o", "", "output directory (emit)")
+	out := fs.String("o", "", "output directory (emit) or binary path (build)")
 	verbose := fs.Bool("v", false, "print every loaded package")
 	src := fs.Bool("src", false, "print the rewritten source of the main package")
 	goos := fs.String("goos", "linux", "target GOOS")
@@ -32,56 +66,215 @@ func main() {
 	target := fs.String("target", "host", "output target: host, wasm, or a tinygo target name")
 	test := fs.Bool("test", false, "include _test.mx files and the generated test main")
 	all := fs.Bool("all", false, "emit every loaded package (stdlib sweep)")
+	cacheFlag := fs.String("cache", "", "transpiled-source cache directory")
+	force := fs.Bool("a", false, "ignore the transpiled-source cache")
+	ex := fs.Bool("x", false, "print the commands as they run")
 	fs.Parse(os.Args[2:])
-	if fs.NArg() != 1 {
-		usage()
-	}
-	dir := fs.Arg(0)
 
 	if *target == "wasm" && *goos == "linux" && *goarch == "amd64" {
 		*goos, *goarch = "js", "wasm"
 	}
-	var p *mxtogo.Program
-	var err error
-	if *test {
-		p, err = mxtogo.LoadTargetTest(dir, *goos, *goarch, *target)
-	} else {
-		p, err = mxtogo.LoadTargetNamed(dir, *goos, *goarch, *target)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-
-	p.EmitAll = *all
 
 	switch cmd {
-	case "ast":
-		for _, pkg := range p.Packages() {
-			selected := pkg == p.Main || *verbose
-			if !selected {
-				continue
-			}
-			fmt.Printf("package %s (%s) %s\n", pkg.Name, pkg.ImportPath, pkg.Dir)
-			for _, f := range pkg.Files {
-				fmt.Printf("  %s\n", p.Fset.Position(f.Pos()).Filename)
-				if *src {
-					if err := format.Node(os.Stdout, p.Fset, f); err != nil {
-						fmt.Fprintf(os.Stderr, "print: %v\n", err)
-					}
-				}
-			}
+	case "ast", "emit":
+		if fs.NArg() != 1 {
+			usage()
 		}
-	case "emit":
+		dir := fs.Arg(0)
+		p, err := load(dir, *goos, *goarch, *target, *test)
+		if err != nil {
+			fatal(err)
+		}
+		p.EmitAll = *all
+		if cmd == "ast" {
+			printAST(p, *verbose, *src)
+			return
+		}
 		if *out == "" {
-			fmt.Fprintln(os.Stderr, "mxtogo emit: -o is required")
-			os.Exit(1)
+			fatal(errors.New("mxtogo emit: -o is required"))
 		}
 		if err := mxtogo.Emit(p, *out); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			fatal(err)
 		}
+	case "build", "run":
+		runBuild(cmd, fs, *out, *verbose, *test, *all, *target, *goos, *goarch, *cacheFlag, *force, *ex)
 	default:
 		usage()
 	}
+}
+
+func load(dir, goos, goarch, target string, test bool) (*mxtogo.Program, error) {
+	if test {
+		return mxtogo.LoadTargetTest(dir, goos, goarch, target)
+	}
+	return mxtogo.LoadTargetNamed(dir, goos, goarch, target)
+}
+
+func printAST(p *mxtogo.Program, verbose, src bool) {
+	for _, pkg := range p.Packages() {
+		if pkg != p.Main && !verbose {
+			continue
+		}
+		fmt.Printf("package %s (%s) %s\n", pkg.Name, pkg.ImportPath, pkg.Dir)
+		for _, f := range pkg.Files {
+			fmt.Printf("  %s\n", p.Fset.Position(f.Pos()).Filename)
+			if src {
+				if err := format.Node(os.Stdout, p.Fset, f); err != nil {
+					fmt.Fprintf(os.Stderr, "print: %v\n", err)
+				}
+			}
+		}
+	}
+}
+
+// runBuild is `build` and `run`: transpile (through the cache), compile, and for
+// run also execute. The transpiled tree lives in the cache's work directory so
+// two builds of the same target share it; `go build` then sees unchanged inputs
+// and reuses its own build cache.
+func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all bool,
+	target, goos, goarch, cacheFlag string, force, ex bool) {
+	dir := "."
+	args := fs.Args()
+	if len(args) > 0 && args[0] != "--" {
+		dir = args[0]
+		args = args[1:]
+	}
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		fatal(err)
+	}
+
+	root := os.Getenv("MOXIEROOT")
+	path := os.Getenv("MOXIEPATH")
+	tool := mxtogo.ToolFingerprint()
+	scope := mxtogo.Scope(absDir, target, goos, goarch, test, all)
+
+	cacheRoot, err := mxtogo.CacheRoot(cacheFlag)
+	if err != nil {
+		fatal(err)
+	}
+	cache := &mxtogo.Cache{Root: cacheRoot}
+	workDir := filepath.Join(cacheRoot, "work", scope)
+
+	hit := false
+	if !force {
+		if in, err := cache.LoadState(scope); err == nil && in != nil {
+			if why := in.Mismatch(tool, absDir, target, goos, goarch, root, path, test, all); why == "" {
+				if key, kerr := in.Key(); kerr == nil {
+					written, rerr := cache.RestoreTree(key, workDir)
+					if rerr == nil {
+						hit = true
+						say(verbose, "mxtogo: cache hit %s (%d files restored)", key[:12], written)
+					}
+				}
+			} else {
+				say(verbose, "mxtogo: cache miss: %s", why)
+			}
+		}
+	}
+
+	if !hit {
+		p, lerr := load(absDir, goos, goarch, target, test)
+		if lerr != nil {
+			fatal(lerr)
+		}
+		p.EmitAll = all
+		if err := os.RemoveAll(workDir); err != nil {
+			fatal(err)
+		}
+		if err := mxtogo.Emit(p, workDir); err != nil {
+			fatal(err)
+		}
+		in, rerr := mxtogo.Record(p, tool, absDir, target, goos, goarch, root, path, test, all)
+		if rerr != nil {
+			fatal(rerr)
+		}
+		if key, kerr := in.Key(); kerr == nil {
+			if serr := cache.StoreTree(key, workDir); serr != nil {
+				fmt.Fprintf(os.Stderr, "mxtogo: cache store failed: %v\n", serr)
+			}
+			if serr := cache.SaveState(scope, in); serr != nil {
+				fmt.Fprintf(os.Stderr, "mxtogo: cache state failed: %v\n", serr)
+			}
+		}
+	}
+
+	bin := outFlag
+	if cmd == "run" {
+		if bin == "" {
+			bin = filepath.Join(workDir, "prog")
+		}
+	} else if bin == "" {
+		bin = filepath.Base(absDir)
+	}
+	if abs, aerr := filepath.Abs(bin); aerr == nil {
+		bin = abs
+	}
+	// `go build -o <dir>` writes the binary INSIDE that directory. A default
+	// output name that collides with a directory is therefore not a warning: it
+	// would drop the binary into the source tree, where it changes the source
+	// directory's listing and evicts the transpiled-source cache every run.
+	if cmd == "build" {
+		if fi, serr := os.Stat(bin); serr == nil && fi.IsDir() {
+			fatal(fmt.Errorf("mxtogo build: output %q is a directory: pass -o to name the binary", bin))
+		}
+	}
+
+	goTool := os.Getenv("MOXIE_GO")
+	if goTool == "" {
+		goTool = "go"
+	}
+	buildArgs := []string{"build", "-o", bin, "."}
+	if ex {
+		fmt.Fprintf(os.Stderr, "+ (cd %s && %s %s)\n", workDir, goTool, strings.Join(buildArgs, " "))
+	}
+	if cmd == "run" && goos != "linux" && goos != "darwin" && goos != "windows" {
+		fatal(fmt.Errorf("mxtogo run: a %s/%s build cannot be executed here: use build and run it on its own host, or the wasm dev server", goos, goarch))
+	}
+	build := exec.Command(goTool, buildArgs...)
+	build.Dir = workDir
+	build.Stdout = os.Stdout
+	build.Stderr = os.Stderr
+	// The emitted tree is target-specific: build constraints select different
+	// files per GOOS/GOARCH, so the compiler has to be told the target too.
+	build.Env = append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch)
+	if err := build.Run(); err != nil {
+		fatal(fmt.Errorf("mxtogo %s: go build: %w", cmd, err))
+	}
+
+	if cmd == "build" {
+		if verbose {
+			fmt.Fprintf(os.Stderr, "mxtogo: wrote %s\n", bin)
+		}
+		return
+	}
+
+	if ex {
+		fmt.Fprintf(os.Stderr, "+ %s %s\n", bin, strings.Join(args, " "))
+	}
+	prog := exec.Command(bin, args...)
+	prog.Stdin = os.Stdin
+	prog.Stdout = os.Stdout
+	prog.Stderr = os.Stderr
+	if err := prog.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			os.Exit(exitErr.ExitCode())
+		}
+		fatal(fmt.Errorf("mxtogo run: %w", err))
+	}
+}
+
+func say(verbose bool, format string, args ...any) {
+	if verbose {
+		fmt.Fprintf(os.Stderr, format+"\n", args...)
+	}
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, err)
+	os.Exit(1)
 }
