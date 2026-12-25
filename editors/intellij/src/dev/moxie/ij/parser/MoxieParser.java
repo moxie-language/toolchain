@@ -266,11 +266,16 @@ public final class MoxieParser implements PsiParser {
         for (int i = 0; i < 256; i++) {
             IElementType t = b.rawLookup(i);
             if (t == null) return false;
+            if (t == com.intellij.psi.TokenType.WHITE_SPACE) continue;
             if (t == LPAREN) {
                 depth++;
             } else if (t == RPAREN) {
                 depth--;
-                if (depth == 0) return b.rawLookup(i + 1) == IDENTIFIER;
+                if (depth == 0) {
+                    int j = i + 1;
+                    while (b.rawLookup(j) == com.intellij.psi.TokenType.WHITE_SPACE) j++;
+                    return b.rawLookup(j) == IDENTIFIER;
+                }
             }
         }
         return false;
@@ -381,7 +386,29 @@ public final class MoxieParser implements PsiParser {
 
     /** True when an identifier here is a declared name with a type after it. */
     private boolean nameThenType(PsiBuilder b) {
-        return b.getTokenType() == IDENTIFIER && isTypeStart(b.rawLookup(1));
+        return b.getTokenType() == IDENTIFIER && isTypeStart(lookAhead(b, 1));
+    }
+
+    /**
+     * The n-th significant token from the cursor, whitespace skipped.
+     *
+     * <p>rawLookup() indexes raw tokens, and in a real PsiBuilder the whitespace
+     * between two words is one of them - so rawLookup(1) is almost always
+     * whitespace, not the next word. Every lookahead in this parser went through
+     * it, which meant "is a type after this name" was always false and every
+     * parameter, result and field name was parsed as a type. The harness that
+     * "verified" the old code stripped whitespace, so it agreed with the bug.
+     */
+    private IElementType lookAhead(PsiBuilder b, int n) {
+        int seen = 0;
+        for (int i = 0; i < 256; i++) {
+            IElementType t = b.rawLookup(i);
+            if (t == null) return null;
+            if (t == com.intellij.psi.TokenType.WHITE_SPACE) continue;
+            if (seen == n) return t;
+            seen++;
+        }
+        return null;
     }
 
     private void parseType(PsiBuilder b) {
