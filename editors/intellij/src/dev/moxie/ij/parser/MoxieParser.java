@@ -209,10 +209,11 @@ public final class MoxieParser implements PsiParser {
         // group is the only parenthesised thing a func can be followed by and
         // still have a name, so the lookahead after the group is what decides.
         if (b.getTokenType() == LPAREN && receiverAhead(b)) {
+            // Parsed as a parameter list, not skipped: skipping left the
+            // receiver's type with no TYPE_EXPR around it, so `(he *headerError)`
+            // had a name and no type as far as the colouring was concerned.
             PsiBuilder.Marker r = b.mark();
-            b.advanceLexer();
-            while (!b.eof() && b.getTokenType() != RPAREN) b.advanceLexer();
-            expect(b, RPAREN, "expected ')'");
+            parseParams(b);
             r.done(RECEIVER);
         }
         // At package scope a func always declares, and its name is whatever
