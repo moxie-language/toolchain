@@ -77,37 +77,20 @@ public final class MoxieTypeAnnotator implements Annotator {
      * a parameter or field there. The NAME_DECL check is what keeps
      * `func(w io.Writer)` and `(n int64)` from colouring `w` and `n`.
      */
+    /**
+     * True when the identifier is a direct child of a TYPE_EXPR.
+     *
+     * <p>Deliberately the parent, not an ancestor: a parameter, result or field
+     * name sits under NAME_DECL inside PARAM/RESULT/FIELD, and walking up to
+     * "anything inside a type" colours those names because the enclosing
+     * declaration contains a type too. A type reference's own identifier is a
+     * direct child of the TYPE_EXPR the parser wraps around it, at every nesting
+     * level - `[]io.Reader`, `*T`, `map[string]T` each get their own.
+     */
     private static boolean inTypePosition(PsiElement element) {
-        PsiElement up = element.getParent();
-        while (up != null) {
-            IElementType type = up.getNode() == null ? null : up.getNode().getElementType();
-            if (type == MoxieElementTypes.NAME_DECL) {
-                return false;
-            }
-            if (type == MoxieElementTypes.TYPE_EXPR) {
-                return true;
-            }
-            // The receiver's name is never wrapped in NAME_DECL (the parser
-            // skips the group), and a parameter, result or field name is the
-            // first identifier in its slot whatever the tree says. An identifier
-            // that leads a declaration slot is a name; the ones after it are
-            // types.
-            if (type == MoxieElementTypes.RECEIVER || type == MoxieElementTypes.PARAM
-                    || type == MoxieElementTypes.RESULT || type == MoxieElementTypes.FIELD) {
-                return !leadsDeclarationSlot(element, up);
-            }
-            if (type == MoxieElementTypes.BLOCK || type == MoxieElementTypes.FUNC_DECL) {
-                return false;
-            }
-            up = up.getParent();
-        }
-        return false;
-    }
-
-    /** True when this identifier is the first leaf of the declaration slot. */
-    private static boolean leadsDeclarationSlot(PsiElement element, PsiElement slot) {
-        PsiElement leaf = PsiTreeUtil.getDeepestFirst(slot);
-        return leaf == element;
+        PsiElement parent = element.getParent();
+        return parent != null && parent.getNode() != null
+                && parent.getNode().getElementType() == MoxieElementTypes.TYPE_EXPR;
     }
 
     /** The name a `type` or `enum` declaration introduces. */
