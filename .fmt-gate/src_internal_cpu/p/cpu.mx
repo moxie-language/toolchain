@@ -1,0 +1,256 @@
+// Copyright 2017 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package cpu implements processor feature detection used by the Go standard
+// library.
+package cpu
+
+// DebugOptions is set to true by the runtime if the OS supports reading GODEBUG
+// early in runtime startup.
+// This should not be changed after it is initialized.
+DebugOptions bool
+
+// The booleans in X86 contain the correspondingly named cpuid feature bit.
+// HasAVX and HasAVX2 are only set if the OS does support XMM and YMM registers
+// in addition to the cpuid feature bit being set.
+// The struct is padded to avoid false sharing.
+X86 struct{
+	HasAES bool
+	HasADX bool
+	HasAVX bool
+	HasAVX2 bool
+	HasAVX512F bool
+	HasAVX512BW bool
+	HasAVX512VL bool
+	HasBMI1 bool
+	HasBMI2 bool
+	HasERMS bool
+	HasFSRM bool
+	HasFMA bool
+	HasOSXSAVE bool
+	HasPCLMULQDQ bool
+	HasPOPCNT bool
+	HasRDTSCP bool
+	HasSHA bool
+	HasSSE3 bool
+	HasSSSE3 bool
+	HasSSE41 bool
+	HasSSE42 bool
+}
+
+// The booleans in ARM contain the correspondingly named cpu feature bit.
+// The struct is padded to avoid false sharing.
+ARM struct{
+	HasVFPv4 bool
+	HasIDIVA bool
+	HasV7Atomics bool
+}
+
+// The booleans in ARM64 contain the correspondingly named cpu feature bit.
+// The struct is padded to avoid false sharing.
+ARM64 struct{
+	HasAES bool
+	HasPMULL bool
+	HasSHA1 bool
+	HasSHA2 bool
+	HasSHA512 bool
+	HasSHA3 bool
+	HasCRC32 bool
+	HasATOMICS bool
+	HasCPUID bool
+	HasDIT bool
+	IsNeoverse bool
+}
+
+// The booleans in Loong64 contain the correspondingly named cpu feature bit.
+// The struct is padded to avoid false sharing.
+Loong64 struct{
+	HasLSX bool
+	HasLASX bool
+	HasCRC32 bool
+	HasLAMCAS bool
+	HasLAM_BH bool
+}
+
+// support 128-bit vector extension support 256-bit vector extension support CRC
+// instruction support AMCAS[_DB].{B/H/W/D} support AM{SWAP/ADD}[_DB].{B/H}
+// instruction
+MIPS64X struct{
+	HasMSA bool
+}
+
+// MIPS SIMD architecture
+
+// For ppc64(le), it is safe to check only for ISA level starting on ISA v3.00,
+// since there are no optional categories. There are some exceptions that also
+// require kernel support to work (darn, scv), so there are feature bits for
+// those as well. The minimum processor requirement is POWER8 (ISA 2.07).
+// The struct is padded to avoid false sharing.
+PPC64 struct{
+	HasDARN bool
+	HasSCV bool
+	IsPOWER8 bool
+	IsPOWER9 bool
+	IsPOWER10 bool
+}
+
+// Hardware random number generator (requires kernel enablement) Syscall
+// vectored (requires kernel enablement) ISA v2.07 (POWER8) ISA v3.00 (POWER9)
+// ISA v3.1 (POWER10)
+S390X struct{
+	HasZARCH bool
+	HasSTFLE bool
+	HasLDISP bool
+	HasEIMM bool
+	HasDFP bool
+	HasETF3EH bool
+	HasMSA bool
+	HasAES bool
+	HasAESCBC bool
+	HasAESCTR bool
+	HasAESGCM bool
+	HasGHASH bool
+	HasSHA1 bool
+	HasSHA256 bool
+	HasSHA512 bool
+	HasSHA3 bool
+	HasVX bool
+	HasVXE bool
+	HasKDSA bool
+	HasECDSA bool
+	HasEDDSA bool
+}
+
+// z architecture mode is active [mandatory] store facility list extended
+// [mandatory] long (20-bit) displacements [mandatory] 32-bit immediates
+// [mandatory] decimal floating point ETF-3 enhanced message security assist
+// (CPACF) KM-AES{128,192,256} functions KMC-AES{128,192,256} functions
+// KMCTR-AES{128,192,256} functions KMA-GCM-AES{128,192,256} functions
+// KIMD-GHASH function K{I,L}MD-SHA-1 functions K{I,L}MD-SHA-256 functions
+// K{I,L}MD-SHA-512 functions K{I,L}MD-SHA3-{224,256,384,512} and
+// K{I,L}MD-SHAKE-{128,256} functions vector facility. Note: the runtime sets
+// this when it processes auxv records.
+// vector-enhancements facility 1 elliptic curve functions NIST curves Edwards
+// curves
+
+// RISCV64 contains the supported CPU features and performance characteristics
+// for riscv64 platforms. The booleans in RISCV64, with the exception of
+// HasFastMisaligned, indicate the presence of RISC-V extensions.
+// The struct is padded to avoid false sharing.
+RISCV64 struct{
+	HasFastMisaligned bool
+	HasV bool
+	HasZbb bool
+}
+
+// Fast misaligned accesses Vector extension compatible with RVV 1.0 Basic
+// bit-manipulation extension
+
+// CPU feature variables are accessed by assembly code in various packages.
+//:linkname X86
+//:linkname ARM
+//:linkname ARM64
+//:linkname Loong64
+//:linkname MIPS64X
+//:linkname PPC64
+//:linkname S390X
+//:linkname RISCV64
+
+// Initialize examines the processor and sets the relevant variables above.
+// This is called by the runtime package early in program initialization, before
+// normal init functions are run. env is set by runtime if the OS supports cpu
+// feature options in GODEBUG.
+func Initialize(env []byte) {
+	initDo()
+	initProcessOptions(env)
+}
+
+// options contains the cpu debug options that can be used in GODEBUG.
+// Options are arch dependent and are added by the arch specific initDo
+// functions.
+// Features that are mandatory for the specific GOARCH should not be added to
+// options (e.g. SSE2 on amd64).
+options []option
+
+// Option names should be lower case. e.g. avx instead of AVX.
+type option struct{
+	Name []byte
+	Feature *bool
+	Specified bool
+	Enable bool
+}
+
+// whether feature value was specified in GODEBUG whether feature should be
+// enabled
+
+// initProcessOptions enables or disables CPU feature values based on the parsed
+// env string.
+// The env string is expected to be of the form
+// cpu.feature1=value1,cpu.feature2=value2...
+// where feature names is one of the architecture specific list stored in the
+// cpu packages options variable and values are either 'on' or 'off'.
+// If env contains cpu.all=off then all cpu features referenced through the
+// options variable are disabled. Other feature names and values result in
+// warning messages.
+func initProcessOptions(env []byte) {
+	field: for env != "" {
+		field := ""
+		i := indexByte(env, ',')
+		if i < 0 { field, env = env, "" } else {
+			field, env = env[:i], env[i + 1:]
+		}
+		if len(field) < 4 || field[:4] != "cpu." { continue }
+		i = indexByte(field, '=')
+		if i < 0 {
+			print("GODEBUG: no value specified for \"", field, "\"\n")
+			continue
+		}
+		key, value := field[4:i], field[i + 1:] // e.g. "SSE2", "on"
+		var enable bool
+		switch value {
+		case "on":
+			enable = true
+		case "off":
+			enable = false
+		default:
+			print("GODEBUG: value \"", value, "\" not supported for cpu option \"", key, "\"\n")
+			continue field
+		}
+		if key == "all" {
+			for oi := range options {
+				options[oi].Specified = true
+				options[oi].Enable = enable
+			}
+			continue field
+		}
+		for oj := range options {
+			if options[oj].Name == key {
+				options[oj].Specified = true
+				options[i].Enable = enable
+				continue field
+			}
+		}
+		print("GODEBUG: unknown cpu feature \"", key, "\"\n")
+	}
+	for _, o := range options {
+		if !o.Specified { continue }
+		if o.Enable && !*o.Feature {
+			print("GODEBUG: can not enable \"", o.Name, "\", missing CPU support\n")
+			continue
+		}
+		*o.Feature = o.Enable
+	}
+}
+
+// indexByte returns the index of the first instance of c in s, or -1 if c is
+// not present in s.
+// indexByte is semantically the same as [strings.IndexByte].
+// We copy this function because "internal/cpu" should not have external
+// dependencies.
+func indexByte(s []byte, c byte) (res int32) {
+	for i := 0; i < len(s); i++ {
+		if s[i] == c { return i }
+	}
+	return -1
+}

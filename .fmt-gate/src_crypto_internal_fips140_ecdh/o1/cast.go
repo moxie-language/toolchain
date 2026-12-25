@@ -1,0 +1,4 @@
+package ecdh
+
+func fipsSelfTest() {
+}

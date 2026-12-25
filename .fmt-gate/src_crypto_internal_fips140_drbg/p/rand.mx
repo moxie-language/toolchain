@@ -1,0 +1,98 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package drbg provides cryptographically secure random bytes usable by FIPS
+// code. In FIPS mode it uses an SP 800-90A Rev. 1 Deterministic Random Bit
+// Generator (DRBG). Otherwise, it uses the operating system's random number
+// generator.
+package drbg
+
+import (
+	"crypto/internal/fips140"
+	"crypto/internal/randutil"
+	"crypto/internal/sysrand"
+	"moxielang.dev/pkg/mxutil"
+	"io"
+)
+
+// Read fills b with cryptographically secure random bytes. In FIPS mode, it
+// uses an SP 800-90A Rev. 1 Deterministic Random Bit Generator (DRBG).
+// Otherwise, it uses the operating system's random number generator.
+func Read(b []byte) {
+	if !fips140.Enabled {
+		sysrand.Read(b)
+		return
+	}
+	// At every read, 128 random bits from the operating system are mixed as
+	// additional input, to make the output as strong as non-FIPS randomness.
+	// This is not credited as entropy for FIPS purposes, as allowed by Section
+	// 8.7.2: "Note that a DRBG does not rely on additional input to provide
+	// entropy, even though entropy could be provided in the additional input".
+	additionalInput := []byte{:SeedSize}
+	sysrand.Read(additionalInput)
+	// Moxie closures capture nothing, so the LOAD callback entropy.Depleted
+	// used to take is inlined here: read 48 bytes from the entropy source and
+	// instantiate the DRBG from them.
+	seed := []byte{:48}
+	sysrand.Read(seed)
+	drbg := NewCounter(seed)
+	// The output cursor is an offset into b, and Generate fills a scratch that
+	// is copied back. drbg.Generate(b[:size], ...) filled a COPY - a sub-slice
+	// is a copy under the slice rule - so Read returned zero bytes: every
+	// Miller-Rabin base in RSA key generation came out zero, was rejected as
+	// out-of-range, and the prime search never terminated.
+	buf := []byte{:maxRequestSize}
+	off := int32(0)
+	for off < int32(len(b)) {
+		size := min(int32(len(b)) - off, maxRequestSize)
+		chunk := resize(buf, size)
+		if reseedRequired := drbg.Generate(chunk, additionalInput); reseedRequired {
+			// See SP 800-90A Rev. 1, Section 9.3.1, Steps 6-8, as explained in
+			// Section 9.3.2: if Generate reports a reseed is required, the
+			// additional input is passed to Reseed along with the entropy and
+			// then nulled before the next Generate call.
+			sysrand.Read(seed)
+			drbg.Reseed(seed, additionalInput)
+			additionalInput = nil
+			continue
+		}
+		mxutil.CopyRange(b, off, chunk, 0, size)
+		off += size
+	}
+}
+
+// DefaultReader is a sentinel type, embedded in the default
+// [crypto/rand.Reader], used to recognize it when passed to APIs that accept a
+// rand io.Reader.
+type DefaultReader interface{
+	defaultReader()
+}
+
+// ReadWithReader uses Reader to fill b with cryptographically secure random
+// bytes. It is intended for use in APIs that expose a rand io.Reader.
+//
+// If Reader is not the default Reader from crypto/rand,
+// [randutil.MaybeReadByte] and [fips140.RecordNonApproved] are called.
+func ReadWithReader(r io.Reader, b []byte) (ret0 error) {
+	if _, ok := r.(DefaultReader); ok {
+		Read(b)
+		return nil
+	}
+	fips140.RecordNonApproved()
+	randutil.MaybeReadByte(r)
+	_, err := io.ReadFull(r, b)
+	return err
+}
+
+// ReadWithReaderDeterministic is like ReadWithReader, but it doesn't call
+// [randutil.MaybeReadByte] on non-default Readers.
+func ReadWithReaderDeterministic(r io.Reader, b []byte) (ret0 error) {
+	if _, ok := r.(DefaultReader); ok {
+		Read(b)
+		return nil
+	}
+	fips140.RecordNonApproved()
+	_, err := io.ReadFull(r, b)
+	return err
+}

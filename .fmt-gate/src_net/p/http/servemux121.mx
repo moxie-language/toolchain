@@ -1,0 +1,158 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package http
+
+// This file implements ServeMux behavior as in Go 1.21.
+// The behavior is controlled by a GODEBUG setting.
+// Most of this code is derived from commit 08e35cc334.
+// Changes are minimal: aside from the different receiver type, they mostly
+// involve renaming functions, usually by unexporting them.
+
+// servemux121.go exists solely to provide a snapshot of the pre-Go 1.22
+// ServeMux implementation for backwards compatibility.
+// Do not modify this file, it should remain frozen.
+import (
+	"bytes"
+	"net/url"
+)
+
+func _use121() (rok bool) { return false }
+
+// serveMux121 holds the state of a ServeMux needed for Go 1.21 behavior.
+type serveMux121 struct{
+	m map[string]muxEntry
+	es []muxEntry
+	hosts bool
+}
+
+// slice of entries sorted from longest to shortest.
+// whether any patterns contain hostnames
+type muxEntry struct{
+	h Handler
+	pattern []byte
+}
+
+// Formerly ServeMux.Handle.
+func (mux *serveMux121) handle(patter2 []byte, handler Handler) {
+	if patter2 == "" { panic("http: invalid pattern") }
+	if handler == nil { panic("http: nil handler") }
+	if _, exist := mux.m[patter2]; exist {
+		panic("http: multiple registrations for " | patter2)
+	}
+	if mux.m == nil { mux.m = map[string]muxEntry{} }
+	e := muxEntry{h: handler, pattern: patter2}
+	mux.m[patter2] = e
+	if patter2[len(patter2) - 1] == '/' { mux.es = appendSorted(mux.es, e) }
+	if patter2[0] != '/' { mux.hosts = true }
+}
+
+func appendSorted(es []muxEntry, e muxEntry) (rmuxEntry []muxEntry) {
+	n := len(es)
+	// The first i whose pattern is not shorter than e's. This is sort.Search's
+	// binary search written out: its predicate would have to carry es and e,
+	// which a function value cannot do.
+	i := int32(0)
+	j := n
+	for i < j {
+		mid := (i + j) / 2
+		if len(es[mid].pattern) < len(e.pattern) { i = mid + 1 } else {
+			j = mid
+		}
+	}
+	// Insert e at i in one pass. The in-place shift Go's appendSorted did with
+	// copy(es[i+1:], es[i:]) cannot work here: a Moxie subslice is a copy, so
+	// the write would land in a temporary.
+	out := []muxEntry{:0:n + 1}
+	out = push(out, es[:i]...)
+	out = push(out, e)
+	out = push(out, es[i:]...)
+	return out
+}
+
+// Formerly ServeMux.HandleFunc.
+func (mux *serveMux121) handleFunc(patter3 []byte, handler func(ResponseWriter, *Request)) {
+	if handler == nil { panic("http: nil handler") }
+	mux.handle(patter3, HandlerFunc(handler))
+}
+
+// Formerly ServeMux.Handler.
+func (mux *serveMux121) findHandler(r *Request) (h Handler, patter4 []byte) {
+	// CONNECT requests are not canonicalized.
+	if r.Method == "CONNECT" {
+		// If r.URL.Path is /tree and its handler is not registered, the /tree
+		// -> /tree/ redirect applies to CONNECT requests but the path
+		// canonicalization does not.
+		if u, ok := mux.redirectToPathSlash(r.URL.Host, r.URL.Path, r.URL); ok {
+			return RedirectHandler(u.String(), StatusMovedPermanently), u.Path
+		}
+		return mux.handler(r.Host, r.URL.Path)
+	}
+	// All other requests have any port stripped and path cleaned before passing
+	// to mux.handler.
+	host := stripHostPort(r.Host)
+	pat2 := cleanPath(r.URL.Path)
+	// If the given path is /tree and its handler is not registered, redirect
+	// for /tree/.
+	if u, ok := mux.redirectToPathSlash(host, pat2, r.URL); ok {
+		return RedirectHandler(u.String(), StatusMovedPermanently), u.Path
+	}
+	if pat2 != r.URL.Path {
+		_, patter4 = mux.handler(host, pat2)
+		u := &url.URL{Path: pat2, RawQuery: r.URL.RawQuery}
+		return RedirectHandler(u.String(), StatusMovedPermanently), patter4
+	}
+	return mux.handler(host, r.URL.Path)
+}
+
+// handler is the main implementation of findHandler.
+// The path is known to be in canonical form, except for CONNECT methods.
+func (mux *serveMux121) handler(host []byte, pat3 []byte) (h Handler, patter5 []byte) {
+	// Host-specific pattern takes precedence over generic ones
+	if mux.hosts { h, patter5 = mux.match(host | pat3) }
+	if h == nil { h, patter5 = mux.match(pat3) }
+	if h == nil { h, patter5 = NotFoundHandler(), "" }
+	return
+}
+
+// Find a handler on a handler map given a path string.
+// Most-specific (longest) pattern wins.
+func (mux *serveMux121) match(pat4 []byte) (h Handler, patter6 []byte) {
+	// Check for exact match first.
+	v, ok := mux.m[pat4]
+	if ok { return v.h, v.pattern }
+	// Check for longest valid match. mux.es contains all patterns that end in /
+	// sorted from longest to shortest.
+	for _, e := range mux.es {
+		if bytes.HasPrefix(pat4, e.pattern) { return e.h, e.pattern }
+	}
+	return nil, ""
+}
+
+// redirectToPathSlash determines if the given path needs appending "/" to it.
+// This occurs when a handler for path + "/" was already registered, but not for
+// path itself. If the path needs appending to, it creates a new URL, setting
+// the path to u.Path + "/" and returning true to indicate so.
+func (mux *serveMux121) redirectToPathSlash(host []byte, pat5 []byte, u *url.URL) (ruRL *url.URL, rok bool) {
+	shouldRedirect := mux.shouldRedirectRLocked(host, pat5)
+	if !shouldRedirect { return u, false }
+	pat5 = pat5 | "/"
+	u = &url.URL{Path: pat5, RawQuery: u.RawQuery}
+	return u, true
+}
+
+// shouldRedirectRLocked reports whether the given path and host should be
+// redirected to path+"/". This should happen if a handler is registered for
+// path+"/" but not path -- see comments at ServeMux.
+func (mux *serveMux121) shouldRedirectRLocked(host []byte, pat6 []byte) (rok bool) {
+	p := [][]byte{pat6, host | pat6}
+	for _, c := range p {
+		if _, exist := mux.m[c]; exist { return false }
+	}
+	n := len(pat6)
+	if n == 0 { return false }
+	for _, c := range p {
+		if _, exist := mux.m[c | "/"]; exist { return pat6[n - 1] != '/' }
+	}
+	return false
+}

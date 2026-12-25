@@ -1,0 +1,3853 @@
+package main
+
+import (
+	"os"
+	"runtime"
+	"unsafe"
+	"moxielang.dev/pkg/mxsrc"
+	"moxielang.dev/pkg/syntax"
+	"moxielang.dev/pkg/mxutil"
+	"moxielang.dev/pkg/token"
+	"moxielang.dev/pkg/types"
+)
+
+func silentErrh(err error) {
+}
+
+// collectParseError records a parse error with its position mapped back to the
+// FILE it came from. The parser reads one synthetic source per package - a
+// merged import header, then every file's body - so the line in the parsed text
+// is not a line in any file. concatLineToFile converts it, and without this a
+// `:=` rejection at main.mx:17:2 printed 16:3: one line early (the header is
+// shorter than the package clauses it replaced) and at the bracket rather than
+// the statement (the node stored the suffix token's position). Both halves are
+// fixed:
+// this mapping, and pexpr storing the operand's start in the suffix nodes.
+func collectParseError(err error) {
+	pe := err.Error()
+	if se, ok := err.(*syntax.Error); ok {
+		file, srcLine := concatLineToFile(int32(se.Pos.Line()))
+		if file != "" {
+			pe = file | ":" | simpleItoa(srcLine) | ":" | simpleItoa(int32(se.Pos.Col())) | ": " | se.Msg
+		}
+	}
+	growStrings(&cctx.parseErrors, pe)
+}
+
+// parseErrorReport renders the collected parse errors, so a failed parse names
+// the syntax error instead of leaving the reader with the unrelated symptoms of
+// a partial tree.
+func parseErrorReport() (s string) {
+	var errSegs strlist
+	errSegs.add("; parse error parseErrs=")
+	errSegs.add(simpleItoa(len(cctx.parseErrors)))
+	errSegs.add("\n")
+	for _, pe := range cctx.parseErrors {
+		errSegs.add("; ")
+		errSegs.add(pe)
+		errSegs.add("\n")
+	}
+	return joinStrs(errSegs)
+}
+
+type embedInfo struct{
+	path string
+	elemType string
+}
+
+// linkDataInfo is a //:linkdata binding: a package-level []byte whose storage
+// is an external symbol rather than a definition of our own.
+type linkDataInfo struct{
+	target string
+	length int32
+}
+
+// compileCtx holds all per-package compilation state and cross-package generic
+// declaration state. Allocated once at init and never reassigned; fields are
+// mutated through the pointer.
+type compileCtx struct{
+	tcPkg *types.TCPackage
+	durScopes int32
+	durBytes uint64
+	durBegUsed uint64
+	tcFile *syntax.File
+	tcMxh string
+	parseErrors []string
+	compileErrors []string
+	constErrN int32
+	constErrPkg []string
+	constErrMsg []string
+	constValMap int64ByStr
+	bindingConsts int64ByStr
+	embedVars embedByStr
+	linkDataVars linkDataByStr
+	linknameMap []strPair
+	externGlobals []strPair
+	wasmImportMap strsTab
+	tcPkgSrc []byte
+	compilePkgDir string
+	compileTargetTriple string
+	concatSourceMap []srcSpan
+	genericPkgLocalDecls declByStr
+	genericMethodInsts typeByStr
+	mxhGenerics setByStr
+	pkgGenerics []string
+	genericPkgScopes scopeByStr
+	sigDeclPkgImports []*types.TCPackage
+	typeDescPkgPath string
+	parseTypePkgScope *types.Scope
+	genManifestPath string
+	genManifestBuf []byte
+	genManifestN int32
+	genericFuncDecls declByStr
+	genericMethodDecls declByStr
+	memT0 int64
+	irResults []string
+	compileExportMap []strPair
+	compileArena *runtime.Arena
+	memberArena *runtime.Arena
+	recvClassArena *runtime.Arena
+	recvClassCache mxutil.StrTab
+	recvClassBusy bool
+	recvClassProvisional mxutil.StrTab
+	sovTypeCache mxutil.StrTab
+	scanDrainTick int32
+	parseArena *runtime.Arena
+	scanPhase int32
+	genericArena *runtime.Arena
+	scannedGeneric mxutil.StrTab
+	mxhLoaded strSetGrow
+	dispMethodsByPkg mxutil.StrTab
+	typeDB *TypeDB
+	dispIfaceMethods mxutil.StrTab
+	dispLastUse mxutil.StrTab
+	dispTier2Arena arenaByStr
+	ssaProbeNet uint64
+	peakRSSKB int64
+	peakAt string
+	emitDiag bool
+	blkDiagOn bool
+	blkDiagNano int64
+	blkDiagN int32
+	instrNano []int64
+	instrCount []int32
+	blkDiagT0 int64
+	binopNilX int32
+	binopRecNano int64
+	dispProviders []dispProvider
+	dispProvIndex mxutil.StrTab
+	pkgNeeds strsTab
+	buildArena *runtime.Arena
+	pkgByPath pkgTab
+	pkgOrder mxutil.StrTab
+	graphCacheBase string
+	curPkgIdx int32
+	arenaCheckBase uint64
+	loadArena *runtime.Arena
+	universe *types.UniverseState
+	irOutputFile string
+	curPkgPath string
+	synthFuncs ptrTab
+	lastMxhData string
+	shArenaRef *runtime.Arena
+	shArenaPrev uint64
+	checkArena *runtime.Arena
+	shOuter []string
+	localTypeReg typeByStr
+	localTypeTag strByTypeName
+	localTypeSeq int32
+}
+
+// The typecheck phase's RESULT is published here, not returned.
+//
+// A `*TCPackage` returned from a function is a pointer whose pointee the return
+// protocol must encode and decode into the caller's arena - the whole package
+// graph, its scope, and the universe behind it. That encode is the
+// 137-million-allocation walk recorded in 22.4e: `codecEncodeValue` recursing
+// until the stack ran out. Publishing through the context makes the boundary a
+// field store, so nothing graph-shaped crosses a return.
+
+// Fork C's attribution instrument: how much of the package arena's growth per
+// member comes from durable scopes (the state a body creates that must outlive
+// it) as opposed to the emitter's accumulators. Printed and zeroed on each EAF
+// line.
+
+// the 8 most recent const errors, as a ring
+
+// bindingConsts holds package-level BINDINGS whose initializer is an integer
+// literal. It is deliberately NOT constValMap: that map is also consulted while
+// typing call arguments, so putting a binding there made
+// `AllThreadsSyscall(sys_SETGID, ...)` take an int32 where uintptr was wanted.
+// Only the array-extent path reads this one (R39).
+
+// local var name -> C symbol from //:extern
+
+// genericMethodInsts maps a monomorphized method CLONE's symbol, prefixed with
+// the package whose module emitted it ("<caller>|<symbol>"), to the
+// instantiated receiver type it belongs to. Interface dispatch enumerates
+// implementations from type DECLARATIONS, and a generic declaration's methods
+// are never emitted standalone, so without this record a value boxed as
+// *hmacDRBG[sha256.Digest] matches no arm at all and the invoke silently falls
+// through to the zero value - the HMAC-DRBG produced 32 zero bytes and
+// randomPoint retried forever. The clone's own signature already carries the
+// substituted receiver; this keeps it reachable from the arm scan, which only
+// has member names to go on.
+
+// pkgPath -> generic decl names (from mxh) generic decl names collected for the
+// current package
+
+// sigDeclPkgImports: the import list of the package whose generic signature is
+// being resolved. A qualified type in that signature must resolve through THESE
+// imports. The package being compiled is not in Universe.Registry (only its
+// dependencies are), so Registry[pkgPath] is nil for it - that is why the first
+// attempt at this was inert. crypto/ecdsa imports
+// crypto/internal/fips140/ecdsa, also named `ecdsa`, and the global
+// LookupByName map then decided between them by map iteration order.
+
+// memT0 is the timestamp of the previous memLine call, so each phase line
+// carries the wall time since the one before it. G0 of
+// docs/plan-member-parallel.md turns on this number: ci-pre -> ci-tc is a
+// package's declaration pass, ci-ssa -> ci-free is its member loop, and tc-in
+// -> tc-out is the prepass typecheck. Written by memLine, which is a free
+// function, so the field is set through the pointer.
+
+// memberArena is the arena emitAllFunctions pushed for the member being built,
+// so a debug check can tell a durable scope that opens on it from one that
+// opens on a stale slot.
+
+// recvClassArena, recvClassCache and recvClassBusy are the per-package
+// receiver-write classification: an arena holding the method bodies of the type
+// being classified, the answer per member name, and a re-entry guard.
+// They live here rather than in a file-level global because a package global
+// may not be assigned outside init(); the query they serve is
+// recvWritesReceiver in ir_deepcopy.mx, and recvClassReset frees the arena when
+// the package's emit ends.
+
+// recvClassCache is a StrTab whose inserts run in a durable scope, so its
+// slices belong to the package arena: the classification runs with the member's
+// arena current, and a table that grew there would be reclaimed by that
+// member's reset while the next one still reads it.
+
+// recvClassProvisional marks the members whose live body was built for the
+// receiver-write classification, so the clone loop does not emit them without
+// their checks.
+
+// sovTypeCache remembers ssaIsSovereignNamedType's answer per type name for the
+// life of one package's emit. Without it the query re-runs for every mutating
+// method: it ranges the package's whole member map and walks each method of the
+// type transitively (ssaFuncHasReceiverWrite allocates a map per call).
+// Measured on this compiler's own build: 45% of the per-member time, 123.6s of
+// runtime's 266.4s and 205.5s of main's first 341 members.
+// The answer cannot change within a package once ensureRecvBodies has built the
+// type's methods, which the query does before it scans.
+
+// scanDrainTick counts scanGlobalTypesOf calls in this package. The scan
+// borrows the emitter's sovereign arena for every e.*() it makes, so its
+// scratch is abandoned there and has to be compacted. Doing that on EVERY
+// member cost 126ms a member on runtime and 227ms on math - a walk of the
+// group's whole live set, 251s of the 583s member total in the last measurement
+// - because the group grows with the package. Draining every eighth member
+// keeps the peak at eight members' scratch (measured 29MB a member on strconv
+// before the drain existed) and pays the walk an eighth as often; the package's
+// last drain runs after the member loop.
+
+// scanPhase distinguishes the whole-link typecheck pass (1) from the compile
+// pass (2). It exists because generic-AST retention has to be decided
+// differently in the two: during the typecheck pass a package's AST is parsed
+// for the benefit of packages compiled LATER, so one that nothing later can
+// instantiate from should not be retained at all.
+
+// scannedGeneric's insert runs in the ROOT arena: it records which packages
+// have been scanned, so it outlives every package arena.
+
+// mxhLoaded records packages whose graph was already materialized from mxh in
+// this process. loadMxhData allocates on the root arena, which is never
+// released, so loading the same package twice keeps two copies of its whole
+// graph for the life of the build - which the serial path did for every package
+// (whole-link pre-pass, then again per package).
+
+// dispMethodsByPkg is the mxh-derived dispatch index, FLAT: one key
+// "pkg|method" per non-generic method an mxh declares, plus one bare "pkg" key
+// carrying that package's method count (the presence marker that keeps
+// "indexed, no such method" distinct from "never indexed"). findIfaceImpls uses
+// it to skip packages that cannot contribute an impl of the method being
+// dispatched. Root arena, like its writes.
+
+// dispIfaceMethods: the closure's interface-method universe (tier-1 test).
+// dispLastUse: for each tier-2 package, the last package index that uses it
+// (transitively) in emission order - the release point.
+// dispTier2Arena: the arena each tier-2 package's graph currently lives in.
+// typeDB is the per-build type-resolution index (docs/type-db.md): facts keyed
+// nominally with per-kind forward/reverse edge tables. It is built from the
+// .mxh files without materialising a TCPackage.
+
+// dispProviders: one entry per method name any closure package declares,
+// holding the package keys that declare it; dispProvIndex maps the name to its
+// index so a dispatch's lookup stays one probe.
+// pkgNeeds: per package, the graphs that must be loaded for its typecheck and
+// emission (transitive imports plus the providers of its methods).
+// ssaProbeNet is the mapped-bytes value at the last SSA growth line. It lives
+// here because everything in this struct is written through cctx, a
+// package-level pointer, and a package global may not be mutated outside
+// init().
+
+// peakRSSKB / peakAt are the process high-water mark of resident memory and
+// what was running when it was set. The box kills or throttles on the PEAK, not
+// on the average, so the peak is the number a fix has to move - and a peak
+// without a name is a number nobody can aim at.
+
+// emitDiag turns on the per-function emission diagnostics (PH4, EAF, EAFU,
+// TIME, the segment profiler). They were unconditional, and each EAF line
+// called runtime.LiveArenaCap (a walk of every live arena) plus AllocHistogram
+// and rssKB: during the compiler's own `main` emission that walk is over
+// thousands of sovereign groups, per function, which is what the build was
+// spending its wall time on. Off by default; MOXIE_EMIT_DIAG=1 turns them back
+// on.
+
+// blkDiag times the sovereign compaction groom in the emit loop and prints it
+// per 64 blocks (MOXIE_BLK_DIAG=1). Separate from emitDiag on purpose:
+// turning on the per-function EAF block would distort the timing it is meant to
+// explain.
+
+// instrNano/instrCount accumulate emit time per instruction kind while
+// MOXIE_BLK_DIAG is on, so the DR line can name the kind that costs the wall
+// instead of guessing at it.
+// emit nanoseconds per instruction kind, when metered
+
+// blkDiagT0 is when the current member's emission started.
+
+// binopNilX counts SSABinOps whose left operand is nil (the recovery path in
+// emitBinOp scans the whole member for such an instruction), and binopRecNano
+// is the time that recovery path took.
+
+// buildArena is the build function's frame; per-package arena bookkeeping is
+// allocated there, never in a package compile arena that would die with the
+// package while the map entry survives. pkgByPath/pkgOrder/cacheBase let the
+// emitter load a dispatch provider on demand.
+
+// pkgOrder and dispLastUse are position tables over the link's package list.
+// They belong to the ROOT arena: they are created by the pre-pass, whose own
+// frame dies before the first package is compiled, and they are read until the
+// last. Growth happens at insert sites whose current arena is some frame that
+// dies, so every insert states the root.
+
+// dispIfaceMethods is the closure's interface-method universe (tier-1
+// classification), and loadArena is the arena a package's graph should be
+// materialised on when the build wants it releasable rather than resident for
+// the whole link. nil means the root arena, i.e. today's behaviour.
+
+// synthFuncs marks the declarations injectBuiltinString generated: they were
+// parsed from their own source with their own imports and then merged into the
+// user's file, so their positions cannot identify them (R36.2).
+
+// shadowing attribution (diagnostic; removed before merge)
+
+// checkArena is the arena the per-file checks run in, and shOuter is the
+// package-scoped enclosing name set they read (diagnostic + step 3).
+
+// localTypeReg maps the descriptor tail a FUNCTION-LOCAL named type produces
+// ("pkg.Name", the string typeDescName builds) to the type itself. Descriptors
+// are emitted from the tail text at module tail, long after the declaring
+// function returned, and a local type has no package-scope declaration for
+// typeFromTail to find: without this registry "named:trace.perP" came out as a
+// {i8 0, ptr null} stub and "slice:named:trace.perP" was emitted under a
+// DIFFERENT name (slice:basic:invalid), leaving the codec call's reference
+// dangling - internal/trace did not compile at all ("use of undefined value
+// '@reflect/types.type:slice:named:trace.perP'"). Entries live in
+// cctx.compileArena, so reading them at module tail is safe.
+
+// localTypeTag gives each function-local type declaration a unique
+// discriminator ("#1", "#2", ...) keyed by its TypeName. A local type's
+// Obj.Name is only "T", so two declarations named T in one package were ONE
+// type as far as the descriptor tail (named:main.T) and the instantiation
+// symbol (Ensure__main.T) were concerned: the second instantiation reused the
+// first body and the type checker then reported "cannot use value of type
+// []main.T as []main.T in assignment". The tag goes in the tail and the mangled
+// symbol only - Obj.Name stays T, so diagnostics keep the name the source used.
+
+// wasmSpawnTarget is one function reachable through spawn() on the wasm target.
+// The compiler assigns fnIdx; the parent passes it to bridge.spawn_domain and
+// the child's __spawn_entry switches on it. The list lives on the SSAPackage,
+// not on the compile context, so its lifetime is the package's: the per-package
+// arena is bulk-freed after compilation.
+type wasmSpawnTarget struct{
+	fn *SSAFunction
+	fnIdx int32
+	chanParamIdx []int32
+	scalarIdx []int32
+}
+
+// parameter positions that are channels parameter positions that are packed
+// scalars
+cctx *compileCtx
+
+func initCompileCtx() {
+	if cctx == nil { cctx = &compileCtx{} }
+	if cctx.genManifestBuf == nil { cctx.genManifestBuf = []byte{:1 << 20} }
+	// The const-error ring and the instruction meters are fixed-length by
+	// construction (8 slots, 40 instruction kinds), so they are slices of that
+	// length rather than array fields.
+	if cctx.constErrPkg == nil {
+		cctx.constErrPkg = []string{:8}
+		cctx.constErrMsg = []string{:8}
+		cctx.instrNano = []int64{:40}
+		cctx.instrCount = []int32{:40}
+	}
+	// The diagnostic switches belong HERE, not in the caller that initialises
+	// the main domain's context. A worker domain starts with its own nil cctx
+	// and builds one through this function, and package compiles run in
+	// workers, so setting them anywhere else left every worker with the
+	// diagnostics off - MOXIE_EMIT_DIAG and MOXIE_TIME_DIAG produced nothing
+	// useful from a build that spends its time inside one package.
+	cctx.emitDiag = getenv("MOXIE_EMIT_DIAG") != ""
+	cctx.blkDiagOn = getenv("MOXIE_BLK_DIAG") != ""
+}
+
+// recordGen appends one generic instantiation to the manifest requested with
+// -gen-manifest. It is the compiler's own inference result: explicit and
+// inferred calls both arrive here with concrete type arguments, which is why a
+// source rewriter must not try to infer them a second time.
+func manifestTypeName(t types.Type) (s string) {
+	if t == nil { return "?" }
+	if x := types.AsBasic(t); x != nil { return x.Name }
+	if x := types.AsNamed(t); x != nil {
+		if x.Obj == nil { return "?" }
+		if x.Obj.Pkg != nil && x.Obj.Pkg.Path != "" {
+			return x.Obj.Pkg.Path | "." | x.Obj.Name
+		}
+		return x.Obj.Name
+	}
+	if x := types.AsPointer(t); x != nil {
+		return "*" | manifestTypeName(x.Elem())
+	}
+	if x := types.AsSlice(t); x != nil {
+		return "[]" | manifestTypeName(x.Elem)
+	}
+	if x := types.AsArray(t); x != nil {
+		return "[" | irItoa64(x.Len) | "]" | manifestTypeName(x.Elem)
+	}
+	if x := types.AsTCMap(t); x != nil {
+		return "map[" | manifestTypeName(x.Key) | "]" | manifestTypeName(x.Elem)
+	}
+	if x := types.AsTCChan(t); x != nil {
+		return "chan " | manifestTypeName(x.Elem)
+	}
+	if x := types.AsTypeParam(t); x != nil {
+		if x.Obj == nil { return "?" }
+		return x.Obj.Name
+	}
+	if types.AsSignature(t) != nil { return "func" }
+	return "?"
+}
+
+func genSiteString(pos token.Pos) (s string) {
+	if !pos.IsKnown() { return "" }
+	f, l := concatLineToFile(int32(pos.Line()))
+	return f | ":" | simpleItoa(l) | ":" | simpleItoa(int32(pos.Col()))
+}
+
+func recordGen(kind string, pkg string, decl string, method string, caller string, args []types.Type, site token.Pos) {
+	initCompileCtx()
+	if cctx.genManifestPath == "" { return }
+	line := kind | "\t" | pkg | "\t" | decl | "\t" | method | "\t" | caller | "\t"
+	for i := 0; i < len(args); i++ {
+		if i > 0 { line = line | "," }
+		line = line | manifestTypeName(args[i])
+	}
+	line = line | "\t" | genSiteString(site)
+	// Copy into the manifest buffer allocated in the root arena. A slice held
+	// in cctx and grown here would land in the current function arena and
+	// dangle when the function returns.
+	if cctx.genManifestN + int32(len(line)) + 1 > int32(len(cctx.genManifestBuf)) {
+		return
+	}
+	for i := int32(0); i < int32(len(line)); i++ {
+		cctx.genManifestBuf[cctx.genManifestN] = line[i]
+		cctx.genManifestN++
+	}
+	cctx.genManifestBuf[cctx.genManifestN] = '\n'
+	cctx.genManifestN++
+}
+
+// resolveGenManifestFlag picks up -gen-manifest=PATH from the command line.
+// It is a side-channel for the distillation pipeline, not a build input.
+func resolveGenManifestFlag(args []string) {
+	var flag = "-gen-manifest="
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if len(a) >= len(flag) && a[:len(flag)] == flag {
+			cctx.genManifestPath = a[len(flag):]
+		}
+	}
+}
+
+// writeGenManifest writes the recorded requests, sorted, so two builds of the
+// same program produce the same file. Failures are silent: the manifest is a
+// diagnostic surface, never a build gate.
+func writeGenManifest() {
+	if cctx == nil || cctx.genManifestPath == "" || cctx.genManifestN == 0 {
+		return
+	}
+	// Split the buffer into lines, dedupe and sort. This runs at exit, in the
+	// main arena, so the strings and the slice may be ordinary allocations.
+	lines := strlist{}
+	start := int32(0)
+	for i := int32(0); i < cctx.genManifestN; i++ {
+		if cctx.genManifestBuf[i] == '\n' {
+			lines.add(string(cctx.genManifestBuf[start:i]))
+			start = i + 1
+		}
+	}
+	for i := 0; i < len(lines); i++ {
+		for j := i + 1; j < len(lines); j++ {
+			if lines[i] == lines[j] { lines[j] = "" }
+		}
+	}
+	uniq := strlist{}
+	for i := 0; i < len(lines); i++ {
+		if lines[i] != "" { uniq.add(lines[i]) }
+	}
+	for i := 1; i < len(uniq); i++ {
+		for j := i; j > 0 && uniq[j] < uniq[j - 1]; j-- {
+			uniq[j], uniq[j - 1] = uniq[j - 1], uniq[j]
+		}
+	}
+	out := bytesBuf{}
+	for i := 0; i < len(uniq); i++ {
+		out = out | string([]byte(uniq[i])) | "\n"
+	}
+	os.WriteFile(cctx.genManifestPath, out, 0644)
+}
+
+// reportCompileError records a front-end error. CompileToIR's gate on
+// cctx.compileErrors is what fails the build, so a diagnostic written only to
+// stderr left the compiler exiting 0 with a working binary: that is how a type
+// used as a value, and five other unsupported forms, stayed invisible.
+func reportCompileError(msg string) {
+	initCompileCtx()
+	addCompileError(msg)
+}
+
+// reportConstOverflow records an unsigned constant underflow found in the
+// typecheck-only pass. That pass has its own arena and drops its compile errors
+// on purpose (the slices would dangle), so the message is kept in a fixed table
+// with no allocation and CompileToIR fails the package from here.
+func reportConstOverflow(pkgName string, msg string) {
+	if cctx.constErrN >= int32(len(cctx.constErrPkg)) { return }
+	i := cctx.constErrN
+	cctx.constErrPkg[i] = pkgName
+	cctx.constErrMsg[i] = msg
+	cctx.constErrN = i + 1
+}
+
+// compileErrorCount is the number of front-end errors recorded so far, used to
+// tell whether the phase that could not build a value has already explained
+// why.
+func compileErrorCount() (n int32) {
+	if cctx == nil { return 0 }
+	return int32(len(cctx.compileErrors))
+}
+
+// stripUnusedConsts removes const declarations from source whose names don't
+// appear anywhere else in the source. Pre-parse dead constant elimination -
+// avoids parsing/type-checking thousands of unreferenced constants (e.g.,
+// syscall error tables).
+func stripUnusedConsts(src []byte) (out []byte) {
+	// A const is referenced by any identifier that is not the name its own
+	// declaration introduces, anywhere in the source: a function body, a
+	// package-level var initializer, a type declaration. Scanning only function
+	// bodies stripped a const used solely by a var initializer (web/wasm/app's
+	// orlyRelay), and locating the declared name by position is what makes
+	// "anywhere else" exact - the name itself is the only occurrence that does
+	// not count.
+	refs := mxutil.StrTab{}
+	i := int32(0)
+	for i < len(src) {
+		// The name a single-line "const NAME" declares is not a reference.
+		declStart := int32(-1)
+		declEnd := int32(-1)
+		ls := i
+		for ls < len(src) && (src[ls] == ' ' || src[ls] == '\t') { ls++ }
+		if ls + 6 <= len(src) && src[ls] == 'c' && src[ls + 1] == 'o' && src[ls + 2] == 'n' && src[ls + 3] == 's' && src[ls + 4] == 't' && src[ls + 5] == ' ' {
+			ns := ls + 6
+			for ns < len(src) && (src[ns] == ' ' || src[ns] == '\t') { ns++ }
+			ne := ns
+			for ne < len(src) && isIdentCont(src[ne]) { ne++ }
+			if ne > ns {
+				declStart = ns
+				declEnd = ne
+			}
+		}
+		for i < len(src) && src[i] != '\n' {
+			if isIdentStart(src[i]) {
+				j := i + 1
+				for j < len(src) && isIdentCont(src[j]) { j++ }
+				if !(i == declStart && j == declEnd) {
+					refs.Set(string(src[i:j]), 1)
+				}
+				i = j
+				continue
+			}
+			i++
+		}
+		if i < len(src) { i++ }
+	}
+	// Pass 2: filter const declarations. Keep only those whose names appear
+	// somewhere other than their own declaration. Scan for "const " or "const("
+	// patterns.
+	// For simplicity, only strip individual const lines (not grouped).
+	// This handles the bulk of zerrors/zsysnum generated constants.
+	// The output is at most len(src) bytes: every copied line is its own length
+	// and every stripped line becomes "//" plus a newline, which is shorter
+	// than any declaration it replaces. So presize to len(src) and write
+	// through a cursor. Building it with Ensure+push per byte allocated and
+	// abandoned a buffer on EVERY byte - measured at 336 MB, 352 MB and 766 MB
+	// of arena for sources of 13 KB, 13 KB and 105 KB, which is exactly the
+	// quadratic the buffer-growth rules warn about, and it is what took the
+	// typecheck of math past the 3 GB ceiling.
+	out = []byte{:len(src)}
+	o := int32(0)
+	i = 0
+	for i < len(src) {
+		// Look for "const " at line start (after optional whitespace/tab).
+		ls := i
+		for ls < len(src) && (src[ls] == ' ' || src[ls] == '\t') { ls++ }
+		if ls + 6 < len(src) && src[ls] == 'c' && src[ls + 1] == 'o' && src[ls + 2] == 'n' && src[ls + 3] == 's' && src[ls + 4] == 't' && src[ls + 5] == ' ' {
+			// Found "const ". Extract the const name.
+			ns := ls + 6
+			for ns < len(src) && (src[ns] == ' ' || src[ns] == '\t') { ns++ }
+			ne := ns
+			for ne < len(src) && isIdentCont(src[ne]) { ne++ }
+			if ne > ns {
+				cname := string(src[ns:ne])
+				exported := cname[0] >= 'A' && cname[0] <= 'Z'
+				if !refs.Has(cname) && !exported && constLineIsComplete(src, ls, ne) {
+					// Blank the line rather than deleting it. The declaration
+					// is provably contained in this one line, and the
+					// diagnostic remapper maps concatenated line numbers back
+					// to file:line - so dropping a line moved every LATER
+					// position and a parse error was reported against the wrong
+					// file entirely (net/http's blocker was blamed on clone.mx
+					// and was really elsewhere). Exported consts are kept:
+					// importers may use them (sha256.BlockSize as an array
+					// length).
+					out[o] = '/'
+					o++
+					out[o] = '/'
+					o++
+					for i < len(src) && src[i] != '\n' { i++ }
+					if i < len(src) {
+						out[o] = '\n'
+						o++
+						i++
+					}
+					continue
+				}
+			}
+		}
+		// Copy line through.
+		for i < len(src) && src[i] != '\n' {
+			out[o] = src[i]
+			o++
+			i++
+		}
+		if i < len(src) {
+			out[o] = '\n'
+			o++
+			i++
+		}
+	}
+	return out[:o]
+}
+
+// constLineIsComplete reports whether a single-line "const NAME = value"
+// declaration is wholly contained in its line. The stripper removes one LINE
+// per unreferenced constant, so a declaration whose value continues on the next
+// line must be left alone: removing "const c =" left the value behind and the
+// parser then reported "non-declaration statement outside function body" (the
+// generator tables in x/net/idna are 525 such lines, and it blocked net/http).
+// A line is complete when it has seen an '=' after the name and ends in
+// something that can end an expression rather than a continuation operator.
+func constLineIsComplete(src []byte, lineStart int32, nameEnd int32) (ok bool) {
+	le := lineStart
+	for le < len(src) && src[le] != '\n' { le++ }
+	// A trailing line comment is not part of the declaration: x/net/idna's
+	// 'const mappings = "" + // Size: 6704 bytes' ends its LINE with the word
+	// "bytes", and a last-character test that saw that would call a 525-line
+	// declaration complete and strip its first line.
+	end := le
+	inStr := false
+	var quote byte = 0
+	depth := int32(0)
+	for k := lineStart; k + 1 < le; k++ {
+		c := src[k]
+		if inStr {
+			if c == '\\' {
+				k++
+				continue
+			}
+			if c == quote { inStr = false }
+			continue
+		}
+		if c == '"' || c == '\'' || c == '`' {
+			inStr = true
+			quote = c
+			continue
+		}
+		if c == '/' && src[k + 1] == '/' {
+			end = k
+			break
+		}
+		if c == '(' || c == '[' || c == '{' { depth++ } else if c == ')' || c == ']' || c == '}' {
+			if depth > 0 { depth-- }
+		}
+	}
+	// A bracketed value left open at end of line continues on the next line
+	// (const x = []T{ / ( / foo( ...); stripping its first line left the rest
+	// behind for the parser. Same for an unterminated string.
+	if depth != 0 || inStr { return false }
+	last := end
+	for last > nameEnd && (src[last - 1] == ' ' || src[last - 1] == '\t' || src[last - 1] == '\r') {
+		last--
+	}
+	if last <= nameEnd { return false }
+	sawAssign := false
+	for k := nameEnd; k < last; k++ {
+		if src[k] == '=' {
+			sawAssign = true
+			break
+		}
+	}
+	if !sawAssign { return false }
+	switch src[last - 1] {
+	case '=', '+', '-', '*', '/', '%', '|', '&', '^', '<', '>', '(', '[', '{', ',', '.', ':', '!':
+		return false
+	}
+	return true
+}
+
+func isIdentStart(c byte) (ok bool) {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+func isIdentCont(c byte) (ok bool) {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+// fileImportScope is one source file's import scope: a child of the package
+// scope holding that file's PkgName bindings and any dot import's members, so
+// an import name resolves only in the file that declares it. outStart is the
+// 1-based line the file's body starts at in the concatenated source, which is
+// how a declaration is paired with its file.
+type fileImportScope struct{
+	outStart int32
+	scope *types.Scope
+}
+
+// declLine returns the 1-based concatenated-source line a declaration starts
+// at.
+func declLine(d syntax.Decl) (line int32) {
+	switch d.KindOf() {
+	case syntax.DeclImport:
+		dd, _ := syntax.AsImportDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclConst:
+		dd, _ := syntax.AsConstDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclType:
+		dd, _ := syntax.AsTypeDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclVar:
+		dd, _ := syntax.AsVarDecl(d)
+		return int32(dd.Pos().Line())
+	case syntax.DeclFunc:
+		dd, _ := syntax.AsFuncDecl(d)
+		return int32(dd.Pos().Line())
+	}
+	return 0
+}
+
+// pkgFileImportScopes builds one import scope per source file of the package
+// whose concatenated source is being checked, from the driver's per-file import
+// segments. An import binds in the file that declares it: legacy resolves names
+// through go/types' file scope, and stage4 resolved them in the package scope,
+// so `syntax.Name` in a file that never imported syntax compiled here and was
+// rejected at the first legacy bootstrap (R16).
+func pkgFileImportScopes(out *[]fileImportScope, pkgScope *types.Scope) {
+	segs := mxutil.ConcatImportSegs()
+	for si := 0; si < len(segs); si++ {
+		seg := segs[si]
+		sc := types.NewScope(pkgScope)
+		for _, spec := range seg.Specs {
+			path := mxutil.ExtractQuoted(spec)
+			if path == "" { continue }
+			alias := importSpecAlias(spec)
+			if alias == "_" { continue }
+			imported := cctx.universe.Registry.Get(path)
+			if imported == nil { continue }
+			if alias == "." {
+				// A dot import binds the package's members in the file rather
+				// than a name. User dot imports are refused above; the
+				// toolchain uses them.
+				if imported.Scope != nil {
+					for _, n := range imported.Scope.Names() {
+						obj := imported.Scope.Lookup(n)
+						if obj != nil && sc.Lookup(n) == nil { sc.Insert(obj) }
+					}
+				}
+				continue
+			}
+			localName := alias
+			if localName == "" { localName = imported.Name }
+			if localName == "" {
+				for i := len(path) - 1; i >= 0; i-- {
+					if path[i] == '/' {
+						localName = path[i + 1:]
+						break
+					}
+				}
+				if localName == "" { localName = path }
+			}
+			sc.Insert(types.NewPkgName(nil, localName, imported).Object())
+		}
+		growFileImportScopes(out, fileImportScope{outStart: seg.OutStart, scope: sc})
+	}
+}
+
+// fileScopeAt returns the import scope of the source file whose body contains
+// line. A declaration outside every segment is one the compiler injected, which
+// belongs to no file, so the package scope is its scope.
+func fileScopeAt(scopes []fileImportScope, pkgScope *types.Scope, line int32) (sc *types.Scope) {
+	sc = pkgScope
+	for i := 0; i < len(scopes); i++ {
+		if scopes[i].outStart <= line { sc = scopes[i].scope }
+	}
+	return sc
+}
+
+// injectedImportScope is the import scope of the methods the compiler injects:
+// the builtin String() methods, which are parsed as their own file with their
+// own imports (runtime and unsafe) and merged into the package. Their
+// declarations sit before every source segment, so they belong to no source
+// file, and this scope is what the fallback resolves them in. Binding exactly
+// those two names is what lets per-file import scoping apply to real files
+// without breaking generated ones.
+func injectedImportScope(pkgScope *types.Scope) (sc *types.Scope) {
+	sc = types.NewScope(pkgScope)
+	if imp := cctx.universe.Registry.Get("runtime"); imp != nil && imp.Scope != nil {
+		sc.Insert(types.NewPkgName(nil, "runtime", imp).Object())
+	}
+	if imp := cctx.universe.Registry.Get("unsafe"); imp != nil && imp.Scope != nil {
+		sc.Insert(types.NewPkgName(nil, "unsafe", imp).Object())
+	}
+	return sc
+}
+
+// hexDigitsText is the alphabet for hexByteText.
+hexDigitsText = "0123456789abcdef"
+
+// hexByteText renders one byte as 0xNN for a generated literal.
+func hexByteText(b byte) (s []byte) {
+	s = []byte{:4}
+	s[0] = '0'
+	s[1] = 'x'
+	s[2] = hexDigitsText[b >> 4]
+	s[3] = hexDigitsText[b & 0xf]
+	return
+}
+
+// expandEmbeds implements //:embed for stage4. legacy's loader resolves the
+// directive into an LLVM global; stage4 rewrites the source instead, appending
+// ONE init - a library may have only one - that assigns each embedded variable
+// from its file's bytes. The AST route reuses the whole existing pipeline
+// instead of adding a global and a slice initializer to the emitter, and it
+// costs only the literal materialisation the hand-written source paid before.
+func expandEmbeds(src []byte, pkgDir string) (out []byte) {
+	out = src
+	var body []byte
+	n := int32(0)
+	i := int32(0)
+	for i < int32(len(src)) {
+		j := i
+		for j < int32(len(src)) && src[j] != '\n' { j++ }
+		line := mxutil.TrimSpace(src[i:j])
+		if mxutil.HasPrefix(line, "//:embed ") {
+			pat := mxutil.TrimSpace(line[9:])
+			k := j + 1
+			for k < int32(len(src)) {
+				m := k
+				for m < int32(len(src)) && src[m] != '\n' { m++ }
+				decl := mxutil.TrimSpace(src[k:m])
+				if len(decl) == 0 || mxutil.HasPrefix(decl, "//") {
+					k = m + 1
+					continue
+				}
+				name := decl
+				for x := int32(0); x < int32(len(decl)); x++ {
+					c := decl[x]
+					if c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || x > 0 && c >= '0' && c <= '9' {
+						continue
+					}
+					name = decl[:x]
+					break
+				}
+				if len(name) > 0 {
+					if data, ok := mxutil.ReadFile(mxutil.JoinPath(pkgDir, pat)); ok {
+						body = push(body, name...)
+						body = push(body, " = []byte{"...)
+						for b := int32(0); b < int32(len(data)); b++ {
+							if b > 0 { body = push(body, ","...) }
+							body = push(body, hexByteText(data[b])...)
+						}
+						body = push(body, "}\n"...)
+						n++
+					}
+				}
+				break
+			}
+		}
+		i = j + 1
+	}
+	if n == 0 { return out }
+	// A library may have only one init, so when the package already has one the
+	// assignments go at its top instead of into a second function.
+	if at := findInitBody(src); at >= 0 {
+		// A subslice is a copy here, so the three spans are written through the
+		// parent rather than with copy into a subslice.
+		res := []byte{:len(src) + len(body)}
+		for a := int32(0); a < at; a++ { res[a] = src[a] }
+		for b := int32(0); b < int32(len(body)); b++ { res[at + b] = body[b] }
+		for c := at; c < int32(len(src)); c++ {
+			res[c + int32(len(body))] = src[c]
+		}
+		return res
+	}
+	out = push(out, "\nfunc init() {\n"...)
+	out = push(out, body...)
+	out = push(out, "}\n"...)
+	return
+}
+
+// findInitBody returns the offset just past the opening brace of the package's
+// init function, or -1 when there is none.
+func findInitBody(src []byte) (at int32) {
+	at = -1
+	needle := []byte("func init() {")
+	for i := int32(0); i + int32(len(needle)) <= int32(len(src)); i++ {
+		hit := true
+		for j := int32(0); j < int32(len(needle)); j++ {
+			if src[i + j] != needle[j] {
+				hit = false
+				break
+			}
+		}
+		if hit { return i + int32(len(needle)) }
+	}
+	return -1
+}
+
+func typeCheckPkg(src []byte, name string, arena *runtime.Arena, pkgDir string) (tcOK bool) {
+	shortName := name
+	for i := len(name) - 1; i >= 0; i-- {
+		if name[i] == '/' {
+			shortName = name[i + 1:]
+			break
+		}
+	}
+	src = expandEmbeds(src, pkgDir)
+	src = stripUnusedConsts(src)
+	// The termination word goes first: shutdown becomes __shutdown(), and the
+	// literal rewrites below parse that output as their input.
+	src = rewriteShutdownWord(src)
+	// Channel literals FIRST: `chan []byte{:n}` contains `[]byte{`, and the
+	// slice rewrite would consume that inner part and leave `chan
+	// __slicealloc([]byte, n)`, which is not a type at all - that was the
+	// "cannot resolve the type of b ... the right-hand side is not a value"
+	// failure for a buffered channel of a slice.
+	rw := mxsrc.RewriteChanMakeLiterals(src)
+	src = mxsrc.RewriteSliceMakeLiterals(rw)
+	src = mxsrc.RewriteEdgeDecls(src)
+	// The pair's four handles and two rings are native objects. On wasm the
+	// channel transport is a SharedArrayBuffer behind a JS handle
+	// (spawn_wasm.mx) and the pair has no equivalent yet: fail loud HERE, at
+	// typecheck, because an error recorded during IR emission is too late - the
+	// emitter still walks the rest of the function and the wasm channel path
+	// dereferences handles the aborted declaration never created.
+	if mxutil.TargetArch() == "wasm" && mxsrc.LIndex(src, []byte("__edgealloc(")) >= 0 {
+		addCompileError("edge[In, Out]{depth} is not implemented on wasm yet: the pair needs the SAB channel transport")
+	}
+	src = stripDuplicatePackageClauses2(src)
+	if len(src) == 0 { return false }
+	cctx.parseErrors = nil
+	cctx.pkgGenerics = nil
+	cctx.constValMap.clear()
+	cctx.bindingConsts.clear()
+	cctx.tcPkgSrc = []byte{:len(src)}
+	copy(cctx.tcPkgSrc, src)
+	cctx.compileExportMap = scanExportPragmas(cctx.tcPkgSrc)
+	file, _ := syntax.ParseBytesArena(token.NewFileBase(name | ".mx"), src, collectParseError, nil, 0, arena)
+	// A parse error leaves a partial tree - the parser recovers and returns a
+	// file - so stop whenever the parse reported anything. Continuing produced
+	// "unnamed return values" for `func F() err error`, whose real defect is
+	// the missing parentheses, and an AST whose body declarations had landed at
+	// package scope. Everything downstream of a partial tree is a guess.
+	// The loop this replaces counted the errors into an empty body and
+	// returned, so even a hard parse failure surfaced as whatever unrelated
+	// symptom came next.
+	if file == nil || len(cctx.parseErrors) > 0 { return false }
+	// Type declarations (TypeName/Named and their underlying types) are read
+	// across package boundaries - an interface-dispatch signature, an
+	// embedded-method lookup, a generic instantiation - long after this
+	// package's typecheck arena is freed. Materialise them on the root arena,
+	// the only arena that outlives every package; the parsed AST and the
+	// generated mxh text stay transient in `arena` (region.md 0.3aa/0.3ac).
+	tcDeclSaved := runtime.CurrentArena()
+	runtime.SetCurrentArena(runtime.RootArena())
+	pkg := newTCPackageWithUniverse(name, shortName)
+	scope := pkg.Scope
+	// The package name is the clause name from the source, not the import path
+	// tail - they differ for packages like crypto/ec (package btcec).
+	// The name flows into the mxh and importer PkgName registration.
+	if file.PkgName != nil && file.PkgName.Value != "" {
+		pkg.Name = file.PkgName.Value
+	}
+	// Every struct and named func type gets a String() unless it declares one:
+	// fmt takes ...Stringer, so without the method a struct printed '?' in
+	// stage4 and did not compile under legacy at all. The method bodies are
+	// ordinary source, parsed here and merged into the file, so the type
+	// checker, the SSA builder and the interface dispatch all see a normal
+	// method. The same injection runs in legacy (wood law).
+	file, nsynth := injectBuiltinString(file, pkg.Name, name, arena, pkgDir)
+	if nsynth > 0 {
+		// Remember which declarations are the generated ones, so a body's scope
+		// can be the injected file's (runtime and unsafe) rather than the user
+		// file's, which has neither (R36.2).
+		for si := int32(0); si < nsynth && si < int32(len(file.DeclList)); si++ {
+			if fd, isFn := syntax.AsFuncDecl(file.DeclList[si]); isFn && fd != nil {
+				cctx.synthFuncs.Set(unsafe.Pointer(fd), 1)
+			}
+		}
+	}
+	// One import scope per source file, so a package name resolves only in the
+	// file that imported it. The concatenated source carries a hoisted union
+	// import block, which is NOT where the bindings come from: the driver's
+	// per-file segments are, because they are the only record of which file
+	// declared which import.
+	var fileScopes []fileImportScope
+	pkgFileImportScopes(&fileScopes, scope)
+	injScope := injectedImportScope(scope)
+	memLine("     tyP1")
+	for _, d := range file.DeclList {
+		switch d.KindOf() {
+		case syntax.DeclImport:
+			// The bindings are per file (above). What is left here is the two
+			// forms the language refuses, reported once per import.
+			dd, _ := syntax.AsImportDecl(d)
+			if dd.Path == nil { continue }
+			path := dd.Path.Value
+			if len(path) >= 2 && path[0] == '"' { path = path[1:len(path) - 1] }
+			if dd.LocalPkgName == nil { continue }
+			localName := dd.LocalPkgName.Value
+			if localName == "_" {
+				addCompileError("blank imports are not supported: import " | path)
+				continue
+			}
+			if localName == "." {
+				// Dot imports are a toolchain-internal convenience: the
+				// compiler and stdlib are too large to qualify every reference,
+				// and the migration out is a recorded TODO (see
+				// docs/plan-manual-arena-recursion.md §0.3). User code must
+				// name its imports.
+				if !toolchainPackage(name) {
+					addCompileError("dot imports are not supported in user code: import " | path)
+				}
+				continue
+			}
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
+			for _, n := range dd.NameList {
+				scope.Insert(types.NewTCVar(pkg, n.Value, nil).Object())
+			}
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
+			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
+				scope.Insert(types.NewTCFunc(pkg, dd.Name.Value, nil).Object())
+			}
+		case syntax.DeclType:
+			dd, _ := syntax.AsTypeDecl(d)
+			tn := types.NewTypeName(pkg, dd.Name.Value, nil)
+			scope.Insert(tn.Object())
+			types.NewNamed(tn, nil)
+		case syntax.DeclConst:
+			dd, _ := syntax.AsConstDecl(d)
+			for _, n := range dd.NameList {
+				scope.Insert(types.NewTCConst(pkg, n.Value, nil, nil).Object())
+			}
+		}
+	}
+	// Attach a generic declaration's type parameters BEFORE any Under is
+	// resolved. The pass below walks declarations in file order, so a generic
+	// that names a type declared LATER saw that type's placeholder with no
+	// parameters: `type mapping[K,V] struct { s []entry[K,V] }` above `type
+	// entry[K,V] struct{...}` recorded the field's element with TArgs but no
+	// TParams, and instantiating the outer type had nothing to bind the
+	// arguments to - the range element's `value` stayed the bare V in every
+	// non-generic method. Declaration order must not decide whether a type
+	// keeps its parameters. The declaration's own body still resolves in the
+	// child scope built below; only the parameter objects move earlier.
+	memLine("     tyP2")
+	for _, d := range file.DeclList {
+		td, ok := syntax.AsTypeDecl(d)
+		if !ok || td.Name == nil || len(td.TParamList) == 0 { continue }
+		obj := scope.Lookup(td.Name.Value)
+		tn := types.AsTypeName(obj)
+		ok2 := tn != nil
+		if !ok2 || tn == nil { continue }
+		named := types.AsNamed(tn.Typ)
+		ok3 := named != nil
+		if !ok3 || named == nil { continue }
+		for _, tp := range td.TParamList {
+			if tp.Name == nil || tp.Name.Value == "" { continue }
+			if namedTParam(named, tp.Name.Value) != nil { continue }
+			growTypeParams(&named.TParams, types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil))
+		}
+	}
+	// Bind aliases before the declarations that name them resolve. `type A = B`
+	// must reach B's type object, or A and B are distinct types and `var y B =
+	// anA` is rejected. Interface targets keep the Named form: the SSA
+	// builder's interface call/return typing depends on Named-ness (ConstVal =
+	// interface{ String() string }). Cross-package targets bind too; the mxh
+	// writer emits an `alias` line for them so importers get the same type
+	// object instead of a clone carrying the target's methods.
+	boundAlias := mxutil.StrTab{}
+	for pass := int32(0); pass < 8; pass++ {
+		progress := false
+		memLine("     tyP3")
+		for _, d := range file.DeclList {
+			td, ok := syntax.AsTypeDecl(d)
+			if !ok || td.Name == nil || !td.Alias || td.Type.IsNil() || boundAlias.Has(td.Name.Value) {
+				continue
+			}
+			fs := fileScopeAt(fileScopes, injScope, declLine(d))
+			obj := scope.Lookup(td.Name.Value)
+			tn := types.AsTypeName(obj)
+			ok2 := tn != nil
+			if !ok2 || tn == nil { continue }
+			target := resolveTypeExprWithSubst(td.Type, typeByStr{}, fs)
+			if target == nil { continue }
+			if types.AsTCInterface(types.SafeUnderlying(target)) != nil {
+				continue
+			}
+			tn.Typ = target
+			boundAlias.Set(td.Name.Value, 1)
+			progress = true
+		}
+		if !progress { break }
+	}
+	memLine("     tyP4")
+	for _, d := range file.DeclList {
+		if td, ok := syntax.AsTypeDecl(d); ok {
+			if td.Alias && boundAlias.Has(td.Name.Value) { continue }
+			obj := scope.Lookup(td.Name.Value)
+			if tn := types.AsTypeName(obj); tn != nil && (tn != nil && tn != nil) {
+				if n := types.AsNamed(tn.Typ); n != nil && (n != nil && n.Under == nil) {
+					if !td.Type.IsNil() {
+						under := resolveTypeExprWithSubst(td.Type, typeByStr{}, fileScopeAt(fileScopes, injScope, declLine(d)))
+						if under != nil { n.Under = under }
+					}
+				}
+			}
+		}
+	}
+	var curConstGroup *syntax.Group
+	var prevConstValues syntax.Expr
+	var prevConstType syntax.Expr
+	iotaVal := int64(-1)
+	for constPass := int32(0); constPass < 2; constPass++ {
+		curConstGroup = nil
+		prevConstValues = syntax.Expr{}
+		prevConstType = syntax.Expr{}
+		iotaVal = int64(-1)
+		memLine("     tyP5")
+		for _, d := range file.DeclList {
+			if cd, ok := syntax.AsConstDecl(d); ok {
+				if cd.Group == nil || cd.Group != curConstGroup {
+					curConstGroup = cd.Group
+					iotaVal = int64(0)
+					prevConstValues = syntax.Expr{}
+					prevConstType = syntax.Expr{}
+				} else { iotaVal++ }
+				valExpr := cd.Values
+				typeExpr := cd.Type
+				if valExpr.IsNil() {
+					valExpr = prevConstValues
+					if typeExpr.IsNil() { typeExpr = prevConstType }
+				}
+				if !cd.Values.IsNil() { prevConstValues = cd.Values }
+				if !cd.Type.IsNil() { prevConstType = cd.Type }
+				fs := fileScopeAt(fileScopes, injScope, declLine(d))
+				typ := tcResolveNameInline(typeExpr, fs)
+				if typ == nil && !valExpr.IsNil() {
+					// A re-exported constant (`ErrNotExist =
+					// oserror.ErrNotExist`) takes the imported constant's own
+					// type; inferring it from the value alone records the
+					// untyped default and the sentinel stops comparing equal.
+					if c := tcSelectorConst(valExpr, fs); c != nil && c.Typ != nil {
+						typ = c.Typ
+					}
+				}
+				if typ == nil && !valExpr.IsNil() {
+					typ = tcInferConstTypeFromExpr(valExpr, fs)
+				}
+				var val types.ConstVal
+				if !valExpr.IsNil() {
+					val = tcEvalConstExpr(valExpr, fs, iotaVal)
+				}
+				if typ == nil && val != nil { typ = types.UntypedTypeOfCV(val) }
+				for _, n := range cd.NameList {
+					if val != nil {
+						if ci := types.AsConstInt(val); ci != nil {
+							// The map is read later by ScanGenericDecls of
+							// OTHER packages (array lengths resolving through
+							// tcEvalConstExpr), so its buckets must outlive
+							// this package's typecheck arena:
+							// create and grow in the root arena.
+							saved := runtime.CurrentArena()
+							runtime.SetCurrentArena(runtime.RootArena())
+							if cctx.constValMap.len() == 0 {
+								cctx.constValMap.reserve(256)
+							}
+							cctx.constValMap.set(n.Value, ci.V)
+							runtime.SetCurrentArena(saved)
+						}
+					}
+					obj := scope.Lookup(n.Value)
+					if obj != nil {
+						if c := types.AsTCConst(obj); c != nil {
+							if constPass == 0 || c.Val == nil {
+								// Apply the declared type NOW, not when the SSA
+								// member is built.
+								// Keeping the untyped value made every later
+								// constant expression that used this name
+								// promote to float (EvalBinaryLocal promotes
+								// when either operand is a ConstFloat), so
+								// `absoluteToUnix = absoluteToInternal +
+								// internalToUnix` folded in float64 and
+								// time.Date/time.Parse were wrong by 2^8 at
+								// ~9.2e18.
+								if typ != nil && val != nil {
+									val = types.ConvertConstLocal(val, typ)
+								}
+								c.Typ = typ
+								c.Val = val
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	memLine("     tyP6")
+	// A package-level binding whose initializer is a CONSTANT EXPRESSION is
+	// usable as an array extent (`rngLen = 607`, `[rngLen]int64`, and the
+	// stdlib's `1 << huffmanChunkBits`), and the type pass below resolves field
+	// extents BEFORE the var pass would register anything. The expression may
+	// name bindings registered earlier in this same loop; a call-shaped
+	// initializer (`Y = uintptr(X)`) is still refused, because evaluating one
+	// here sent varInitType down the value's default type (R39).
+	for _, d := range file.DeclList {
+		vd, isVar := syntax.AsVarDecl(d)
+		if !isVar || vd == nil { continue }
+		for vi, vn := range vd.NameList {
+			ve := varInitValueExpr(vd, int32(vi))
+			if ve.IsNil() { continue }
+			if bv, okE := evalBindingConst(ve, scope, 0); okE {
+				saved := runtime.CurrentArena()
+				runtime.SetCurrentArena(runtime.RootArena())
+				if cctx.bindingConsts.len() == 0 {
+					cctx.bindingConsts.reserve(256)
+				}
+				cctx.bindingConsts.set(vn.Value, bv)
+				runtime.SetCurrentArena(saved)
+			}
+		}
+	}
+	for _, d := range file.DeclList {
+		if td, ok := syntax.AsTypeDecl(d); ok {
+			if td.Alias && boundAlias.Has(td.Name.Value) { continue }
+			// Generic type decls resolve in a child scope holding their type
+			// params, so fields like newPoint func() P keep a TypeParam that
+			// monomorphized bodies substitute via fb.typeSubst.
+			tScope := fileScopeAt(fileScopes, injScope, declLine(d))
+			obj := scope.Lookup(td.Name.Value)
+			if obj != nil {
+				if tn := types.AsTypeName(obj); tn != nil {
+					named := types.AsNamed(tn.Typ)
+					ok3 := named != nil
+					if ok3 {
+						if len(td.TParamList) > 0 {
+							// Parent is the FILE scope, not the package scope:
+							// the type parameters hang off the file's imports,
+							// and chaining past them would resolve a package
+							// name the file never imported.
+							tScope = types.NewScope(tScope)
+							for _, tp := range td.TParamList {
+								if tp.Name != nil && tp.Name.Value != "" {
+									tpv := namedTParam(named, tp.Name.Value)
+									if tpv == nil {
+										tpv = types.NewTypeParam(types.NewTypeName(pkg, tp.Name.Value, nil), nil)
+										growTypeParams(&named.TParams, tpv)
+									}
+									tScope.Insert(types.NewTypeName(pkg, tp.Name.Value, tpv.Type()).Object())
+								}
+							}
+						}
+						typ := tcResolveNameInline(td.Type, tScope)
+						if typ != nil { named.Under = typ }
+					}
+				}
+			}
+			// A struct, interface or func type RESOLVES even when one of its
+			// field types does not: `type S struct { n Undefined }` built with
+			// rc=0 and every use of s.n compiled to nothing - the print
+			// silently vanished - and the same held for an unimported `n
+			// fmt.Stringer`.
+			// Report the first name in the declaration that resolves to
+			// nothing.
+			// tScope carries a generic declaration's type params, so `T` in
+			// `type S[T comparable] struct { v T }` resolves and is not
+			// reported.
+			if undef := firstUnresolvedTypeName(td.Type, tScope); undef != "" {
+				addCompileError("undefined: " | undef)
+			}
+		}
+	}
+	memLine("     tyP7")
+	for _, d := range file.DeclList {
+		if td, ok := syntax.AsTypeDecl(d); ok {
+			if td.Alias && boundAlias.Has(td.Name.Value) { continue }
+			obj := scope.Lookup(td.Name.Value)
+			if obj != nil {
+				if tn := types.AsTypeName(obj); tn != nil {
+					if named := types.AsNamed(tn.Typ); named != nil {
+						if iface := types.AsTCInterface(named.Underlying()); iface != nil && (len(iface.Embeds) > 0) {
+							iface.Completed = false
+							iface.AllMethods = nil
+							iface.Complete()
+						}
+					}
+				}
+			}
+		}
+	}
+	memLine("     tyP8")
+	for _, d := range file.DeclList {
+		switch d.KindOf() {
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
+			vfs := fileScopeAt(fileScopes, injScope, declLine(d))
+			declared := tcResolveNameInline(dd.Type, vfs)
+			if arr := types.AsArray(declared); arr != nil && (arr.Len < 0 && !dd.Values.IsNil()) {
+				if cl, ok2 := syntax.AsCompositeLit(dd.Values); ok2 {
+					declared = types.NewArray(arr.Elem, int64(len(cl.ElemList))).Type()
+				}
+			}
+			for i, n := range dd.NameList {
+				typ := declared
+				if typ == nil {
+					// A binding (`Name = Expr`) has no type word: the
+					// initializer's type IS the declaration's type. Leaving the
+					// placeholder nil here is not a fallback, it is a lie the
+					// whole package then reads - the stage4 compiler could not
+					// compile its own runtime, whose segment-capacity bindings
+					// are `uintptr(4) * 1024 * 1024`, because `maxCap :=
+					// segFnChainMax` resolved that name to a value with no type
+					// and every later comparison mixed int32 with uintptr.
+					typ = varInitType(dd, int32(i), vfs)
+				}
+				if typ == nil { continue }
+				// A package-level binding whose initializer is a constant IS a
+				// constant in every constant context - an array extent, another
+				// binding's initializer, a case label. Moxie has no `const`
+				// keyword, so the bindings the stdlib uses as extents arrive
+				// here (`rngLen = 607`, used as [rngLen]int64), and without
+				// this they were variables and no array could use one (R39).
+				if ve := varInitValueExpr(dd, int32(i)); !ve.IsNil() {
+					if cv := tcEvalConstExpr(ve, vfs, -1); cv != nil {
+						if ci := types.AsConstInt(cv); ci != nil {
+							// Read later by other packages' array lengths, so
+							// the buckets must outlive this package's typecheck
+							// arena.
+							saved := runtime.CurrentArena()
+							runtime.SetCurrentArena(runtime.RootArena())
+							if cctx.constValMap.len() == 0 {
+								cctx.constValMap.reserve(256)
+							}
+							cctx.constValMap.set(n.Value, ci.V)
+							runtime.SetCurrentArena(saved)
+						}
+					}
+				}
+				obj := scope.Lookup(n.Value)
+				if obj != nil {
+					if v := types.AsTCVar(obj); v != nil && (v != nil && v.Typ == nil) {
+						v.Typ = typ
+					}
+				}
+			}
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
+			if dd.Recv != nil {
+				argNames, allNames := recvIndexArgNames(dd.Recv.Type)
+				bad := !allNames
+				if !bad && len(argNames) > 0 {
+					bad = !recvArgsAreTypeParams(argNames, scope)
+				}
+				if bad {
+					reportCompileError("method receiver must name the type's type parameters: write *table[K, V], not an instantiation (*table[string, *node]); a generic type's field offsets are only known per instantiation")
+				}
+			}
+			if dd.Recv == nil && dd.Name.Value != "init" {
+				if len(dd.TParamList) > 0 {
+					// Generic functions are registered by ScanGenericDecls in
+					// the outer arena. Do not register here - this runs in the
+					// per-compilation arena which gets freed. Record the name
+					// for the mxh so later builds can identify this package's
+					// generics without re-parsing.
+					growStrings(&cctx.pkgGenerics, dd.Name.Value)
+					continue
+				}
+				ffs := fileScopeAt(fileScopes, injScope, declLine(d))
+				sig := tcResolveFuncInline(dd.Type, ffs)
+				reportUndefinedSignatureTypes(dd.Type, ffs)
+				obj := scope.Lookup(dd.Name.Value)
+				if obj != nil {
+					if fn := types.AsTCFunc(obj); fn != nil && (fn != nil && sig != nil) {
+						fn.Typ = sig.Type()
+					}
+				}
+			}
+		}
+	}
+	// Methods are declared on the root arena by the declaration scope opened
+	// above (tcDeclSaved): Named types in the registry outlive the typecheck
+	// arena, and a method signature is part of that cross-package state.
+	memLine("     tyP9")
+	for _, d := range file.DeclList {
+		if fd, ok := syntax.AsFuncDecl(d); ok && fd.Recv != nil {
+			if recvTypeHasIndex(fd.Recv.Type) {
+				rn := genericRecvTypeName(fd.Recv.Type)
+				if rn != "" {
+					growStrings(&cctx.pkgGenerics, rn | "." | fd.Name.Value)
+				}
+			}
+			fs := fileScopeAt(fileScopes, injScope, declLine(d))
+			recvType := tcResolveRecvType(fd.Recv, fs)
+			if recvType == nil { continue }
+			sig := tcResolveFuncInlineWithRecv(fd.Type, fd.Recv, fs)
+			if !recvTypeHasIndex(fd.Recv.Type) {
+				// A method on a NON-generic receiver cannot name a type
+				// parameter of its own - Go and Moxie both refuse method-level
+				// type params - so every name in its signature must resolve,
+				// exactly as for a non-generic top-level function. `func (s *S)
+				// m(x Undefined)` built with rc=0 and then crashed at run time.
+				// A generic receiver is excluded because its type params are
+				// not in this scope, where they are indistinguishable from a
+				// typo.
+				reportUndefinedSignatureTypes(fd.Type, fs)
+			}
+			fn := types.NewTCFunc(pkg, fd.Name.Value, sig.Type())
+			isPtr := false
+			var named *types.Named
+			if pt := types.AsPointer(recvType); pt != nil {
+				named = types.AsNamed(pt.Base)
+				isPtr = true
+			} else { named = types.AsNamed(recvType) }
+			if named != nil {
+				// A universe type's method set is fixed by pkg/types: a file
+				// that declares func (b byte) String() is naming the method the
+				// universe already carries, not adding one. The SSA builder
+				// registers the definition; attaching a second TCFunc here
+				// would duplicate the entry (byte would have two String
+				// methods).
+				if named.Obj != nil && named.Obj.Pkg == nil { continue }
+				if isPtr { fn.PtrRecv = true }
+				named.AddMethod(fn)
+			}
+		}
+	}
+	memLine("     tyP10")
+	for _, d := range file.DeclList {
+		if vd, ok := syntax.AsVarDecl(d); ok {
+			for i, n := range vd.NameList {
+				obj := scope.Lookup(n.Value)
+				if obj == nil { continue }
+				v := types.AsTCVar(obj)
+				ok2 := v != nil
+				if !ok2 || v.Typ != nil { continue }
+				if !vd.Values.IsNil() {
+					// Same rule as tyP8, for a name whose type the earlier pass
+					// could not resolve because something it references was
+					// still a nil placeholder (a binding-to-binding
+					// initializer, or a declaration earlier in another file).
+					v.Typ = varInitType(vd, int32(i), fileScopeAt(fileScopes, injScope, declLine(d)))
+				}
+			}
+		}
+	}
+	runtime.SetCurrentArena(tcDeclSaved)
+	// The pair is affine (D19 rule 4). Checked here, where the checker's
+	// TypeAndValue is on every node; the SSA pass has no type info to judge
+	// expressions by.
+	edgeAffinityFile(file, name)
+	// Publish the result where the caller reads it, in this frame, so the
+	// package graph never crosses a return.
+	if pkg == nil { mxutil.WriteStr(2, "  tcp-nilpkg " | name | "\n") }
+	if file == nil { mxutil.WriteStr(2, "  tcp-nilfile " | name | "\n") }
+	cctx.tcPkg = pkg
+	cctx.tcFile = file
+	if pkg != nil { cctx.tcMxh = generateMxh(pkg) }
+	return pkg != nil && file != nil
+}
+
+func scanParse(src []byte, name string, arena *runtime.Arena) (file *syntax.File) {
+	rw := rewriteShutdownWord(src)
+	rw = mxsrc.RewriteChanMakeLiterals(rw)
+	rw = mxsrc.RewriteSliceMakeLiterals(rw)
+	rw = stripDuplicatePackageClauses2(rw)
+	if len(rw) == 0 { return nil }
+	f, _ := syntax.ParseBytesArena(token.NewFileBase(name | ".mx"), rw, silentErrh, nil, 0, arena)
+	return f
+}
+
+func fileHasGeneric(file *syntax.File) (ok bool) {
+	memLine("     tyP11")
+	for _, d := range file.DeclList {
+		fd, isFn := syntax.AsFuncDecl(d)
+		if !isFn { continue }
+		if fd.Recv == nil && fd.Name != nil && fd.Name.Value != "init" && len(fd.TParamList) > 0 {
+			return true
+		}
+		if fd.Recv != nil && recvTypeHasIndex(fd.Recv.Type) { return true }
+	}
+	return false
+}
+
+// rootFuncDeclMap / rootScopeMap build a package scan's durable maps in the
+// ROOT arena and store them through out.
+//
+// They are written through a POINTER rather than returned: a map is neither a
+// pointer nor a slice, so the return protocol cannot alias it - it encodes and
+// decodes, i.e. deep-copies, and the copy lands in the caller's arena. Writing
+// the field directly is the only way to leave the map where it was built.
+//
+// Why the root and not the current arena: these record what a package declared
+// and are read by every LATER package's scan (and by memLine at each phase
+// boundary), while the arena current at the first package's scan is that
+// package's own typecheck arena - released after its emit. The map header then
+// points into a freed mapping and the next `len()` or insert faults. Measured
+// as a SIGSEGV in runtime.hashmapLen from memLine's
+// `len(cctx.genericFuncDecls)`.
+// scannedGeneric and genericMethodInsts already did this; these four did not.
+func rootFuncDeclMap(out *declByStr) { out.reserve(4096) }
+
+func rootScopeMap(out *scopeByStr) { out.reserve(1024) }
+
+func ScanGenericDecls(src []byte, name string) {
+	// Root-allocated: this table records which packages have already been
+	// scanned, so it outlives every package. A table built in this function's
+	// own frame had its backing freed at return, and the next package's write
+	// then ran against it - measured as a SIGSEGV in hashmapSet on the first
+	// package compiled after that memory was reused. The insert below is what
+	// allocates, so that is where the root scope goes; reads never allocate.
+	// A package is scanned in the whole-link pre-pass and again in the compile
+	// pass; the genericArena is never freed, so a second parse would retain a
+	// duplicate AST. Scan each package once.
+	if cctx.scannedGeneric.Has(name) { return }
+	// Retention is only worth its bytes if something LATER can instantiate from
+	// this package. `dispLastUse` is the last package index whose compile can
+	// reach it, so when that index is not past this package's own, the AST can
+	// wait for the package's own compile pass and be parsed there - where it is
+	// used immediately and the build's peak does not carry it.
+	//
+	// This is not a heuristic: it is the same outlives fact the graph retention
+	// already uses, applied to the AST. `main` is the case that matters - 1.4MB
+	// of source parses to 201MB of AST, nothing imports main, and it was being
+	// parsed at the first package and held until the last, for its own use.
+	if cctx.scanPhase == 1 {
+		own, okOwn := cctx.pkgOrder.Get(name)
+		last, okLast := cctx.dispLastUse.Get(name)
+		if okOwn && okLast && last <= own { return }
+	}
+	sgSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(runtime.RootArena())
+	cctx.scannedGeneric.Set(name, 1)
+	runtime.SetCurrentArena(sgSave)
+	// The mxh records whether a package declares generics. When it is loaded
+	// and says none, skip the probe parse entirely - most packages have no
+	// generics, so this avoids parsing the whole package just to find out.
+	if cctx.mxhGenerics.a != nil {
+		gens := cctx.mxhGenerics.setAt(name)
+		if gens != nil && gens.len() == 0 { return }
+	}
+	if cctx.genericArena == nil {
+		// This arena is never freed, so it is the one place in the compiler
+		// where allocation is permanent.
+		cctx.genericArena = runtime.ArenaNew(64 * 1024 * 1024)
+	}
+	// First pass in a scratch arena: detect whether the package declares any
+	// generics. Only generic packages' ASTs are retained (their FuncDecl nodes
+	// are referenced later by monomorphization), so the never-freed
+	// genericArena stays bounded to the handful of packages that need it
+	// instead of accumulating every package's parsed source.
+	scan := runtime.ArenaNew(uintptr(len(src)) * 200 + 4 * 1024 * 1024)
+	scanSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(scan)
+	probe := scanParse(src, name, scan)
+	hasGeneric := probe != nil && fileHasGeneric(probe)
+	runtime.SetCurrentArena(scanSave)
+	runtime.ArenaFree(scan)
+	if !hasGeneric { return }
+	// Re-parse into the persistent arena so the AST outlives this call. The
+	// parser allocates every node through p.Arena, so the nodes are in
+	// genericArena and the codec aliases them: genericArena is an ancestor of
+	// the parser's frames, not the frame being released.
+	genSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(cctx.genericArena)
+	defer runtime.SetCurrentArena(genSave)
+	u0 := runtime.ArenaUsed(cctx.genericArena)
+	file := scanParse(src, name, cctx.genericArena)
+	if file == nil { return }
+	u1 := runtime.ArenaUsed(cctx.genericArena)
+	shortName := name
+	for i := len(name) - 1; i >= 0; i-- {
+		if name[i] == '/' {
+			shortName = name[i + 1:]
+			break
+		}
+	}
+	thePkg := newTCPackageWithUniverse(name, shortName)
+	scope := thePkg.Scope
+	memLine("     tyP12")
+	for _, d := range file.DeclList {
+		if id, ok := syntax.AsImportDecl(d); ok {
+			if id.Path == nil { continue }
+			path := id.Path.Value
+			if len(path) >= 2 && path[0] == '"' { path = path[1:len(path) - 1] }
+			imported := cctx.universe.Registry.Get(path)
+			if imported == nil { continue }
+			localName := imported.Name
+			if id.LocalPkgName != nil { localName = id.LocalPkgName.Value }
+			if localName == "_" { continue }
+			if localName == "." {
+				if !toolchainPackage(name) {
+					addCompileError("dot imports are not supported in user code: import " | path)
+					continue
+				}
+				if imported.Scope != nil {
+					for _, n := range imported.Scope.Names() {
+						obj := imported.Scope.Lookup(n)
+						if obj != nil && scope.Lookup(n) == nil {
+							scope.Insert(obj)
+						}
+					}
+				}
+				continue
+			}
+			if scope.Lookup(localName) == nil {
+				scope.Insert(types.NewPkgName(thePkg, localName, imported).Object())
+			}
+		}
+	}
+	// The package's own registered scope (mxh-loaded or freshly compiled)
+	// carries real types with method sets and real signatures; synthetic
+	// nil-typed stand-ins are only a fallback for unexported decls. Without
+	// this, method calls on package types inside monomorphized bodies silently
+	// resolve to nothing.
+	regPkg := cctx.universe.Registry.Get(name)
+	// Const-group state for the value pass: `const ( a = x; b )` repeats the
+	// previous line's expressions, and iota counts within one group.
+	var curConstGroup *syntax.Group
+	var prevConstValues syntax.Expr
+	var prevConstType syntax.Expr
+	iotaVal := int64(-1)
+	memLine("     tyP13")
+	for _, d := range file.DeclList {
+		switch d.KindOf() {
+		case syntax.DeclFunc:
+			dd, _ := syntax.AsFuncDecl(d)
+			if dd.Recv == nil && dd.Name != nil && dd.Name.Value != "init" {
+				// R112: a key built from a corrupted AST node reaches the
+				// string table with a length no identifier can have. Lengths
+				// are read from the header alone, so reporting them cannot
+				// fault even when the bytes behind them are gone.
+				if len(dd.Name.Value) > 4096 || len(name) > 4096 {
+					mxutil.WriteStr(2, "BADKEY pkg=" | name | " pkglen=" | mxutil.SimpleItoa(len(name)) | " decl=" | dd.Name.Value | " decllen=" | mxutil.SimpleItoa(len(dd.Name.Value)) | "\n")
+				}
+				if len(dd.TParamList) > 0 {
+					cctx.genericFuncDecls.set(name | "." | dd.Name.Value, dd)
+				} else {
+					cctx.genericPkgLocalDecls.set(name | "." | dd.Name.Value, dd)
+				}
+			}
+			if dd.Recv != nil && dd.Name != nil && recvTypeHasIndex(dd.Recv.Type) {
+				rn := genericRecvTypeName(dd.Recv.Type)
+				if rn != "" {
+					cctx.genericMethodDecls.set(name | "." | rn | "." | dd.Name.Value, dd)
+				}
+			}
+			if dd.Recv == nil && dd.Name != nil {
+				if scope.Lookup(dd.Name.Value) == nil {
+					if ro := regScopeLookup(regPkg, dd.Name.Value); ro != nil {
+						scope.Insert(ro)
+					} else {
+						scope.Insert(types.NewTCFunc(thePkg, dd.Name.Value, nil).Object())
+					}
+				}
+			}
+		case syntax.DeclType:
+			dd, _ := syntax.AsTypeDecl(d)
+			existing := scope.Lookup(dd.Name.Value)
+			if existing == nil {
+				if ro := regScopeLookup(regPkg, dd.Name.Value); ro != nil {
+					scope.Insert(ro)
+					continue
+				}
+				tn := types.NewTypeName(thePkg, dd.Name.Value, nil)
+				named := types.NewNamed(tn, nil)
+				if !dd.Type.IsNil() {
+					under := resolveTypeExprWithSubst(dd.Type, typeByStr{}, scope)
+					if under != nil { named.Under = under }
+				}
+				scope.Insert(tn.Object())
+			} else if tn := types.AsTypeName(existing); tn != nil {
+				if n := types.AsNamed(tn.Typ); n != nil && (n.Under == nil) {
+					if !dd.Type.IsNil() {
+						under := resolveTypeExprWithSubst(dd.Type, typeByStr{}, scope)
+						if under != nil { n.Under = under }
+					}
+				}
+			}
+		case syntax.DeclConst:
+			dd, _ := syntax.AsConstDecl(d)
+			// The declared VALUE must be resolved from source here, exactly as
+			// the typecheck pass resolves it for the package being compiled. An
+			// unexported constant is absent from the mxh export, so a
+			// nil-valued synthetic leaves every reference in a monomorphized
+			// clone a zero:
+			// ecdsa's unexported `p256 curveID = "P-256"` reached the initP256
+			// clone emitted into crypto/ecdsa as three zero words, so the curve
+			// that clone built carried an empty curveID and signing read a
+			// curve that no comparison matched. Measured in the disassembly:
+			// the clone passed rdi/rsi/rdx all zero where the defining
+			// package's copy passes {ptr "P-256", 5, 5}.
+			if dd.Group == nil || dd.Group != curConstGroup {
+				curConstGroup = dd.Group
+				iotaVal = int64(0)
+				prevConstValues = syntax.Expr{}
+				prevConstType = syntax.Expr{}
+			} else { iotaVal++ }
+			valExpr := dd.Values
+			typeExpr := dd.Type
+			if valExpr.IsNil() {
+				valExpr = prevConstValues
+				if typeExpr.IsNil() { typeExpr = prevConstType }
+			}
+			if !dd.Values.IsNil() { prevConstValues = dd.Values }
+			if !dd.Type.IsNil() { prevConstType = dd.Type }
+			typ := tcResolveNameInline(typeExpr, scope)
+			if typ == nil && !valExpr.IsNil() {
+				// A re-exported constant takes the imported constant's own
+				// type, the same rule the typecheck pass applies.
+				if c := tcSelectorConst(valExpr, scope); c != nil && c.Typ != nil {
+					typ = c.Typ
+				}
+			}
+			if typ == nil && !valExpr.IsNil() {
+				typ = tcInferConstTypeFromExpr(valExpr, scope)
+			}
+			var val types.ConstVal
+			if !valExpr.IsNil() {
+				val = tcEvalConstExpr(valExpr, scope, iotaVal)
+			}
+			if typ == nil && val != nil { typ = types.UntypedTypeOfCV(val) }
+			if typ != nil && val != nil {
+				val = types.ConvertConstLocal(val, typ)
+			}
+			for _, cn := range dd.NameList {
+				if scope.Lookup(cn.Value) == nil {
+					if ro := regScopeLookup(regPkg, cn.Value); ro != nil {
+						scope.Insert(ro)
+					} else {
+						scope.Insert(types.NewTCConst(thePkg, cn.Value, typ, val).Object())
+					}
+				}
+			}
+		case syntax.DeclVar:
+			dd, _ := syntax.AsVarDecl(d)
+			// Resolve the declared type from source when the registry package
+			// is unavailable (its own compile in progress) or the var is
+			// unexported and absent from the mxh export. Without this,
+			// unexported vars referenced from a monomorphized body (e.g.
+			// ecdsa's _p256Cached *Curve[*nistec.P256Point]) get a nil-typed
+			// synthetic object and degrade to the __any interface, emitting a
+			// {i64, ptr} load where the store wrote a plain ptr.
+			var declType types.Type
+			if !dd.Type.IsNil() {
+				declType = resolveTypeExprWithSubst(dd.Type, typeByStr{}, scope)
+			}
+			for i, vn := range dd.NameList {
+				if scope.Lookup(vn.Value) == nil {
+					if ro := regScopeLookup(regPkg, vn.Value); ro != nil {
+						scope.Insert(ro)
+					} else if declType != nil {
+						scope.Insert(types.NewTCVar(thePkg, vn.Value, declType).Object())
+					} else {
+						// A binding (`Name = Expr`) has no type word: the
+						// initializer's type IS the declaration's type, as it
+						// is for a local declaration. Registering it with no
+						// type at all is not a fallback, it is a lie the whole
+						// package then reads: the stage4 compiler could not
+						// compile its own runtime, whose segment-capacity
+						// bindings are `uintptr(4) * 1024 * 1024`, because
+						// `maxCap := segFnChainMax` resolved the RHS to an
+						// SSAConst with a nil type and every later use compared
+						// int32 against uintptr.
+						scope.Insert(types.NewTCVar(thePkg, vn.Value, varInitType(dd, int32(i), scope)).Object())
+					}
+				}
+			}
+		}
+	}
+	cctx.genericPkgScopes.set(name, scope)
+	u2 := runtime.ArenaUsed(cctx.genericArena)
+	mxutil.WriteStr(2, "  genscan " | name | " src=" | simpleItoa(int32(len(src) >> 10)) | "KB parse=" | simpleItoa(int32((u1 - u0) >> 10)) | "KB scope=" | simpleItoa(int32((u2 - u1) >> 10)) | "KB tot=" | simpleItoa(int32(u2 >> 20)) | "MB\n")
+}
+
+// recvTypeHasIndex reports whether a receiver type expression contains an
+// IndexExpr (a generic receiver like Array[T]).
+func recvTypeHasIndex(t syntax.Expr) (ok bool) {
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
+		if tt.Y.IsNil() { return recvTypeHasIndex(tt.X) }
+	case syntax.ExprIndex:
+		return true
+	case syntax.ExprList:
+		tt, _ := syntax.AsListExpr(t)
+		for _, e := range tt.ElemList {
+			if recvTypeHasIndex(e) { return true }
+		}
+	}
+	return false
+}
+
+// recvIndexArgsAreTypeParams reports whether every receiver index expression is
+// a plain identifier - the type parameter names declared on the type. A method
+// receiver is `*table[K, V]`, never an instantiation `*table[string, *node]`:
+// the latter has no field offsets the compiler could emit without knowing the
+// instantiation. go/types words it as "receiver type parameter *node must be an
+// identifier".
+// recvIndexArgNames returns the identifier names in a receiver's instantiation
+// list, and whether every argument IS an identifier.
+func recvIndexArgNames(t syntax.Expr) (names strlist, ok bool) {
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
+		if tt.Y.IsNil() { return recvIndexArgNames(tt.X) }
+	case syntax.ExprIndex:
+		tt, _ := syntax.AsIndexExpr(t)
+		switch tt.Index.KindOf() {
+		case syntax.ExprList:
+			in, _ := syntax.AsListExpr(tt.Index)
+			for _, a := range in.ElemList {
+				n, isName := syntax.AsName(a)
+				if !isName { return names, false }
+				names.add(n.Value)
+			}
+			return names, true
+		default:
+			n, isName := syntax.AsName(tt.Index)
+			if !isName { return names, false }
+			names.add(n.Value)
+			return names, true
+		}
+	}
+	return names, true
+}
+
+// recvArgsAreTypeParams reports whether every name in the receiver's
+// instantiation list resolves to a TYPE PARAMETER. The older check asked only
+// whether each argument was an identifier, so `*Box[int32]` passed - and the
+// method then applied to every instantiation while its declared result type
+// stayed `int32`, which is type unsoundness: `Get() int32` on a `Box[string]`
+// returned the string (R36.3).
+func recvArgsAreTypeParams(names strlist, scope *types.Scope) (ok bool) {
+	for i := 0; i < len(names); i++ {
+		if scope == nil {
+			// No scope to ask: leave it to the receiver's own parameters.
+			return true
+		}
+		tn := types.AsTypeName(scope.Lookup(names[i]))
+		if tn == nil {
+			// A PREDECLARED type (`int32`, `string`) is not in the package
+			// scope, so ask the universe before concluding anything.
+			if cctx.universe != nil && cctx.universe.Scope != nil {
+				tn = types.AsTypeName(cctx.universe.Scope.Lookup(names[i]))
+			}
+		}
+		if tn == nil {
+			// Nowhere to be found: it is the receiver's own type parameter
+			// (`func (b *Box[T]) ...`), which is the legal spelling.
+			continue
+		}
+		if types.AsTypeParam(tn.Typ) == nil {
+			// It names a CONCRETE type, so the receiver is an instantiation.
+			return false
+		}
+	}
+	return true
+}
+
+func recvIndexArgsAreTypeParams(t syntax.Expr) (ok bool) {
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
+		if tt.Y.IsNil() { return recvIndexArgsAreTypeParams(tt.X) }
+	case syntax.ExprIndex:
+		tt, _ := syntax.AsIndexExpr(t)
+		switch tt.Index.KindOf() {
+		case syntax.ExprList:
+			in, _ := syntax.AsListExpr(tt.Index)
+			for _, a := range in.ElemList {
+				if _, isName := syntax.AsName(a); !isName { return false }
+			}
+		default:
+			if _, isName := syntax.AsName(tt.Index); !isName { return false }
+		}
+		return true
+	}
+	return true
+}
+
+// genericRecvTypeName extracts the base type name from a receiver type
+// expression, unwrapping pointers and generic instantiations.
+func genericRecvTypeName(t syntax.Expr) (name string) {
+	switch t.KindOf() {
+	case syntax.ExprOperation:
+		tt, _ := syntax.AsOperation(t)
+		if tt.Y.IsNil() { return genericRecvTypeName(tt.X) }
+	case syntax.ExprIndex:
+		tt, _ := syntax.AsIndexExpr(t)
+		return genericRecvTypeName(tt.X)
+	case syntax.ExprName:
+		tt, _ := syntax.AsName(t)
+		return tt.Value
+	}
+	return ""
+}
+
+func regScopeLookup(regPkg *types.TCPackage, n string) (o types.Object) {
+	if regPkg == nil || regPkg.Scope == nil { return nil }
+	return regPkg.Scope.Lookup(n)
+}
+
+// TypeCheckOnly typechecks src, serializes exports to mxhPath (if non-empty),
+// and populates the registry via loadMxh. The type graph never leaves the
+// typecheck arena - only the refined mxh text touches disk.
+func TypeCheckOnly(src []byte, name string, mxhPath string, pkgDir string) {
+	if runtime.SovCheckpoint() { interruptNow() }
+	memLine("   tc-in " | name)
+	cctx.scanPhase = 1
+	// This pass has its own arena and frees it, so it must not leave compile
+	// errors behind: their bytes and the slice backing array live in that
+	// arena, and the next CompileToIR's gate used to read them from memory that
+	// was already gone - an empty message misattributed to an unrelated
+	// package, and a SIGSEGV inside the dedupe scan that read one.
+	cctx.compileErrors = nil
+	arenaSize := uintptr(len(src)) * 50
+	if arenaSize < 4 * 1024 * 1024 { arenaSize = 4 * 1024 * 1024 }
+	arena := runtime.ArenaNew(arenaSize)
+	// The typecheck arena's contents - and any sovereign groups whose receivers
+	// live in it - die together at ArenaFree below (sovInvalidateArena sweep).
+	// fnStack[0] stays the root arena, so sovGroup bookkeeping lands in
+	// root-lifetime memory.
+	tcSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(arena)
+	if typeCheckPkg(src, name, arena, pkgDir) {
+		// The mxh was generated inside the typecheck frame; only the text
+		// crosses out of it.
+		mxhData := cctx.tcMxh
+		cctx.tcPkg = nil
+		cctx.tcFile = nil
+		runtime.SetCurrentArena(tcSave)
+		// mxh text must land in the caller's (persistent) arena so the registry
+		// survives ArenaFree.
+		// MOXIE_DUMP_MXH=<dir> writes every package's export text, so a missing
+		// symbol can be looked up in the export instead of inferred from a
+		// downstream "undefined". Diagnostic only, off by default.
+		if dumpDir := getenv("MOXIE_DUMP_MXH"); dumpDir != "" && len(mxhData) > 0 {
+			cacheWrite(mxutil.JoinPath(dumpDir, safeName(name) | ".mxh"), []byte(mxhData))
+		}
+		if mxhPath != "" && len(mxhData) > 0 {
+			// cacheWrite, not writeFile: tmp + rename, so a build killed while
+			// writing leaves the previous file rather than a truncated one. An
+			// empty export file is indistinguishable from a valid one to a
+			// FileExists test, which is how 51 of 187 mxh files in one cache
+			// directory came to be 0 bytes and poisoned every later build.
+			cacheWrite(mxhPath, []byte(mxhData))
+		} else if mxhPath != "" {
+			// Writing an empty export file destroys a good cache entry: a later
+			// reader only tests that the file EXISTS, then loads nothing, so
+			// every name the package exports reads `undefined`. Named, not
+			// silent: measured as a 0-byte pkg/math_bits/*.mxh and `undefined:
+			// bits` once the graph working set began to be released.
+			mxutil.WriteStr(2, "  tc-EMPTY-MXH " | name | " not written\n")
+		}
+		// Step 3, under test: the parent does NOT materialise this package's
+		// graph. The text on disk is the whole result; a later package that
+		// needs these exports loads them from that file when it is dispatched.
+		// This is the boundary the walk in docs/compiler-disk-cache.md 8.3
+		// crosses, and nothing graph-shaped should cross it.
+		// loadMxhInto([]byte(mxhData))
+	} else {
+		runtime.SetCurrentArena(tcSave)
+		mxutil.WriteStr(2, "  tc-FAIL " | name | " perr=" | simpleItoa(int32(len(cctx.parseErrors))) | " cerr=" | simpleItoa(int32(len(cctx.compileErrors))) | "\n")
+		for i := int32(0); i < int32(len(cctx.parseErrors)) && i < 3; i++ {
+			mxutil.WriteStr(2, "    perr: " | cctx.parseErrors[i] | "\n")
+		}
+		for i := int32(0); i < int32(len(cctx.compileErrors)) && i < 3; i++ {
+			mxutil.WriteStr(2, "    cerr: " | cctx.compileErrors[i] | "\n")
+		}
+	}
+	ScanGenericDecls(src, name)
+	runtime.ArenaFree(arena)
+	memLine("   tc-out " | name)
+}
+
+func CompileToIR(src []byte, name string, triple string, pkgDir string) (s string) {
+	// The emitter is a SELF-MUTATING type, so every allocation it makes lands
+	// in its sovereign arena, and only compaction reclaims it. Compaction is
+	// drained at a select, which a compiler never runs - so the previous
+	// package's emitter arena was never reclaimed at all and each package added
+	// its share on top.
+	// Measured: RSS across the emit phase climbed 741 -> 1643 -> 2785 MB with
+	// ~1.6 MB retained per IR instruction, and the sixth package exhausted 4
+	// GB.
+	//
+	// This is the safe point, the same one the wasm callback entry uses: the
+	// previous package's emitter has no live frame here, so its group can be
+	// compacted. A small budget per package, so a compaction cannot stall a
+	// build.
+	// SovCompactAll() is the unconditional version and is deliberately NOT
+	// called here yet: enabling it SIGBUSes in the import-segment scan, which
+	// says the concatenated-import list's bytes belong to a compactable
+	// sovereign arena.
+	// Fix that ownership first, then this becomes SovCompactAll().
+	if runtime.SovCheckpoint() { interruptNow() }
+	cctx.compileTargetTriple = triple
+	cctx.curPkgPath = name
+	cctx.scanPhase = 2
+	for i := int32(0); i < cctx.constErrN; i++ {
+		if cctx.constErrPkg[i] == name {
+			return ";" | "moxie: " | cctx.constErrMsg[i]
+		}
+	}
+	scanEmbedPragmas(src, cctx.compilePkgDir)
+	scanLinkdataPragmas(src)
+	cctx.linknameMap = scanLinknameMap(src)
+	cctx.externGlobals = scanExternGlobals(src)
+	scanWasmImportMap(src, name, &cctx.wasmImportMap)
+	// Arena sized from source, but only as a STARTING POINT. The arena appends
+	// 64MB chain regions when a package outgrows it, so the initial size is an
+	// optimisation and never a requirement - and it was optimising the wrong
+	// thing. At 1000 bytes per source byte the `runtime` package reserved
+	// 512MB, and the SSA build of that package then chained ~30 more regions:
+	// a measured 3.2GB of live mapping for a build whose RSS was 717MB. That
+	// reserve is what tripped the compiler's own 3GB ceiling and aborted the
+	// self-build; the pages it names were never touched.
+	//
+	// 64 bytes per source byte with a 128MB cap keeps the reservation within a
+	// factor of two of real use, and growth is the mechanism for the rest.
+	compileArenaSize := uintptr(len(src)) * 64
+	if compileArenaSize < 16 * 1024 * 1024 {
+		compileArenaSize = 16 * 1024 * 1024
+	}
+	if compileArenaSize > 128 * 1024 * 1024 {
+		compileArenaSize = 128 * 1024 * 1024
+	}
+	// Errors belong to the pass that records them. This pass frees its arena at
+	// the end, so it starts from an empty list and consumes its own entries at
+	// the gate below; entries left by a previous pass would point into memory
+	// that pass already released (see TypeCheckOnly).
+	cctx.compileErrors = nil
+	// Scan generic decls in the caller's arena: the resulting AST nodes and
+	// generic scopes are referenced by later package compiles and must outlive
+	// this package's compile arena.
+	ScanGenericDecls(src, name)
+	memLine("   ci-pre " | name)
+	// Scope 41 names the package compile arena in every attribution report:
+	// typecheck of this package, its SSA build and its emitter accumulators all
+	// land here. A fresh big-allocation census per package, so the report at
+	// the emit floor describes THIS package and not the build so far.
+	runtime.ResetBigAllocs()
+	arena := runtime.ArenaNew(compileArenaSize)
+	// The package arena apart from the arena STACK: anything that must survive
+	// the per-function fn arenas (descriptor state, the local-type registry) is
+	// allocated here and freed with the package.
+	cctx.compileArena = arena
+	cSave := runtime.CurrentArena()
+	runtime.SetCurrentArena(arena)
+	if !typeCheckPkg(src, name, arena, pkgDir) {
+		cctx.tcPkg = nil
+		cctx.tcFile = nil
+	}
+	pkg := cctx.tcPkg
+	file := cctx.tcFile
+	memLine("   ci-tc " | name)
+	// The LIVE graph is registered as this package's export for the duration of
+	// its own compile. It is not loaded from the mxh: the pass has the graph,
+	// and materialising the text next to it would give every type a second
+	// Named identity - a second authority for one package (A2), and `[]T` in
+	// one place would not be `[]T` in another. The entry is removed again
+	// before this arena is freed, so a later package loads the export from disk
+	// at use like any other.
+	regLive := false
+	prevReg := (*types.TCPackage)(nil)
+	if pkg != nil && cctx.universe != nil && cctx.universe.Registry != nil {
+		saveReg := runtime.CurrentArena()
+		runtime.SetCurrentArena(runtime.RootArena())
+		keyReg := rootCopyStr(name)
+		prevReg = cctx.universe.Registry.Get(keyReg)
+		cctx.universe.Registry.Set(keyReg, pkg)
+		regTrace("new-live", name, pkg)
+		runtime.SetCurrentArena(saveReg)
+		regLive = true
+	}
+	// Generate mxh inside compile arena - type graph is alive. The text is
+	// copied out so it survives ArenaFree.
+	if pkg != nil && file != nil {
+		// Copy BEFORE the restore. mxhData points into `arena`, and the restore
+		// is followed by ArenaFree, so a copy made afterwards reads freed
+		// memory: the memcpy faulted, and where it did not the text came back
+		// corrupt.
+		var mxhKept string
+		keepStrInto(&mxhKept, cctx.tcMxh)
+		runtime.SetCurrentArena(cSave)
+		// ROOT arena, not this function's frame. `lastMxhData` is read by the
+		// build loop AFTER this call returns, so a copy made in the current
+		// arena is released with the frame: the loop then wrote a non-empty
+		// length through a dead pointer, mxc_writefile created the file and
+		// broke on EFAULT, and the 0-byte export OVERWROTE the correct text the
+		// dependency pre-pass had written for the same package. Measured:
+		// `pkg/unicode/*.mxh` 0 bytes, `undefined: unicode.Tables` in every
+		// importer, on dev as well as on this branch. keepStr is the root copy.
+		cctx.lastMxhData = mxhKept
+		runtime.SetCurrentArena(arena)
+	}
+	runtime.SetCurrentArena(cSave)
+	if file == nil {
+		res := parseErrorReport()
+		resCopy := []byte{:len(res)}
+		copy(resCopy, res)
+		if regLive {
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
+		}
+		runtime.ArenaFree(arena)
+		cctx.compileArena = nil
+		cctx.localTypeReg.clear()
+		cctx.localTypeTag.clear()
+		return string(resCopy)
+	}
+	// Re-enter compilation arena for SSA + IR emit.
+	runtime.SetCurrentArena(arena)
+	mxutil.WriteStr(2, "    SSA build\n")
+	prog := NewSSAProgram()
+	ssaPkg := prog.CreatePackage(pkg, []*syntax.File{file})
+	// The SSA boundary. `ci-tc` has already parsed the AST and built the type
+	// graph, so ci-tc -> ci-ssa is what declaring the package's members costs
+	// and ci-ssa -> EAF0 is what the emitter's accumulators cost. Bodies are no
+	// longer built here: they are built one at a time inside the emit loop (see
+	// emitAllFunctions), so `bodies` is the count that will be built, and the
+	// per-function blk/ins arrive in the EAF lines.
+	nfn, nbody := int32(0), int32(0)
+	for mi9 := int32(0); mi9 < ssaPkg.Members.n; mi9++ {
+		mem := ssaPkg.Members.vals[mi9]
+		if fn := (*SSAFunction)(memberFunc(mem)); fn != nil {
+			nfn++
+			if ssaPkg.HasBody(fn.name) { nbody++ }
+		}
+	}
+	memLine("   ci-ssa " | name | " members=" | simpleItoa(ssaPkg.Members.len()) | " fn=" | simpleItoa(nfn) | " bodies=" | simpleItoa(nbody))
+	// The entry-point rules are checked on the built package, before the gate
+	// below: an error recorded after this point is never read.
+	//
+	// Bodies are built LAZILY now (one at a time in the emit loop), so at this
+	// point the entry function has no blocks - and terminationConsumed answers
+	// "true" for a function with no blocks, which made the shutdown rule a
+	// no-op that accepted every program (R20). Build the entry's body first:
+	// the check is about what main does, so main's instructions have to exist.
+	if ssaPkg.Pkg != nil && ssaPkg.Pkg.Name == "main" && ssaPkg.HasBody("main") {
+		if mf := (*SSAFunction)(ssaPkg.Func("main")); mf != nil && mf.Blocks == nil {
+			ssaPkg.BuildBody("main")
+		}
+	}
+	checkTerminationSelects(ssaPkg)
+	if len(cctx.compileErrors) > 0 {
+		// Restriction violations recorded during SSA build fail the package.
+		var errSegs strlist
+		for _, ce := range cctx.compileErrors { errSegs.add("; " | ce | "\n") }
+		// Drop the backing array, not just the length: it lives in this pass's
+		// arena, which is released before the next pass runs.
+		cctx.compileErrors = nil
+		res := joinStrs(errSegs)
+		runtime.SetCurrentArena(cSave)
+		resCopy := []byte{:len(res)}
+		copy(resCopy, res)
+		if regLive {
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
+		}
+		runtime.ArenaFree(arena)
+		cctx.compileArena = nil
+		cctx.localTypeReg.clear()
+		cctx.localTypeTag.clear()
+		return string(resCopy)
+	}
+	// Constructed HERE, not returned from a constructor: see initIREmitter's
+	// comment - an emitter returned by value makes the return protocol walk the
+	// live-arena graph through compileArena.
+	emitter := &irEmitter{}
+	emitter.init(ssaPkg, triple, int32(len(cctx.tcPkgSrc)))
+	mxutil.WriteStr(2, "    IR emit\n")
+	if cctx.irOutputFile != "" {
+		// Create file on outer arena (os.File must outlive inner arena).
+		runtime.SetCurrentArena(cSave)
+		f, ferr := os.Create(cctx.irOutputFile)
+		runtime.SetCurrentArena(arena)
+		if ferr == nil { emitter.outFile = f } else {
+			mxutil.WriteStr(2, "IR FILE CREATE FAILED: " | ferr.Error() | "\n")
+		}
+	}
+	ir := emitIR(emitter)
+	// This package's emitter frames are gone; reclaim what it left behind.
+	runtime.SovDrainCompactions(8)
+	if emitter.outFile != nil {
+		emitter.outFile.Close()
+		emitter.outFile = nil
+	}
+	// Errors recorded DURING IR emission must fail the build too. The gate
+	// above runs after SSA build, so a refusal written by the emitter (a bad
+	// channel operand, an unsupported construct) was recorded and then ignored
+	// - the module was emitted and linked, which is how a wasm spawn target
+	// reached the verifier with chanRecv(null). Same contract as the SSA gate.
+	if len(cctx.compileErrors) > 0 {
+		var errSegs strlist
+		for _, ce := range cctx.compileErrors { errSegs.add("; " | ce | "\n") }
+		cctx.compileErrors = nil
+		res := joinStrs(errSegs)
+		runtime.SetCurrentArena(cSave)
+		resCopy := []byte{:len(res)}
+		copy(resCopy, res)
+		if regLive {
+			regTrace("del-live", name, pkg)
+			regRestoreLive(name, prevReg)
+		}
+		runtime.ArenaFree(arena)
+		cctx.compileArena = nil
+		cctx.localTypeReg.clear()
+		cctx.localTypeTag.clear()
+		return string(resCopy)
+	}
+	// Copy IR to outer arena before inner arena dies.
+	runtime.SetCurrentArena(cSave)
+	var result string
+	if len(ir) > 0 {
+		heapIR := []byte{:len(ir)}
+		copy(heapIR, ir)
+		result = string(heapIR)
+	}
+	// Bulk reclaim: reset arena for next compilation.
+	if regLive {
+		regTrace("del-live", name, pkg)
+		regRestoreLive(name, prevReg)
+	}
+	runtime.ArenaFree(arena)
+	cctx.compileArena = nil
+	cctx.localTypeReg.clear()
+	cctx.localTypeTag.clear()
+	memLine("   ci-free " | name)
+	return result
+}
+
+func tcInferTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(e)
+		switch ex.Kind {
+		case token.StringLit:
+			return types.Typ[types.TCString].Type()
+		case token.IntLit:
+			return types.Typ[types.Int32].Type()
+		case token.FloatLit:
+			return types.Typ[types.Float64].Type()
+		}
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if ex.Value == "true" || ex.Value == "false" {
+			return types.Typ[types.Bool].Type()
+		}
+		if t0 := tcResolveNameInline(e, scope); t0 != nil { return t0 }
+		// Another binding (`X = Y`) takes Y's own type. tcResolveNameInline
+		// answers only for type names, so a binding-to-binding initializer was
+		// left nil-typed - the runtime declares its mmap flags that way
+		// (`flag_MAP_ANONYMOUS = linux_MAP_ANONYMOUS`), and a nil there is a
+		// global whose width is decided by whoever reads it next.
+		if scope != nil {
+			if _, obj := scope.LookupParent(ex.Value); obj != nil {
+				if tv := types.AsTCVar(obj); tv != nil { return tv.Typ }
+			}
+		}
+		return nil
+	case syntax.ExprCall:
+		ex, _ := syntax.AsCallExpr(e)
+		// unsafe.Sizeof/Alignof/Offsetof are builtins, not functions, so
+		// neither resolver below sees them. Their result is uintptr, and a
+		// binding initialised from one takes uintptr: os's `blockSize = 8192 -
+		// 2*unsafe.Sizeof(int32(0))` was inferred int32 and the stage4 compiler
+		// then refused to store a uintptr value into its own os package.
+		if sel, ok := syntax.AsSelectorExpr(ex.Fun); ok {
+			if pg, ok2 := syntax.AsName(sel.X); ok2 && pg.Value == "unsafe" {
+				switch sel.Sel.Value {
+				case "Sizeof", "Alignof", "Offsetof":
+
+					// The CANONICAL uintptr, not types.Typ[Uintptr]: the
+					// universe declares uintptr as a NAMED type over the
+					// target's word Basic (its width depends on the target),
+					// and the SSA builder types these builtins with wordType(),
+					// which is that Named. Returning the Basic made the two
+					// sides "uintptr as uintptr" - identical by string,
+					// distinct to types.Identical.
+					if cctx.universe != nil && cctx.universe.Uintptr != nil && cctx.universe.Uintptr.Typ != nil {
+						return cctx.universe.Uintptr.Typ
+					}
+					return types.Typ[types.Uintptr].Type()
+				}
+			}
+		}
+		resolved := tcResolveNameInline(ex.Fun, scope)
+		if resolved != nil { return resolved }
+		return tcResolveFuncReturn(ex.Fun, scope)
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		// pkg.Value: the imported object's own type. tcResolveNameInline
+		// answers only for TYPE names, so a value re-exported through a package
+		// qualifier had no inferred type and a binding initialised from it was
+		// registered nil-typed.
+		if pkgName, ok := syntax.AsName(ex.X); ok && scope != nil {
+			_, pkgObj := scope.LookupParent(pkgName.Value)
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
+				if obj := pn.Imported.Scope.Lookup(ex.Sel.Value); obj != nil {
+					return types.ObjectType(obj)
+				}
+			}
+		}
+		return nil
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
+		return tcInferTypeFromExpr(ex.X, scope)
+	case syntax.ExprCompositeLit:
+		ex, _ := syntax.AsCompositeLit(e)
+		tt := tcResolveNameInline(ex.Type, scope)
+		if arr := types.AsArray(tt); arr != nil && (arr.Len < 0) {
+			return types.NewArray(arr.Elem, int64(len(ex.ElemList))).Type()
+		}
+		return tt
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() {
+			if ex.Op == token.And {
+				return types.NewPointer(tcInferTypeFromExpr(ex.X, scope)).Type()
+			}
+			if ex.Op == token.Mul {
+				if p := types.AsPointer(types.SafeUnderlying(tcInferTypeFromExpr(ex.X, scope))); p != nil {
+					return p.Base
+				}
+				return nil
+			}
+			if ex.Op == token.Not { return types.Typ[types.Bool].Type() }
+			// +x, -x and ^x keep the operand's type. Without this arm a binding
+			// whose initializer is a unary operator over a typed conversion
+			// lost its type and took the default int32: syscall's `minus1 =
+			// ^uintptr(0)` became an int32 binding, and the stage4 compiler
+			// refused its own syscall package ("cannot use value of type int32
+			// as uintptr in argument to function", line 3579 of Seteuid) while
+			// legacy accepted it.
+			return tcInferTypeFromExpr(ex.X, scope)
+		}
+	}
+	return nil
+}
+
+// tcInferConstTypeFromExpr is tcInferTypeFromExpr for a constant declaration.
+// An untyped literal must keep its untyped type: `const BlockSize = 16` with
+// the default int32 became a typed constant that beat a typed sibling, so
+// `BlockSize - remainder` (remainder uint64) was int32 and could not pass to a
+// uint64 parameter. Untyped constants take the type their context gives them.
+func tcInferConstTypeFromExpr(e syntax.Expr, scope *types.Scope) (t types.Type) {
+	if bl, ok := syntax.AsBasicLit(e); ok {
+		switch bl.Kind {
+		case token.IntLit:
+			return types.Typ[types.UntypedInt].Type()
+		case token.FloatLit:
+			return types.Typ[types.UntypedFloat].Type()
+		}
+	}
+	if n, ok := syntax.AsName(e); ok && (n.Value == "true" || n.Value == "false") {
+		return types.Typ[types.UntypedBool].Type()
+	}
+	// A reference to another constant takes THAT constant's recorded type. The
+	// declared type is applied when the declaration is processed (see c.Typ =
+	// typ below), so a chain keeps it only if a reference reads it back:
+	// Nanosecond Duration = 1 Microsecond = 1000 * Nanosecond Second = 1000 *
+	// Millisecond Without this arm every spec after the first fell through to
+	// UntypedTypeOfCV, so time.Second was untyped, `5 * time.Second` defaulted
+	// to int32, and net/http failed with "cannot use 5000000000 as int32 value
+	// ... (overflows int32)". Verified: with the fix a depth-1 expression is
+	// typed and rejected against int32, and before it even depth 1 was lost.
+	if n, ok2 := syntax.AsName(e); ok2 && scope != nil {
+		if _, obj := scope.LookupParent(n.Value); obj != nil {
+			if c := types.AsTCConst(obj); c != nil && (c != nil && c.Typ != nil) {
+				return c.Typ
+			}
+		}
+	}
+	if _, ok3 := syntax.AsSelectorExpr(e); ok3 {
+		if c := tcSelectorConst(e, scope); c != nil && c.Typ != nil {
+			return c.Typ
+		}
+	}
+	// A binary constant expression takes the type of its TYPED operand: Go's
+	// rule is that an untyped constant combines with a typed one and the result
+	// keeps the typed operand's type. Without this the expression had no
+	// inferred type, the constant fell back to UntypedTypeOfCV, and `const c =
+	// uintptr(64) * 1024 * 1024` became an untyped int: `x := c` then took the
+	// int32 default representation, so src/runtime's `newCap := the fixed
+	// region cap` was int32 and the arena's region capacity arithmetic (cap*2,
+	// size rounding, sysMap's uintptr parameter) ran in 32 bits. Comparisons
+	// and logical operators are excluded: they yield an untyped bool whatever
+	// the operands are, so they fall through to the value-based fallback.
+	if op, ok := syntax.AsOperation(e); ok && !op.Y.IsNil() {
+		switch op.Op {
+		case token.Eql, token.Neq, token.Lss, token.Leq, token.Gtr, token.Geq, token.OrOr, token.AndAnd:
+			return nil
+		}
+		xt := tcInferConstTypeFromExpr(op.X, scope)
+		yt := tcInferConstTypeFromExpr(op.Y, scope)
+		xtu := !constTypeIsTyped(xt)
+		ytu := !constTypeIsTyped(yt)
+		if !xtu && ytu { return xt }
+		if !ytu && xtu { return yt }
+		if !xtu && !ytu { return xt }
+		return nil
+	}
+	return tcInferTypeFromExpr(e, scope)
+}
+
+// constTypeIsTyped reports whether an inferred constant type is a real type
+// rather than an untyped constant kind or an unknown.
+func constTypeIsTyped(t types.Type) (ok bool) {
+	if t == nil { return false }
+	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil && (b.Info & types.IsUntyped != 0) {
+		return false
+	}
+	return true
+}
+
+// varInitType is the type a package-scope binding takes from its initializer.
+// A local declaration answers the same question from the built value's SSA
+// type; at package scope the declaration is checked before anything is built,
+// so the expression is read the way a constant's type is read. The one
+// difference is that a binding is a VARIABLE: an untyped literal takes its
+// default type (int32, float64, string, bool), which is exactly what go/types
+// does for the legacy compiler's equivalent `var Name = Expr`.
+// varInitValueExpr returns the i-th value expression of a var declaration, the
+// same element varInitType reads. The binding form declares one name, so a
+// tuple-valued initializer has no element for it.
+func varInitValueExpr(d *syntax.VarDecl, i int32) (e syntax.Expr) {
+	if d == nil || d.Values.IsNil() { return e }
+	e = d.Values
+	if le, isList := syntax.AsListExpr(e); isList {
+		if i >= int32(len(le.ElemList)) { return syntax.Expr{} }
+		return le.ElemList[i]
+	}
+	if int32(len(d.NameList)) != 1 { return syntax.Expr{} }
+	return e
+}
+
+func varInitType(d *syntax.VarDecl, i int32, scope *types.Scope) (t types.Type) {
+	if d.Values.IsNil() { return nil }
+	e := d.Values
+	if le, isList := syntax.AsListExpr(e); isList {
+		if int32(len(le.ElemList)) != int32(len(d.NameList)) || i >= int32(len(le.ElemList)) {
+			return nil
+		}
+		e = le.ElemList[i]
+	} else if int32(len(d.NameList)) != 1 {
+		// One value and several names is a tuple; the binding form declares one
+		// name, so there is no element to read.
+		return nil
+	}
+	return varInitExprType(e, scope)
+}
+
+// varInitExprType is the expression half of varInitType, split out so a binary
+// expression can ask its OPERANDS what they are. Without that recursion a
+// binding whose initialiser is `len(x) + 4 + 4` typed as nil, and the emitter
+// then loaded the binding as whatever the neighbouring operand was - a slice -
+// and clang rejected the module with `sext void` (R52).
+func varInitExprType(e syntax.Expr, scope *types.Scope) (t types.Type) {
+	switch e.KindOf() {
+	case syntax.ExprCall:
+		ex, _ := syntax.AsCallExpr(e)
+		if id, ok := syntax.AsName(ex.Fun); ok && (id.Value == "len" || id.Value == "cap") {
+			return types.Typ[types.Int32].Type()
+		}
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(e)
+		if ex.Kind == token.RuneLit {
+			// rune is int32 in Moxie; an untyped rune binding takes it.
+			return types.Typ[types.Int32].Type()
+		}
+	case syntax.ExprOperation:
+		// A comparison or a logical operator yields bool whatever its operands
+		// are. Taking the left operand's type here made `AMD64 = goarch.IsAmd64
+		// == 1` an int32 binding whose value is a bool, so the stdlib's
+		// crypto/internal/fips140deps/cpu did not compile.
+		op, _ := syntax.AsOperation(e)
+		switch op.Op {
+		case token.Eql, token.Neq, token.Lss, token.Leq, token.Gtr, token.Geq, token.AndAnd, token.OrOr:
+			return types.Typ[types.Bool].Type()
+		}
+		// The address and dereference operators are UNARY, and the token is the
+		// same one the binary operators use: a binding whose initialiser is `a
+		// * b` or `a & b` must not be typed as a dereference or an address.
+		// (Asking only about the token made `MaxFloat32 = 0x1p127 * (1 + ...)`
+		// a dereference of an untyped float, so the binding had no type at all
+		// and the member panicked.)
+		if op.Y.IsNil() {
+			switch op.Op {
+			case token.And:
+
+				// The binding's type is the POINTER type, not the operand's.
+				// The operand fallback below made `state = &state{}` a binding
+				// whose declared type is the struct and whose value is a
+				// *struct, and the store into __varinit then reported "cannot
+				// use value of type *runtime.codecSeenIdxFlag as
+				// runtime.codecSeenIdxFlag in assignment" - the runtime could
+				// not compile itself.
+				if lt := varInitExprType(op.X, scope); lt != nil {
+					if u := untypedType(lt); !u {
+						return types.NewPointer(lt).Type()
+					}
+				}
+				return nil
+			case token.Mul:
+				// *x is the pointed-to type, for the same reason.
+				if p := types.AsPointer(types.SafeUnderlying(varInitExprType(op.X, scope))); p != nil {
+					return p.Base
+				}
+				return nil
+			}
+		}
+		// Only an operand that is NOT a constant can decide the binding's type.
+		// A constant operand has a default type (int32 for `1`), and taking it
+		// made `Log2E = 1 / Ln2` an int32 binding with a float64 value; a
+		// constant-only expression falls through to the folded-value path
+		// below, which is what decides `1 / Ln2` correctly.
+		if lt := varInitExprType(op.X, scope); lt != nil && !untypedType(lt) && tcEvalConstExpr(op.X, scope, -1) == nil {
+			return lt
+		}
+		if rt := varInitExprType(op.Y, scope); rt != nil && !untypedType(rt) && tcEvalConstExpr(op.Y, scope, -1) == nil {
+			return rt
+		}
+	}
+	t = tcInferConstTypeFromExpr(e, scope)
+	if t == nil {
+		// An expression of two untyped operands has no typed side to decide its
+		// type (`1 << 10`, `1 + 2`); the folded value decides instead, and the
+		// kind it yields is defaulted below like any other literal.
+		if cv := tcEvalConstExpr(e, scope, -1); cv != nil {
+			t = types.UntypedTypeOfCV(cv)
+		}
+	}
+	return defaultTypedVar(t)
+}
+
+// untypedType reports whether t is an untyped constant kind, which must not
+// decide a binding's storage type on its own.
+func untypedType(t types.Type) (ok bool) {
+	b := types.AsBasic(types.SafeUnderlying(t))
+	return b != nil && b.Info & types.IsUntyped != 0
+}
+
+func tcResolveFuncReturn(e syntax.Expr, scope *types.Scope) (t types.Type) {
+	var obj types.Object
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if scope != nil { _, obj = scope.LookupParent(ex.Value) }
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		pkgName, ok1 := syntax.AsName(ex.X)
+		if !ok1 { return nil }
+		if scope != nil {
+			_, pkgObj := scope.LookupParent(pkgName.Value)
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
+				obj = pn.Imported.Scope.Lookup(ex.Sel.Value)
+			}
+		}
+		if obj == nil {
+			if imp := cctx.universe.LookupByName(pkgName.Value); imp != nil {
+				obj = imp.Scope.Lookup(ex.Sel.Value)
+			}
+		}
+	}
+	if obj == nil { return nil }
+	if c := types.AsTCConst(obj); c != nil {
+		if c.Typ != nil { return c.Typ }
+		if c.Val != nil { return types.UntypedTypeOfCV(c.Val) }
+		return nil
+	}
+	fn := types.AsTCFunc(obj)
+	ok := fn != nil
+	if !ok { return nil }
+	sig := types.AsSignature(fn.Typ)
+	ok := sig != nil
+	if !ok || sig.Results == nil || sig.Results.Len() == 0 { return nil }
+	// A result slot can hold a nil *TCVar - the count alone does not prove the
+	// element is there, and dereferencing it took the compiler down with a nil
+	// panic while type-checking. Report "unknown" instead.
+	if sig.Results.Len() == 1 {
+		if v := sig.Results.At(0); v != nil { return v.Typ }
+		return nil
+	}
+	for i := int32(0); i < sig.Results.Len(); i++ {
+		if sig.Results.At(i) == nil { return nil }
+	}
+	return types.NewTuple(sig.Results.Vars...).Type()
+}
+
+func compileTargetArch() (s string) {
+	if mxutil.HasPrefix(cctx.compileTargetTriple, "x86_64") { return "amd64" }
+	if mxutil.HasPrefix(cctx.compileTargetTriple, "aarch64") { return "arm64" }
+	if mxutil.HasPrefix(cctx.compileTargetTriple, "wasm32") { return "wasm" }
+	return "amd64"
+}
+
+func compileTargetOS() (s string) {
+	if mxsrc.LIndexByte(cctx.compileTargetTriple, '-') >= 0 {
+		rest := cctx.compileTargetTriple[mxsrc.LIndexByte(cctx.compileTargetTriple, '-') + 1:]
+		if mxsrc.LIndexByte(rest, '-') >= 0 {
+			osName := rest[mxsrc.LIndexByte(rest, '-') + 1:]
+			if mxutil.HasPrefix(osName, "linux") { return "linux" }
+			if mxutil.HasPrefix(osName, "darwin") { return "darwin" }
+			if mxutil.HasPrefix(osName, "js") || mxutil.HasPrefix(osName, "wasi") {
+				return "js"
+			}
+		}
+	}
+	return "linux"
+}
+
+func resolveArrayLenFromSrc(p token.Pos, cmap int64ByStr) (n int64) {
+	line := p.Line()
+	col := p.Col()
+	if line == 0 || col == 0 || cctx.tcPkgSrc == nil { return -1 }
+	off := 0
+	curLine := uint32(1)
+	for off < len(cctx.tcPkgSrc) && curLine < line {
+		if cctx.tcPkgSrc[off] == '\n' { curLine++ }
+		off++
+	}
+	off += int32(col) - 1
+	if off >= len(cctx.tcPkgSrc) || cctx.tcPkgSrc[off] != '[' { return -1 }
+	off++
+	for off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == ' ' { off++ }
+	start := off
+	for off < len(cctx.tcPkgSrc) {
+		c := cctx.tcPkgSrc[off]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+			off++
+		} else { break }
+	}
+	if off == start { return -1 }
+	name := string(cctx.tcPkgSrc[start:off])
+	if v, ok := cmap.get(name); ok {
+		if off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == '+' {
+			off++
+			for off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == ' ' { off++ }
+			numStart := off
+			for off < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] >= '0' && cctx.tcPkgSrc[off] <= '9' {
+				off++
+			}
+			if off > numStart {
+				addend := int64(0)
+				for i := numStart; i < off; i++ {
+					addend = addend * 10 + int64(cctx.tcPkgSrc[i] - '0')
+				}
+				return v + addend
+			}
+		}
+		return v
+	}
+	n := int64(0)
+	isNum := true
+	for i := start; i < off; i++ {
+		c := cctx.tcPkgSrc[i]
+		if c >= '0' && c <= '9' { n = n * 10 + int64(c - '0') } else {
+			isNum = false
+			break
+		}
+	}
+	if isNum && off > start {
+		for off < len(cctx.tcPkgSrc) && (cctx.tcPkgSrc[off] == ' ' || cctx.tcPkgSrc[off] == '\t') {
+			off++
+		}
+		if off + 2 < len(cctx.tcPkgSrc) && cctx.tcPkgSrc[off] == '<' && cctx.tcPkgSrc[off + 1] == '<' {
+			off += 2
+			for off < len(cctx.tcPkgSrc) && (cctx.tcPkgSrc[off] == ' ' || cctx.tcPkgSrc[off] == '\t') {
+				off++
+			}
+			shiftVal := resolveLocalConst(cctx.tcPkgSrc, off, cmap)
+			if shiftVal >= 0 { return n << uint32(shiftVal) }
+		}
+		return n
+	}
+	return -1
+}
+
+func resolveLocalConst(src []byte, off int32, cmap int64ByStr) (n int64) {
+	start := off
+	for off < len(src) && ((src[off] >= 'a' && src[off] <= 'z') || (src[off] >= 'A' && src[off] <= 'Z') || (src[off] >= '0' && src[off] <= '9') || src[off] == '_') {
+		off++
+	}
+	if off == start { return -1 }
+	name := string(src[start:off])
+	if v, ok := cmap.get(name); ok { return v }
+	n := int64(0)
+	isNum := true
+	for i := start; i < off; i++ {
+		if src[i] >= '0' && src[i] <= '9' { n = n * 10 + int64(src[i] - '0') } else {
+			isNum = false
+			break
+		}
+	}
+	if isNum { return n }
+	cname := "const " | name | " = "
+	cb := []byte(cname)
+	for i := int32(0); i <= int32(len(src)) - int32(len(cb)); i++ {
+		if string(src[i:i + int32(len(cb))]) == cname {
+			valOff := i + int32(len(cb))
+			val := int64(0)
+			found := false
+			for valOff < int32(len(src)) && src[valOff] >= '0' && src[valOff] <= '9' {
+				val = val * 10 + int64(src[valOff] - '0')
+				valOff++
+				found = true
+			}
+			if found { return val }
+		}
+	}
+	return -1
+}
+
+// tcConstExprBasic resolves the basic type of a constant expression in the
+// emitter's scope-based evaluator, mirroring Checker.constExprBasic.
+func tcConstExprBasic(e syntax.Expr, scope *types.Scope) (b *types.Basic) {
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if scope != nil {
+			_, obj := scope.LookupParent(ex.Value)
+			if k := types.AsTCConst(obj); k != nil && (k != nil && k.Typ != nil) {
+				if bb := types.AsBasic(types.SafeUnderlying(k.Typ)); bb != nil {
+					return bb
+				}
+			}
+		}
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
+		return tcConstExprBasic(ex.X, scope)
+	case syntax.ExprCall:
+		ex, _ := syntax.AsCallExpr(e)
+		if t := tcResolveNameInline(ex.Fun, scope); t != nil {
+			if bb := types.AsBasic(types.SafeUnderlying(t)); bb != nil {
+				return bb
+			}
+		}
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if bb := tcConstExprBasic(ex.X, scope); bb != nil && bb.Info & types.IsUntyped == 0 {
+			return bb
+		}
+		if !ex.Y.IsNil() { return tcConstExprBasic(ex.Y, scope) }
+	}
+	return nil
+}
+
+// evalBindingConst evaluates a constant expression whose leaves are integer
+// literals or package-level bindings registered in bindingConsts. It exists for
+// array extents, which the stdlib writes as expressions over its own tables
+// (`[maxNumLit + maxNumDist]int32`, `[1 << huffmanChunkBits]uint32`). It reads
+// bindingConsts and never constValMap, so constant folding elsewhere is
+// unaffected (R39).
+func evalBindingConst(e syntax.Expr, scope *types.Scope, depth int32) (v int64, ok bool) {
+	if e.IsNil() || depth > 16 { return 0, false }
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(e)
+		if ex.Kind != token.IntLit { return 0, false }
+		return irParseInt64(ex.Value), true
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
+		return evalBindingConst(ex.X, scope, depth + 1)
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if bv, found := cctx.bindingConsts.get(ex.Value); found {
+			return bv, true
+		}
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() {
+			inner, okIn := evalBindingConst(ex.X, scope, depth + 1)
+			if !okIn { return 0, false }
+			switch ex.Op {
+			case token.Sub:
+				return -inner, true
+			case token.Xor:
+				return ^inner, true
+			case token.Add:
+				return inner, true
+			}
+			return 0, false
+		}
+		lv, okL := evalBindingConst(ex.X, scope, depth + 1)
+		if !okL { return 0, false }
+		rv, okR := evalBindingConst(ex.Y, scope, depth + 1)
+		if !okR { return 0, false }
+		switch ex.Op {
+		case token.Add:
+			return lv + rv, true
+		case token.Sub:
+			return lv - rv, true
+		case token.Mul:
+			return lv * rv, true
+		case token.Div:
+			if rv == 0 { return 0, false }
+			return lv / rv, true
+		case token.Rem:
+			if rv == 0 { return 0, false }
+			return lv % rv, true
+		case token.Shl:
+			if rv < 0 || rv > 62 { return 0, false }
+			return lv << uint32(rv), true
+		case token.Shr:
+			if rv < 0 || rv > 63 { return 0, false }
+			return lv >> uint32(rv), true
+		case token.And:
+			return lv & rv, true
+		case token.Or:
+			return lv | rv, true
+		case token.Xor:
+			return lv ^ rv, true
+		case token.AndNot:
+			return lv &^ rv, true
+		}
+	}
+	return 0, false
+}
+
+// tcConcatChain folds a left-associative '|' chain of string operands in ONE
+// allocation. Folding it pairwise allocates the accumulated text at every step,
+// which is quadratic in the number of segments: unicode/norm's tables are
+// chains of thousands of 16-byte segments, and its type pass spent 2.6GB on the
+// intermediates, all of it in the build-lifetime root arena and never freed.
+// The compiler crossed its own 3GiB mapped-bytes ceiling on that one package.
+//
+// The spine is walked iteratively rather than by recursion so a chain of any
+// length costs one pass, and the join writes through the buffer with CopyAt
+// because a subslice is a copy in Moxie - `copy(buf[off:], s)` would land in a
+// throwaway.
+func tcConcatChain(ex *syntax.Operation, scope *types.Scope, iotaVal int64) (out string, ok bool) {
+	segs := []string{:0}
+	cur := ex
+	for  {
+		rs := types.AsConstStr(tcEvalConstExpr(cur.Y, scope, iotaVal))
+		if rs == nil { return "", false }
+		segs = push(segs, rs.S)
+		lx, isOp := syntax.AsOperation(cur.X)
+		if !isOp || lx.Op != token.Or {
+			ls := types.AsConstStr(tcEvalConstExpr(cur.X, scope, iotaVal))
+			if ls == nil { return "", false }
+			segs = push(segs, ls.S)
+			break
+		}
+		cur = lx
+	}
+	total := int32(0)
+	for _, s := range segs { total += int32(len(s)) }
+	buf := []byte{:total}
+	off := int32(0)
+	for i := len(segs) - 1; i >= 0; i-- {
+		off += mxutil.CopyAt(buf, off, segs[i])
+	}
+	return string(buf), true
+}
+
+func tcEvalConstExpr(e syntax.Expr, scope *types.Scope, iotaVal int64) (c types.ConstVal) {
+	if e.IsNil() { return nil }
+	switch e.KindOf() {
+	case syntax.ExprBasicLit:
+		ex, _ := syntax.AsBasicLit(e)
+		return types.EvalBasicLitLocal(ex)
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if ex.Value == "iota" && iotaVal >= 0 {
+			return (&types.ConstInt{Kind: types.ConstIntKind, V: iotaVal}).Const()
+		}
+		if scope != nil {
+			_, obj := scope.LookupParent(ex.Value)
+			if k := types.AsTCConst(obj); k != nil && (k != nil && k.Val != nil) {
+				return k.Val
+			}
+		}
+		if v, ok := cctx.constValMap.get(ex.Value); ok {
+			return (&types.ConstInt{Kind: types.ConstIntKind, V: v}).Const()
+		}
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() {
+			xr := tcEvalConstExpr(ex.X, scope, iotaVal)
+			if xr == nil { return nil }
+			r := types.EvalUnaryLocal(ex.Op, xr)
+			// Mask ^x to the typed operand's width (see evalConstOp).
+			if r != nil && ex.Op == token.Xor {
+				if b := tcConstExprBasic(ex.X, scope); b != nil {
+					r = types.MaskConstToBasic(r, b)
+				}
+			}
+			return r
+		}
+		if ex.Op == token.Or {
+			if s, ok := tcConcatChain(ex, scope, iotaVal); ok {
+				return (&types.ConstStr{Kind: types.ConstStrKind, S: s}).Const()
+			}
+		}
+		xr2 := tcEvalConstExpr(ex.X, scope, iotaVal)
+		yr := tcEvalConstExpr(ex.Y, scope, iotaVal)
+		if xr2 == nil || yr == nil { return nil }
+		// Constant space is still language space: '+' on text is refused here
+		// too. This pass has its own arena and drops compileErrors, so the
+		// message goes in the fixed constErr table, which CompileToIR turns
+		// into the package's failure. The constant evaluator itself no longer
+		// concatenates text with '+', which is what let the operator hide
+		// behind a fold.
+		if ex.Op == token.Add {
+			xs := types.AsConstStr(xr2) != nil
+			ys := types.AsConstStr(yr) != nil
+			if xs || ys {
+				reportConstOverflow(cctx.curPkgPath, genSiteString(ex.Pos()) | ": '+' is not allowed for text concatenation, use | operator")
+				return nil
+			}
+		}
+		br, cerr := types.EvalBinaryChecked(ex.Op, xr2, yr)
+		if cerr != "" { reportConstOverflow(cctx.curPkgPath, cerr) }
+		return br
+	case syntax.ExprParen:
+		ex, _ := syntax.AsParenExpr(e)
+		return tcEvalConstExpr(ex.X, scope, iotaVal)
+	case syntax.ExprCall:
+		ex, _ := syntax.AsCallExpr(e)
+		if id, ok := syntax.AsName(ex.Fun); ok && id.Value == "len" && len(ex.ArgList) == 1 {
+			if lit, ok2 := syntax.AsBasicLit(ex.ArgList[0]); ok2 && lit.Kind == token.StringLit {
+				lv := types.EvalBasicLitLocal(lit)
+				if cs := types.AsConstStr(lv); cs != nil {
+					return (&types.ConstInt{Kind: types.ConstIntKind, V: int64(len(cs.S))}).Const()
+				}
+			}
+			inner := tcEvalConstExpr(ex.ArgList[0], scope, iotaVal)
+			if cs := types.AsConstStr(inner); cs != nil {
+				return (&types.ConstInt{Kind: types.ConstIntKind, V: int64(len(cs.S))}).Const()
+			}
+		}
+		if sel, ok := syntax.AsSelectorExpr(ex.Fun); ok {
+			if pg, ok2 := syntax.AsName(sel.X); ok2 && pg.Value == "unsafe" {
+				switch sel.Sel.Value {
+				case "Sizeof", "Alignof", "Offsetof":
+					return (&types.ConstInt{Kind: types.ConstIntKind, V: 8}).Const()
+				}
+			}
+		}
+		if len(ex.ArgList) != 1 { return nil }
+		inner2 := tcEvalConstExpr(ex.ArgList[0], scope, iotaVal)
+		if inner2 == nil { return nil }
+		targetType := tcResolveNameInline(ex.Fun, scope)
+		if targetType == nil { return inner2 }
+		return types.ConvertConstLocal(inner2, targetType)
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		pkgName, ok := syntax.AsName(ex.X)
+		if !ok { return nil }
+		if pkgName.Value == "runtime" {
+			if ex.Sel.Value == "GOARCH" {
+				return (&types.ConstStr{Kind: types.ConstStrKind, S: compileTargetArch()}).Const()
+			}
+			if ex.Sel.Value == "GOOS" {
+				return (&types.ConstStr{Kind: types.ConstStrKind, S: compileTargetOS()}).Const()
+			}
+		}
+		var imported *types.TCPackage
+		if scope != nil {
+			_, obj := scope.LookupParent(pkgName.Value)
+			if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil) {
+				imported = pn.Imported
+			}
+		}
+		if imported == nil {
+			imported = cctx.universe.Registry.Get(pkgName.Value)
+		}
+		if imported == nil { return nil }
+		member := imported.Scope.Lookup(ex.Sel.Value)
+		if member == nil { return nil }
+		if k := types.AsTCConst(member); k != nil && (k != nil && k.Val != nil) {
+			return k.Val
+		}
+		return nil
+	}
+	return nil
+}
+
+// tcSelectorConst resolves `pkg.Name` to the imported package's constant
+// object, so a re-exported constant can take that constant's type instead of an
+// untyped default.
+func tcSelectorConst(e syntax.Expr, scope *types.Scope) (c *types.TCConst) {
+	sel, ok := syntax.AsSelectorExpr(e)
+	if !ok { return nil }
+	id, ok2 := syntax.AsName(sel.X)
+	if !ok2 { return nil }
+	if scope != nil {
+		_, obj := scope.LookupParent(id.Value)
+		if pn := types.AsPkgName(obj); pn != nil && (pn != nil && pn.Imported != nil && pn.Imported.Scope != nil) {
+			if k := types.AsTCConst(pn.Imported.Scope.Lookup(sel.Sel.Value)); k != nil {
+				return k
+			}
+		}
+	}
+	if imp := cctx.universe.LookupByName(id.Value); imp != nil && imp.Scope != nil {
+		if k := types.AsTCConst(imp.Scope.Lookup(sel.Sel.Value)); k != nil {
+			return k
+		}
+	}
+	return nil
+}
+
+// firstQualifiedTypeName returns the `pkg.Name` of the first qualified name in
+// a type expression, searching through the type constructors, or "" when it has
+// none. Qualified names are the ones a parameter type can only mean as a
+// package, which is what makes them safe to report when the type did not
+// resolve; a bare name is excluded because an unbound type parameter looks the
+// same here.
+func firstQualifiedTypeName(e syntax.Expr) (name string) {
+	switch e.KindOf() {
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		return typeExprName(e)
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() && !ex.X.IsNil() { return firstQualifiedTypeName(ex.X) }
+	case syntax.ExprSliceType:
+		ex, _ := syntax.AsSliceType(e)
+		return firstQualifiedTypeName(ex.Elem)
+	case syntax.ExprArrayType:
+		ex, _ := syntax.AsArrayType(e)
+		return firstQualifiedTypeName(ex.Elem)
+	case syntax.ExprDots:
+		ex, _ := syntax.AsDotsType(e)
+		return firstQualifiedTypeName(ex.Elem)
+	case syntax.ExprChanType:
+		ex, _ := syntax.AsChanType(e)
+		return firstQualifiedTypeName(ex.Elem)
+	case syntax.ExprMapType:
+		ex, _ := syntax.AsMapType(e)
+		if q := firstQualifiedTypeName(ex.Key); q != "" { return q }
+		return firstQualifiedTypeName(ex.Value)
+	case syntax.ExprIndex:
+		ex, _ := syntax.AsIndexExpr(e)
+		return firstQualifiedTypeName(ex.X)
+	case syntax.ExprFuncType:
+		ex, _ := syntax.AsFuncType(e)
+		for _, f := range ex.ParamList {
+			if f != nil {
+				if q := firstQualifiedTypeName(f.Type); q != "" { return q }
+			}
+		}
+		for _, f := range ex.ResultList {
+			if f != nil {
+				if q := firstQualifiedTypeName(f.Type); q != "" { return q }
+			}
+		}
+	}
+	return ""
+}
+
+// firstUnresolvedTypeName returns `pkg.Sel` (or the bare name) of the first
+// name in a type expression that does not resolve in the given scope, or ""
+// when every name in it does. A parameter type that resolved to nil needs a
+// reason in its diagnostic, and the reason is always a name - `*Undefined` and
+// `[]Undefined` fail through their element, not at the top of the expression,
+// so the search goes through the constructors. The leaf decision is
+// tcResolveNameInline's own, not a second opinion about what resolves.
+func firstUnresolvedTypeName(e syntax.Expr, scope *types.Scope) (name string) {
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		if tcResolveNameInline(e, scope) == nil { return ex.Value }
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		if tcResolveNameInline(e, scope) == nil { return typeExprName(e) }
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() && !ex.X.IsNil() {
+			return firstUnresolvedTypeName(ex.X, scope)
+		}
+	case syntax.ExprSliceType:
+		ex, _ := syntax.AsSliceType(e)
+		return firstUnresolvedTypeName(ex.Elem, scope)
+	case syntax.ExprArrayType:
+		ex, _ := syntax.AsArrayType(e)
+		return firstUnresolvedTypeName(ex.Elem, scope)
+	case syntax.ExprDots:
+		ex, _ := syntax.AsDotsType(e)
+		return firstUnresolvedTypeName(ex.Elem, scope)
+	case syntax.ExprChanType:
+		ex, _ := syntax.AsChanType(e)
+		return firstUnresolvedTypeName(ex.Elem, scope)
+	case syntax.ExprMapType:
+		ex, _ := syntax.AsMapType(e)
+		if q := firstUnresolvedTypeName(ex.Key, scope); q != "" { return q }
+		return firstUnresolvedTypeName(ex.Value, scope)
+	case syntax.ExprIndex:
+		ex, _ := syntax.AsIndexExpr(e)
+		if q := firstUnresolvedTypeName(ex.X, scope); q != "" { return q }
+		return firstUnresolvedTypeName(ex.Index, scope)
+	case syntax.ExprList:
+		ex, _ := syntax.AsListExpr(e)
+		// The type arguments of a multi-argument instantiation:
+		// `Pair[Undefined, string]` resolved to nothing through its index list,
+		// and the parameter was accepted with rc=0.
+		for _, el := range ex.ElemList {
+			if !el.IsNil() {
+				if q := firstUnresolvedTypeName(el, scope); q != "" { return q }
+			}
+		}
+	case syntax.ExprStructType:
+		ex, _ := syntax.AsStructType(e)
+		for _, f := range ex.FieldList {
+			if f != nil {
+				if q := firstUnresolvedTypeName(f.Type, scope); q != "" {
+					return q
+				}
+			}
+		}
+	case syntax.ExprFuncType:
+		ex, _ := syntax.AsFuncType(e)
+		for _, f := range ex.ParamList {
+			if f != nil {
+				if q := firstUnresolvedTypeName(f.Type, scope); q != "" {
+					return q
+				}
+			}
+		}
+		for _, f := range ex.ResultList {
+			if f != nil {
+				if q := firstUnresolvedTypeName(f.Type, scope); q != "" {
+					return q
+				}
+			}
+		}
+	case syntax.ExprInterfaceType:
+		ex, _ := syntax.AsInterfaceType(e)
+		for _, f := range ex.MethodList {
+			if f != nil {
+				if q := firstUnresolvedTypeName(f.Type, scope); q != "" {
+					return q
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// reportUndefinedSignatureTypes reports a parameter or result type that did not
+// resolve, for a declaration that cannot have type parameters of its own - a
+// non-generic top-level function - where therefore EVERY name in the type must
+// resolve, bare or qualified. `func f(x Undefined)` built with rc=0 and then
+// panicked at run time (the call returned an empty string), and a result does
+// the same: `func f() (r Undefined)` built and then failed its own assertion.
+// Both are the nil-type leak the qualified parameter form had before round 85.
+// The bare name is not reported by tcResolveFuncInline because an unbound type
+// parameter looks identical to the resolver there, and methods are not covered
+// here for the same reason - a generic receiver's type params are not in scope
+// when its signature is resolved.
+func reportUndefinedSignatureTypes(ft *syntax.FuncType, scope *types.Scope) {
+	if ft == nil { return }
+	reportUndefinedFieldTypes(ft.ParamList, scope)
+	reportUndefinedFieldTypes(ft.ResultList, scope)
+}
+
+func reportUndefinedFieldTypes(fields []*syntax.Field, scope *types.Scope) {
+	for _, f := range fields {
+		if f == nil || f.Type.IsNil() { continue }
+		// No "did the whole type resolve" gate: a generic instantiation whose
+		// type argument does not resolve comes back as the UN-instantiated base
+		// type, so the whole type is non-nil and `Pair[Undefined, string]` was
+		// accepted. The walker asks about every name it finds, and a name that
+		// resolves to nothing in a signature that cannot have type parameters
+		// is an error whether or not the surrounding type resolved.
+		if name := firstUnresolvedTypeName(f.Type, scope); name != "" {
+			// The established push pattern, deliberately: an earlier version of
+			// this report deduplicated by scanning cctx.compileErrors, and the
+			// one unexplained intermittent crash seen while building this round
+			// was a SIGSEGV inside that scan (reading the slice header at
+			// cctx+0x18 from an address whose arena was no longer mapped).
+			// Nothing here needs to read the list, so it does not. A qualified
+			// parameter can therefore carry the same message twice, once from
+			// tcResolveFuncInline.
+			addCompileError("undefined: " | name)
+		}
+	}
+}
+
+// typeExprName renders a type expression for a diagnostic: `pkg.Sel` for a
+// qualified type, `Name` for a bare one, and the empty string when it has
+// neither shape (then the caller's message is just "undefined: ").
+func typeExprName(e syntax.Expr) (s string) {
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
+		return x.Value
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
+		if n, ok := syntax.AsName(x.X); ok {
+			return n.Value | "." | x.Sel.Value
+		}
+	}
+	return ""
+}
+
+// arrayTypeRemoved reports a fixed-extent array in user code. `[N]T` is not a
+// type: a slice indexes the same way, compares with == and grows, so the extent
+// buys nothing and costs a second set of layout and copy rules. Stdlib packages
+// are exempt and still hold array types (the substitution there is its own
+// sweep), so the check is scoped exactly like the other language rules.
+func arrayTypeRemoved(pkgPath string, pos token.Pos) (removed bool) {
+	if !isUserPackagePath(restrictPath(pkgPath)) { return false }
+	addCompileError("fixed-size arrays are not a type: write a slice with its length and capacity: " | genSiteString(pos))
+	return true
+}
+
+// mapKeyInvalid reports the key type's text when it cannot be a map key. The
+// map stores the key and compares it, so the key's equality has to be the
+// equality `==` gives the same type, and the key has to be self-contained.
+// A function or a map has no `==` at all. A slice does, by content, but the map
+// stores the HEADER, so m[k2] would miss where k == k2 is true - which is why
+// legacy refuses a slice key and stage4 has to refuse it with the same words.
+func mapKeyInvalid(key types.Type) (bad bool, name string) {
+	if key == nil { return false, "" }
+	u := types.SafeUnderlying(key)
+	if u == nil { return false, "" }
+	if types.AsSlice(u) != nil || types.AsTCMap(u) != nil || types.AsSignature(u) != nil {
+		return true, types.TypeString(key)
+	}
+	return false, ""
+}
+
+func tcResolveNameInline(e syntax.Expr, scope *types.Scope) (t types.Type) {
+	if e.IsNil() { return nil }
+	switch e.KindOf() {
+	case syntax.ExprName:
+		ex, _ := syntax.AsName(e)
+		var obj types.Object
+		if scope != nil { _, obj = scope.LookupParent(ex.Value) }
+		if obj == nil {
+			// The predeclared type names (uint64, string, ...) live in the
+			// universe, and a package scope does not necessarily chain to it.
+			// Without this a conversion folded as its operand, so uint64(0)
+			// stayed a signed untyped 0 and uint64(0)-1 wrapped silently.
+			_, obj = types.Universe.LookupParent(ex.Value)
+		}
+		if obj != nil {
+			if tn := types.AsTypeName(obj); tn != nil { return tn.Typ }
+		}
+	case syntax.ExprSelector:
+		ex, _ := syntax.AsSelectorExpr(e)
+		// A qualified type is only legal when its package is IN SCOPE, which is
+		// the file's import list: legacy reports `undefined: fmt` for
+		// `fmt.Stringer` in a file that does not import fmt, and stage4 used to
+		// answer that from the global short-name map, so the two compilers
+		// disagreed about what is a compile error. Round 74 tried this removal
+		// and reverted when it appeared to break legitimate code; the breakage
+		// was the nil variadic slice type, fixed at its root in round 84, so it
+		// is retried here.
+		pkgName, ok := syntax.AsName(ex.X)
+		if ok && scope != nil {
+			_, pkgObj := scope.LookupParent(pkgName.Value)
+			if pn := types.AsPkgName(pkgObj); pn != nil && (pn != nil && pn.Imported != nil) {
+				typeObj := pn.Imported.Scope.Lookup(ex.Sel.Value)
+				if typeObj != nil {
+					if tn := types.AsTypeName(typeObj); tn != nil && (tn != nil && tn != nil) {
+						return tn.Typ
+					}
+				}
+			}
+		}
+	// Nothing is reported when the qualifier is absent. "The package is known
+	// by name" was too weak a condition - an unimported package is not in the
+	// Registry at all, so LookupByName answers nil and no error is raised - and
+	// "the qualifier is in no scope" is too strong, because a selector
+	// `x.Field` on a value this resolver's scope does not carry reaches this
+	// case too (that is how `undefined: s` was produced in math/big and
+	// net/http). The rule is enforced where a nil type cannot be tolerated:
+	// see tcResolveFuncInline.
+	case syntax.ExprIndex:
+		ex, _ := syntax.AsIndexExpr(e)
+		// Generic instantiation Curve[T]: carry the type args on a shallow
+		// Named copy so var/field/return types keep their instantiation (e.g.
+		// _p224Cached *Curve[*nistec.P224Point] must not collapse to the bare
+		// generic Curve, which breaks type-arg inference).
+		base := tcResolveNameInline(ex.X, scope)
+		if named := types.AsNamed(base); named != nil && (named.TArgs == nil && !ex.Index.IsNil()) {
+			var args []types.Type
+			if le, ok2 := syntax.AsListExpr(ex.Index); ok2 {
+				for _, te := range le.ElemList {
+					ta := tcResolveNameInline(te, scope)
+					if ta == nil { return base }
+					growTypes(&args, ta)
+				}
+			} else {
+				ta := tcResolveNameInline(ex.Index, scope)
+				if ta == nil { return base }
+				growTypes(&args, ta)
+			}
+			if len(args) > 0 {
+				return types.NewNamedFull(named.Obj, named.Under, named.Methods, named.TParams, args).Type()
+			}
+		}
+		return base
+	case syntax.ExprOperation:
+		ex, _ := syntax.AsOperation(e)
+		if ex.Y.IsNil() && ex.Op == token.Mul {
+			base := tcResolveNameInline(ex.X, scope)
+			if base == nil { return nil }
+			return types.NewPointer(base).Type()
+		}
+	case syntax.ExprSliceType:
+		ex, _ := syntax.AsSliceType(e)
+		elem := tcResolveNameInline(ex.Elem, scope)
+		if elem != nil {
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
+			}
+			return types.NewSlice(elem).Type()
+		}
+	case syntax.ExprArrayType:
+		ex, _ := syntax.AsArrayType(e)
+		if arrayTypeRemoved(cctx.curPkgPath, ex.Pos()) { return nil }
+		elem := tcResolveNameInline(ex.Elem, scope)
+		if elem != nil {
+			n := int64(-1)
+			if lit, ok := syntax.AsBasicLit(ex.Len); ok {
+				n = irParseInt64(lit.Value)
+			} else if !ex.Len.IsNil() {
+				cv := tcEvalConstExpr(ex.Len, scope, -1)
+				if cv != nil {
+					if ci := types.AsConstInt(cv); ci != nil { n = ci.V }
+				}
+				if n == -1 && cctx.bindingConsts.len() > 0 {
+					if bv, okE := evalBindingConst(ex.Len, scope, 0); okE {
+						n = bv
+					}
+				}
+				if n == -1 && cctx.constValMap.len() > 0 {
+					epos := ex.Pos()
+					n = resolveArrayLenFromSrc(epos, cctx.constValMap)
+				}
+			}
+			if n < 0 {
+				// An array length must be a compile-time constant, which is
+				// what legacy (go/types) enforces: "invalid array length nn".
+				// A silent -1 here made llvmType render the array as the slice
+				// header {ptr, i64, i64}, so the declared layout and the
+				// indexing paths disagreed, the emitted GEP was rejected by
+				// LLVM, and where it survived the miscompile surfaced as a
+				// runtime SIGSEGV or decode error instead of a diagnostic.
+				// Fail loud, with the same meaning legacy gives it.
+				addCompileError("array length is not a constant: " | genSiteString(ex.Pos()))
+			}
+			return types.NewArray(elem, n).Type()
+		}
+	case syntax.ExprMapType:
+		ex, _ := syntax.AsMapType(e)
+		key := tcResolveNameInline(ex.Key, scope)
+		val := tcResolveNameInline(ex.Value, scope)
+		if key != nil && val != nil {
+			bad, name := mapKeyInvalid(key)
+			if bad {
+				addCompileError("invalid map key type " | name | ": " | genSiteString(ex.Key.Pos()))
+			}
+			return types.NewTCMap(key, val).Type()
+		}
+	case syntax.ExprStructType:
+		ex, _ := syntax.AsStructType(e)
+		var fields []*types.TCVar
+		var tags []string
+		for i, field := range ex.FieldList {
+			typ := tcResolveNameInline(field.Type, scope)
+			fname := ""
+			if field.Name != nil { fname = field.Name.Value } else {
+				fname = types.EmbeddedFieldName(field.Type)
+				if fname == "" { fname = types.TypeBaseName(typ) }
+			}
+			growTCVars(&fields, types.NewTCField(nil, fname, typ, field.Name == nil))
+			tag := ""
+			if i < len(ex.TagList) && ex.TagList[i] != nil {
+				tag = types.TagText(ex.TagList[i].Value)
+			}
+			growStrings(&tags, tag)
+		}
+		return types.NewTCStruct(fields, tags).Type()
+	case syntax.ExprFuncType:
+		ex, _ := syntax.AsFuncType(e)
+		return tcResolveFuncInline(ex, scope).Type()
+	case syntax.ExprInterfaceType:
+		ex, _ := syntax.AsInterfaceType(e)
+		return tcResolveInterfaceInline(ex, scope).Type()
+	case syntax.ExprChanType:
+		ex, _ := syntax.AsChanType(e)
+		elem := tcResolveNameInline(ex.Elem, scope)
+		if elem != nil {
+			dir := types.TCSendRecv
+			if ex.Dir == syntax.SendOnly { dir = types.TCSendOnly } else if ex.Dir == syntax.RecvOnly {
+				dir = types.TCRecvOnly
+			}
+			return types.NewTCChan(dir, elem).Type()
+		}
+	case syntax.ExprDots:
+		ex, _ := syntax.AsDotsType(e)
+		elem := tcResolveNameInline(ex.Elem, scope)
+		if elem != nil {
+			if b := types.AsBasic(elem); b != nil && (b.Kind == types.Uint8) {
+				return types.Typ[types.TCString].Type()
+			}
+			return types.NewSlice(elem).Type()
+		}
+		// A variadic parameter whose element type does not resolve used to fall
+		// through to nil. The parameter type then became `void` while the
+		// variadic flag stayed true (it is read from the AST), so a caller
+		// built a slice and passed it to a void parameter:
+		// call void @main.f(void %t3, ptr null) which clang rejects - or, when
+		// the scope happened to carry the binding, computed a garbage element
+		// size and panicked the compiler with "alloc: implausible size". Name
+		// the type instead.
+		addCompileError("undefined: " | typeExprName(ex.Elem))
+		return nil
+	}
+	return nil
+}
+
+func tcResolveInterfaceInline(e *syntax.InterfaceType, scope *types.Scope) (t *types.TCInterface) {
+	var methods []*types.IfaceMethod
+	var embeds []types.Type
+	for _, f := range e.MethodList {
+		if f.Name == nil {
+			typ := tcResolveNameInline(f.Type, scope)
+			if typ != nil { growTypes(&embeds, typ) }
+			continue
+		}
+		ft, ok := syntax.AsFuncType(f.Type)
+		if !ok { continue }
+		sig := tcResolveFuncInline(ft, scope)
+		if sig != nil {
+			growIfaceMethods(&methods, types.NewTCIfaceMethod(f.Name.Value, sig))
+		}
+	}
+	iface := types.NewTCInterface(methods, embeds)
+	iface.Complete()
+	return iface
+}
+
+func tcResolveRecvType(recv *syntax.Field, scope *types.Scope) (t types.Type) {
+	if recv == nil { return nil }
+	return tcResolveNameInline(recv.Type, scope)
+}
+
+func tcResolveFuncInlineWithRecv(ft *syntax.FuncType, recv *syntax.Field, scope *types.Scope) (s *types.Signature) {
+	if ft == nil { return nil }
+	var recvVar *types.TCVar
+	if recv != nil {
+		recvTyp := tcResolveNameInline(recv.Type, scope)
+		recvName := ""
+		if recv.Name != nil { recvName = recv.Name.Value }
+		recvVar = types.NewTCVar(nil, recvName, recvTyp)
+	}
+	params := tcResolveFieldList(ft.ParamList, scope)
+	results := tcResolveFieldList(ft.ResultList, scope)
+	variadic := false
+	if len(ft.ParamList) > 0 {
+		lastP := ft.ParamList[len(ft.ParamList) - 1]
+		if !lastP.Type.IsNil() {
+			if _, ok := syntax.AsDotsType(lastP.Type); ok { variadic = true }
+		}
+	}
+	return types.NewSignature(recvVar, params, results, variadic)
+}
+
+func tcResolveFieldList(fields []*syntax.Field, scope *types.Scope) (t *types.Tuple) {
+	if len(fields) == 0 { return nil }
+	var vars varList
+	for _, f := range fields {
+		typ := tcResolveNameInline(f.Type, scope)
+		pname := ""
+		if f.Name != nil { pname = f.Name.Value }
+		vars.add(types.NewTCVar(nil, pname, typ))
+	}
+	return types.NewTuple(vars...)
+}
+
+func tcResolveFuncInline(ft *syntax.FuncType, scope *types.Scope) (s *types.Signature) {
+	if ft == nil || scope == nil { return nil }
+	var params varList
+	for _, p := range ft.ParamList {
+		if p == nil { continue }
+		typ := tcResolveNameInline(p.Type, scope)
+		if typ == nil && !p.Type.IsNil() {
+			// A parameter's type must resolve. `func f(x fmt.Stringer)` in a
+			// file that never imports fmt left this nil: the function
+			// type-checked and the CALLER silently miscompiled - the call
+			// returned an empty string where legacy reports `undefined: fmt`. A
+			// QUALIFIED name in a parameter type can only be a package (a field
+			// selector cannot appear there), so it is reported by name, the
+			// same way the DotsType branch reports an unresolved variadic
+			// element. It is searched for through the type constructors, not
+			// just at the top: `*fmt.Stringer` left the same nil type and
+			// crashed at run time. Bare names are left alone - they are also
+			// how an unbound type parameter looks here.
+			if q := firstQualifiedTypeName(p.Type); q != "" {
+				addCompileError("undefined: " | q)
+			}
+		}
+		pname := ""
+		if p.Name != nil { pname = p.Name.Value }
+		params.add(types.NewTCVar(nil, pname, typ))
+	}
+	var results varList
+	for _, r := range ft.ResultList {
+		if r == nil { continue }
+		typ := tcResolveNameInline(r.Type, scope)
+		if typ == nil && !r.Type.IsNil() {
+			if _, ok1 := syntax.AsName(r.Type); ok1 {
+			} else if op, ok2 := syntax.AsOperation(r.Type); ok2 && op.Op == token.Mul && op.Y.IsNil() {
+				if _, ok3 := syntax.AsName(op.X); ok3 {
+				} else if _, ok4 := syntax.AsSelectorExpr(op.X); ok4 {
+				}
+			} else if _, ok5 := syntax.AsSelectorExpr(r.Type); ok5 { _ = ok5 }
+		}
+		rname := ""
+		if r.Name != nil { rname = r.Name.Value }
+		results.add(types.NewTCVar(nil, rname, typ))
+	}
+	variadic := false
+	if len(ft.ParamList) > 0 {
+		lastP := ft.ParamList[len(ft.ParamList) - 1]
+		if !lastP.Type.IsNil() {
+			if _, ok := syntax.AsDotsType(lastP.Type); ok { variadic = true }
+		}
+	}
+	var pTuple *types.Tuple
+	if len(params) > 0 { pTuple = types.NewTuple(params...) }
+	var rTuple *types.Tuple
+	if len(results) > 0 { rTuple = types.NewTuple(results...) }
+	return types.NewSignature(nil, pTuple, rTuple, variadic)
+}
+
+// namedTParam returns the declaration's own type parameter with the given name,
+// if it has one. The declaration pass attaches them before any Under is
+// resolved so a later body pass reuses the same object.
+func namedTParam(n *types.Named, name string) (tp *types.TypeParam) {
+	if n == nil { return nil }
+	for i := int32(0); i < int32(len(n.TParams)); i++ {
+		if n.TParams[i] != nil && n.TParams[i].Obj != nil && n.TParams[i].Obj.Name == name {
+			return n.TParams[i]
+		}
+	}
+	return nil
+}
+
+// renderSkipPkg reports whether the structural renderer cannot be named in
+// pkgPath because pkgPath is inside runtime's own import closure: the
+// synthesized method imports runtime, and runtime already imports these.
+// Measured closure of src/runtime at the time of writing (11 packages; the list
+// is alphabetical and must be recomputed if runtime's imports change).
+func renderSkipPkg(pkgPath string) (ok bool) {
+	switch pkgPath {
+	case "array", "errors", "moxielang.dev/pkg/mxregexp", "moxielang.dev/pkg/mxutil", "internal/binary", "internal/task", "io", "math/bits", "moxie", "runtime", "runtime/interrupt", "unsafe":
+		return true
+	}
+	return false
+}
+
+// injectRecvBaseName returns the base type name of a method receiver, or "".
+func injectRecvBaseName(t syntax.Expr) (name string) {
+	switch t.KindOf() {
+	case syntax.ExprName:
+		r, _ := syntax.AsName(t)
+		return r.Value
+	case syntax.ExprOperation:
+		r, _ := syntax.AsOperation(t)
+		if r.Y.IsNil() && r.Op == token.Mul { return injectRecvBaseName(r.X) }
+	case syntax.ExprParen:
+		r, _ := syntax.AsParenExpr(t)
+		return injectRecvBaseName(r.X)
+	case syntax.ExprIndex:
+		r, _ := syntax.AsIndexExpr(t)
+		return injectRecvBaseName(r.X)
+	}
+	return ""
+}
+
+// injectTypeText renders a type expression as source text, for the signature of
+// a synthesized func-type String. It covers the type forms a signature can
+// hold; an unexpected node prints its kind rather than nothing.
+func injectTypeText(e syntax.Expr) (s string) {
+	switch e.KindOf() {
+	case syntax.ExprNone:
+		return ""
+	case syntax.ExprName:
+		t, _ := syntax.AsName(e)
+		return t.Value
+	case syntax.ExprSelector:
+		t, _ := syntax.AsSelectorExpr(e)
+		return injectTypeText(t.X) | "." | t.Sel.Value
+	case syntax.ExprOperation:
+		t, _ := syntax.AsOperation(e)
+		if t.Y.IsNil() && t.Op == token.Mul { return "*" | injectTypeText(t.X) }
+	case syntax.ExprParen:
+		t, _ := syntax.AsParenExpr(e)
+		return "(" | injectTypeText(t.X) | ")"
+	case syntax.ExprSliceType:
+		t, _ := syntax.AsSliceType(e)
+		return "[]" | injectTypeText(t.Elem)
+	case syntax.ExprArrayType:
+		t, _ := syntax.AsArrayType(e)
+		return "[" | injectTypeText(t.Len) | "]" | injectTypeText(t.Elem)
+	case syntax.ExprMapType:
+		t, _ := syntax.AsMapType(e)
+		return "map[" | injectTypeText(t.Key) | "]" | injectTypeText(t.Value)
+	case syntax.ExprChanType:
+		t, _ := syntax.AsChanType(e)
+		return "chan " | injectTypeText(t.Elem)
+	case syntax.ExprDots:
+		t, _ := syntax.AsDotsType(e)
+		return "..." | injectTypeText(t.Elem)
+	case syntax.ExprInterfaceType:
+		return "interface{}"
+	case syntax.ExprFuncType:
+		t, _ := syntax.AsFuncType(e)
+		return injectFuncText(t)
+	case syntax.ExprStructType:
+		return "struct{}"
+	}
+	return "any"
+}
+
+// injectFieldsText renders a param or result list: it keeps the names when the
+// source had them, and parenthesizes a multi-result list the way Go prints it.
+func injectFieldsText(list []*syntax.Field) (s string) {
+	for i, f := range list {
+		if i > 0 { s = s | ", " }
+		if f.Name != nil { s = s | f.Name.Value | " " }
+		s = s | injectTypeText(f.Type)
+	}
+	return s
+}
+
+func injectFuncText(t *syntax.FuncType) (s string) {
+	params := injectFieldsText(t.ParamList)
+	results := injectFieldsText(t.ResultList)
+	s = "func(" | params | ")"
+	if results == "" { return s }
+	if len(t.ResultList) > 1 { return s | " (" | results | ")" }
+	return s | " " | results
+}
+
+// injectEsc quotes text for a source string literal.
+func injectEsc(s string) (out string) {
+	for i := int32(0); i < int32(len(s)); i++ {
+		c := s[i]
+		switch c {
+		case '"':
+			out = out | "\\\""
+		case '\\':
+			out = out | "\\\\"
+		case '\n':
+			out = out | "\\n"
+		case '\t':
+			out = out | "\\t"
+		default:
+			out = out | string(c)
+		}
+	}
+	return out
+}
+
+// injectBuiltinString appends a String() method for every struct and named func
+// type in the package that does not declare one, and returns the file with the
+// synthetic declarations merged in. A declared String() always wins:
+// the type is then left alone.
+func injectBuiltinString(file *syntax.File, pkgName string, pkgPath string, arena *runtime.Arena, pkgDir string) (out *syntax.File, nsynth int32) {
+	out = file
+	if file == nil || pkgName == "" || !renderUserPkg(pkgDir) || renderSkipPkg(pkgPath) {
+		return file, 0
+	}
+	declared := newStrSet(runtime.CurrentArena(), 64)
+	for _, d := range file.DeclList {
+		fd, ok := syntax.AsFuncDecl(d)
+		if !ok || fd.Recv == nil || fd.Name == nil || fd.Name.Value != "String" {
+			continue
+		}
+		if n := injectRecvBaseName(fd.Recv.Type); n != "" { declared.add(n) }
+	}
+	methods := ""
+	needRuntime := false
+	needUnsafe := false
+	for _, d := range file.DeclList {
+		td, ok := syntax.AsTypeDecl(d)
+		if !ok || td.Name == nil || td.Alias || len(td.TParamList) > 0 {
+			continue
+		}
+		if declared.has(td.Name.Value) { continue }
+		// An unexported type that its own package never names (one mention:
+		// the declaration itself) cannot reach a Stringer slot anywhere:
+		// unexported names are package-local. No method for it. Exported types
+		// are always kept because another package can place them in a Stringer
+		// slot, which this package cannot see; and a used unexported type is
+		// kept because the use may be that slot.
+		if !injectExportedName(td.Name.Value) && !injectMentioned(td.Name.Value) {
+			continue
+		}
+		switch td.Type.KindOf() {
+		case syntax.ExprStructType:
+			t, _ := syntax.AsStructType(td.Type)
+			// A struct with an embedded field may already have a String()
+			// promoted from that field; synthesizing one would replace the
+			// promotion. Leave those to the method they already have.
+			embedded := false
+			for _, f := range t.FieldList {
+				if f.Name == nil { embedded = true }
+			}
+			if embedded { continue }
+			needRuntime = true
+			needUnsafe = true
+			methods = methods | "func (p *" | td.Name.Value | ") String() (s string) {\n" | "\treturn runtime.RenderValue((*runtime.RawType)(unsafe.TypeOf(*p)), unsafe.Pointer(p))\n}\n\n"
+		case syntax.ExprFuncType:
+			t, _ := syntax.AsFuncType(td.Type)
+			methods = methods | "func (p *" | td.Name.Value | ") String() (s string) { return \"" | injectEsc(injectFuncText(t)) | "\" }\n\n"
+		}
+	}
+	if methods == "" { return file, 0 }
+	src := "package " | pkgName | "\n"
+	if needRuntime || needUnsafe {
+		src = src | "\nimport (\n"
+		if needRuntime { src = src | "\t\"runtime\"\n" }
+		if needUnsafe { src = src | "\t\"unsafe\"\n" }
+		src = src | ")\n"
+	}
+	src = src | "\n" | methods
+	synth, _ := syntax.ParseBytesArena(token.NewFileBase(pkgPath | ".string.mx"), []byte(src), collectParseError, nil, 0, arena)
+	if synth == nil || len(synth.DeclList) == 0 { return file, 0 }
+	decls := []syntax.Decl{:len(synth.DeclList) + len(file.DeclList)}
+	for i, d := range synth.DeclList { decls[i] = d }
+	base := len(synth.DeclList)
+	for i, d := range file.DeclList { decls[base + i] = d }
+	file.DeclList = decls
+	// The synthetic decls are the first ones: they were laid out first.
+	return file, int32(len(synth.DeclList))
+}
+
+// renderUserPkg reports whether pkgPath belongs to the program being built
+// rather than to the toolchain's own stdlib.
+//
+// Synthesizing String() for EVERY struct in the stdlib was measured to be
+// unshippable: each type gains a method in its export data and in the Stringer
+// dispatch table, and a ~250-package fixture (phase 0a http_header_api) grew
+// past the compiler's type-check arena (128 regions) before it linked. The
+// synthesized method is therefore for user code, where the request came from
+// and where the type set is small. A stdlib type that is printed needs a
+// declared String() (the asn1 diagnostic has one) until the builtin method is
+// served from the dispatch default instead of a per-type declaration.
+func renderUserPkg(pkgDir string) (ok bool) {
+	if pkgDir == "" { return false }
+	root := moxieRoot()
+	srcDir := mxutil.JoinPath(root, "src")
+	pkgDirRoot := mxutil.JoinPath(root, "pkg")
+	if pkgDir == srcDir || mxutil.HasPrefix(pkgDir, srcDir | "/") {
+		return false
+	}
+	if pkgDir == pkgDirRoot || mxutil.HasPrefix(pkgDir, pkgDirRoot | "/") {
+		return false
+	}
+	return true
+}
+
+// injectExportedName reports whether ident is exported (its first byte is an
+// upper-case letter), the same rule the language uses.
+func injectExportedName(name string) (ok bool) {
+	if len(name) == 0 { return false }
+	return name[0] >= 'A' && name[0] <= 'Z'
+}
+
+// injectIsIdentByte reports whether b can be part of an identifier.
+func injectIsIdentByte(b byte) (ok bool) {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// injectMentioned reports whether the package source names ident more than
+// once. The type declaration itself is one mention; any second mention is a use
+// by the package (a field type, a composite literal, a conversion, a receiver,
+// a slot). Comments and strings count too, which can only keep a method that
+// was not strictly needed - never drop one that was.
+func injectMentioned(name string) (ok bool) {
+	src := cctx.tcPkgSrc
+	n := int32(len(src))
+	nl := int32(len(name))
+	if nl == 0 { return false }
+	seen := int32(0)
+	for i := int32(0); i + nl <= n; i++ {
+		if src[i] != name[0] { continue }
+		if i > 0 && injectIsIdentByte(src[i - 1]) { continue }
+		match := true
+		for j := int32(0); j < nl; j++ {
+			if src[i + j] != name[j] {
+				match = false
+				break
+			}
+		}
+		if !match { continue }
+		if i + nl < n && injectIsIdentByte(src[i + nl]) { continue }
+		seen++
+		if seen >= 2 { return true }
+	}
+	return false
+}

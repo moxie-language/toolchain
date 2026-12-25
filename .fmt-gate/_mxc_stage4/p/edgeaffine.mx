@@ -1,0 +1,314 @@
+package main
+
+import (
+	"moxielang.dev/pkg/syntax"
+	"moxielang.dev/pkg/token"
+)
+
+// edgeAffinityCtx enforces D19 rule 4 on one function body: a declared pair
+// owns one pair of rings and one pair of handles, so it has one owner and MOVES
+// ONCE - into a spawn, or out of the function as a return value. Reading its
+// fields (e.Send / e.Recv) is a read, not a copy. Everything else is a copy:
+// `e2 := e1`, `f(e1)` for a non-spawn f, a struct literal field, a send, a
+// slice element. A second spawn would give two domains the same handles.
+//
+// The walk judges an expression by its TYPE rather than by tracking declared
+// objects. The declaration is compiler-generated ("var p Edge[...]"), and every
+// expression carries the checker's TypeAndValue, so "is this value an Edge"
+// answers the question directly and shadowing cannot confuse it.
+type edgeAffinityCtx struct{
+	vars []string
+	moved []string
+	msg string
+}
+
+// vars are the names this body declares as a pair: the lowered declaration is
+// `var p Edge[In, Out]`, and Edge is a universe generic, so the shape is
+// syntactic and needs no type information.
+func (c *edgeAffinityCtx) fail(m string) {
+	if c.msg == "" { c.msg = m }
+}
+
+// edgeAffinityFile runs the check over every function body in one file. The
+// first violation goes into the deferred-error table, which CompileToIR turns
+// into a build failure: the typecheck pass drops its own compileErrors on
+// purpose (their slices live in the pass arena).
+func edgeAffinityFile(f *syntax.File, pkgName string) {
+	if f == nil { return }
+	for i := int32(0); i < int32(len(f.DeclList)); i++ {
+		fd, ok := syntax.AsFuncDecl(f.DeclList[i])
+		if !ok || fd == nil || fd.Body == nil { continue }
+		c := &edgeAffinityCtx{}
+		c.collectFields(fd.Type.ParamList)
+		c.collectFields(fd.Type.ResultList)
+		c.collectStmts(fd.Body.List)
+		if len(c.vars) == 0 { continue }
+		c.stmts(fd.Body.List)
+		if c.msg != "" {
+			// addCompileError writes into the durable compile arena and appends
+			// to the table the build actually reads. It used to call
+			// reportConstOverflow, which wrote into constErrPkg/constErrMsg - a
+			// table NOTHING reads - so every edge violation was recorded and
+			// silently dropped, and the check has never produced a diagnostic.
+			addCompileError(pkgName | ": " | c.msg)
+			return
+		}
+	}
+}
+
+func (c *edgeAffinityCtx) collectFields(list []*syntax.Field) {
+	for i := int32(0); i < int32(len(list)); i++ {
+		f := list[i]
+		if f == nil || f.Name == nil || f.Type.IsNil() { continue }
+		if c.isEdgeTypeExpr(f.Type) {
+			if !hasString(c.vars, f.Name.Value) {
+				growStrings(&c.vars, f.Name.Value)
+			}
+		}
+	}
+}
+
+func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
+	for i := int32(0); i < int32(len(list)); i++ {
+		switch list[i].KindOf() {
+		case syntax.StmtBlock:
+			s, _ := syntax.AsBlockStmt(list[i])
+			c.collectStmts(s.List)
+		case syntax.StmtLabeled:
+			s, _ := syntax.AsLabeledStmt(list[i])
+			c.collectStmts([]syntax.Stmt{s.Stmt})
+		case syntax.StmtDecl:
+			s, _ := syntax.AsDeclStmt(list[i])
+			for j := int32(0); j < int32(len(s.DeclList)); j++ {
+				vd, ok := syntax.AsVarDecl(s.DeclList[j])
+				if !ok || vd.Type.IsNil() { continue }
+				if !c.isEdgeTypeExpr(vd.Type) { continue }
+				for k := int32(0); k < int32(len(vd.NameList)); k++ {
+					if !hasString(c.vars, vd.NameList[k].Value) {
+						growStrings(&c.vars, vd.NameList[k].Value)
+					}
+				}
+			}
+		case syntax.StmtIf:
+			s, _ := syntax.AsIfStmt(list[i])
+			c.collectStmts([]syntax.Stmt{s.Then.AsStmt()})
+			if !s.Else.IsNil() { c.collectStmts([]syntax.Stmt{s.Else}) }
+		case syntax.StmtFor:
+			s, _ := syntax.AsForStmt(list[i])
+			c.collectStmts([]syntax.Stmt{s.Body.AsStmt()})
+		case syntax.StmtSwitch:
+			s, _ := syntax.AsSwitchStmt(list[i])
+			for j := int32(0); j < int32(len(s.Body)); j++ {
+				c.collectStmts(s.Body[j].Body)
+			}
+		case syntax.StmtSelect:
+			s, _ := syntax.AsSelectStmt(list[i])
+			for j := int32(0); j < int32(len(s.Body)); j++ {
+				c.collectStmts(s.Body[j].Body)
+			}
+		}
+	}
+}
+
+// isEdgeTypeExpr reports whether e is the syntactic Edge[...] instantiation.
+func (c *edgeAffinityCtx) isEdgeTypeExpr(e syntax.Expr) (ok bool) {
+	ix, isIndex := syntax.AsIndexExpr(e)
+	if !isIndex { return false }
+	n, isName := syntax.AsName(ix.X)
+	return isName && n.Value == "Edge"
+}
+
+func (c *edgeAffinityCtx) isEdgeName(name string) (ok bool) {
+	return hasString(c.vars, name)
+}
+
+func (c *edgeAffinityCtx) stmts(list []syntax.Stmt) {
+	for i := int32(0); i < int32(len(list)); i++ { c.stmt(list[i]) }
+}
+
+func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
+	switch st.KindOf() {
+	case syntax.StmtBlock:
+		s, _ := syntax.AsBlockStmt(st)
+		c.stmts(s.List)
+	case syntax.StmtLabeled:
+		s, _ := syntax.AsLabeledStmt(st)
+		c.stmt(s.Stmt)
+	case syntax.StmtDecl:
+		s, _ := syntax.AsDeclStmt(st)
+		for i := int32(0); i < int32(len(s.DeclList)); i++ {
+			vd, ok := syntax.AsVarDecl(s.DeclList[i])
+			if !ok || vd.Values.IsNil() { continue }
+			c.expr(vd.Values, false)
+		}
+	case syntax.StmtAssign:
+		s, _ := syntax.AsAssignStmt(st)
+		c.expr(s.Lhs, true)
+		// `_ = e` discards the value: no second owner is created.
+		c.expr(s.Rhs, c.blankTarget(s.Lhs))
+	case syntax.StmtExpr:
+		s, _ := syntax.AsExprStmt(st)
+		c.expr(s.X, false)
+	case syntax.StmtSend:
+		s, _ := syntax.AsSendStmt(st)
+		c.expr(s.Chan, true)
+		c.expr(s.Value, false)
+	case syntax.StmtReturn:
+		s, _ := syntax.AsReturnStmt(st)
+		c.expr(s.Results, true)
+	case syntax.StmtIf:
+		s, _ := syntax.AsIfStmt(st)
+		c.simple(s.Init)
+		c.expr(s.Cond, false)
+		c.stmt(s.Then.AsStmt())
+		if !s.Else.IsNil() { c.stmt(s.Else) }
+	case syntax.StmtFor:
+		s, _ := syntax.AsForStmt(st)
+		c.simple(s.Init)
+		c.expr(s.Cond, false)
+		c.simple(s.Post)
+		c.stmt(s.Body.AsStmt())
+	case syntax.StmtSwitch:
+		s, _ := syntax.AsSwitchStmt(st)
+		c.simple(s.Init)
+		c.expr(s.Tag, false)
+		for i := int32(0); i < int32(len(s.Body)); i++ {
+			c.expr(s.Body[i].Cases, false)
+			c.stmts(s.Body[i].Body)
+		}
+	case syntax.StmtSelect:
+		s, _ := syntax.AsSelectStmt(st)
+		for i := int32(0); i < int32(len(s.Body)); i++ {
+			c.simple(s.Body[i].Comm)
+			c.stmts(s.Body[i].Body)
+		}
+	case syntax.StmtCall:
+		s, _ := syntax.AsCallStmt(st)
+		c.expr(s.Call, false)
+	}
+}
+
+// blankTarget reports whether the assignment target is the blank identifier.
+func (c *edgeAffinityCtx) blankTarget(e syntax.Expr) (ok bool) {
+	n, isName := syntax.AsName(e)
+	return isName && n.Value == "_"
+}
+
+func (c *edgeAffinityCtx) simple(st syntax.Stmt) {
+	if st.IsNil() { return }
+	switch st.KindOf() {
+	case syntax.StmtAssign:
+		s, _ := syntax.AsAssignStmt(st)
+		c.expr(s.Lhs, true)
+		c.expr(s.Rhs, false)
+	case syntax.StmtExpr:
+		s, _ := syntax.AsExprStmt(st)
+		c.expr(s.X, false)
+	case syntax.StmtSend:
+		s, _ := syntax.AsSendStmt(st)
+		c.expr(s.Chan, true)
+		c.expr(s.Value, false)
+	case syntax.StmtRange:
+		s, _ := syntax.AsRangeClause(st)
+		c.expr(s.X, false)
+	}
+}
+
+// expr walks one expression; allow is true only where reading the value IS the
+// move or a field read.
+func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
+	if e.IsNil() { return }
+	switch e.KindOf() {
+	case syntax.ExprName:
+		x, _ := syntax.AsName(e)
+		if !c.isEdgeName(x.Value) || allow { return }
+		c.fail("an Edge cannot be copied; pass it to one spawn or return it")
+	case syntax.ExprParen:
+		x, _ := syntax.AsParenExpr(e)
+		c.expr(x.X, allow)
+	case syntax.ExprSelector:
+		x, _ := syntax.AsSelectorExpr(e)
+		// e.Send / e.Recv: the pair is read, not copied.
+		c.expr(x.X, true)
+	case syntax.ExprOperation:
+		x, _ := syntax.AsOperation(e)
+		if x.Y.IsNil() && x.Op == token.And {
+			// &p in the declaration's __edgealloc call.
+			c.expr(x.X, true)
+			return
+		}
+		c.expr(x.X, false)
+		c.expr(x.Y, false)
+	case syntax.ExprCall:
+		x, _ := syntax.AsCallExpr(e)
+		if isEdgeBuiltinCall(x, "spawn") {
+			for i := int32(0); i < int32(len(x.ArgList)); i++ {
+				if i == 0 {
+					c.expr(x.ArgList[i], false)
+					continue
+				}
+				c.expr(x.ArgList[i], true)
+				c.move(x.ArgList[i])
+			}
+			return
+		}
+		if isEdgeBuiltinCall(x, "__edgealloc") {
+			// The declaration: &p, &c and the zero Edge carrying the type.
+			for i := int32(0); i < int32(len(x.ArgList)); i++ {
+				c.expr(x.ArgList[i], true)
+			}
+			return
+		}
+		c.expr(x.Fun, false)
+		for i := int32(0); i < int32(len(x.ArgList)); i++ {
+			c.expr(x.ArgList[i], false)
+		}
+	case syntax.ExprCompositeLit:
+		x, _ := syntax.AsCompositeLit(e)
+		for i := int32(0); i < int32(len(x.ElemList)); i++ {
+			c.expr(x.ElemList[i], false)
+		}
+	case syntax.ExprKeyValue:
+		x, _ := syntax.AsKeyValueExpr(e)
+		c.expr(x.Key, false)
+		c.expr(x.Value, false)
+	case syntax.ExprList:
+		x, _ := syntax.AsListExpr(e)
+		for i := int32(0); i < int32(len(x.ElemList)); i++ {
+			c.expr(x.ElemList[i], allow)
+		}
+	case syntax.ExprIndex:
+		x, _ := syntax.AsIndexExpr(e)
+		c.expr(x.X, false)
+		c.expr(x.Index, false)
+	case syntax.ExprSlice:
+		x, _ := syntax.AsSliceExpr(e)
+		c.expr(x.X, false)
+		for i := int32(0); i < int32(len(x.Index)); i++ {
+			c.expr(x.Index[i], false)
+		}
+	case syntax.ExprAssert:
+		x, _ := syntax.AsAssertExpr(e)
+		c.expr(x.X, false)
+	}
+}
+
+// move records the spawn that takes the pair and rejects a second one. Identity
+// is the name: the pair is a local `var` in this function, and two spawns of
+// one pair is the fault the doc names.
+func (c *edgeAffinityCtx) move(e syntax.Expr) {
+	n, ok := syntax.AsName(e)
+	if !ok || !c.isEdgeName(n.Value) { return }
+	if hasString(c.moved, n.Value) {
+		c.fail("this Edge was already passed to spawn; a pair has one child")
+		return
+	}
+	if !hasString(c.moved, n.Value) { growStrings(&c.moved, n.Value) }
+}
+
+// isEdgeBuiltinCall reports whether the call invokes the named builtin. The
+// name alone is enough: `spawn` and `__edgealloc` are universe entries.
+func isEdgeBuiltinCall(c *syntax.CallExpr, name string) (ok bool) {
+	n, isName := syntax.AsName(c.Fun)
+	return isName && n.Value == name
+}

@@ -8,9 +8,7 @@ import (
 )
 
 func structPtrFieldIdx(t string) (idx int32, ftype string) {
-	if len(t) < 2 || t[0] != '{' {
-		return 0, t
-	}
+	if len(t) < 2 || t[0] != '{' { return 0, t }
 	depth := 0
 	fields := strlist{:0:4}
 	start := int32(-1)
@@ -19,9 +17,7 @@ func structPtrFieldIdx(t string) (idx int32, ftype string) {
 			depth++
 			if depth == 1 {
 				start = i + 1
-				for start < int32(len(t)) && t[start] == ' ' {
-					start++
-				}
+				for start < int32(len(t)) && t[start] == ' ' { start++ }
 			}
 		} else if t[i] == '}' {
 			depth--
@@ -34,38 +30,34 @@ func structPtrFieldIdx(t string) (idx int32, ftype string) {
 			field := mxutil.TrimSpace(t[start:i])
 			fields.add(field)
 			start = i + 1
-			for start < int32(len(t)) && t[start] == ' ' {
-				start++
-			}
+			for start < int32(len(t)) && t[start] == ' ' { start++ }
 		}
 	}
 	for fi, ft := range fields {
-		if ft == "ptr" {
-			return int32(fi), ft
-		}
+		if ft == "ptr" { return int32(fi), ft }
 	}
 	return 0, fields[0]
 }
 
-// emitShift materializes Go's shift rule for a shift whose operands are
-// already at the result width (resT). Go defines a shift count >= the operand
-// width as zero, and an arithmetic right shift by such a count as the sign bit
+// emitShift materializes Go's shift rule for a shift whose operands are already
+// at the result width (resT). Go defines a shift count >= the operand width as
+// zero, and an arithmetic right shift by such a count as the sign bit
 // replicated. LLVM treats an out-of-range shl/ashr/lshr count as poison and the
 // x86 backend masks the count, so a runtime count of 64 became a shift by 0 -
 // strconv's maxVal := uint64(1)<<uint32(bitSize) computed 0 for bitSize 64 and
 // every digit tripped the range check. A constant count is folded here; a
 // dynamic count gets an explicit overshift select, with the signed-right case
 // capping the count at width-1 (ashr by width-1 is the required sign fill).
-func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
+func (e *irEmitter) emitShift(b *SSABinOp, reg string, resT string, lv string, rv string) {
 	width := e.intBits(resT)
 	// Signedness for a right shift comes from the SHIFT's type, not from the
 	// left operand's, when the left operand is an untyped constant: Go converts
 	// that constant to the type it would have if the shift expression were
 	// replaced by the left operand alone, which is the expression's context
 	// type. `var i byte = 0xff >> n` therefore shifts a uint8 and must use
-	// lshr; reading the operand's untyped type made it a signed shift, and
-	// ashr of i8 0xff is -1, i.e. 255 - measured as a PSS bitMask of 0xff
-	// instead of 0x7f, so every PSS signature failed.
+	// lshr; reading the operand's untyped type made it a signed shift, and ashr
+	// of i8 0xff is -1, i.e. 255 - measured as a PSS bitMask of 0xff instead of
+	// 0x7f, so every PSS signature failed.
 	shiftTyp := (b.X).SSAType()
 	if isUntypedBasicType(shiftTyp) && (ssaMake(unsafe.Pointer(b))).SSAType() != nil {
 		shiftTyp = (ssaMake(unsafe.Pointer(b))).SSAType()
@@ -77,10 +69,28 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
 				if op == "ashr" {
 					e.nextReg++
 					fill := "%sh" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(fill) ; e.w(" = ashr ") ; e.w(resT) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(width-1)) ; e.w("\n")
-					e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(resT) ; e.w(" ") ; e.w(fill) ; e.w(", 0\n")
+					e.w("  ")
+					e.w(fill)
+					e.w(" = ashr ")
+					e.w(resT)
+					e.w(" ")
+					e.w(lv)
+					e.w(", ")
+					e.w(irItoa(width - 1))
+					e.w("\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = add ")
+					e.w(resT)
+					e.w(" ")
+					e.w(fill)
+					e.w(", 0\n")
 				} else {
-					e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(resT) ; e.w(" 0, 0\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = add ")
+					e.w(resT)
+					e.w(" 0, 0\n")
 				}
 				e.setRegType(ssaMake(unsafe.Pointer(b)), reg, resT)
 				return
@@ -90,19 +100,75 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg, resT, lv, rv string) {
 	if op == "ashr" {
 		e.nextReg++
 		over := "%sh" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(over) ; e.w(" = icmp uge ") ; e.w(resT) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(width)) ; e.w("\n")
+		e.w("  ")
+		e.w(over)
+		e.w(" = icmp uge ")
+		e.w(resT)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(irItoa(width))
+		e.w("\n")
 		e.nextReg++
 		off := "%sh" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(off) ; e.w(" = select i1 ") ; e.w(over) ; e.w(", ") ; e.w(resT) ; e.w(" ") ; e.w(irItoa(width-1)) ; e.w(", ") ; e.w(resT) ; e.w(" ") ; e.w(rv) ; e.w("\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = ashr ") ; e.w(resT) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(off) ; e.w("\n")
+		e.w("  ")
+		e.w(off)
+		e.w(" = select i1 ")
+		e.w(over)
+		e.w(", ")
+		e.w(resT)
+		e.w(" ")
+		e.w(irItoa(width - 1))
+		e.w(", ")
+		e.w(resT)
+		e.w(" ")
+		e.w(rv)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = ashr ")
+		e.w(resT)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(off)
+		e.w("\n")
 	} else {
 		e.nextReg++
 		over := "%sh" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(over) ; e.w(" = icmp uge ") ; e.w(resT) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(width)) ; e.w("\n")
+		e.w("  ")
+		e.w(over)
+		e.w(" = icmp uge ")
+		e.w(resT)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(irItoa(width))
+		e.w("\n")
 		e.nextReg++
 		shifted := "%sh" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(shifted) ; e.w(" = ") ; e.w(op) ; e.w(" ") ; e.w(resT) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = select i1 ") ; e.w(over) ; e.w(", ") ; e.w(resT) ; e.w(" 0, ") ; e.w(resT) ; e.w(" ") ; e.w(shifted) ; e.w("\n")
+		e.w("  ")
+		e.w(shifted)
+		e.w(" = ")
+		e.w(op)
+		e.w(" ")
+		e.w(resT)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(rv)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = select i1 ")
+		e.w(over)
+		e.w(", ")
+		e.w(resT)
+		e.w(" 0, ")
+		e.w(resT)
+		e.w(" ")
+		e.w(shifted)
+		e.w("\n")
 	}
 	e.setRegType(ssaMake(unsafe.Pointer(b)), reg, resT)
 }
@@ -148,13 +214,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		if ssaIsNil(b.X) {
 			cctx.binopNilX++
 			tR0 := int64(0)
-			if cctx.blkDiagOn {
-				tR0 = runtime.NowNano()
-			}
+			if cctx.blkDiagOn { tR0 = runtime.NowNano() }
 			for _, blk := range e.curFunc.Blocks {
 				for i, inst := range blk.Instrs {
 					if (*SSABinOp)(asBinOp(inst)) == b && i > 0 {
-						if prev := (*SSAUnOp)(asUnOp(blk.Instrs[i-1])); prev != nil && prev.Op == OpMul {
+						if prev := (*SSAUnOp)(asUnOp(blk.Instrs[i - 1])); prev != nil && prev.Op == OpMul {
 							b.X = ssaMake(unsafe.Pointer(prev))
 							recov = true
 						}
@@ -162,9 +226,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				}
 				if recov { break }
 			}
-			if cctx.blkDiagOn {
-				cctx.binopRecNano += runtime.NowNano() - tR0
-			}
+			if cctx.blkDiagOn { cctx.binopRecNano += runtime.NowNano() - tR0 }
 		}
 		if !recov && !ssaIsNil(b.X) {
 			rt2 := e.resolvedType(b.X, "i32")
@@ -175,29 +237,63 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				isNullRecov := (b.Op == OpEql || b.Op == OpNeq) && (rv2 == "null" || rv2 == "zeroinitializer" || lv2 == "null" || lv2 == "zeroinitializer")
 				if isNullRecov && len(rt2) > 0 && rt2[0] == '{' {
 					aggVal := lv2
-					if lv2 == "null" || lv2 == "zeroinitializer" { aggVal = rv2 }
+					if lv2 == "null" || lv2 == "zeroinitializer" {
+						aggVal = rv2
+					}
 					fi, ft := structPtrFieldIdx(rt2)
 					e.nextReg++
 					extReg := "%ne" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(rt2) ; e.w(" ") ; e.w(aggVal) ; e.w(", ") ; e.w(irItoa(fi)) ; e.w("\n")
+					e.w("  ")
+					e.w(extReg)
+					e.w(" = extractvalue ")
+					e.w(rt2)
+					e.w(" ")
+					e.w(aggVal)
+					e.w(", ")
+					e.w(irItoa(fi))
+					e.w("\n")
 					curVal := extReg
 					if ft != "ptr" {
 						if e.intBits(ft) > 0 {
 							e.nextReg++
 							castReg := "%ne" | irItoa(e.nextReg)
-							e.w("  ") ; e.w(castReg) ; e.w(" = inttoptr ") ; e.w(ft) ; e.w(" ") ; e.w(curVal) ; e.w(" to ptr\n")
+							e.w("  ")
+							e.w(castReg)
+							e.w(" = inttoptr ")
+							e.w(ft)
+							e.w(" ")
+							e.w(curVal)
+							e.w(" to ptr\n")
 							curVal = castReg
 						}
 						ft = "ptr"
 					}
 					cmpOp := "icmp eq"
 					if b.Op == OpNeq { cmpOp = "icmp ne" }
-					e.w("  ") ; e.w(reg2) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ") ; e.w(ft) ; e.w(" ") ; e.w(curVal) ; e.w(", null\n")
+					e.w("  ")
+					e.w(reg2)
+					e.w(" = ")
+					e.w(cmpOp)
+					e.w(" ")
+					e.w(ft)
+					e.w(" ")
+					e.w(curVal)
+					e.w(", null\n")
 					e.setRegType(ssaMake(unsafe.Pointer(b)), reg2, "i1")
 					return
 				}
 				op2 := e.llvmBinOp(b.Op, nil)
-				e.w("  ") ; e.w(reg2) ; e.w(" = ") ; e.w(op2) ; e.w(" ") ; e.w(rt2) ; e.w(" ") ; e.w(lv2) ; e.w(", ") ; e.w(rv2) ; e.w("\n")
+				e.w("  ")
+				e.w(reg2)
+				e.w(" = ")
+				e.w(op2)
+				e.w(" ")
+				e.w(rt2)
+				e.w(" ")
+				e.w(lv2)
+				e.w(", ")
+				e.w(rv2)
+				e.w("\n")
 				e.setRegType(ssaMake(unsafe.Pointer(b)), reg2, rt2)
 				return
 			}
@@ -209,16 +305,12 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	}
 	reg := e.regName(ssaMake(unsafe.Pointer(b)))
 	lt := e.llvmType((b.X).SSAType())
-	if lt == "void" && !ssaIsNil(b.Y) {
-		lt = e.llvmType((b.Y).SSAType())
-	}
+	if lt == "void" && !ssaIsNil(b.Y) { lt = e.llvmType((b.Y).SSAType()) }
 	if (*SSAIndexAddr)(asSSAIndexAddr(b.X)) == nil {
 		if at, ok := e.allocTypes.get(b.X); ok && at != "ptr" && at != "void" && at != lt {
 			isScalarToAgg := len(lt) > 0 && (lt[0] == 'i' || lt == "double" || lt == "float") && len(at) > 0 && at[0] == '{'
 			isAggToScalar := len(lt) > 0 && lt[0] == '{' && len(at) > 0 && (at[0] == 'i' || at == "double" || at == "float")
-			if !isScalarToAgg && !isAggToScalar {
-				lt = at
-			}
+			if !isScalarToAgg && !isAggToScalar { lt = at }
 		}
 	}
 	// One statement, one buffer. The parser is left-associative, so `a | b | c`
@@ -241,14 +333,14 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	lv := e.operand(b.X)
 	rv := e.operand(b.Y)
 	// One interface and one concrete operand. Go's type-checker converts the
-	// concrete side to the interface before comparing, and legacy inherits
-	// that from go/ssa; stage4's builder leaves the pair mixed. Do this
-	// before the string/slice/null paths, which would otherwise treat the
-	// interface as a concrete string (`errors.Const sentinel == err`) or
-	// compare the interface's data slot against the address of a freshly
-	// boxed copy (always false: syscall.Errno against a non-blocking
-	// connect's EINPROGRESS). Box the concrete side into the interface
-	// representation and delegate to the runtime's kind-aware comparison.
+	// concrete side to the interface before comparing, and legacy inherits that
+	// from go/ssa; stage4's builder leaves the pair mixed. Do this before the
+	// string/slice/null paths, which would otherwise treat the interface as a
+	// concrete string (`errors.Const sentinel == err`) or compare the
+	// interface's data slot against the address of a freshly boxed copy (always
+	// false: syscall.Errno against a non-blocking connect's EINPROGRESS). Box
+	// the concrete side into the interface representation and delegate to the
+	// runtime's kind-aware comparison.
 	if (b.Op == OpEql || b.Op == OpNeq) && !ssaIsNil(b.X) && (b.X).SSAType() != nil && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 		xIfaceCmp := false
 		yIfaceCmp := false
@@ -279,9 +371,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			}
 			if cmpIfaceLLVM == e.ifaceType() && cmpConcT != "" && cmpConcT != e.ifaceType() && cmpConcT != "{ptr, ptr}" {
 				var cmpIfaceSSA types.Type
-				if xIfaceCmp {
-					cmpIfaceSSA = (b.X).SSAType()
-				} else {
+				if xIfaceCmp { cmpIfaceSSA = (b.X).SSAType() } else {
 					cmpIfaceSSA = (b.Y).SSAType()
 				}
 				bxT, bxV := e.boxConcreteToIfaceParam(cmpIfaceSSA, cmpConc, cmpConcT, cmpConcV)
@@ -289,14 +379,28 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 					iaP := e.ifacePtrPair(cmpIfaceVal)
 					ibP := e.ifacePtrPair(bxV)
 					if b.Op == OpEql {
-						e.w("  ") ; e.w(reg) ; e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ") ; e.w(iaP)
-						e.w(", {ptr, ptr} ") ; e.w(ibP) ; e.w(", ptr null)\n")
+						e.w("  ")
+						e.w(reg)
+						e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ")
+						e.w(iaP)
+						e.w(", {ptr, ptr} ")
+						e.w(ibP)
+						e.w(", ptr null)\n")
 					} else {
 						e.nextReg++
 						iNq := "%ineq" | irItoa(e.nextReg)
-						e.w("  ") ; e.w(iNq) ; e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ") ; e.w(iaP)
-						e.w(", {ptr, ptr} ") ; e.w(ibP) ; e.w(", ptr null)\n")
-						e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(iNq) ; e.w(", true\n")
+						e.w("  ")
+						e.w(iNq)
+						e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ")
+						e.w(iaP)
+						e.w(", {ptr, ptr} ")
+						e.w(ibP)
+						e.w(", ptr null)\n")
+						e.w("  ")
+						e.w(reg)
+						e.w(" = xor i1 ")
+						e.w(iNq)
+						e.w(", true\n")
 					}
 					e.declareRuntime("runtime.interfaceEqual", "i1", "{ptr, ptr}, {ptr, ptr}")
 					return
@@ -314,15 +418,13 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			rvType := e.llvmType((b.Y).SSAType())
 			rvResolved := e.resolvedType(b.Y, rvType)
 			if load := (*SSAUnOp)(asSSAUnOp(b.Y)); load != nil && (load != nil && load.Op == OpMul) {
-				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil  {
+				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil {
 					if gt, ok3 := e.globalTypes.get2(e.globalName(g)); ok3 {
 						rvResolved = gt
 					}
 				}
 			}
-			if e.intBits(rvResolved) > 0 {
-				rvOK = false
-			}
+			if e.intBits(rvResolved) > 0 { rvOK = false }
 		}
 		if !isActuallyIface && rvOK {
 			e.emitStringCompare(reg, b.Op, lv, rv)
@@ -339,14 +441,14 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		isStringOp = false
 	}
 	// Fallback: if RV looks like a string aggregate but LV has a mismatched
-	// type, bitcast LV to string type. An interface LV must NOT take this
-	// path: reloading the first 24 bytes of an {i64, ptr} interface as a
-	// {ptr, i64, i64} string compares the type-ID and data pointer as if they
-	// were the string header. `switch target { case oserror.ErrNotExist }`
-	// (errors.Const is a string-kind named type) silently never matched,
-	// which broke errors.Is / os.IsNotExist in every binary built here. The
-	// dedicated interface comparison below extracts the data pointer and
-	// compares the boxed string instead.
+	// type, bitcast LV to string type. An interface LV must NOT take this path:
+	// reloading the first 24 bytes of an {i64, ptr} interface as a {ptr, i64,
+	// i64} string compares the type-ID and data pointer as if they were the
+	// string header. `switch target { case oserror.ErrNotExist }` (errors.Const
+	// is a string-kind named type) silently never matched, which broke
+	// errors.Is / os.IsNotExist in every binary built here. The dedicated
+	// interface comparison below extracts the data pointer and compares the
+	// boxed string instead.
 	lvIsIface := lt == e.ifaceType()
 	if !lvIsIface && !ssaIsNil(b.X) && (b.X).SSAType() != nil {
 		if types.AsTCInterface(types.SafeUnderlying((b.X).SSAType())) != nil {
@@ -360,14 +462,34 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			if lt != sty && lt != "void" && len(lt) > 0 && lt[0] == '{' {
 				e.nextReg++
 				cast := "%sbc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(cast) ; e.w(" = alloca ") ; e.w(sty) ; e.w("\n")
+				e.w("  ")
+				e.w(cast)
+				e.w(" = alloca ")
+				e.w(sty)
+				e.w("\n")
 				e.nextReg++
 				tmp := "%sbc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(tmp) ; e.w(" = alloca ") ; e.w(lt) ; e.w("\n")
-				e.w("  store ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ptr ") ; e.w(tmp) ; e.w("\n")
+				e.w("  ")
+				e.w(tmp)
+				e.w(" = alloca ")
+				e.w(lt)
+				e.w("\n")
+				e.w("  store ")
+				e.w(lt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", ptr ")
+				e.w(tmp)
+				e.w("\n")
 				e.nextReg++
 				reloaded := "%sbc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(reloaded) ; e.w(" = load ") ; e.w(sty) ; e.w(", ptr ") ; e.w(tmp) ; e.w("\n")
+				e.w("  ")
+				e.w(reloaded)
+				e.w(" = load ")
+				e.w(sty)
+				e.w(", ptr ")
+				e.w(tmp)
+				e.w("\n")
 				lv = reloaded
 			}
 			lt = sty
@@ -378,7 +500,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		rvOK2 := true
 		if !ssaIsNil(b.Y) {
 			if load := (*SSAUnOp)(asSSAUnOp(b.Y)); load != nil && (load != nil && load.Op == OpMul) {
-				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil  {
+				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil {
 					if gt, ok3 := e.globalTypes.get2(e.globalName(g)); ok3 && e.intBits(gt) > 0 {
 						rvOK2 = false
 					}
@@ -393,26 +515,34 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	isNullCmp := (b.Op == OpEql || b.Op == OpNeq) && (rv == "null" || rv == "zeroinitializer" || lv == "null" || lv == "zeroinitializer")
 	if isNullCmp && len(lt) > 0 && lt[0] == '{' && lt != "{ptr, ptr}" && lt != e.sliceType() && lt != e.ifaceType() {
 		aggVal := lv
-		if lv == "null" || lv == "zeroinitializer" {
-			aggVal = rv
-		}
+		if lv == "null" || lv == "zeroinitializer" { aggVal = rv }
 		curType := lt
 		curVal := aggVal
 		for len(curType) > 0 && curType[0] == '{' {
 			e.nextReg++
 			extReg := "%ne" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(curType) ; e.w(" ") ; e.w(curVal) ; e.w(", 0\n")
+			e.w("  ")
+			e.w(extReg)
+			e.w(" = extractvalue ")
+			e.w(curType)
+			e.w(" ")
+			e.w(curVal)
+			e.w(", 0\n")
 			curVal = extReg
 			curType = e.structField0Type(curType)
 		}
-		if curType != "ptr" {
-			curType = "ptr"
-		}
+		if curType != "ptr" { curType = "ptr" }
 		cmpOp := "icmp eq"
-		if b.Op == OpNeq {
-			cmpOp = "icmp ne"
-		}
-		e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ") ; e.w(curType) ; e.w(" ") ; e.w(curVal) ; e.w(", null\n")
+		if b.Op == OpNeq { cmpOp = "icmp ne" }
+		e.w("  ")
+		e.w(reg)
+		e.w(" = ")
+		e.w(cmpOp)
+		e.w(" ")
+		e.w(curType)
+		e.w(" ")
+		e.w(curVal)
+		e.w(", null\n")
 		return
 	}
 	if isNullCmp && (b.X).SSAType() != nil {
@@ -435,49 +565,71 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			e.nextReg++
 			extReg := "%ne" | irItoa(e.nextReg)
 			aggVal := lv
-			if lv == "null" || lv == "zeroinitializer" {
-				aggVal = rv
-			}
-			e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(aggVal) ; e.w(", 1\n")
+			if lv == "null" || lv == "zeroinitializer" { aggVal = rv }
+			e.w("  ")
+			e.w(extReg)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(aggVal)
+			e.w(", 1\n")
 			cmpOp := "icmp eq"
-			if b.Op == OpNeq {
-				cmpOp = "icmp ne"
-			}
-			e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(extReg) ; e.w(", null\n")
+			if b.Op == OpNeq { cmpOp = "icmp ne" }
+			e.w("  ")
+			e.w(reg)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ptr ")
+			e.w(extReg)
+			e.w(", null\n")
 			return
 		}
-		if (isMap || isChan) && lt == "ptr" {
-			isPtr = true
-		}
+		if (isMap || isChan) && lt == "ptr" { isPtr = true }
 		if isIface || isSlice || ((isMap || isChan) && lt != "ptr") || e.isStringLike((b.X).SSAType()) {
 			e.nextReg++
 			extReg := "%ne" | irItoa(e.nextReg)
 			aggVal := lv
-			if lv == "null" || lv == "zeroinitializer" {
-				aggVal = rv
-			}
-			e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(aggVal) ; e.w(", 0\n")
+			if lv == "null" || lv == "zeroinitializer" { aggVal = rv }
+			e.w("  ")
+			e.w(extReg)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(aggVal)
+			e.w(", 0\n")
 			cmpOp := "icmp eq"
-			if b.Op == OpNeq {
-				cmpOp = "icmp ne"
-			}
+			if b.Op == OpNeq { cmpOp = "icmp ne" }
 			if lt == e.ifaceType() {
-				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" " | e.intptrType() | " ") ; e.w(extReg) ; e.w(", 0\n")
+				e.w("  ")
+				e.w(reg)
+				e.w(" = ")
+				e.w(cmpOp)
+				e.w(" " | e.intptrType() | " ")
+				e.w(extReg)
+				e.w(", 0\n")
 			} else {
-				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(extReg) ; e.w(", null\n")
+				e.w("  ")
+				e.w(reg)
+				e.w(" = ")
+				e.w(cmpOp)
+				e.w(" ptr ")
+				e.w(extReg)
+				e.w(", null\n")
 			}
 			return
 		}
 		if isPtr {
 			cmpOp := "icmp eq"
-			if b.Op == OpNeq {
-				cmpOp = "icmp ne"
-			}
+			if b.Op == OpNeq { cmpOp = "icmp ne" }
 			ptrVal := lv
-			if lv == "null" || lv == "zeroinitializer" {
-				ptrVal = rv
-			}
-			e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(ptrVal) ; e.w(", null\n")
+			if lv == "null" || lv == "zeroinitializer" { ptrVal = rv }
+			e.w("  ")
+			e.w(reg)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ptr ")
+			e.w(ptrVal)
+			e.w(", null\n")
 			return
 		}
 	}
@@ -510,24 +662,20 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		if !isSig2 && !isIfce2 && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 			u2y := types.SafeUnderlying((b.Y).SSAType())
 			isIfce2y := types.AsTCInterface(u2y) != nil
-			if isIfce2y {
-				isIfce2 = true
-			}
+			if isIfce2y { isIfce2 = true }
 		}
 		if !isSig2 && !isIfce2 && lt == "ptr" && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 			rt2c := e.llvmType((b.Y).SSAType())
-			if rt2c == "{ptr, ptr}" || rt2c == e.ifaceType() {
-				isIfce2 = true
-			}
+			if rt2c == "{ptr, ptr}" || rt2c == e.ifaceType() { isIfce2 = true }
 		}
 		if isSig2 || isIfce2 {
 			// Interface == interface: delegate to the runtime's kind-aware
 			// comparison, the same runtime.interfaceEqual legacy emits. The
-			// inline path below compares the value-slot pointers, which is
-			// only correct when the dynamic value is boxed by identity: two
-			// separately boxed copies of a string-kind constant
-			// (errors.Const sentinels, syscall.Errno.Is cases) or of a struct
-			// compare unequal although Go says equal.
+			// inline path below compares the value-slot pointers, which is only
+			// correct when the dynamic value is boxed by identity: two
+			// separately boxed copies of a string-kind constant (errors.Const
+			// sentinels, syscall.Errno.Is cases) or of a struct compare unequal
+			// although Go says equal.
 			if !isSig2 && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 				yIfce := types.AsTCInterface(types.SafeUnderlying((b.Y).SSAType())) != nil
 				if yIfce && lt == e.ifaceType() {
@@ -535,61 +683,127 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 					aPair := e.ifacePtrPair(lv)
 					bPair := e.ifacePtrPair(rv)
 					if b.Op == OpEql {
-						e.w("  ") ; e.w(reg) ; e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ") ; e.w(aPair)
-						e.w(", {ptr, ptr} ") ; e.w(bPair) ; e.w(", ptr null)\n")
+						e.w("  ")
+						e.w(reg)
+						e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ")
+						e.w(aPair)
+						e.w(", {ptr, ptr} ")
+						e.w(bPair)
+						e.w(", ptr null)\n")
 					} else {
 						e.nextReg++
 						eqr := "%ieq" | irItoa(e.nextReg)
-						e.w("  ") ; e.w(eqr) ; e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ") ; e.w(aPair)
-						e.w(", {ptr, ptr} ") ; e.w(bPair) ; e.w(", ptr null)\n")
-						e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(eqr) ; e.w(", true\n")
+						e.w("  ")
+						e.w(eqr)
+						e.w(" = call i1 @runtime.interfaceEqual({ptr, ptr} ")
+						e.w(aPair)
+						e.w(", {ptr, ptr} ")
+						e.w(bPair)
+						e.w(", ptr null)\n")
+						e.w("  ")
+						e.w(reg)
+						e.w(" = xor i1 ")
+						e.w(eqr)
+						e.w(", true\n")
 					}
 					e.declareRuntime("runtime.interfaceEqual", "i1", "{ptr, ptr}, {ptr, ptr}")
 					return
 				}
 			}
 			nilField := "0"
-			if isSig2 {
-				nilField = "1"
-			}
+			if isSig2 { nilField = "1" }
 			rt2 := "ptr"
 			if !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 				rt2 = e.llvmType((b.Y).SSAType())
 			}
-			if at, ok := e.allocTypes.get(b.Y); ok && at != "" {
-				rt2 = at
-			}
+			if at, ok := e.allocTypes.get(b.Y); ok && at != "" { rt2 = at }
 			if (lt == "{ptr, ptr}" || lt == e.ifaceType()) && rt2 == "ptr" {
 				e.nextReg++
 				extReg := "%fc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(nilField) ; e.w("\n")
+				e.w("  ")
+				e.w(extReg)
+				e.w(" = extractvalue ")
+				e.w(lt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", ")
+				e.w(nilField)
+				e.w("\n")
 				cmpOp3 := "icmp eq"
 				if b.Op == OpNeq { cmpOp3 = "icmp ne" }
 				ipt := e.intptrType()
 				if lt == e.ifaceType() && nilField == "0" {
 					e.nextReg++
 					p2i := "%fc" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(p2i) ; e.w(" = ptrtoint ptr ") ; e.w(rv) ; e.w(" to " | ipt | "\n")
-					e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp3) ; e.w(" " | ipt | " ") ; e.w(extReg) ; e.w(", ") ; e.w(p2i) ; e.w("\n")
+					e.w("  ")
+					e.w(p2i)
+					e.w(" = ptrtoint ptr ")
+					e.w(rv)
+					e.w(" to " | ipt | "\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = ")
+					e.w(cmpOp3)
+					e.w(" " | ipt | " ")
+					e.w(extReg)
+					e.w(", ")
+					e.w(p2i)
+					e.w("\n")
 				} else {
-					e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp3) ; e.w(" ptr ") ; e.w(extReg) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = ")
+					e.w(cmpOp3)
+					e.w(" ptr ")
+					e.w(extReg)
+					e.w(", ")
+					e.w(rv)
+					e.w("\n")
 				}
 				return
 			}
 			if lt == "ptr" && (rt2 == "{ptr, ptr}" || rt2 == e.ifaceType()) {
 				e.nextReg++
 				extReg := "%fc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(extReg) ; e.w(" = extractvalue ") ; e.w(rt2) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(nilField) ; e.w("\n")
+				e.w("  ")
+				e.w(extReg)
+				e.w(" = extractvalue ")
+				e.w(rt2)
+				e.w(" ")
+				e.w(rv)
+				e.w(", ")
+				e.w(nilField)
+				e.w("\n")
 				cmpOp4 := "icmp eq"
 				if b.Op == OpNeq { cmpOp4 = "icmp ne" }
 				if rt2 == e.ifaceType() && nilField == "0" {
 					ipt2 := e.intptrType()
 					e.nextReg++
 					p2i := "%fc" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(p2i) ; e.w(" = ptrtoint ptr ") ; e.w(lv) ; e.w(" to " | ipt2 | "\n")
-					e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp4) ; e.w(" " | ipt2 | " ") ; e.w(p2i) ; e.w(", ") ; e.w(extReg) ; e.w("\n")
+					e.w("  ")
+					e.w(p2i)
+					e.w(" = ptrtoint ptr ")
+					e.w(lv)
+					e.w(" to " | ipt2 | "\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = ")
+					e.w(cmpOp4)
+					e.w(" " | ipt2 | " ")
+					e.w(p2i)
+					e.w(", ")
+					e.w(extReg)
+					e.w("\n")
 				} else {
-					e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp4) ; e.w(" ptr ") ; e.w(lv) ; e.w(", ") ; e.w(extReg) ; e.w("\n")
+					e.w("  ")
+					e.w(reg)
+					e.w(" = ")
+					e.w(cmpOp4)
+					e.w(" ptr ")
+					e.w(lv)
+					e.w(", ")
+					e.w(extReg)
+					e.w("\n")
 				}
 				return
 			}
@@ -597,7 +811,13 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				sty := e.sliceType()
 				e.nextReg++
 				dp := "%fc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", 1\n")
+				e.w("  ")
+				e.w(dp)
+				e.w(" = extractvalue ")
+				e.w(lt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", 1\n")
 				if rt2 == sty {
 					baseID := e.nextReg
 					nullLbl := "fc.null" | irItoa(baseID)
@@ -605,31 +825,76 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 					mergeLbl := "fc.merge" | irItoa(baseID)
 					e.nextReg++
 					nullChk := "%fc" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(nullChk) ; e.w(" = icmp eq ptr ") ; e.w(dp) ; e.w(", null\n")
-					e.w("  br i1 ") ; e.w(nullChk) ; e.w(", label %") ; e.w(nullLbl) ; e.w(", label %") ; e.w(cmpLbl) ; e.w("\n")
-					e.w(nullLbl) ; e.w(":\n")
-					e.w("  br label %") ; e.w(mergeLbl) ; e.w("\n")
-					e.w(cmpLbl) ; e.w(":\n")
+					e.w("  ")
+					e.w(nullChk)
+					e.w(" = icmp eq ptr ")
+					e.w(dp)
+					e.w(", null\n")
+					e.w("  br i1 ")
+					e.w(nullChk)
+					e.w(", label %")
+					e.w(nullLbl)
+					e.w(", label %")
+					e.w(cmpLbl)
+					e.w("\n")
+					e.w(nullLbl)
+					e.w(":\n")
+					e.w("  br label %")
+					e.w(mergeLbl)
+					e.w("\n")
+					e.w(cmpLbl)
+					e.w(":\n")
 					e.nextReg++
 					ldp := "%fc" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(ldp) ; e.w(" = load ") ; e.w(sty) ; e.w(", ptr ") ; e.w(dp) ; e.w("\n")
+					e.w("  ")
+					e.w(ldp)
+					e.w(" = load ")
+					e.w(sty)
+					e.w(", ptr ")
+					e.w(dp)
+					e.w("\n")
 					e.nextReg++
 					eqR := "%fc" | irItoa(e.nextReg)
-					e.w("  ") ; e.w(eqR) ; e.w(" = call i1 @runtime.stringEqual(") ; e.w(sty) ; e.w(" ") ; e.w(ldp) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
+					e.w("  ")
+					e.w(eqR)
+					e.w(" = call i1 @runtime.stringEqual(")
+					e.w(sty)
+					e.w(" ")
+					e.w(ldp)
+					e.w(", ")
+					e.w(sty)
+					e.w(" ")
+					e.w(rv)
+					e.w(", ptr null)\n")
 					e.declareRuntime("runtime.stringEqual", "i1", sty | ", " | sty)
 					cmpResult := eqR
 					if b.Op == OpNeq {
 						e.nextReg++
 						cmpResult = "%fc" | irItoa(e.nextReg)
-						e.w("  ") ; e.w(cmpResult) ; e.w(" = xor i1 ") ; e.w(eqR) ; e.w(", true\n")
+						e.w("  ")
+						e.w(cmpResult)
+						e.w(" = xor i1 ")
+						e.w(eqR)
+						e.w(", true\n")
 					}
-					e.w("  br label %") ; e.w(mergeLbl) ; e.w("\n")
-					e.w(mergeLbl) ; e.w(":\n")
+					e.w("  br label %")
+					e.w(mergeLbl)
+					e.w("\n")
+					e.w(mergeLbl)
+					e.w(":\n")
 					nullVal := "false"
-					if b.Op == OpNeq {
-						nullVal = "true"
-					}
-					e.w("  ") ; e.w(reg) ; e.w(" = phi i1 [") ; e.w(nullVal) ; e.w(", %") ; e.w(nullLbl) ; e.w("], [") ; e.w(cmpResult) ; e.w(", %") ; e.w(cmpLbl) ; e.w("]\n")
+					if b.Op == OpNeq { nullVal = "true" }
+					e.w("  ")
+					e.w(reg)
+					e.w(" = phi i1 [")
+					e.w(nullVal)
+					e.w(", %")
+					e.w(nullLbl)
+					e.w("], [")
+					e.w(cmpResult)
+					e.w(", %")
+					e.w(cmpLbl)
+					e.w("]\n")
 					if blk := e.currentEmitBlock; blk != nil {
 						e.blockExitLabel.set(blk.Index, "%" | mergeLbl)
 					}
@@ -637,11 +902,29 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				}
 				e.nextReg++
 				tmp := "%fc" | irItoa(e.nextReg)
-				e.w("  ") ; e.w(tmp) ; e.w(" = alloca ") ; e.w(rt2) ; e.w("\n")
-				e.w("  store ") ; e.w(rt2) ; e.w(" ") ; e.w(rv) ; e.w(", ptr ") ; e.w(tmp) ; e.w("\n")
+				e.w("  ")
+				e.w(tmp)
+				e.w(" = alloca ")
+				e.w(rt2)
+				e.w("\n")
+				e.w("  store ")
+				e.w(rt2)
+				e.w(" ")
+				e.w(rv)
+				e.w(", ptr ")
+				e.w(tmp)
+				e.w("\n")
 				cmpOp5 := "icmp eq"
 				if b.Op == OpNeq { cmpOp5 = "icmp ne" }
-				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp5) ; e.w(" ptr ") ; e.w(dp) ; e.w(", ") ; e.w(tmp) ; e.w("\n")
+				e.w("  ")
+				e.w(reg)
+				e.w(" = ")
+				e.w(cmpOp5)
+				e.w(" ptr ")
+				e.w(dp)
+				e.w(", ")
+				e.w(tmp)
+				e.w("\n")
 				return
 			}
 			e.nextReg++
@@ -656,10 +939,34 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			cA := "%fc" | irItoa(e.nextReg)
 			e.nextReg++
 			cB := "%fc" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(pA) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", 0\n")
-			e.w("  ") ; e.w(pB) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", 0\n")
-			e.w("  ") ; e.w(qA) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", 1\n")
-			e.w("  ") ; e.w(qB) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", 1\n")
+			e.w("  ")
+			e.w(pA)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(lv)
+			e.w(", 0\n")
+			e.w("  ")
+			e.w(pB)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(rv)
+			e.w(", 0\n")
+			e.w("  ")
+			e.w(qA)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(lv)
+			e.w(", 1\n")
+			e.w("  ")
+			e.w(qB)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(rv)
+			e.w(", 1\n")
 			cmpOp := "icmp eq"
 			combOp := "and"
 			if b.Op == OpNeq {
@@ -667,12 +974,36 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				combOp = "or"
 			}
 			f0type := "ptr"
-			if lt == e.ifaceType() {
-				f0type = e.intptrType()
-			}
-			e.w("  ") ; e.w(cA) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ") ; e.w(f0type) ; e.w(" ") ; e.w(pA) ; e.w(", ") ; e.w(pB) ; e.w("\n")
-			e.w("  ") ; e.w(cB) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(qA) ; e.w(", ") ; e.w(qB) ; e.w("\n")
-			e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(combOp) ; e.w(" i1 ") ; e.w(cA) ; e.w(", ") ; e.w(cB) ; e.w("\n")
+			if lt == e.ifaceType() { f0type = e.intptrType() }
+			e.w("  ")
+			e.w(cA)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ")
+			e.w(f0type)
+			e.w(" ")
+			e.w(pA)
+			e.w(", ")
+			e.w(pB)
+			e.w("\n")
+			e.w("  ")
+			e.w(cB)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ptr ")
+			e.w(qA)
+			e.w(", ")
+			e.w(qB)
+			e.w("\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = ")
+			e.w(combOp)
+			e.w(" i1 ")
+			e.w(cA)
+			e.w(", ")
+			e.w(cB)
+			e.w("\n")
 			return
 		}
 	}
@@ -687,7 +1018,8 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		resT := e.llvmType((ssaMake(unsafe.Pointer(b))).SSAType())
 		// An untyped operand takes the width its value needs, and Go evaluates
 		// the shift there: math.MaxUint64 >> uint32(32) is a 64-bit shift of a
-		// 64-bit constant, not an i32 shift of its low bits (which answered -1).
+		// 64-bit constant, not an i32 shift of its low bits (which answered
+		// -1).
 		if isUntypedBasicType((ssaMake(unsafe.Pointer(b))).SSAType()) {
 			resT = e.widerIntType(b, resT)
 		}
@@ -717,8 +1049,24 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		e.nextReg++
 		notReg := "%an" | irItoa(e.nextReg)
 		allOnes := "-1"
-		e.w("  ") ; e.w(notReg) ; e.w(" = xor ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(allOnes) ; e.w("\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = and ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(notReg) ; e.w("\n")
+		e.w("  ")
+		e.w(notReg)
+		e.w(" = xor ")
+		e.w(lt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(allOnes)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and ")
+		e.w(lt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(notReg)
+		e.w("\n")
 		e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
 		return
 	}
@@ -728,13 +1076,9 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	}
 	rt := e.llvmType((b.Y).SSAType())
 	atl0 := e.resolvedType(b.X, lt)
-	if atl0 != lt {
-		lt = atl0
-	}
+	if atl0 != lt { lt = atl0 }
 	atr0 := e.resolvedType(b.Y, rt)
-	if atr0 != rt {
-		rt = atr0
-	}
+	if atr0 != rt { rt = atr0 }
 	coerced := false
 	if lt != rt && e.intBits(lt) > 0 && e.intBits(rt) > 0 {
 		isCmp := b.Op == OpEql || b.Op == OpNeq || b.Op == OpLss || b.Op == OpGtr || b.Op == OpLeq || b.Op == OpGeq
@@ -763,14 +1107,10 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	}
 	if !coerced && lt == rt {
 		atl := e.resolvedType(b.X, lt)
-		if atl != lt {
-			lt = atl
-		}
+		if atl != lt { lt = atl }
 		if !ssaIsNil(b.Y) {
 			atr := e.resolvedType(b.Y, rt)
-			if atr != rt {
-				rt = atr
-			}
+			if atr != rt { rt = atr }
 		}
 		if lt != rt && e.intBits(lt) > 0 && e.intBits(rt) > 0 {
 			if e.intBits(lt) > e.intBits(rt) {
@@ -787,9 +1127,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	isRF := rt == "double" || rt == "float"
 	if !isRF && isConstOperand(rv) && looksLikeFloat(rv) {
 		if resultIsInt {
-			if iv, ok := floatLitToInt(rv); ok {
-				rv = irItoa64(iv)
-			}
+			if iv, ok := floatLitToInt(rv); ok { rv = irItoa64(iv) }
 		} else {
 			isRF = true
 			rt = "double"
@@ -797,9 +1135,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	}
 	if !isLF && isConstOperand(lv) && looksLikeFloat(lv) {
 		if resultIsInt {
-			if iv, ok := floatLitToInt(lv); ok {
-				lv = irItoa64(iv)
-			}
+			if iv, ok := floatLitToInt(lv); ok { lv = irItoa64(iv) }
 		} else {
 			isLF = true
 			lt = "double"
@@ -813,15 +1149,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		}
 		if !isConstOperand(lv) && e.intBits(ssaLT) > 0 {
 			_, hasRT := e.regTypes.get2(lv)
-			if !hasRT {
-				lv = e.intToFloat(lv, ssaLT, lt)
-			}
+			if !hasRT { lv = e.intToFloat(lv, ssaLT, lt) }
 		}
 		if !isConstOperand(rv) && e.intBits(ssaRT) > 0 {
 			_, hasRT := e.regTypes.get2(rv)
-			if !hasRT {
-				rv = e.intToFloat(rv, ssaRT, rt)
-			}
+			if !hasRT { rv = e.intToFloat(rv, ssaRT, rt) }
 		}
 	} else if !isLF && isRF && e.intBits(lt) > 0 {
 		if resultIsInt {
@@ -829,9 +1161,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			if yc := (*SSAConst)(asSSAConst(b.Y)); yc != nil {
 				if cf := types.AsConstFloat(yc.val); cf != nil {
 					lit := cf.Lit
-					if lit == "" {
-						lit = cf.String()
-					}
+					if lit == "" { lit = cf.String() }
 					if iv, ok3 := floatLitToInt(lit); ok3 {
 						rv = irItoa64(iv)
 						rt = lt
@@ -841,17 +1171,13 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				}
 			}
 			if !demoted {
-				if isConstOperand(lv) {
-					lv = intConstToFloat(b.X, lv)
-				} else {
+				if isConstOperand(lv) { lv = intConstToFloat(b.X, lv) } else {
 					lv = e.intToFloat(lv, lt, rt)
 				}
 				lt = rt
 			}
 		} else {
-			if isConstOperand(lv) {
-				lv = intConstToFloat(b.X, lv)
-			} else {
+			if isConstOperand(lv) { lv = intConstToFloat(b.X, lv) } else {
 				lv = e.intToFloat(lv, lt, rt)
 			}
 			lt = rt
@@ -861,9 +1187,7 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			if xc := (*SSAConst)(asSSAConst(b.X)); xc != nil {
 				if cf := types.AsConstFloat(xc.val); cf != nil {
 					lit := cf.Lit
-					if lit == "" {
-						lit = cf.String()
-					}
+					if lit == "" { lit = cf.String() }
 					if iv, ok3 := floatLitToInt(lit); ok3 {
 						lv = irItoa64(iv)
 						lt = rt
@@ -872,17 +1196,13 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				}
 			}
 			if isLF {
-				if isConstOperand(rv) {
-					rv = intConstToFloat(b.Y, rv)
-				} else {
+				if isConstOperand(rv) { rv = intConstToFloat(b.Y, rv) } else {
 					rv = e.intToFloat(rv, rt, lt)
 				}
 				rt = lt
 			}
 		} else {
-			if isConstOperand(rv) {
-				rv = intConstToFloat(b.Y, rv)
-			} else {
+			if isConstOperand(rv) { rv = intConstToFloat(b.Y, rv) } else {
 				rv = e.intToFloat(rv, rt, lt)
 			}
 			rt = lt
@@ -891,13 +1211,21 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	if lt == "float" && rt == "double" {
 		e.nextReg++
 		tmp := "%fext" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(tmp) ; e.w(" = fpext float ") ; e.w(lv) ; e.w(" to double\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = fpext float ")
+		e.w(lv)
+		e.w(" to double\n")
 		lv = tmp
 		lt = "double"
 	} else if lt == "double" && rt == "float" {
 		e.nextReg++
 		tmp := "%fext" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(tmp) ; e.w(" = fpext float ") ; e.w(rv) ; e.w(" to double\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = fpext float ")
+		e.w(rv)
+		e.w(" to double\n")
 		rv = tmp
 		rt = "double"
 	}
@@ -919,14 +1247,10 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		rv = ensureFloatLit(rv)
 		lv = ensureFloatLit(lv)
 		op = e.floatBinOp(b.Op)
-		if !isCmpOp {
-			e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
-		}
+		if !isCmpOp { e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt) }
 	} else if !isCmpOp {
 		ssaLT := e.llvmType((b.X).SSAType())
-		if ssaLT != lt {
-			e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt)
-		}
+		if ssaLT != lt { e.setRegType(ssaMake(unsafe.Pointer(b)), reg, lt) }
 	}
 	if len(lt) > 0 && lt[0] == '[' && (b.Op == OpEql || b.Op == OpNeq) {
 		e.emitArrayCompareByLLVM(reg, b.Op, lt, lv, rv)
@@ -935,18 +1259,46 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	if lt == "ptr" && !isCmpOp {
 		e.nextReg++
 		pi := "%pi" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(pi) ; e.w(" = ptrtoint ptr ") ; e.w(lv) ; e.w(" to ") ; e.w(e.intptrType()) ; e.w("\n")
+		e.w("  ")
+		e.w(pi)
+		e.w(" = ptrtoint ptr ")
+		e.w(lv)
+		e.w(" to ")
+		e.w(e.intptrType())
+		e.w("\n")
 		e.nextReg++
 		ri := "%pi" | irItoa(e.nextReg)
 		rvCoerced := rv
 		if rv != "0" && rv != "1" && rv != "-1" {
-			e.w("  ") ; e.w(ri) ; e.w(" = ptrtoint ptr ") ; e.w(rv) ; e.w(" to ") ; e.w(e.intptrType()) ; e.w("\n")
+			e.w("  ")
+			e.w(ri)
+			e.w(" = ptrtoint ptr ")
+			e.w(rv)
+			e.w(" to ")
+			e.w(e.intptrType())
+			e.w("\n")
 			rvCoerced = ri
 		}
 		e.nextReg++
 		ai := "%pi" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(ai) ; e.w(" = ") ; e.w(op) ; e.w(" ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(pi) ; e.w(", ") ; e.w(rvCoerced) ; e.w("\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = inttoptr ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(ai) ; e.w(" to ptr\n")
+		e.w("  ")
+		e.w(ai)
+		e.w(" = ")
+		e.w(op)
+		e.w(" ")
+		e.w(e.intptrType())
+		e.w(" ")
+		e.w(pi)
+		e.w(", ")
+		e.w(rvCoerced)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = inttoptr ")
+		e.w(e.intptrType())
+		e.w(" ")
+		e.w(ai)
+		e.w(" to ptr\n")
 		return
 	}
 	if len(lt) > 0 && lt[0] == '{' && !isCmpOp {
@@ -1003,51 +1355,129 @@ func (e *irEmitter) emitSliceConcatN(reg string, sl *types.Slice, segs []SSAValu
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	elemType := e.llvmType(sl.Elem)
-	if elemType == "void" {
-		elemType = "i8"
-	}
+	if elemType == "void" { elemType = "i8" }
 	elemSz := e.nextReg2("cc")
-	e.w("  ") ; e.w(elemSz)
-	e.w(" = ptrtoint ptr getelementptr (") ; e.w(elemType)
-	e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
+	e.w("  ")
+	e.w(elemSz)
+	e.w(" = ptrtoint ptr getelementptr (")
+	e.w(elemType)
+	e.w(", ptr null, i32 1) to ")
+	e.w(ipt)
+	e.w("\n")
 	// Operand text is collected first: each segment is emitted exactly once,
 	// and the sum below is over the same values that are copied.
 	aggs := strlist{:0:int32(len(segs))}
 	total := "0"
 	for _, s := range segs {
 		agg := e.operand(s)
-		if isBareLiteral(agg) || agg == "null" {
-			agg = "zeroinitializer"
-		}
+		if isBareLiteral(agg) || agg == "null" { agg = "zeroinitializer" }
 		aggs.add(agg)
 		ln := e.nextReg2("cc")
-		e.w("  ") ; e.w(ln) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(agg) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(ln)
+		e.w(" = extractvalue ")
+		e.w(sty)
+		e.w(" ")
+		e.w(agg)
+		e.w(", 1\n")
 		nt := e.nextReg2("cc")
-		e.w("  ") ; e.w(nt) ; e.w(" = add ") ; e.w(ipt) ; e.w(" ") ; e.w(total) ; e.w(", ") ; e.w(ln) ; e.w("\n")
+		e.w("  ")
+		e.w(nt)
+		e.w(" = add ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(total)
+		e.w(", ")
+		e.w(ln)
+		e.w("\n")
 		total = nt
 	}
 	byteLen := e.nextReg2("cc")
-	e.w("  ") ; e.w(byteLen) ; e.w(" = mul ") ; e.w(ipt) ; e.w(" ") ; e.w(total) ; e.w(", ") ; e.w(elemSz) ; e.w("\n")
+	e.w("  ")
+	e.w(byteLen)
+	e.w(" = mul ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(total)
+	e.w(", ")
+	e.w(elemSz)
+	e.w("\n")
 	buf := e.nextReg2("cc")
-	e.w("  ") ; e.w(buf) ; e.w(" = call ptr @runtime.alloc(") ; e.w(ipt) ; e.w(" ") ; e.w(byteLen) ; e.w(", ptr null, ptr null, ptr null)\n")
+	e.w("  ")
+	e.w(buf)
+	e.w(" = call ptr @runtime.alloc(")
+	e.w(ipt)
+	e.w(" ")
+	e.w(byteLen)
+	e.w(", ptr null, ptr null, ptr null)\n")
 	e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
 	off := "0"
 	for _, agg := range aggs {
 		sp := e.nextReg2("cc")
-		e.w("  ") ; e.w(sp) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(agg) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(sp)
+		e.w(" = extractvalue ")
+		e.w(sty)
+		e.w(" ")
+		e.w(agg)
+		e.w(", 0\n")
 		ln := e.nextReg2("cc")
-		e.w("  ") ; e.w(ln) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(agg) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(ln)
+		e.w(" = extractvalue ")
+		e.w(sty)
+		e.w(" ")
+		e.w(agg)
+		e.w(", 1\n")
 		nb := e.nextReg2("cc")
-		e.w("  ") ; e.w(nb) ; e.w(" = mul ") ; e.w(ipt) ; e.w(" ") ; e.w(ln) ; e.w(", ") ; e.w(elemSz) ; e.w("\n")
+		e.w("  ")
+		e.w(nb)
+		e.w(" = mul ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(ln)
+		e.w(", ")
+		e.w(elemSz)
+		e.w("\n")
 		dst := e.nextReg2("cc")
-		e.w("  ") ; e.w(dst) ; e.w(" = getelementptr inbounds i8, ptr ") ; e.w(buf) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(off) ; e.w("\n")
+		e.w("  ")
+		e.w(dst)
+		e.w(" = getelementptr inbounds i8, ptr ")
+		e.w(buf)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(off)
+		e.w("\n")
 		// An empty segment's pointer is null, and memmove takes a valid one
 		// even for a zero length. buf is always a real allocation.
 		empty := e.nextReg2("cc")
-		e.w("  ") ; e.w(empty) ; e.w(" = icmp eq ") ; e.w(ipt) ; e.w(" ") ; e.w(nb) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(empty)
+		e.w(" = icmp eq ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(nb)
+		e.w(", 0\n")
 		src := e.nextReg2("cc")
-		e.w("  ") ; e.w(src) ; e.w(" = select i1 ") ; e.w(empty) ; e.w(", ptr ") ; e.w(buf) ; e.w(", ptr ") ; e.w(sp) ; e.w("\n")
-		e.w("  call void @runtime.memmove(ptr ") ; e.w(dst) ; e.w(", ptr ") ; e.w(src) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(nb) ; e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(src)
+		e.w(" = select i1 ")
+		e.w(empty)
+		e.w(", ptr ")
+		e.w(buf)
+		e.w(", ptr ")
+		e.w(sp)
+		e.w("\n")
+		e.w("  call void @runtime.memmove(ptr ")
+		e.w(dst)
+		e.w(", ptr ")
+		e.w(src)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(nb)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.memmove", "void", "ptr, ptr, " | ipt)
 		// The accumulated offset needs a NEW name each step: `%cc = add %cc, n`
 		// is a self-reference, and LLVM accepts that only for a phi. The bug
@@ -1056,65 +1486,206 @@ func (e *irEmitter) emitSliceConcatN(reg string, sl *types.Slice, segs []SSAValu
 		// more segments.
 		prevOff := off
 		off = e.nextReg2("cc")
-		e.w("  ") ; e.w(off) ; e.w(" = add ") ; e.w(ipt) ; e.w(" ") ; e.w(prevOff) ; e.w(", ") ; e.w(nb) ; e.w("\n")
+		e.w("  ")
+		e.w(off)
+		e.w(" = add ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(prevOff)
+		e.w(", ")
+		e.w(nb)
+		e.w("\n")
 	}
 	// An all-empty statement is the nil slice, not a one-byte allocation.
 	isZero := e.nextReg2("cc")
-	e.w("  ") ; e.w(isZero) ; e.w(" = icmp eq ") ; e.w(ipt) ; e.w(" ") ; e.w(total) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(isZero)
+	e.w(" = icmp eq ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(total)
+	e.w(", 0\n")
 	newPtr := e.nextReg2("cc")
-	e.w("  ") ; e.w(newPtr) ; e.w(" = select i1 ") ; e.w(isZero) ; e.w(", ptr null, ptr ") ; e.w(buf) ; e.w("\n")
+	e.w("  ")
+	e.w(newPtr)
+	e.w(" = select i1 ")
+	e.w(isZero)
+	e.w(", ptr null, ptr ")
+	e.w(buf)
+	e.w("\n")
 	s1 := e.nextReg2("cc")
-	e.w("  ") ; e.w(s1) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" undef, ptr ") ; e.w(newPtr) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(s1)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" undef, ptr ")
+	e.w(newPtr)
+	e.w(", 0\n")
 	s2 := e.nextReg2("cc")
-	e.w("  ") ; e.w(s2) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(s1) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(total) ; e.w(", 1\n")
-	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(s2) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(total) ; e.w(", 2\n")
+	e.w("  ")
+	e.w(s2)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(s1)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(total)
+	e.w(", 1\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(s2)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(total)
+	e.w(", 2\n")
 }
 
-func (e *irEmitter) emitSliceConcat(reg string, sl *types.Slice, lv, rv string) {
+func (e *irEmitter) emitSliceConcat(reg string, sl *types.Slice, lv string, rv string) {
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	if isBareLiteral(lv) { lv = "zeroinitializer" }
 	if isBareLiteral(rv) { rv = "zeroinitializer" }
 	elemType := e.llvmType(sl.Elem)
 	xPtr := e.nextReg2("cc")
-	e.w("  ") ; e.w(xPtr) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(xPtr)
+	e.w(" = extractvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(lv)
+	e.w(", 0\n")
 	xLen := e.nextReg2("cc")
-	e.w("  ") ; e.w(xLen) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(xLen)
+	e.w(" = extractvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(lv)
+	e.w(", 1\n")
 	xCap := e.nextReg2("cc")
-	e.w("  ") ; e.w(xCap) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", 2\n")
+	e.w("  ")
+	e.w(xCap)
+	e.w(" = extractvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(lv)
+	e.w(", 2\n")
 	yPtr := e.nextReg2("cc")
-	e.w("  ") ; e.w(yPtr) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(yPtr)
+	e.w(" = extractvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(rv)
+	e.w(", 0\n")
 	yLen := e.nextReg2("cc")
-	e.w("  ") ; e.w(yLen) ; e.w(" = extractvalue ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(yLen)
+	e.w(" = extractvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(rv)
+	e.w(", 1\n")
 	elemSz := e.nextReg2("cc")
-	e.w("  ") ; e.w(elemSz)
-	e.w(" = ptrtoint ptr getelementptr (") ; e.w(elemType)
-	e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
+	e.w("  ")
+	e.w(elemSz)
+	e.w(" = ptrtoint ptr getelementptr (")
+	e.w(elemType)
+	e.w(", ptr null, i32 1) to ")
+	e.w(ipt)
+	e.w("\n")
 	retTy := "{ptr, " | ipt | ", " | ipt | "}"
 	result := e.nextReg2("cc")
-	e.w("  ") ; e.w(result)
-	e.w(" = call ") ; e.w(retTy) ; e.w(" @runtime.sliceConcat(ptr ")
-	e.w(xPtr) ; e.w(", ptr ") ; e.w(yPtr)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(xLen)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(yLen)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(xCap)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(elemSz)
+	e.w("  ")
+	e.w(result)
+	e.w(" = call ")
+	e.w(retTy)
+	e.w(" @runtime.sliceConcat(ptr ")
+	e.w(xPtr)
+	e.w(", ptr ")
+	e.w(yPtr)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(xLen)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(yLen)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(xCap)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(elemSz)
 	e.w(", ptr null)\n")
 	newPtr := e.nextReg2("cc")
-	e.w("  ") ; e.w(newPtr) ; e.w(" = extractvalue ") ; e.w(retTy) ; e.w(" ") ; e.w(result) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(newPtr)
+	e.w(" = extractvalue ")
+	e.w(retTy)
+	e.w(" ")
+	e.w(result)
+	e.w(", 0\n")
 	newLen := e.nextReg2("cc")
-	e.w("  ") ; e.w(newLen) ; e.w(" = extractvalue ") ; e.w(retTy) ; e.w(" ") ; e.w(result) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(newLen)
+	e.w(" = extractvalue ")
+	e.w(retTy)
+	e.w(" ")
+	e.w(result)
+	e.w(", 1\n")
 	newCap := e.nextReg2("cc")
-	e.w("  ") ; e.w(newCap) ; e.w(" = extractvalue ") ; e.w(retTy) ; e.w(" ") ; e.w(result) ; e.w(", 2\n")
+	e.w("  ")
+	e.w(newCap)
+	e.w(" = extractvalue ")
+	e.w(retTy)
+	e.w(" ")
+	e.w(result)
+	e.w(", 2\n")
 	s1 := e.nextReg2("cc")
-	e.w("  ") ; e.w(s1) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" undef, ptr ") ; e.w(newPtr) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(s1)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" undef, ptr ")
+	e.w(newPtr)
+	e.w(", 0\n")
 	s2 := e.nextReg2("cc")
-	e.w("  ") ; e.w(s2) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(s1) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newLen) ; e.w(", 1\n")
-	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(s2) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(newCap) ; e.w(", 2\n")
+	e.w("  ")
+	e.w(s2)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(s1)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(newLen)
+	e.w(", 1\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(s2)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(newCap)
+	e.w(", 2\n")
 	e.declareRuntime("runtime.sliceConcat", retTy, "ptr, ptr, " | ipt | ", " | ipt | ", " | ipt | ", " | ipt)
 }
 
-func (e *irEmitter) emitStringCompare(reg string, op SSAOp, lv, rv string) {
+func (e *irEmitter) emitStringCompare(reg string, op SSAOp, lv string, rv string) {
 	ipt := e.intptrType()
 	sty := "{ptr, " | ipt | ", " | ipt | "}"
 	if lv == "null" { lv = "zeroinitializer" }
@@ -1123,84 +1694,197 @@ func (e *irEmitter) emitStringCompare(reg string, op SSAOp, lv, rv string) {
 	if isBareLiteral(rv) { rv = "zeroinitializer" }
 	switch op {
 	case OpEql:
-		e.w("  ") ; e.w(reg) ; e.w(" = call i1 @runtime.stringEqual(")
-		e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = call i1 @runtime.stringEqual(")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.stringEqual", "i1", sty | ", " | sty)
 	case OpNeq:
 		tmp := e.nextReg2("sc")
-		e.w("  ") ; e.w(tmp) ; e.w(" = call i1 @runtime.stringEqual(")
-		e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(tmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = call i1 @runtime.stringEqual(")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(tmp)
+		e.w(", -1\n")
 		e.declareRuntime("runtime.stringEqual", "i1", sty | ", " | sty)
 	case OpLss:
-		e.w("  ") ; e.w(reg) ; e.w(" = call i1 @runtime.stringLess(")
-		e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = call i1 @runtime.stringLess(")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.stringLess", "i1", sty | ", " | sty)
 	case OpGtr:
-		e.w("  ") ; e.w(reg) ; e.w(" = call i1 @runtime.stringLess(")
-		e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = call i1 @runtime.stringLess(")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.stringLess", "i1", sty | ", " | sty)
 	case OpLeq:
 		tmp := e.nextReg2("sc")
-		e.w("  ") ; e.w(tmp) ; e.w(" = call i1 @runtime.stringLess(")
-		e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ptr null)\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(tmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = call i1 @runtime.stringLess(")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(tmp)
+		e.w(", -1\n")
 		e.declareRuntime("runtime.stringLess", "i1", sty | ", " | sty)
 	case OpGeq:
 		tmp := e.nextReg2("sc")
-		e.w("  ") ; e.w(tmp) ; e.w(" = call i1 @runtime.stringLess(")
-		e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(tmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = call i1 @runtime.stringLess(")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(tmp)
+		e.w(", -1\n")
 		e.declareRuntime("runtime.stringLess", "i1", sty | ", " | sty)
 	case OpLor:
-		e.w("  ") ; e.w(reg) ; e.w(" = or i1 ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = or i1 ")
+		e.w(lv)
+		e.w(", ")
+		e.w(rv)
+		e.w("\n")
 	case OpLand:
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lv)
+		e.w(", ")
+		e.w(rv)
+		e.w("\n")
 	default:
-		e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i1 ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = icmp eq i1 ")
+		e.w(lv)
+		e.w(", ")
+		e.w(rv)
+		e.w("\n")
 	}
 }
 
-// ifacePtrPair converts stage4's {intptr, ptr} interface value to the
-// runtime's {ptr, ptr} _interface layout. The typecode is kept as an integer
-// for dispatch (every compare ptrtoints it), while src/runtime/interface.mx
-// declares _interface with a pointer typecode. Both are two words of the same
-// ABI, but bitcode linking is type-exact, so convert before the call.
+// ifacePtrPair converts stage4's {intptr, ptr} interface value to the runtime's
+// {ptr, ptr} _interface layout. The typecode is kept as an integer for dispatch
+// (every compare ptrtoints it), while src/runtime/interface.mx declares
+// _interface with a pointer typecode. Both are two words of the same ABI, but
+// bitcode linking is type-exact, so convert before the call.
 func (e *irEmitter) ifacePtrPair(src string) (out string) {
 	ipt := e.intptrType()
 	ity := "{" | ipt | ", ptr}"
 	t0 := e.nextReg2("ip")
-	e.w("  ") ; e.w(t0) ; e.w(" = extractvalue ") ; e.w(ity) ; e.w(" ") ; e.w(src) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(t0)
+	e.w(" = extractvalue ")
+	e.w(ity)
+	e.w(" ")
+	e.w(src)
+	e.w(", 0\n")
 	p0 := e.nextReg2("ip")
-	e.w("  ") ; e.w(p0) ; e.w(" = inttoptr ") ; e.w(ipt) ; e.w(" ") ; e.w(t0) ; e.w(" to ptr\n")
+	e.w("  ")
+	e.w(p0)
+	e.w(" = inttoptr ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(t0)
+	e.w(" to ptr\n")
 	v1 := e.nextReg2("ip")
-	e.w("  ") ; e.w(v1) ; e.w(" = extractvalue ") ; e.w(ity) ; e.w(" ") ; e.w(src) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(v1)
+	e.w(" = extractvalue ")
+	e.w(ity)
+	e.w(" ")
+	e.w(src)
+	e.w(", 1\n")
 	t1 := e.nextReg2("ip")
-	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue {ptr, ptr} undef, ptr ") ; e.w(p0) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(t1)
+	e.w(" = insertvalue {ptr, ptr} undef, ptr ")
+	e.w(p0)
+	e.w(", 0\n")
 	out = e.nextReg2("ip")
-	e.w("  ") ; e.w(out) ; e.w(" = insertvalue {ptr, ptr} ") ; e.w(t1) ; e.w(", ptr ") ; e.w(v1) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(out)
+	e.w(" = insertvalue {ptr, ptr} ")
+	e.w(t1)
+	e.w(", ptr ")
+	e.w(v1)
+	e.w(", 1\n")
 	return out
 }
 
 // emitValueCompare emits the equality of two values of LLVM type vt and Moxie
 // type t, recursing into composites. A plain `icmp eq` is only valid on
-// integers and pointers, so every aggregate has to be walked down to the
-// leaves - a struct holding a slice compared as one aggregate is what made
-// clang reject `Tag{Parts: []string{...}} == ...` with "icmp requires integer
+// integers and pointers, so every aggregate has to be walked down to the leaves
+// - a struct holding a slice compared as one aggregate is what made clang
+// reject `Tag{Parts: []string{...}} == ...` with "icmp requires integer
 // operands". The legacy compiler already recursed here (createBinOp on each
 // field, ending at runtime.sliceEqual), so this is stage4 catching up.
 //
 // Slices are compared through runtime.sliceEqual: the lengths first, then a
 // byte comparison of the element buffer. The buffer IS the content, so an
-// element that is itself a header (a string, a pointer) compares by that
-// header - text equality is `==` on the strings, not on a []string. The aggregation combines with `and` for == and `or` for != over
-// per-field == results, which is the truth table Go defines.
+// element that is itself a header (a string, a pointer) compares by that header
+// - text equality is `==` on the strings, not on a []string. The aggregation
+// combines with `and` for == and `or` for != over per-field == results, which
+// is the truth table Go defines.
 //
 // nullOK says the caller is asking "is this zero" rather than "is this equal":
 // for a field that cannot hold its own nil (a string, a struct, an array) zero
 // means every field is zero, and only at the last scalar does the comparison
 // collapse to one against 0.
-func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv, rv string, nullOK bool) {
+func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt string, lv string, rv string, nullOK bool) {
 	cmpOp := "icmp eq"
 	combOp := "and"
 	if op == OpNeq {
@@ -1219,30 +1903,54 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 			// A string-shaped slice of bytes: empty means the data pointer is
 			// null. Never a bare byte-wise compare of the header.
 			agg := lv
-			if isNullL {
-				agg = rv
-			}
+			if isNullL { agg = rv }
 			dp := e.nextReg2("vc")
-			e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(agg) ; e.w(", 0\n")
-			e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(dp) ; e.w(", null\n")
+			e.w("  ")
+			e.w(dp)
+			e.w(" = extractvalue ")
+			e.w(vt)
+			e.w(" ")
+			e.w(agg)
+			e.w(", 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ptr ")
+			e.w(dp)
+			e.w(", null\n")
 			return
 		}
 		sty := e.sliceType()
 		eq := reg
-		if op == OpNeq {
-			eq = e.nextReg2("vc")
-		}
-		e.w("  ") ; e.w(eq) ; e.w(" = call i1 @runtime.stringEqual(") ; e.w(sty) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(rv) ; e.w(", ptr null)\n")
+		if op == OpNeq { eq = e.nextReg2("vc") }
+		e.w("  ")
+		e.w(eq)
+		e.w(" = call i1 @runtime.stringEqual(")
+		e.w(sty)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(sty)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.stringEqual", "i1", sty | ", " | sty)
 		if op == OpNeq {
-			e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(eq) ; e.w(", true\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = xor i1 ")
+			e.w(eq)
+			e.w(", true\n")
 		}
 		return
 	}
 	if st := types.AsTCStruct(u); st != nil {
 		n := st.NumFields()
 		if n == 0 {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp eq i32 0, 0\n")
 			return
 		}
 		var acc string
@@ -1251,37 +1959,65 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 			lf := "zeroinitializer"
 			if !isNullL {
 				lf = e.nextReg2("vc")
-				e.w("  ") ; e.w(lf) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+				e.w("  ")
+				e.w(lf)
+				e.w(" = extractvalue ")
+				e.w(vt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", ")
+				e.w(irItoa(i))
+				e.w("\n")
 			}
 			rf := "zeroinitializer"
 			if !isNullR {
 				rf = e.nextReg2("vc")
-				e.w("  ") ; e.w(rf) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+				e.w("  ")
+				e.w(rf)
+				e.w(" = extractvalue ")
+				e.w(vt)
+				e.w(" ")
+				e.w(rv)
+				e.w(", ")
+				e.w(irItoa(i))
+				e.w("\n")
 			}
 			c := e.nextReg2("vc")
 			e.emitValueCompare(c, op, st.Field(i).Typ, ft, lf, rf, isNullL || isNullR)
-			if i == 0 {
-				acc = c
-			} else {
+			if i == 0 { acc = c } else {
 				a := e.nextReg2("vc")
-				e.w("  ") ; e.w(a) ; e.w(" = ") ; e.w(combOp) ; e.w(" i1 ") ; e.w(acc) ; e.w(", ") ; e.w(c) ; e.w("\n")
+				e.w("  ")
+				e.w(a)
+				e.w(" = ")
+				e.w(combOp)
+				e.w(" i1 ")
+				e.w(acc)
+				e.w(", ")
+				e.w(c)
+				e.w("\n")
 				acc = a
 			}
 		}
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(acc) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(acc)
+		e.w(", true\n")
 		return
 	}
 	if ar := types.AsArray(u); ar != nil {
 		n := int32(ar.Len)
 		if n == 0 {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp eq i32 0, 0\n")
 			return
 		}
 		et := e.llvmType(ar.Elem)
 		// Element-wise, always. The shortcut this replaces compared the whole
 		// aggregate with one `icmp`, on the theory that an array of scalars is
-		// "one integer of element-width times length" - it is not: an LLVM
-		// icmp takes scalars and vectors, and handing it `[10 x i32]` fails the
+		// "one integer of element-width times length" - it is not: an LLVM icmp
+		// takes scalars and vectors, and handing it `[10 x i32]` fails the
 		// module ("icmp requires integer operands"). FieldVal's limbs are
 		// `[10]uint32`, so `crypto/ec`'s `point.X == inf.X` broke the build the
 		// only time it was ever compiled. legacy/compiler compares element-wise
@@ -1291,97 +2027,219 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt, lv,
 			lf := "zeroinitializer"
 			if !isNullL {
 				lf = e.nextReg2("vc")
-				e.w("  ") ; e.w(lf) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+				e.w("  ")
+				e.w(lf)
+				e.w(" = extractvalue ")
+				e.w(vt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", ")
+				e.w(irItoa(i))
+				e.w("\n")
 			}
 			rf := "zeroinitializer"
 			if !isNullR {
 				rf = e.nextReg2("vc")
-				e.w("  ") ; e.w(rf) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+				e.w("  ")
+				e.w(rf)
+				e.w(" = extractvalue ")
+				e.w(vt)
+				e.w(" ")
+				e.w(rv)
+				e.w(", ")
+				e.w(irItoa(i))
+				e.w("\n")
 			}
 			c := e.nextReg2("vc")
 			e.emitValueCompare(c, op, ar.Elem, et, lf, rf, isNullL || isNullR)
-			if i == 0 {
-				acc = c
-			} else {
+			if i == 0 { acc = c } else {
 				a := e.nextReg2("vc")
-				e.w("  ") ; e.w(a) ; e.w(" = ") ; e.w(combOp) ; e.w(" i1 ") ; e.w(acc) ; e.w(", ") ; e.w(c) ; e.w("\n")
+				e.w("  ")
+				e.w(a)
+				e.w(" = ")
+				e.w(combOp)
+				e.w(" i1 ")
+				e.w(acc)
+				e.w(", ")
+				e.w(c)
+				e.w("\n")
 				acc = a
 			}
 		}
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(acc) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(acc)
+		e.w(", true\n")
 		return
 	}
 	if sl := types.AsSlice(u); sl != nil {
 		if nullOK && (isNullL || isNullR) {
 			agg := lv
-			if isNullL {
-				agg = rv
-			}
+			if isNullL { agg = rv }
 			dp := e.nextReg2("vc")
-			e.w("  ") ; e.w(dp) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(agg) ; e.w(", 0\n")
-			e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(dp) ; e.w(", null\n")
+			e.w("  ")
+			e.w(dp)
+			e.w(" = extractvalue ")
+			e.w(vt)
+			e.w(" ")
+			e.w(agg)
+			e.w(", 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = ")
+			e.w(cmpOp)
+			e.w(" ptr ")
+			e.w(dp)
+			e.w(", null\n")
 			return
 		}
 		ipt := e.intptrType()
 		pA := e.nextReg2("vc")
-		e.w("  ") ; e.w(pA) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(pA)
+		e.w(" = extractvalue ")
+		e.w(vt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", 0\n")
 		qA := e.nextReg2("vc")
-		e.w("  ") ; e.w(qA) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(qA)
+		e.w(" = extractvalue ")
+		e.w(vt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", 1\n")
 		pB := e.nextReg2("vc")
-		e.w("  ") ; e.w(pB) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(rv) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(pB)
+		e.w(" = extractvalue ")
+		e.w(vt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", 0\n")
 		qB := e.nextReg2("vc")
-		e.w("  ") ; e.w(qB) ; e.w(" = extractvalue ") ; e.w(vt) ; e.w(" ") ; e.w(rv) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(qB)
+		e.w(" = extractvalue ")
+		e.w(vt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", 1\n")
 		et := e.llvmType(sl.Elem)
-		if et == "void" {
-			et = "i8"
-		}
+		if et == "void" { et = "i8" }
 		// Slice element size: one element's worth of bytes, as
 		// ptrtoint(getelementptr(T, null, 1)).
 		esz := e.nextReg2("vc")
-		e.w("  ") ; e.w(esz) ; e.w(" = ptrtoint ptr getelementptr (") ; e.w(et) ; e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
+		e.w("  ")
+		e.w(esz)
+		e.w(" = ptrtoint ptr getelementptr (")
+		e.w(et)
+		e.w(", ptr null, i32 1) to ")
+		e.w(ipt)
+		e.w("\n")
 		eq := reg
-		if op == OpNeq {
-			eq = e.nextReg2("vc")
-		}
-		e.w("  ") ; e.w(eq) ; e.w(" = call i1 @runtime.sliceEqual(ptr ") ; e.w(pA) ; e.w(", ptr ") ; e.w(pB) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(qA) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(qB) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(esz) ; e.w(", ptr null)\n")
+		if op == OpNeq { eq = e.nextReg2("vc") }
+		e.w("  ")
+		e.w(eq)
+		e.w(" = call i1 @runtime.sliceEqual(ptr ")
+		e.w(pA)
+		e.w(", ptr ")
+		e.w(pB)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(qA)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(qB)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(esz)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.sliceEqual", "i1", "ptr, ptr, " | ipt | ", " | ipt | ", " | ipt)
 		if op == OpNeq {
 			// The runtime publishes only sliceEqual; legacy negates it for !=.
-			e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(eq) ; e.w(", true\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = xor i1 ")
+			e.w(eq)
+			e.w(", true\n")
 		}
 		return
 	}
 	if t != nil {
 		if b := types.AsBasic(u); b != nil {
 			if b.Kind == types.UnsafePointer || vt == "ptr" {
-				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+				e.w("  ")
+				e.w(reg)
+				e.w(" = ")
+				e.w(cmpOp)
+				e.w(" ptr ")
+				e.w(lv)
+				e.w(", ")
+				e.w(rv)
+				e.w("\n")
 				return
 			}
-			if b.Info&types.IsFloat != 0 {
+			if b.Info & types.IsFloat != 0 {
 				// IEEE equality: no widening, no integer compare.
 				fop := "fcmp oeq"
-				if op == OpNeq {
-					fop = "fcmp une"
-				}
-				e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(fop) ; e.w(" ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+				if op == OpNeq { fop = "fcmp une" }
+				e.w("  ")
+				e.w(reg)
+				e.w(" = ")
+				e.w(fop)
+				e.w(" ")
+				e.w(vt)
+				e.w(" ")
+				e.w(lv)
+				e.w(", ")
+				e.w(rv)
+				e.w("\n")
 				return
 			}
 		}
 	}
 	if vt == "ptr" {
-		e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ptr ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = ")
+		e.w(cmpOp)
+		e.w(" ptr ")
+		e.w(lv)
+		e.w(", ")
+		e.w(rv)
+		e.w("\n")
 		return
 	}
-	e.w("  ") ; e.w(reg) ; e.w(" = ") ; e.w(cmpOp) ; e.w(" ") ; e.w(vt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(rv) ; e.w("\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = ")
+	e.w(cmpOp)
+	e.w(" ")
+	e.w(vt)
+	e.w(" ")
+	e.w(lv)
+	e.w(", ")
+	e.w(rv)
+	e.w("\n")
 }
 
-func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, lt, lv, rv string) {
+func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, lt string, lv string, rv string) {
 	if st == nil {
 		mxutil.WriteStr(2, "BUG: emitStructCompare called with nil TCStruct\n")
 		if op == OpEql {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp eq i32 0, 0\n")
 		} else {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp ne i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp ne i32 0, 0\n")
 		}
 		return
 	}
@@ -1389,9 +2247,13 @@ func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, 
 	if n == 0 {
 		if op == OpEql {
 			e.valName.set(SSAValue{}, "true")
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp eq i32 0, 0\n")
 		} else {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp ne i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp ne i32 0, 0\n")
 		}
 		return
 	}
@@ -1400,46 +2262,74 @@ func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, 
 		ft := e.llvmType(st.Field(i).Typ)
 		lf := e.nextReg2("sf")
 		rf := e.nextReg2("sf")
-		e.w("  ") ; e.w(lf) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
-		e.w("  ") ; e.w(rf) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+		e.w("  ")
+		e.w(lf)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
+		e.w("  ")
+		e.w(rf)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
 		cmp := e.nextReg2("sf")
 		e.emitValueCompare(cmp, OpEql, st.Field(i).Typ, ft, lf, rf, false)
-		if i == 0 {
-			lastCmp = cmp
-		} else {
+		if i == 0 { lastCmp = cmp } else {
 			acc := e.nextReg2("sf")
-			e.w("  ") ; e.w(acc) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", ") ; e.w(cmp) ; e.w("\n")
+			e.w("  ")
+			e.w(acc)
+			e.w(" = and i1 ")
+			e.w(lastCmp)
+			e.w(", ")
+			e.w(cmp)
+			e.w("\n")
 			lastCmp = acc
 		}
 	}
 	if op == OpNeq {
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(lastCmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(lastCmp)
+		e.w(", -1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lastCmp)
+		e.w(", true\n")
 	}
 }
 
-func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt, lv, rv string) {
+func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt string, lv string, rv string) {
 	n := int32(ar.Len)
 	if n == 0 {
 		if op == OpEql {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp eq i32 0, 0\n")
 		} else {
-			e.w("  ") ; e.w(reg) ; e.w(" = icmp ne i32 0, 0\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = icmp ne i32 0, 0\n")
 		}
 		return
 	}
 	et := e.llvmType(ar.Elem)
 	// "null" is the spelling e.operand uses for a nil aggregate, and a nil
 	// aggregate is the zero value. zeroinitializer is the spelling LLVM accepts
-	// as an extractvalue operand, so it is substituted here and the element loop
-	// runs: `extractvalue [32 x i8] null, 0` is not valid IR.
-	if lv == "null" {
-		lv = "zeroinitializer"
-	}
-	if rv == "null" {
-		rv = "zeroinitializer"
-	}
+	// as an extractvalue operand, so it is substituted here and the element
+	// loop runs: `extractvalue [32 x i8] null, 0` is not valid IR.
+	if lv == "null" { lv = "zeroinitializer" }
+	if rv == "null" { rv = "zeroinitializer" }
 	isZeroL := lv == "0" || lv == "zeroinitializer"
 	isZeroR := rv == "0" || rv == "zeroinitializer"
 	// No zero shortcut here: comparing an ARRAY against zero has to compare
@@ -1448,42 +2338,68 @@ func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt, 
 	var lastCmp string
 	for i := 0; i < n; i++ {
 		lfr := e.nextReg2("ae")
-		e.w("  ") ; e.w(lfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+		e.w("  ")
+		e.w(lfr)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
 		rfr := e.nextReg2("ae")
-		e.w("  ") ; e.w(rfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+		e.w("  ")
+		e.w(rfr)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
 		cmp := e.nextReg2("ae")
 		e.emitValueCompare(cmp, OpEql, ar.Elem, et, lfr, rfr, false)
-		if i == 0 {
-			lastCmp = cmp
-		} else {
+		if i == 0 { lastCmp = cmp } else {
 			acc := e.nextReg2("ae")
-			e.w("  ") ; e.w(acc) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", ") ; e.w(cmp) ; e.w("\n")
+			e.w("  ")
+			e.w(acc)
+			e.w(" = and i1 ")
+			e.w(lastCmp)
+			e.w(", ")
+			e.w(cmp)
+			e.w("\n")
 			lastCmp = acc
 		}
 	}
 	if op == OpNeq {
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(lastCmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(lastCmp)
+		e.w(", -1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lastCmp)
+		e.w(", true\n")
 	}
 }
 
-func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt, lv, rv string) {
+func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt string, lv string, rv string) {
 	n, et := parseArrayType(lt)
 	if n == 0 {
-		e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = icmp eq i32 0, 0\n")
 		return
 	}
 	// "null" is the spelling e.operand uses for a nil aggregate, and a nil
 	// aggregate is the zero value. zeroinitializer is the spelling LLVM accepts
-	// as an extractvalue operand, so it is substituted here and the element loop
-	// runs: `extractvalue [32 x i8] null, 0` is not valid IR.
-	if lv == "null" {
-		lv = "zeroinitializer"
-	}
-	if rv == "null" {
-		rv = "zeroinitializer"
-	}
+	// as an extractvalue operand, so it is substituted here and the element
+	// loop runs: `extractvalue [32 x i8] null, 0` is not valid IR.
+	if lv == "null" { lv = "zeroinitializer" }
+	if rv == "null" { rv = "zeroinitializer" }
 	isZeroL := lv == "0" || lv == "zeroinitializer"
 	isZeroR := rv == "0" || rv == "zeroinitializer"
 	if isZeroL || isZeroR {
@@ -1499,32 +2415,64 @@ func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt, lv, rv stri
 	var lastCmp string
 	for i := 0; i < n; i++ {
 		var lfr, rfr string
-		if isZeroL {
-			lfr = "0"
-		} else {
+		if isZeroL { lfr = "0" } else {
 			lfr = e.nextReg2("ae")
-			e.w("  ") ; e.w(lfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+			e.w("  ")
+			e.w(lfr)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(lv)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
 		}
-		if isZeroR {
-			rfr = "0"
-		} else {
+		if isZeroR { rfr = "0" } else {
 			rfr = e.nextReg2("ae")
-			e.w("  ") ; e.w(rfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+			e.w("  ")
+			e.w(rfr)
+			e.w(" = extractvalue ")
+			e.w(lt)
+			e.w(" ")
+			e.w(rv)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
 		}
 		cmp := e.nextReg2("ae")
-		e.w("  ") ; e.w(cmp) ; e.w(" = icmp eq ") ; e.w(et) ; e.w(" ") ; e.w(lfr) ; e.w(", ") ; e.w(rfr) ; e.w("\n")
-		if i == 0 {
-			lastCmp = cmp
-		} else {
+		e.w("  ")
+		e.w(cmp)
+		e.w(" = icmp eq ")
+		e.w(et)
+		e.w(" ")
+		e.w(lfr)
+		e.w(", ")
+		e.w(rfr)
+		e.w("\n")
+		if i == 0 { lastCmp = cmp } else {
 			acc := e.nextReg2("ae")
-			e.w("  ") ; e.w(acc) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", ") ; e.w(cmp) ; e.w("\n")
+			e.w("  ")
+			e.w(acc)
+			e.w(" = and i1 ")
+			e.w(lastCmp)
+			e.w(", ")
+			e.w(cmp)
+			e.w("\n")
 			lastCmp = acc
 		}
 	}
 	if op == OpNeq {
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(lastCmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(lastCmp)
+		e.w(", -1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lastCmp)
+		e.w(", true\n")
 	}
 }
 
@@ -1534,9 +2482,7 @@ func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt, lv, rv stri
 // `[N x T]`; anything else is left nil, which emitValueCompare treats as "no
 // type information - compare the scalar directly".
 func (e *irEmitter) moxieTypeForLLVM(vt string) (t types.Type) {
-	if vt == e.sliceType() {
-		return types.Typ[types.Uint8].Type()
-	}
+	if vt == e.sliceType() { return types.Typ[types.Uint8].Type() }
 	if len(vt) > 0 && vt[0] == '[' {
 		if _, et := parseArrayType(vt); et != "" {
 			if elem := e.moxieTypeForLLVM(et); elem != nil {
@@ -1550,37 +2496,67 @@ func (e *irEmitter) moxieTypeForLLVM(vt string) (t types.Type) {
 // emitAggregateElemsCompare compares two arrays whose element type is itself an
 // aggregate, by extracting each element and recursing. The caller has already
 // established that neither operand is a zero literal.
-func (e *irEmitter) emitAggregateElemsCompare(reg string, op SSAOp, n int32, et, lt, lv, rv string) {
+func (e *irEmitter) emitAggregateElemsCompare(reg string, op SSAOp, n int32, et string, lt string, lv string, rv string) {
 	elemT := e.moxieTypeForLLVM(et)
 	var lastCmp string
 	for i := 0; i < n; i++ {
 		lfr := e.nextReg2("ae")
-		e.w("  ") ; e.w(lfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(lv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+		e.w("  ")
+		e.w(lfr)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(lv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
 		rfr := e.nextReg2("ae")
-		e.w("  ") ; e.w(rfr) ; e.w(" = extractvalue ") ; e.w(lt) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(i)) ; e.w("\n")
+		e.w("  ")
+		e.w(rfr)
+		e.w(" = extractvalue ")
+		e.w(lt)
+		e.w(" ")
+		e.w(rv)
+		e.w(", ")
+		e.w(irItoa(i))
+		e.w("\n")
 		cmp := e.nextReg2("ae")
 		e.emitValueCompare(cmp, OpEql, elemT, et, lfr, rfr, false)
-		if i == 0 {
-			lastCmp = cmp
-		} else {
+		if i == 0 { lastCmp = cmp } else {
 			acc := e.nextReg2("ae")
-			e.w("  ") ; e.w(acc) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", ") ; e.w(cmp) ; e.w("\n")
+			e.w("  ")
+			e.w(acc)
+			e.w(" = and i1 ")
+			e.w(lastCmp)
+			e.w(", ")
+			e.w(cmp)
+			e.w("\n")
 			lastCmp = acc
 		}
 	}
 	if op == OpNeq {
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(lastCmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(lastCmp)
+		e.w(", -1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lastCmp)
+		e.w(", true\n")
 	}
 }
 
 // emitZeroAggregateCompare compares an array against the zero literal when the
 // element type is a bare integer: every element against 0, which is what the
 // element walk below does one element at a time.
-func (e *irEmitter) emitZeroAggregateCompare(reg string, op SSAOp, n int32, et, lv, rv string) {
+func (e *irEmitter) emitZeroAggregateCompare(reg string, op SSAOp, n int32, et string, lv string, rv string) {
 	if len(et) > 0 && (et[0] == '{' || et[0] == '[') {
-		e.w("  ") ; e.w(reg) ; e.w(" = icmp eq i32 0, 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = icmp eq i32 0, 0\n")
 		return
 	}
 	isFloat := et == "float" || et == "double"
@@ -1588,22 +2564,42 @@ func (e *irEmitter) emitZeroAggregateCompare(reg string, op SSAOp, n int32, et, 
 	for i := 0; i < n; i++ {
 		cmp := e.nextReg2("ae")
 		if isFloat {
-			e.w("  ") ; e.w(cmp) ; e.w(" = fcmp oeq ") ; e.w(et) ; e.w(" 0.0, 0.0\n")
+			e.w("  ")
+			e.w(cmp)
+			e.w(" = fcmp oeq ")
+			e.w(et)
+			e.w(" 0.0, 0.0\n")
 		} else {
-			e.w("  ") ; e.w(cmp) ; e.w(" = icmp eq ") ; e.w(et) ; e.w(" 0, 0\n")
+			e.w("  ")
+			e.w(cmp)
+			e.w(" = icmp eq ")
+			e.w(et)
+			e.w(" 0, 0\n")
 		}
-		if i == 0 {
-			lastCmp = cmp
-		} else {
+		if i == 0 { lastCmp = cmp } else {
 			acc := e.nextReg2("ae")
-			e.w("  ") ; e.w(acc) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", ") ; e.w(cmp) ; e.w("\n")
+			e.w("  ")
+			e.w(acc)
+			e.w(" = and i1 ")
+			e.w(lastCmp)
+			e.w(", ")
+			e.w(cmp)
+			e.w("\n")
 			lastCmp = acc
 		}
 	}
 	if op == OpNeq {
-		e.w("  ") ; e.w(reg) ; e.w(" = xor i1 ") ; e.w(lastCmp) ; e.w(", -1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = xor i1 ")
+		e.w(lastCmp)
+		e.w(", -1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = and i1 ") ; e.w(lastCmp) ; e.w(", true\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = and i1 ")
+		e.w(lastCmp)
+		e.w(", true\n")
 	}
 }
 
@@ -1612,12 +2608,8 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	isSigned := true
 	if typ != nil {
 		if b := types.AsBasic(types.SafeUnderlying(typ)); b != nil {
-			if b.Info&types.IsFloat != 0 {
-				isFloat = true
-			}
-			if b.Info&types.IsUnsigned != 0 {
-				isSigned = false
-			}
+			if b.Info & types.IsFloat != 0 { isFloat = true }
+			if b.Info & types.IsUnsigned != 0 { isSigned = false }
 		}
 	}
 	if isFloat {
@@ -1653,14 +2645,10 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	case OpMul:
 		return "mul"
 	case OpQuo:
-		if isSigned {
-			return "sdiv"
-		}
+		if isSigned { return "sdiv" }
 		return "udiv"
 	case OpRem:
-		if isSigned {
-			return "srem"
-		}
+		if isSigned { return "srem" }
 		return "urem"
 	case OpAnd, OpLand:
 		return "and"
@@ -1671,9 +2659,7 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	case OpShl:
 		return "shl"
 	case OpShr:
-		if isSigned {
-			return "ashr"
-		}
+		if isSigned { return "ashr" }
 		return "lshr"
 	case OpAndNot:
 		return ""
@@ -1682,24 +2668,16 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	case OpNeq:
 		return "icmp ne"
 	case OpLss:
-		if isSigned {
-			return "icmp slt"
-		}
+		if isSigned { return "icmp slt" }
 		return "icmp ult"
 	case OpLeq:
-		if isSigned {
-			return "icmp sle"
-		}
+		if isSigned { return "icmp sle" }
 		return "icmp ule"
 	case OpGtr:
-		if isSigned {
-			return "icmp sgt"
-		}
+		if isSigned { return "icmp sgt" }
 		return "icmp ugt"
 	case OpGeq:
-		if isSigned {
-			return "icmp sge"
-		}
+		if isSigned { return "icmp sge" }
 		return "icmp uge"
 	}
 	return ""
@@ -1711,22 +2689,14 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 // element rather than to the string Basic, so the element has to be inspected
 // to keep []byte out of the slice-comparison path.
 func textSlice(t types.Type) (ok bool) {
-	if t == nil {
-		return false
-	}
-	if types.AsBasic(types.SafeUnderlying(t)) != nil {
-		return true
-	}
-	sl := types.AsSlice(types.SafeUnderlying(t)); isSl := sl != nil
-	if !isSl || sl.Elem == nil {
-		return false
-	}
-	eb := types.AsBasic(types.SafeUnderlying(sl.Elem)); isEB := eb != nil
-	if !isEB {
-		return false
-	}
-	if eb.Info&types.IsString != 0 {
-		return true
-	}
+	if t == nil { return false }
+	if types.AsBasic(types.SafeUnderlying(t)) != nil { return true }
+	sl := types.AsSlice(types.SafeUnderlying(t))
+	isSl := sl != nil
+	if !isSl || sl.Elem == nil { return false }
+	eb := types.AsBasic(types.SafeUnderlying(sl.Elem))
+	isEB := eb != nil
+	if !isEB { return false }
+	if eb.Info & types.IsString != 0 { return true }
 	return eb.Kind == types.Uint8 || eb.Name == "byte"
 }

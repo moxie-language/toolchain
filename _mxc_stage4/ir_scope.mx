@@ -10,31 +10,26 @@ import (
 )
 
 // checkUseAfterFree: no-op in arena model.
-func checkUseAfterFree(f *SSAFunction) {}
+func checkUseAfterFree(f *SSAFunction) {
+}
 
-func strContains(s, sub string) (ok bool) {
-	if len(sub) == 0 {
-		return true
-	}
+func strContains(s string, sub string) (ok bool) {
+	if len(sub) == 0 { return true }
 	n := int32(len(sub))
-	for i := int32(0); i+n <= int32(len(s)); i++ {
-		if s[i:i+n] == sub {
-			return true
-		}
+	for i := int32(0); i + n <= int32(len(s)); i++ {
+		if s[i:i + n] == sub { return true }
 	}
 	return false
 }
 
-// targetIsMoxieModule reports whether the package being compiled belongs to
-// the moxie compiler's own module. Legacy reads this from the target package's
+// targetIsMoxieModule reports whether the package being compiled belongs to the
+// moxie compiler's own module. Legacy reads this from the target package's
 // module (restrict.go isUserPackage: b.pkgModulePath == "moxielang.dev").
 // The resolved build module cannot stand in for it: a target outside any module
 // falls back to MOXIEROOT so that its imports resolve, and inheriting that
 // fallback would exempt every out-of-tree user package from the restrictions.
 func targetIsMoxieModule() (ok bool) {
-	if bst == nil {
-		return false
-	}
+	if bst == nil { return false }
 	return bst.rootModPrefix == "moxielang.dev"
 }
 
@@ -45,17 +40,15 @@ func targetIsMoxieModule() (ok bool) {
 // Main packages are user code, always. They were exempt when the target lived
 // in the moxie module, which meant the compiler's own source was never checked
 // by its own rules - and legacy has always checked it (its isUserPackage
-// returns true for "main" unconditionally, and the bootstrap builds
-// _mxc_stage4 through it).
+// returns true for "main" unconditionally, and the bootstrap builds _mxc_stage4
+// through it).
 //
 // The former src/vendor/golang.org/x/... tree now lives at src/x/... under this
 // module, so the vendor-prefix normalisation and the golang.org/x exemption are
 // gone with it: those packages are this tree's own and the src/ rule below
 // covers them.
 func isUserPackagePath(path string) (ok bool) {
-	if path == "main" || path == "command-line-arguments" {
-		return true
-	}
+	if path == "main" || path == "command-line-arguments" { return true }
 	// This tree's own packages are the standard library and the toolchain, not
 	// user code. The dot test below is a proxy for "not ours" and it fails on
 	// the module path: `moxielang.dev/src/net/http` has dots, so every stdlib
@@ -71,9 +64,7 @@ func isUserPackagePath(path string) (ok bool) {
 		return false
 	}
 	for i := int32(0); i < int32(len(path)); i++ {
-		if path[i] == '.' {
-			return true
-		}
+		if path[i] == '.' { return true }
 	}
 	return false
 }
@@ -86,18 +77,14 @@ func isUserPackagePath(path string) (ok bool) {
 // builds itself, and a user program's entry package the rest of the time - the
 // same name, and dot imports are a convenience either way, so it is allowed.
 func toolchainPackage(path string) (ok bool) {
-	if path == "main" || path == "command-line-arguments" {
-		return true
-	}
+	if path == "main" || path == "command-line-arguments" { return true }
 	if mxutil.HasPrefix(path, "moxielang.dev/") || mxutil.HasPrefix(path, "golang.org/x/") {
 		return true
 	}
 	// stdlib packages (fmt, os, math/bits) carry no dot; external repos
 	// (git.smesh.lol/..., github.com/...) do.
 	for i := int32(0); i < int32(len(path)); i++ {
-		if path[i] == '.' {
-			return false
-		}
+		if path[i] == '.' { return false }
 	}
 	return true
 }
@@ -105,8 +92,8 @@ func toolchainPackage(path string) (ok bool) {
 // hasSlashPkgSegment reports whether path contains the "/pkg/" segment that
 // marks the toolchain's own infrastructure packages.
 func hasSlashPkgSegment(path string) (ok bool) {
-	for i := int32(0); i+4 <= int32(len(path)); i++ {
-		if path[i] == '/' && path[i+1] == 'p' && path[i+2] == 'k' && path[i+3] == 'g' && path[i+4] == '/' {
+	for i := int32(0); i + 4 <= int32(len(path)); i++ {
+		if path[i] == '/' && path[i + 1] == 'p' && path[i + 2] == 'k' && path[i + 3] == 'g' && path[i + 4] == '/' {
 			return true
 		}
 	}
@@ -119,16 +106,10 @@ func hasSlashPkgSegment(path string) (ok bool) {
 // Same gate, same message, so a function shaped this way fails in both
 // compilers rather than only in the bootstrap.
 func checkNamedReturns(d *syntax.FuncDecl, pkgPath string) {
-	if d == nil || d.Type == nil || d.Name == nil {
-		return
-	}
+	if d == nil || d.Type == nil || d.Name == nil { return }
 	// Compiler-generated builtins are exempt, exactly as in legacy.
-	if mxutil.HasPrefix(d.Name.Value, "__moxie_") {
-		return
-	}
-	if !isUserPackagePath(restrictPath(pkgPath)) {
-		return
-	}
+	if mxutil.HasPrefix(d.Name.Value, "__moxie_") { return }
+	if !isUserPackagePath(restrictPath(pkgPath)) { return }
 	for _, r := range d.Type.ResultList {
 		if r.Name == nil {
 			addCompileError(d.Name.Value | ": unnamed return values are not allowed: name all return values")
@@ -142,23 +123,14 @@ func checkNamedReturns(d *syntax.FuncDecl, pkgPath string) {
 // `(*byte)(x)` is. Legacy exempts exactly the syntactic type forms, so the
 // exemption list below is isTypeExpr's.
 func checkParenCallTarget(e *syntax.CallExpr, pkgPath string) {
-	if e == nil {
-		return
-	}
+	if e == nil { return }
 	pe, ok := syntax.AsParenExpr(e.Fun)
-	if !ok || syntaxIsTypeExpr(pe.X) {
-		return
-	}
-	if !isUserPackagePath(restrictPath(pkgPath)) {
-		return
-	}
+	if !ok || syntaxIsTypeExpr(pe.X) { return }
+	if !isUserPackagePath(restrictPath(pkgPath)) { return }
 	addCompileError("parenthesized call target is not allowed: write f(x), not (f)(x)")
 }
 
-func declErr(msg string) {
-	addCompileError(msg)
-}
-
+func declErr(msg string) { addCompileError(msg) }
 
 // stringLiteralExpr reports whether an expression is a string literal, possibly
 // joined with + or | and parenthesized. Mirrors legacy's isStringLiteralExpr.
@@ -224,31 +196,25 @@ func restrictPath(path string) (r string) {
 // apply to a program's own main package - init() not allowed, no entry point
 // other than main - must not fire on it.
 func testWrapsLibrary() (ok bool) {
-	if bst == nil || bst.testSrcPkgPath == "" {
-		return false
-	}
+	if bst == nil || bst.testSrcPkgPath == "" { return false }
 	return bst.testSrcPkgPath != "main" && bst.testSrcPkgPath != "command-line-arguments"
 }
 
 // ssaGlobalRoot returns the name of the package-level global an address is
 // rooted in, or "" if the address is local or goes THROUGH a global pointer.
 // Mirrors legacy restrict.go globalName: a global whose type is a pointer is
-// not the storage itself - mutations through it land in the pointed-to
-// object (heap-local state). Whole-global stores (depth 0) are always flagged.
+// not the storage itself - mutations through it land in the pointed-to object
+// (heap-local state). Whole-global stores (depth 0) are always flagged.
 func ssaGlobalRoot(v SSAValue, depth int32) (s string) {
-	if ssaIsNil(v) || depth > 12 {
-		return ""
-	}
+	if ssaIsNil(v) || depth > 12 { return "" }
 	if x := (*SSAGlobal)(asSSAGlobal(v)); x != nil {
 		if depth > 0 {
-			// SSAGlobal.typ is always NewPointer(valueType); the real
-			// declared type is on the object. A global whose declared
-			// type is a pointer is not the storage itself - field/index
-			// mutations through it land in the pointed-to object.
+			// SSAGlobal.typ is always NewPointer(valueType); the real declared
+			// type is on the object. A global whose declared type is a pointer
+			// is not the storage itself - field/index mutations through it land
+			// in the pointed-to object.
 			declTyp := x.typ
-			if x.object != nil && x.object.Typ != nil {
-				declTyp = x.object.Typ
-			}
+			if x.object != nil && x.object.Typ != nil { declTyp = x.object.Typ }
 			if types.AsPointer(types.SafeUnderlying(declTyp)) != nil {
 				return ""
 			}
@@ -256,87 +222,75 @@ func ssaGlobalRoot(v SSAValue, depth int32) (s string) {
 		return x.name
 	}
 	if x := (*SSAFieldAddr)(asSSAFieldAddr(v)); x != nil {
-		return ssaGlobalRoot(x.X, depth+1)
+		return ssaGlobalRoot(x.X, depth + 1)
 	}
 	if x := (*SSAIndexAddr)(asSSAIndexAddr(v)); x != nil {
-		return ssaGlobalRoot(x.X, depth+1)
+		return ssaGlobalRoot(x.X, depth + 1)
 	}
 	if x := (*SSAUnOp)(asSSAUnOp(v)); x != nil {
-		return ssaGlobalRoot(x.X, depth+1)
+		return ssaGlobalRoot(x.X, depth + 1)
 	}
 	if x := (*SSAChangeType)(asSSAChangeType(v)); x != nil {
-		return ssaGlobalRoot(x.X, depth+1)
+		return ssaGlobalRoot(x.X, depth + 1)
 	}
 	if x := (*SSAConvert)(asSSAConvert(v)); x != nil {
-		return ssaGlobalRoot(x.X, depth+1)
+		return ssaGlobalRoot(x.X, depth + 1)
 	}
 	return ""
 }
 
 // isInitFuncName mirrors legacy restrict.go isInitFunc: package initialization
 // code may set globals. The prefix rule is legacy's, kept verbatim so both
-// compilers accept exactly the same functions - the constructor an app calls
-// to build its state lives in the root arena and is named initState/initX.
+// compilers accept exactly the same functions - the constructor an app calls to
+// build its state lives in the root arena and is named initState/initX.
 func isInitFuncName(name string) (ok bool) {
-	if name == "init" {
-		return true
-	}
+	if name == "init" { return true }
 	// A monomorphized clone carries its DEFINING package as a path prefix and
 	// its type arguments as a "__" suffix (crypto_internal_fips140_ecdsa.
 	// initP256__). It is still the initializer it was cloned from, so the
-	// mangling must not decide whether its stores to package globals are
-	// legal - flagging the clone reported the violation against the package
-	// the clone was emitted into.
+	// mangling must not decide whether its stores to package globals are legal
+	// - flagging the clone reported the violation against the package the clone
+	// was emitted into.
 	for i := int32(len(name)) - 1; i >= 0; i-- {
 		if name[i] == '.' {
-			name = name[i+1:]
+			name = name[i + 1:]
 			break
 		}
 	}
-	for i := int32(0); i+1 < int32(len(name)); i++ {
-		if name[i] == '_' && name[i+1] == '_' {
+	for i := int32(0); i + 1 < int32(len(name)); i++ {
+		if name[i] == '_' && name[i + 1] == '_' {
 			name = resize(name, i)
 			break
 		}
 	}
-	if name == "init" {
-		return true
-	}
+	if name == "init" { return true }
 	return len(name) > 4 && name[:4] == "init"
 }
 
-// checkGlobalMutation rejects stores that mutate package-level globals in
-// user code. Globals are initialized by __varinit (package var initializers)
-// and immutable afterward. Sovereign self-mutating types are mutated through
-// their methods (which borrow the receiver's arena); direct stores bypass
-// that and are illegal for every global, sovereign or not.
+// checkGlobalMutation rejects stores that mutate package-level globals in user
+// code. Globals are initialized by __varinit (package var initializers) and
+// immutable afterward. Sovereign self-mutating types are mutated through their
+// methods (which borrow the receiver's arena); direct stores bypass that and
+// are illegal for every global, sovereign or not.
 func checkGlobalMutation(f *SSAFunction) {
 	if f == nil || f.Blocks == nil || f.Pkg == nil || f.Pkg.Pkg == nil {
 		return
 	}
-	if !isUserPackagePath(restrictPath(f.Pkg.Pkg.Path)) {
-		return
-	}
-	if f.name == "__varinit" || isInitFuncName(f.name) {
-		return
-	}
-	// Library packages without a real main get their package-var
-	// initializers injected into a synthetic main; exempt that case.
-	if f.name == "main" && f.Pkg.Pkg.Path != "main" {
-		return
-	}
+	if !isUserPackagePath(restrictPath(f.Pkg.Pkg.Path)) { return }
+	if f.name == "__varinit" || isInitFuncName(f.name) { return }
+	// Library packages without a real main get their package-var initializers
+	// injected into a synthetic main; exempt that case.
+	if f.name == "main" && f.Pkg.Pkg.Path != "main" { return }
 	checkGlobalStores(f, 0)
 }
 
-// checkGlobalStores walks one function body, descending into function
-// literals. A closure is not a package member, so the member loop in
-// checkGlobalMutation never reaches its body and a global store inside one
-// escaped the check entirely: `f := func() { g = g + 1 }` compiled cleanly
-// while the same store in a named function was rejected.
+// checkGlobalStores walks one function body, descending into function literals.
+// A closure is not a package member, so the member loop in checkGlobalMutation
+// never reaches its body and a global store inside one escaped the check
+// entirely: `f := func() { g = g + 1 }` compiled cleanly while the same store
+// in a named function was rejected.
 func checkGlobalStores(f *SSAFunction, depth int32) {
-	if f == nil || f.Blocks == nil || depth > 32 {
-		return
-	}
+	if f == nil || f.Blocks == nil || depth > 32 { return }
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			switch instr.kind {
@@ -353,7 +307,7 @@ func checkGlobalStores(f *SSAFunction, depth int32) {
 			case instrMakeClosure:
 				i := (*SSAMakeClosure)(asMakeClosure(instr))
 				if cf := (*SSAFunction)(asSSAFunction(i.Fn)); cf != nil {
-					checkGlobalStores(cf, depth+1)
+					checkGlobalStores(cf, depth + 1)
 				}
 			}
 		}
@@ -375,36 +329,28 @@ func scanWasmSpawnTarget(p *SSAPackage, f *SSAFunction) {
 	if mxutil.TargetArch() != "wasm" || p == nil || f == nil || f.Blocks == nil {
 		return
 	}
-	if p.wasmSpawnIndex.Slots() == 0 {
-		p.wasmSpawnIndex = mxutil.StrTab{}
-	}
+	if p.wasmSpawnIndex.Slots() == 0 { p.wasmSpawnIndex = mxutil.StrTab{} }
 	{
 		for _, b := range f.Blocks {
 			for _, instr := range b.Instrs {
 				c := (*SSACall)(asCall(instr))
-				if c == nil {
-					continue
-				}
-				bi := (*SSABuiltin)(asSSABuiltin(c.Call.Value)); ok3 := bi != nil
+				if c == nil { continue }
+				bi := (*SSABuiltin)(asSSABuiltin(c.Call.Value))
+				ok3 := bi != nil
 				if !ok3 || bi.id != types.BuiltinSpawn || len(c.Call.Args) == 0 {
 					continue
 				}
-				target := (*SSAFunction)(asSSAFunction(c.Call.Args[0])); ok4 := target != nil
-				if !ok4 {
-					continue
-				}
-				if p.wasmSpawnIndex.Has(target.name) {
-					continue
-				}
+				target := (*SSAFunction)(asSSAFunction(c.Call.Args[0]))
+				ok4 := target != nil
+				if !ok4 { continue }
+				if p.wasmSpawnIndex.Has(target.name) { continue }
 				t := &wasmSpawnTarget{fn: target, fnIdx: int32(len(p.wasmSpawnTargets))}
 				if target.Signature != nil && target.Signature.Params != nil {
 					for i := int32(0); i < target.Signature.Params.Len(); i++ {
 						pt := target.Signature.Params.At(i).Typ
 						if types.AsTCChan(types.SafeUnderlying(pt)) != nil {
 							growI32s(&t.chanParamIdx, i)
-						} else {
-							growI32s(&t.scalarIdx, i)
-						}
+						} else { growI32s(&t.scalarIdx, i) }
 					}
 				}
 				growWasmSpawnTargets(&p.wasmSpawnTargets, t)
@@ -441,60 +387,46 @@ func checkSovereignLoopDeclOf(p *SSAPackage, fn *SSAFunction) {
 		return
 	}
 	fd := p.b.funcDecls.get(fn.name)
-	if fd == nil || fd.Body == nil {
-		return
-	}
+	if fd == nil || fd.Body == nil { return }
 	// The predicate is the one the sovereign prologue uses, not the direct
 	// scan: a method whose only mutation is a call on the receiver
 	// (g.advance(...)) still runs with the receiver's arena borrowed, so its
 	// loop scratch lands in the sovereign arena and persists just the same.
 	// Asking the same question the prologue asks, through the same helper, is
 	// what keeps the rule and the arena policy from disagreeing.
-	if !recvWritesReceiver(p, fn) {
-		return
-	}
+	if !recvWritesReceiver(p, fn) { return }
 	var named *types.Named
 	if ptr := types.AsPointer(types.SafeUnderlying(fn.Signature.Recv.Typ)); ptr != nil {
-		if n := types.AsNamed(ptr.Base); n != nil {
-			named = n
-		}
+		if n := types.AsNamed(ptr.Base); n != nil { named = n }
 	}
-	if named == nil || !ssaIsSovereignNamedType(p, named) {
-		return
-	}
+	if named == nil || !ssaIsSovereignNamedType(p, named) { return }
 	// The scan reads syntax only; the file argument is unused by every callee.
 	scanSovLoopDecls(p, fn.name, nil, fd.Body.List, false)
 }
 
-func sovLoopErr(name, msg string) {
-	addCompileError(name | ": " | msg)
-}
+func sovLoopErr(name string, msg string) { addCompileError(name | ": " | msg) }
 
 // shadowErr reports a local declaration that reuses a name already visible from
-// an enclosing scope. Moxie forbids shadowing - legacy enforces the same rule in
-// checkScopeShadowing, and pkg/types.Checker.declare enforces it for the paths
-// that go through declare. Function bodies compiled here do not, so a shadow
-// used to be accepted silently: the outer binding was overwritten and the body
-// then resolved the name to the wrong object, which surfaced much later as
-// "cannot resolve type of short var".
-func shadowErr(fnName, ident string) {
+// an enclosing scope. Moxie forbids shadowing - legacy enforces the same rule
+// in checkScopeShadowing, and pkg/types.Checker.declare enforces it for the
+// paths that go through declare. Function bodies compiled here do not, so a
+// shadow used to be accepted silently: the outer binding was overwritten and
+// the body then resolved the name to the wrong object, which surfaced much
+// later as "cannot resolve type of short var".
+func shadowErr(fnName string, ident string) {
 	addCompileError(fnName | ": '" | ident | "' shadows declaration in enclosing scope")
 }
 
 func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax.Stmt, inLoop bool) {
 	for _, s := range stmts {
-		if s.IsNil() {
-			continue
-		}
+		if s.IsNil() { continue }
 		switch s.KindOf() {
 		case syntax.StmtDecl:
 			st, _ := syntax.AsDeclStmt(s)
 			if inLoop {
 				for _, d := range st.DeclList {
 					vd, ok := syntax.AsVarDecl(d)
-					if !ok {
-						continue
-					}
+					if !ok { continue }
 					if what := sovLoopAllocates(p, f, vd.Values); what != "" {
 						sovLoopErr(name, "variable declaration of " | what | " inside a loop in a self-mutating method allocates in the receiver's sovereign arena on every iteration: move the loop scratch into a helper function")
 					}
@@ -528,16 +460,12 @@ func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax
 		case syntax.StmtSwitch:
 			st, _ := syntax.AsSwitchStmt(s)
 			for _, c := range st.Body {
-				if c != nil {
-					scanSovLoopDecls(p, name, f, c.Body, inLoop)
-				}
+				if c != nil { scanSovLoopDecls(p, name, f, c.Body, inLoop) }
 			}
 		case syntax.StmtSelect:
 			st, _ := syntax.AsSelectStmt(s)
 			for _, c := range st.Body {
-				if c != nil {
-					scanSovLoopDecls(p, name, f, c.Body, inLoop)
-				}
+				if c != nil { scanSovLoopDecls(p, name, f, c.Body, inLoop) }
 			}
 		case syntax.StmtLabeled:
 			st, _ := syntax.AsLabeledStmt(s)
@@ -549,8 +477,8 @@ func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax
 }
 
 // sovLoopAllocates names the aggregate a loop-body declaration's initialiser
-// CONSTRUCTS, or "" when it constructs none. Mirror of legacy/compiler/restrict.go
-// sovLoopDeclAllocates.
+// CONSTRUCTS, or "" when it constructs none. Mirror of
+// legacy/compiler/restrict.go sovLoopDeclAllocates.
 //
 // The rule is about construction, not about the ':=' token and not about the
 // variable's type: a per-iteration literal builds its bytes again on every pass
@@ -559,9 +487,7 @@ func scanSovLoopDecls(p *SSAPackage, name string, f *syntax.File, stmts []syntax
 // and nodes, not loop scratch.
 func sovLoopAllocates(p *SSAPackage, f *syntax.File, e syntax.Expr) (what string) {
 	w, ok := sovLoopLiteralKind(e)
-	if ok {
-		return "a " | w
-	}
+	if ok { return "a " | w }
 	return ""
 }
 
@@ -573,12 +499,8 @@ func sovLoopLiteralKind(e syntax.Expr) (what string, ok bool) {
 			lit, isLit = syntax.AsCompositeLit(op.X)
 		}
 	}
-	if !isLit {
-		return "", false
-	}
-	if lit.Type.IsNil() {
-		return "composite literal", true
-	}
+	if !isLit { return "", false }
+	if lit.Type.IsNil() { return "composite literal", true }
 	return sovAggregateKind(lit.Type), true
 }
 
@@ -611,93 +533,73 @@ func sovAggregateKind(t syntax.Expr) (what string) {
 // it; each if/for/switch body and each case clause is nested further. Reusing a
 // name between SIBLING scopes is legal - two cases of one switch may each
 // declare x - so only ancestors are consulted.
-
 func inNameList(names []string, name string) (ok bool) {
 	for _, n := range names {
-		if n == name {
-			return true
-		}
+		if n == name { return true }
 	}
 	return false
 }
 
-func concatNames(a, b []string) (out strlist) {
+func concatNames(a []string, b []string) (out strlist) {
 	out = a
-	for _, s := range b {
-		out.add(s)
-	}
+	for _, s := range b { out.add(s) }
 	return []string(out)
 }
 
 // shadowWalker carries the scope stack for checkShadowing.
 //
-// The walk used to be a family of twelve functions returning [][]string. A slice
-// of slices is pointer-bearing, so EVERY return went through the codec's return
-// protocol: the whole stack, with every name in it, encoded and decoded again at
-// each statement. Measured on `runtime`: checkShadowing cost 284MB on its own,
-// while every other restriction check together moved the arena by ~5MB, and the
-// cost was quadratic in nesting depth. Returning nothing and mutating one walker
-// removes it entirely - the same rule as "a helper must not return a growable
-// slice of pointer-bearing values" in the tree's memory notes.
-type shadowWalker struct {
-	fn     string
-	outer  []string
-	scopes [][]string
-}
+// The walk used to be a family of twelve functions returning [][]string. A
+// slice of slices is pointer-bearing, so EVERY return went through the codec's
+// return protocol: the whole stack, with every name in it, encoded and decoded
+// again at each statement. Measured on `runtime`: checkShadowing cost 284MB on
+// its own, while every other restriction check together moved the arena by
+// ~5MB, and the cost was quadratic in nesting depth. Returning nothing and
+// mutating one walker removes it entirely - the same rule as "a helper must not
+// return a growable slice of pointer-bearing values" in the tree's memory
+// notes.
+type shadowWalker struct{ fn string; outer []string; scopes [][]string }
 
 // shPush opens a nested scope.
-func shPush(w *shadowWalker) {
-	growStrLists(&w.scopes, []string{})
-}
+func shPush(w *shadowWalker) { growStrLists(&w.scopes, []string{}) }
 
 // shPop closes the innermost scope. The length is truncated in place: a
-// subslice is a COPY in this language, so the previous `scopes[:len-1]` spelling
-// re-copied the entire stack at every closing brace.
+// subslice is a COPY in this language, so the previous `scopes[:len-1]`
+// spelling re-copied the entire stack at every closing brace.
 func shPop(w *shadowWalker) {
-	if len(w.scopes) > 1 {
-		w.scopes = resize(w.scopes, len(w.scopes)-1)
-	}
+	if len(w.scopes) > 1 { w.scopes = resize(w.scopes, len(w.scopes) - 1) }
 }
 
-// shDeclare records a binding in the innermost scope, reporting the name when it
-// is already bound in an enclosing scope, at package level, or in the
+// shDeclare records a binding in the innermost scope, reporting the name when
+// it is already bound in an enclosing scope, at package level, or in the
 // predeclared universe.
 func shDeclare(w *shadowWalker, name string) {
-	if name == "" || name == "_" {
-		return
-	}
+	if name == "" || name == "_" { return }
 	if inNameList(w.outer, name) || types.Universe.Lookup(name) != nil {
 		shadowErr(w.fn, name)
 	} else {
-		for i := 0; i < len(w.scopes)-1; i++ {
+		for i := 0; i < len(w.scopes) - 1; i++ {
 			if inNameList(w.scopes[i], name) {
 				shadowErr(w.fn, name)
 				break
 			}
 		}
 	}
-	top := w.scopes[len(w.scopes)-1]
+	top := w.scopes[len(w.scopes) - 1]
 	growStrings(&top, name)
-	w.scopes[len(w.scopes)-1] = top
+	w.scopes[len(w.scopes) - 1] = top
 }
 
 func shDeclField(w *shadowWalker, f *syntax.Field) {
-	if f == nil || f.Name == nil {
-		return
-	}
+	if f == nil || f.Name == nil { return }
 	shDeclare(w, f.Name.Value)
 }
 
 func shDeclFields(w *shadowWalker, fs []*syntax.Field) {
-	for _, f := range fs {
-		shDeclField(w, f)
-	}
+	for _, f := range fs { shDeclField(w, f) }
 }
 
 func shDeclSig(w *shadowWalker, ft *syntax.FuncType) {
-	if ft == nil {
-		return
-	}
+	if ft == nil { return }
 	shDeclFields(w, ft.ParamList)
 	shDeclFields(w, ft.ResultList)
 }
@@ -707,27 +609,19 @@ func shDecl(w *shadowWalker, d syntax.Decl) {
 	case syntax.DeclVar:
 		t, _ := syntax.AsVarDecl(d)
 		for _, n := range t.NameList {
-			if n != nil {
-				shDeclare(w, n.Value)
-			}
+			if n != nil { shDeclare(w, n.Value) }
 		}
 	case syntax.DeclConst:
 		t, _ := syntax.AsConstDecl(d)
 		for _, n := range t.NameList {
-			if n != nil {
-				shDeclare(w, n.Value)
-			}
+			if n != nil { shDeclare(w, n.Value) }
 		}
 	case syntax.DeclType:
 		t, _ := syntax.AsTypeDecl(d)
-		if t.Name != nil {
-			shDeclare(w, t.Name.Value)
-		}
+		if t.Name != nil { shDeclare(w, t.Name.Value) }
 	case syntax.DeclFunc:
 		t, _ := syntax.AsFuncDecl(d)
-		if t.Name != nil {
-			shDeclare(w, t.Name.Value)
-		}
+		if t.Name != nil { shDeclare(w, t.Name.Value) }
 		shDeclField(w, t.Recv)
 		shPush(w)
 		shDeclSig(w, t.Type)
@@ -741,59 +635,41 @@ func shDecl(w *shadowWalker, d syntax.Decl) {
 }
 
 func shDecls(w *shadowWalker, ds []syntax.Decl) {
-	for _, d := range ds {
-		shDecl(w, d)
-	}
+	for _, d := range ds { shDecl(w, d) }
 }
 
 func shLHS(w *shadowWalker, e syntax.Expr) {
-	if e.IsNil() {
-		return
-	}
+	if e.IsNil() { return }
 	if le, ok := syntax.AsListExpr(e); ok {
-		for _, x := range le.ElemList {
-			shLHS(w, x)
-		}
+		for _, x := range le.ElemList { shLHS(w, x) }
 		return
 	}
-	if n, ok := syntax.AsName(e); ok {
-		shDeclare(w, n.Value)
-	}
+	if n, ok := syntax.AsName(e); ok { shDeclare(w, n.Value) }
 }
 
 func shSimple(w *shadowWalker, sx syntax.Stmt) {
-	if sx.IsNil() {
-		return
-	}
+	if sx.IsNil() { return }
 	switch sx.KindOf() {
 	case syntax.StmtAssign:
 		t, _ := syntax.AsAssignStmt(sx)
-		if t.Op == token.Def {
-			shLHS(w, t.Lhs)
-		}
+		if t.Op == token.Def { shLHS(w, t.Lhs) }
 	case syntax.StmtRange:
 		t, _ := syntax.AsRangeClause(sx)
-		if t.Def {
-			shLHS(w, t.Lhs)
-		}
+		if t.Def { shLHS(w, t.Lhs) }
 	}
 }
 
 // shDeclStmt declares the bindings a single statement introduces directly into
 // the current block, without entering nested blocks.
 func shDeclStmt(w *shadowWalker, st syntax.Stmt) {
-	if st.IsNil() {
-		return
-	}
+	if st.IsNil() { return }
 	switch st.KindOf() {
 	case syntax.StmtDecl:
 		t, _ := syntax.AsDeclStmt(st)
 		shDecls(w, t.DeclList)
 	case syntax.StmtAssign:
 		t, _ := syntax.AsAssignStmt(st)
-		if t.Op == token.Def {
-			shLHS(w, t.Lhs)
-		}
+		if t.Op == token.Def { shLHS(w, t.Lhs) }
 	case syntax.StmtLabeled:
 		t, _ := syntax.AsLabeledStmt(st)
 		shDeclStmt(w, t.Stmt)
@@ -801,9 +677,7 @@ func shDeclStmt(w *shadowWalker, st syntax.Stmt) {
 }
 
 func shStmt(w *shadowWalker, st syntax.Stmt) {
-	if st.IsNil() {
-		return
-	}
+	if st.IsNil() { return }
 	switch st.KindOf() {
 	case syntax.StmtLabeled:
 		t, _ := syntax.AsLabeledStmt(st)
@@ -845,9 +719,7 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 			shDeclare(w, g.Lhs.Value)
 		}
 		for _, c := range t.Body {
-			if c == nil {
-				continue
-			}
+			if c == nil { continue }
 			shPush(w)
 			shStmts(w, c.Body)
 			shPop(w)
@@ -857,9 +729,7 @@ func shStmt(w *shadowWalker, st syntax.Stmt) {
 		t, _ := syntax.AsSelectStmt(st)
 		shPush(w)
 		for _, c := range t.Body {
-			if c == nil {
-				continue
-			}
+			if c == nil { continue }
 			shPush(w)
 			shSimple(w, c.Comm)
 			shStmts(w, c.Body)
@@ -874,46 +744,32 @@ func shStmts(w *shadowWalker, ss []syntax.Stmt) {
 	// declare every name this block introduces before walking any nested
 	// statement, so a nested declaration that appears textually before a later
 	// sibling still collides with it.
-	for _, st := range ss {
-		shDeclStmt(w, st)
-	}
-	for _, st := range ss {
-		shStmt(w, st)
-	}
+	for _, st := range ss { shDeclStmt(w, st) }
+	for _, st := range ss { shStmt(w, st) }
 }
 
 // packageDeclNames collects the names bound at package scope, which enclose
 // every function body.
 func packageDeclNames(files []*syntax.File) (names strlist) {
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		for _, d := range f.DeclList {
 			switch d.KindOf() {
 			case syntax.DeclFunc:
 				t, _ := syntax.AsFuncDecl(d)
-				if t.Recv == nil && t.Name != nil {
-					names.add(t.Name.Value)
-				}
+				if t.Recv == nil && t.Name != nil { names.add(t.Name.Value) }
 			case syntax.DeclType:
 				t, _ := syntax.AsTypeDecl(d)
-				if t.Name != nil {
-					names.add(t.Name.Value)
-				}
+				if t.Name != nil { names.add(t.Name.Value) }
 			case syntax.DeclVar:
 				t, _ := syntax.AsVarDecl(d)
 				for _, n := range t.NameList {
-					if n != nil {
-						names.add(n.Value)
-					}
+					if n != nil { names.add(n.Value) }
 				}
 			case syntax.DeclConst:
 				t, _ := syntax.AsConstDecl(d)
 				for _, n := range t.NameList {
-					if n != nil {
-						names.add(n.Value)
-					}
+					if n != nil { names.add(n.Value) }
 				}
 			}
 		}
@@ -924,66 +780,50 @@ func packageDeclNames(files []*syntax.File) (names strlist) {
 // importNamesOf collects the local names a file's imports bind: the alias when
 // present, otherwise the imported package's own name, which is not necessarily
 // the path tail. A dot import binds no single name - it binds every exported
-// name of the imported package, so each of those is returned. Returning
-// nothing for a dot import (as this did) made every name it injects invisible
-// to the no-conflict rule.
+// name of the imported package, so each of those is returned. Returning nothing
+// for a dot import (as this did) made every name it injects invisible to the
+// no-conflict rule.
 //
 // This is used for the package-wide reserved-name set, where per-file grouping
 // does not matter; checkImportConflicts reads pb.segImports instead.
 func importNamesOf(f *syntax.File) (names strlist) {
 	for _, d := range f.DeclList {
 		im, ok := syntax.AsImportDecl(d)
-		if !ok || im.Path == nil {
-			continue
-		}
+		if !ok || im.Path == nil { continue }
 		path := im.Path.Value
-		if len(path) >= 2 && path[0] == '"' {
-			path = path[1 : len(path)-1]
-		}
+		if len(path) >= 2 && path[0] == '"' { path = path[1:len(path) - 1] }
 		imported := cctx.universe.Registry.Get(path)
-		if imported == nil {
-			continue
-		}
+		if imported == nil { continue }
 		localName := imported.Name
-		if im.LocalPkgName != nil {
-			localName = im.LocalPkgName.Value
-		}
+		if im.LocalPkgName != nil { localName = im.LocalPkgName.Value }
 		if localName == "." {
 			names = appendExportedNames(names, imported.Scope)
 			continue
 		}
-		if localName == "" || localName == "_" {
-			continue
-		}
+		if localName == "" || localName == "_" { continue }
 		names.add(localName)
 	}
 	return []string(names)
 }
 
 // appendExportedNames appends the exported names of a package scope. Only
-// exported ones: Scope.Names() also holds unexported helpers and the
-// __moxie_* builtins injected into the imported package itself, and a dot
-// import brings in neither.
+// exported ones: Scope.Names() also holds unexported helpers and the __moxie_*
+// builtins injected into the imported package itself, and a dot import brings
+// in neither.
 func appendExportedNames(names []string, sc *types.Scope) (out strlist) {
 	out = names
-	if sc == nil {
-		return []string(out)
-	}
+	if sc == nil { return []string(out) }
 	for _, n := range sc.Names() {
-		if !isExportedName(n) {
-			continue
-		}
+		if !isExportedName(n) { continue }
 		out.add(n)
 	}
 	return []string(out)
 }
 
-// isExportedName reports whether a package-scope name begins with an
-// uppercase letter.
+// isExportedName reports whether a package-scope name begins with an uppercase
+// letter.
 func isExportedName(n string) (ok bool) {
-	if len(n) == 0 {
-		return false
-	}
+	if len(n) == 0 { return false }
 	return n[0] >= 'A' && n[0] <= 'Z'
 }
 
@@ -1019,9 +859,7 @@ func (pb *ssaPkgBuilder) checkImportConflicts(files []*syntax.File) {
 		imp := pb.segImports[si]
 		for sj := si + 1; sj < len(pb.segImports); sj++ {
 			other := pb.segImports[sj]
-			if other.seg != imp.seg || other.path == imp.path {
-				continue
-			}
+			if other.seg != imp.seg || other.path == imp.path { continue }
 			for _, a := range names[si] {
 				for _, b := range names[sj] {
 					if a == b {
@@ -1039,21 +877,17 @@ func (pb *ssaPkgBuilder) checkImportConflicts(files []*syntax.File) {
 }
 
 // importedNamesOf returns the names one import binds. A dot import binds no
-// single name: it binds every exported name of the imported package, so each
-// of those is returned. Returning nothing for a dot import (as the old check
-// did) made every name it injects invisible to the conflict rule.
+// single name: it binds every exported name of the imported package, so each of
+// those is returned. Returning nothing for a dot import (as the old check did)
+// made every name it injects invisible to the conflict rule.
 func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names strlist) {
 	if !imp.dot {
 		names.add(imp.local)
 		return []string(names)
 	}
-	if imp.target == nil || imp.target.Scope == nil {
-		return []string(names)
-	}
+	if imp.target == nil || imp.target.Scope == nil { return []string(names) }
 	for _, n := range imp.target.Scope.Names() {
-		if !isExportedName(n) {
-			continue
-		}
+		if !isExportedName(n) { continue }
 		names.add(n)
 	}
 	return []string(names)
@@ -1066,19 +900,15 @@ func (pb *ssaPkgBuilder) importedNamesOf(imp segImport) (names strlist) {
 // than a threshold, so a per-file number is attributed to a declaration without
 // a build per candidate. Diagnostic; removed before merge.
 func shMark() {
-	if cctx == nil || cctx.shArenaRef == nil {
-		return
-	}
+	if cctx == nil || cctx.shArenaRef == nil { return }
 	cctx.shArenaPrev = runtime.ArenaUsed(cctx.shArenaRef)
 }
 
 func shMarkReport(name string) {
-	if cctx == nil || cctx.shArenaRef == nil {
-		return
-	}
+	if cctx == nil || cctx.shArenaRef == nil { return }
 	cur := runtime.ArenaUsed(cctx.shArenaRef)
-	if cur >= cctx.shArenaPrev+(2<<20) {
-		mxutil.WriteStr(2, "  shbig fn=" | name | " d=" | simpleItoa(int32((cur-cctx.shArenaPrev)>>20)) | "MB total=" | simpleItoa(int32(cur>>20)) | "MB\n")
+	if cur >= cctx.shArenaPrev + (2 << 20) {
+		mxutil.WriteStr(2, "  shbig fn=" | name | " d=" | simpleItoa(int32((cur - cctx.shArenaPrev) >> 20)) | "MB total=" | simpleItoa(int32(cur >> 20)) | "MB\n")
 	}
 	cctx.shArenaPrev = cur
 }
@@ -1092,14 +922,10 @@ func checkShadowing(files []*syntax.File) {
 	checkOuterNames(&cctx.shOuter, pkgNames, imports)
 	outer := cctx.shOuter
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		for _, d := range f.DeclList {
 			fd, ok := syntax.AsFuncDecl(d)
-			if !ok || fd.Name == nil {
-				continue
-			}
+			if !ok || fd.Name == nil { continue }
 			shMark()
 			// A function body's top-level bindings share the parameter scope:
 			// `r, n := f()` redeclares a named result (or a parameter) rather
@@ -1110,14 +936,12 @@ func checkShadowing(files []*syntax.File) {
 			shDeclSig(w, fd.Type)
 			// A bodyless declaration is an extern: its parameters still occupy
 			// a scope, and legacy's go/types walk checks every scope it can
-			// see. Skipping the body was skipping the whole function, so
-			// `func cRingWaitSpace(ring unsafe.Pointer, len int32)` compiled
-			// here and was rejected by legacy as "'len' shadows declaration in
-			// enclosing scope" - the predeclared universe is part of the
-			// enclosing scopes.
-			if fd.Body != nil {
-				shStmts(w, fd.Body.List)
-			}
+			// see. Skipping the body was skipping the whole function, so `func
+			// cRingWaitSpace(ring unsafe.Pointer, len int32)` compiled here and
+			// was rejected by legacy as "'len' shadows declaration in enclosing
+			// scope" - the predeclared universe is part of the enclosing
+			// scopes.
+			if fd.Body != nil { shStmts(w, fd.Body.List) }
 			shMarkReport(fd.Name.Value)
 			checkPointReset()
 		}
@@ -1129,33 +953,23 @@ func checkShadowing(files []*syntax.File) {
 // an assignment through one. `copy(x[1], src)` addresses an element, not a
 // subslice, and stays legal.
 func checkSubsliceCopyTargets(files []*syntax.File, pkgPath string) {
-	if !isUserPackagePath(restrictPath(pkgPath)) {
-		return
-	}
+	if !isUserPackagePath(restrictPath(pkgPath)) { return }
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		for _, d := range f.DeclList {
 			fd, ok := syntax.AsFuncDecl(d)
-			if !ok || fd.Body == nil {
-				continue
-			}
+			if !ok || fd.Body == nil { continue }
 			subsliceCopyStmtList(fd.Body.List)
 		}
 	}
 }
 
 func subsliceCopyStmtList(ss []syntax.Stmt) {
-	for _, st := range ss {
-		subsliceCopyStmt(st)
-	}
+	for _, st := range ss { subsliceCopyStmt(st) }
 }
 
 func subsliceCopyStmt(st syntax.Stmt) {
-	if st.IsNil() {
-		return
-	}
+	if st.IsNil() { return }
 	switch st.KindOf() {
 	case syntax.StmtAssign:
 		t, _ := syntax.AsAssignStmt(st)
@@ -1172,48 +986,36 @@ func subsliceCopyStmt(st syntax.Stmt) {
 		subsliceCopyStmtList(t.List)
 	case syntax.StmtIf:
 		t, _ := syntax.AsIfStmt(st)
-		if t.Then != nil {
-			subsliceCopyStmtList(t.Then.List)
-		}
+		if t.Then != nil { subsliceCopyStmtList(t.Then.List) }
 		subsliceCopyStmt(t.Else)
 	case syntax.StmtFor:
 		t, _ := syntax.AsForStmt(st)
-		if t.Body != nil {
-			subsliceCopyStmtList(t.Body.List)
-		}
+		if t.Body != nil { subsliceCopyStmtList(t.Body.List) }
 	case syntax.StmtSwitch:
 		t, _ := syntax.AsSwitchStmt(st)
 		for _, c := range t.Body {
-			if c != nil {
-				subsliceCopyStmtList(c.Body)
-			}
+			if c != nil { subsliceCopyStmtList(c.Body) }
 		}
 	case syntax.StmtSelect:
 		t, _ := syntax.AsSelectStmt(st)
 		for _, c := range t.Body {
-			if c != nil {
-				subsliceCopyStmtList(c.Body)
-			}
+			if c != nil { subsliceCopyStmtList(c.Body) }
 		}
 	}
 }
 
 // subsliceCopyExpr reports a copy call whose destination is a subslice.
 func subsliceCopyExpr(e syntax.Expr) {
-	if e.IsNil() {
-		return
-	}
+	if e.IsNil() { return }
 	switch e.KindOf() {
 	case syntax.ExprList:
 		t, _ := syntax.AsListExpr(e)
-		for _, x := range t.ElemList {
-			subsliceCopyExpr(x)
-		}
+		for _, x := range t.ElemList { subsliceCopyExpr(x) }
 	case syntax.ExprCall:
 		t, _ := syntax.AsCallExpr(e)
 		if id, ok := syntax.AsName(t.Fun); ok && id.Value == "copy" && t.ArgList != nil && len(t.ArgList) > 0 {
 			dst := t.ArgList[0]
-			for {
+			for  {
 				if paren, ok2 := syntax.AsParenExpr(dst); ok2 {
 					dst = paren.X
 					continue
@@ -1224,44 +1026,32 @@ func subsliceCopyExpr(e syntax.Expr) {
 				addCompileError("a subslice is a copy, so copying into it is not allowed: write the elements or resize the slice")
 			}
 		}
-		for _, a := range t.ArgList {
-			subsliceCopyExpr(a)
-		}
+		for _, a := range t.ArgList { subsliceCopyExpr(a) }
 	}
 }
 
 // checkSubsliceStores rejects a store through a subslice in user code. Moxie
-// subslicing is ALWAYS a copy, so x[a:b][i] = v writes into a throwaway that has
-// no address and the value the programmer meant to change is untouched. The
+// subslicing is ALWAYS a copy, so x[a:b][i] = v writes into a throwaway that
+// has no address and the value the programmer meant to change is untouched. The
 // rewrite is resize (to move the start) plus push (to write the value).
 func checkSubsliceStores(files []*syntax.File, pkgPath string) {
-	if !isUserPackagePath(restrictPath(pkgPath)) {
-		return
-	}
+	if !isUserPackagePath(restrictPath(pkgPath)) { return }
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		for _, d := range f.DeclList {
 			fd, ok := syntax.AsFuncDecl(d)
-			if !ok || fd.Body == nil {
-				continue
-			}
+			if !ok || fd.Body == nil { continue }
 			subsliceStmtList(fd.Body.List)
 		}
 	}
 }
 
 func subsliceStmtList(ss []syntax.Stmt) {
-	for _, st := range ss {
-		subsliceStmt(st)
-	}
+	for _, st := range ss { subsliceStmt(st) }
 }
 
 func subsliceStmt(st syntax.Stmt) {
-	if st.IsNil() {
-		return
-	}
+	if st.IsNil() { return }
 	switch st.KindOf() {
 	case syntax.StmtAssign:
 		t, _ := syntax.AsAssignStmt(st)
@@ -1274,40 +1064,28 @@ func subsliceStmt(st syntax.Stmt) {
 		subsliceStmtList(t.List)
 	case syntax.StmtIf:
 		t, _ := syntax.AsIfStmt(st)
-		if t.Then != nil {
-			subsliceStmtList(t.Then.List)
-		}
+		if t.Then != nil { subsliceStmtList(t.Then.List) }
 		subsliceStmt(t.Else)
 	case syntax.StmtFor:
 		t, _ := syntax.AsForStmt(st)
-		if t.Body != nil {
-			subsliceStmtList(t.Body.List)
-		}
+		if t.Body != nil { subsliceStmtList(t.Body.List) }
 	case syntax.StmtSwitch:
 		t, _ := syntax.AsSwitchStmt(st)
 		for _, c := range t.Body {
-			if c != nil {
-				subsliceStmtList(c.Body)
-			}
+			if c != nil { subsliceStmtList(c.Body) }
 		}
 	case syntax.StmtSelect:
 		t, _ := syntax.AsSelectStmt(st)
 		for _, c := range t.Body {
-			if c != nil {
-				subsliceStmtList(c.Body)
-			}
+			if c != nil { subsliceStmtList(c.Body) }
 		}
 	}
 }
 
 func subsliceTargets(e syntax.Expr) {
-	if e.IsNil() {
-		return
-	}
+	if e.IsNil() { return }
 	if le, ok := syntax.AsListExpr(e); ok {
-		for _, x := range le.ElemList {
-			subsliceTargets(x)
-		}
+		for _, x := range le.ElemList { subsliceTargets(x) }
 		return
 	}
 	if subsliceTarget(e) {
@@ -1321,15 +1099,11 @@ func subsliceTarget(e syntax.Expr) (ok bool) {
 	switch e.KindOf() {
 	case syntax.ExprIndex:
 		t, _ := syntax.AsIndexExpr(e)
-		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice {
-			return true
-		}
+		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice { return true }
 		return subsliceTarget(t.X)
 	case syntax.ExprSelector:
 		t, _ := syntax.AsSelectorExpr(e)
-		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice {
-			return true
-		}
+		if _, isSlice := syntax.AsSliceExpr(t.X); isSlice { return true }
 		return subsliceTarget(t.X)
 	}
 	return false
@@ -1338,20 +1112,16 @@ func subsliceTarget(e syntax.Expr) (ok bool) {
 // packageImportNames collects every import binding in the package, deduped.
 func packageImportNames(files []*syntax.File) (names strlist) {
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		for _, nm := range importNamesOf(f) {
-			if !inNameList(names, nm) {
-				names.add(nm)
-			}
+			if !inNameList(names, nm) { names.add(nm) }
 		}
 	}
 	return []string(names)
 }
 
-// markReturnEscapes promotes stack allocas to heap when their address can
-// reach a return value.
+// markReturnEscapes promotes stack allocas to heap when their address can reach
+// a return value.
 //
 // mergeAllocs adds to the table's entry for key every alloc in srcs it does not
 // already hold, and reports whether anything was added.
@@ -1371,13 +1141,9 @@ func mergeAllocs(tab *ssaTab, vals *[][]*SSAAlloc, key SSAValue, srcs []*SSAAllo
 		// The caller's slice is the table's value storage, so a new slot needs
 		// a place to point at even when srcs turns out to be all nil.
 		growAllocLists(vals, nil)
-	} else {
-		cur = (*vals)[slot]
-	}
+	} else { cur = (*vals)[slot] }
 	for _, s := range srcs {
-		if s == nil {
-			continue
-		}
+		if s == nil { continue }
 		found := false
 		for _, c := range cur {
 			if c == s {
@@ -1392,9 +1158,7 @@ func mergeAllocs(tab *ssaTab, vals *[][]*SSAAlloc, key SSAValue, srcs []*SSAAllo
 			changed = true
 		}
 	}
-	if isNew || changed {
-		(*vals)[slot] = cur
-	}
+	if isNew || changed { (*vals)[slot] = cur }
 	return changed
 }
 
@@ -1409,9 +1173,7 @@ func markReturnEscapes(f *SSAFunction) {
 		for _, instr := range b.Instrs {
 			if a := (*SSAAlloc)(asAlloc(instr)); a != nil {
 				slot, isNew := derivedTab.Slot(ssaMake(unsafe.Pointer(a)), int32(len(derivedVals)))
-				if isNew {
-					growAllocLists(&derivedVals, []*SSAAlloc{a})
-				} else {
+				if isNew { growAllocLists(&derivedVals, []*SSAAlloc{a}) } else {
 					derivedVals[slot] = []*SSAAlloc{a}
 				}
 			}
@@ -1505,23 +1267,15 @@ func markReturnEscapes(f *SSAFunction) {
 	for _, b := range f.Blocks {
 		for _, instr := range b.Instrs {
 			r := (*SSAReturn)(asReturn(instr))
-			if r == nil {
-				continue
-			}
+			if r == nil { continue }
 			for _, res := range r.Results {
 				var work []*SSAAlloc
-				if sl, ok := derivedTab.Get(res); ok {
-					work = derivedVals[sl]
-				}
+				if sl, ok := derivedTab.Get(res); ok { work = derivedVals[sl] }
 				seen := ptrTab{}
 				for wi := 0; wi < len(work); wi++ {
 					a := work[wi]
-					if a == nil {
-						continue
-					}
-					if seen.Has(unsafe.Pointer(a)) {
-						continue
-					}
+					if a == nil { continue }
+					if seen.Has(unsafe.Pointer(a)) { continue }
 					seen.Add(unsafe.Pointer(a))
 					a.Heap = true
 					if sl, ok := storedTab.Get(ssaMake(unsafe.Pointer(a))); ok {
@@ -1545,9 +1299,7 @@ func checkDuplicateCasesOf(p *SSAPackage, f *SSAFunction) {
 		return
 	}
 	d := p.b.funcDecls.get(f.name)
-	if d == nil || d.Body == nil {
-		return
-	}
+	if d == nil || d.Body == nil { return }
 	dupCaseStmts(d.Body.List, p.Pkg.Scope)
 }
 
@@ -1559,31 +1311,21 @@ func dupCaseStmts(list []syntax.Stmt, scope *types.Scope) {
 			dupCaseStmts(st.List, scope)
 		case syntax.StmtIf:
 			st, _ := syntax.AsIfStmt(s)
-			if st.Then != nil {
-				dupCaseStmts(st.Then.List, scope)
-			}
-			if !st.Else.IsNil() {
-				dupCaseStmts([]syntax.Stmt{st.Else}, scope)
-			}
+			if st.Then != nil { dupCaseStmts(st.Then.List, scope) }
+			if !st.Else.IsNil() { dupCaseStmts([]syntax.Stmt{st.Else}, scope) }
 		case syntax.StmtFor:
 			st, _ := syntax.AsForStmt(s)
-			if st.Body != nil {
-				dupCaseStmts(st.Body.List, scope)
-			}
+			if st.Body != nil { dupCaseStmts(st.Body.List, scope) }
 		case syntax.StmtSwitch:
 			st, _ := syntax.AsSwitchStmt(s)
 			dupCaseClauses(st.Body, scope)
 			for _, cc := range st.Body {
-				if cc != nil {
-					dupCaseStmts(cc.Body, scope)
-				}
+				if cc != nil { dupCaseStmts(cc.Body, scope) }
 			}
 		case syntax.StmtSelect:
 			st, _ := syntax.AsSelectStmt(s)
 			for _, cc := range st.Body {
-				if cc != nil {
-					dupCaseStmts(cc.Body, scope)
-				}
+				if cc != nil { dupCaseStmts(cc.Body, scope) }
 			}
 		}
 	}
@@ -1592,27 +1334,17 @@ func dupCaseStmts(list []syntax.Stmt, scope *types.Scope) {
 func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
 	seen := mxutil.StrTab{}
 	for _, cc := range clauses {
-		if cc == nil {
-			continue
-		}
+		if cc == nil { continue }
 		var exprs []syntax.Expr
-		if l, ok := syntax.AsListExpr(cc.Cases); ok {
-			exprs = l.ElemList
-		} else if !cc.Cases.IsNil() {
+		if l, ok := syntax.AsListExpr(cc.Cases); ok { exprs = l.ElemList } else if !cc.Cases.IsNil() {
 			exprs = []syntax.Expr{cc.Cases}
 		}
 		for _, e := range exprs {
 			cv := tcEvalConstExpr(e, scope, -1)
-			if cv == nil {
-				continue
-			}
+			if cv == nil { continue }
 			key := dupCaseKey(cv)
-			if key == "" {
-				continue
-			}
-			if seen.Has(key) {
-				addCompileError("duplicate case in switch")
-			}
+			if key == "" { continue }
+			if seen.Has(key) { addCompileError("duplicate case in switch") }
 			seen.Set(key, 1)
 		}
 	}
@@ -1623,12 +1355,8 @@ func dupCaseClauses(clauses []*syntax.CaseClause, scope *types.Scope) {
 // legacy's go/types flags: it accepts duplicate string and bool cases (e.g.
 // `case "a", "a":`), so reporting those would be stricter than the reference
 // compiler.
-
-
 func dupCaseKey(cv types.ConstVal) (k string) {
-	if c := types.AsConstInt(cv); c != nil {
-		return "i" | irItoa64(c.V)
-	}
+	if c := types.AsConstInt(cv); c != nil { return "i" | irItoa64(c.V) }
 	return ""
 }
 
@@ -1646,25 +1374,15 @@ func dupCaseKey(cv types.ConstVal) (k string) {
 // would reject valid stdlib code.
 func checkMissingReturn(files []*syntax.File) {
 	for _, f := range files {
-		if f == nil {
-			continue
-		}
+		if f == nil { continue }
 		decls := f.DeclList
 		for _, d := range decls {
 			fd, ok := syntax.AsFuncDecl(d)
-			if !ok || fd == nil || fd.Body == nil || fd.Type == nil {
-				continue
-			}
-			if len(fd.Type.ResultList) == 0 {
-				continue
-			}
-			if stmtsTerminate(fd.Body.List, "") {
-				continue
-			}
+			if !ok || fd == nil || fd.Body == nil || fd.Type == nil { continue }
+			if len(fd.Type.ResultList) == 0 { continue }
+			if stmtsTerminate(fd.Body.List, "") { continue }
 			where := fd.Name.Value
-			if fd.Recv != nil {
-				where = where | " (method)"
-			}
+			if fd.Recv != nil { where = where | " (method)" }
 			addCompileError(where | ": missing return")
 		}
 	}
@@ -1674,9 +1392,7 @@ func checkMissingReturn(files []*syntax.File) {
 // statement. Trailing empty statements are permitted, as in go/types.
 func stmtsTerminate(list []syntax.Stmt, label string) (ok bool) {
 	for i := int32(len(list)) - 1; i >= 0; i-- {
-		if _, isEmpty := syntax.AsEmptyStmt(list[i]); isEmpty {
-			continue
-		}
+		if _, isEmpty := syntax.AsEmptyStmt(list[i]); isEmpty { continue }
 		return stmtTerminates(list[i], label)
 	}
 	return false
@@ -1687,36 +1403,28 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 	case syntax.StmtLabeled:
 		st, _ := syntax.AsLabeledStmt(s)
 		inner := ""
-		if st.Label != nil {
-			inner = st.Label.Value
-		}
-		if st.Stmt.IsNil() {
-			return false
-		}
+		if st.Label != nil { inner = st.Label.Value }
+		if st.Stmt.IsNil() { return false }
 		return stmtTerminates(st.Stmt, inner)
 	case syntax.StmtExpr:
 		st, _ := syntax.AsExprStmt(s)
 		call, isCall := syntax.AsCallExpr(st.X)
-		if !isCall || call == nil {
-			return false
-		}
+		if !isCall || call == nil { return false }
 		name, isName := syntax.AsName(call.Fun)
 		return isName && name.Value == "panic"
 	case syntax.StmtReturn:
 		return true
 	case syntax.StmtBranch:
 		st, _ := syntax.AsBranchStmt(s)
-		// Moxie has no fallthrough token, so goto is the only branch that
-		// ends a statement list.
+		// Moxie has no fallthrough token, so goto is the only branch that ends
+		// a statement list.
 		return st.Tok == token.Goto
 	case syntax.StmtBlock:
 		st, _ := syntax.AsBlockStmt(s)
 		return stmtsTerminate(st.List, "")
 	case syntax.StmtIf:
 		st, _ := syntax.AsIfStmt(s)
-		if st.Then == nil || st.Else.IsNil() {
-			return false
-		}
+		if st.Then == nil || st.Else.IsNil() { return false }
 		return stmtsTerminate(st.Then.List, "") && stmtTerminates(st.Else, "")
 	case syntax.StmtSwitch:
 		st, _ := syntax.AsSwitchStmt(s)
@@ -1724,9 +1432,7 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 	case syntax.StmtSelect:
 		st, _ := syntax.AsSelectStmt(s)
 		for _, cc := range st.Body {
-			if cc == nil {
-				return false
-			}
+			if cc == nil { return false }
 			if !stmtsTerminate(cc.Body, "") || hasBreakList(cc.Body, label, true) {
 				return false
 			}
@@ -1734,30 +1440,22 @@ func stmtTerminates(s syntax.Stmt, label string) (ok bool) {
 		return true
 	case syntax.StmtFor:
 		st, _ := syntax.AsForStmt(s)
-		// A range clause is carried as the loop's init, and a range loop
-		// always ends, so it is never terminating.
-		if _, isRange := syntax.AsRangeClause(st.Init); isRange {
-			return false
-		}
-		if !st.Cond.IsNil() || st.Body == nil {
-			return false
-		}
+		// A range clause is carried as the loop's init, and a range loop always
+		// ends, so it is never terminating.
+		if _, isRange := syntax.AsRangeClause(st.Init); isRange { return false }
+		if !st.Cond.IsNil() || st.Body == nil { return false }
 		return !hasBreakList(st.Body.List, label, true)
 	}
 	return false
 }
 
-// switchTerminates reports whether a switch both covers every value (there is
-// a default clause) and leaves no clause able to fall out of it.
+// switchTerminates reports whether a switch both covers every value (there is a
+// default clause) and leaves no clause able to fall out of it.
 func switchTerminates(body []*syntax.CaseClause, label string) (ok bool) {
 	hasDefault := false
 	for _, cc := range body {
-		if cc == nil {
-			return false
-		}
-		if cc.Cases.IsNil() {
-			hasDefault = true
-		}
+		if cc == nil { return false }
+		if cc.Cases.IsNil() { hasDefault = true }
 		if !stmtsTerminate(cc.Body, "") || hasBreakList(cc.Body, label, true) {
 			return false
 		}
@@ -1770,9 +1468,7 @@ func switchTerminates(body []*syntax.CaseClause, label string) (ok bool) {
 // innermost one enclosing it.
 func hasBreakList(list []syntax.Stmt, label string, implicit bool) (ok bool) {
 	for _, s := range list {
-		if hasBreakIn(s, label, implicit) {
-			return true
-		}
+		if hasBreakIn(s, label, implicit) { return true }
 	}
 	return false
 }
@@ -1781,18 +1477,12 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 	switch s.KindOf() {
 	case syntax.StmtLabeled:
 		st, _ := syntax.AsLabeledStmt(s)
-		if st.Stmt.IsNil() {
-			return false
-		}
+		if st.Stmt.IsNil() { return false }
 		return hasBreakIn(st.Stmt, label, implicit)
 	case syntax.StmtBranch:
 		st, _ := syntax.AsBranchStmt(s)
-		if st.Tok != token.Break {
-			return false
-		}
-		if st.Label == nil {
-			return implicit
-		}
+		if st.Tok != token.Break { return false }
+		if st.Label == nil { return implicit }
 		return st.Label.Value == label
 	case syntax.StmtBlock:
 		st, _ := syntax.AsBlockStmt(s)
@@ -1808,33 +1498,23 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 		return false
 	case syntax.StmtSwitch:
 		st, _ := syntax.AsSwitchStmt(s)
-		// An unlabelled break inside a nested switch belongs to that switch,
-		// so it only counts against label when one is being matched.
-		if label == "" {
-			return false
-		}
+		// An unlabelled break inside a nested switch belongs to that switch, so
+		// it only counts against label when one is being matched.
+		if label == "" { return false }
 		for _, cc := range st.Body {
-			if cc != nil && hasBreakList(cc.Body, label, false) {
-				return true
-			}
+			if cc != nil && hasBreakList(cc.Body, label, false) { return true }
 		}
 		return false
 	case syntax.StmtSelect:
 		st, _ := syntax.AsSelectStmt(s)
-		if label == "" {
-			return false
-		}
+		if label == "" { return false }
 		for _, cc := range st.Body {
-			if cc != nil && hasBreakList(cc.Body, label, false) {
-				return true
-			}
+			if cc != nil && hasBreakList(cc.Body, label, false) { return true }
 		}
 		return false
 	case syntax.StmtFor:
 		st, _ := syntax.AsForStmt(s)
-		if label == "" || st.Body == nil {
-			return false
-		}
+		if label == "" || st.Body == nil { return false }
 		return hasBreakList(st.Body.List, label, false)
 	}
 	return false
@@ -1850,62 +1530,44 @@ func hasBreakIn(s syntax.Stmt, label string, implicit bool) (ok bool) {
 // package-level global is not a capture: globals are not free variables.
 //
 // Like legacy, this applies to user code only: the stdlib uses captures
-// internally (os.ReadFile's method values bind recv, os.Symlink closes over
-// its arguments) and legacy exempts those packages, so flagging them would
-// reject every program that imports os.
+// internally (os.ReadFile's method values bind recv, os.Symlink closes over its
+// arguments) and legacy exempts those packages, so flagging them would reject
+// every program that imports os.
 func checkClosureCaptureOf(p *SSAPackage, f *SSAFunction) {
-	if p == nil || p.Pkg == nil || f == nil {
-		return
-	}
-	if bst != nil && bst.allowCaptures {
-		return
-	}
+	if p == nil || p.Pkg == nil || f == nil { return }
+	if bst != nil && bst.allowCaptures { return }
 	if !isUserPackagePath(restrictPath(p.Pkg.Path)) {
 		// A dependency's captures are LEGAL (see above), but -report-closure-
 		// captures asks for them anyway: the report is what turned "the stdlib
 		// has 13 files with capturing closures" from a claim into a list.
-		if bst != nil && bst.reportCaptures {
-			reportCaptureFunc(f, 0)
-		}
+		if bst != nil && bst.reportCaptures { reportCaptureFunc(f, 0) }
 		return
 	}
 	checkCaptureFunc(f, 0)
 }
 
 func reportCaptureFunc(f *SSAFunction, depth int32) {
-	if f == nil || depth > 32 {
-		return
-	}
+	if f == nil || depth > 32 { return }
 	captured := ""
 	for i := int32(0); i < int32(len(f.FreeVars)); i++ {
-		if i > 0 {
-			captured = captured | ", "
-		}
+		if i > 0 { captured = captured | ", " }
 		captured = captured | f.FreeVars[i].name
 	}
 	if captured != "" {
 		mxutil.WriteStr(2, "capture: " | f.name | " [" | captured | "]\n")
 	}
-	for _, af := range f.AnonFuncs {
-		reportCaptureFunc(af, depth+1)
-	}
+	for _, af := range f.AnonFuncs { reportCaptureFunc(af, depth + 1) }
 }
 
 func checkCaptureFunc(f *SSAFunction, depth int32) {
-	if f == nil || depth > 32 {
-		return
-	}
+	if f == nil || depth > 32 { return }
 	captured := ""
 	for i := int32(0); i < int32(len(f.FreeVars)); i++ {
-		if i > 0 {
-			captured = captured | ", "
-		}
+		if i > 0 { captured = captured | ", " }
 		captured = captured | f.FreeVars[i].name
 	}
 	if captured != "" {
 		addCompileError(f.name | ": closure captures outer variable(s) [" | captured | "]; pass as explicit parameter(s)")
 	}
-	for _, af := range f.AnonFuncs {
-		checkCaptureFunc(af, depth+1)
-	}
+	for _, af := range f.AnonFuncs { checkCaptureFunc(af, depth + 1) }
 }

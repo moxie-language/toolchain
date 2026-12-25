@@ -1,0 +1,158 @@
+// Copyright 2015 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package socktest provides utilities for socket testing.
+package socktest
+
+import (
+	"fmt"
+)
+
+// A Switch represents a callpath point switch for socket system calls.
+type Switch struct{
+	done bool
+	fltab map[FilterType]Filter
+	sotab map[int32]Status
+	stats map[Cookie]*Stat
+}
+
+func (sw *Switch) init() {
+	sw.fltab = map[FilterType]Filter{}
+	sw.sotab = map[int32]Status{}
+	sw.stats = map[Cookie]*Stat{}
+}
+
+// Stats returns a list of per-cookie socket statistics.
+func (sw *Switch) Stats() (rstat []Stat) {
+	var st []Stat
+	for _, s := range sw.stats {
+		ns := *s
+		st = push(st, ns)
+	}
+	return st
+}
+
+// Sockets returns mappings of socket descriptor to socket status.
+func (sw *Switch) Sockets() (rsockets map[int32]Status) {
+	tab := map[int32]Status{}
+	for i, s := range sw.sotab { tab[i] = s }
+	return tab
+}
+
+// A Cookie represents a 3-tuple of a socket; address family, socket type and
+// protocol number.
+type Cookie uint64
+
+// Family returns an address family.
+func (c *Cookie) Family() (rn int32) { return int32(*c >> 48) }
+
+// Type returns a socket type.
+func (c *Cookie) Type() (rn int32) { return int32(*c << 16 >> 32) }
+
+// Protocol returns a protocol number.
+func (c *Cookie) Protocol() (rn int32) { return int32(*c & 0xff) }
+
+func cookie(family int32, sotype int32, proto int32) (rcookie Cookie) {
+	return Cookie(family) << 48 | Cookie(sotype) & 0xffffffff << 16 | Cookie(proto) & 0xff
+}
+
+// A Status represents the status of a socket.
+type Status struct{
+	Cookie Cookie
+	Err error
+	SocketErr error
+}
+
+// error status of socket system call error status of socket by SO_ERROR
+func (so *Status) String() (rs string) {
+	return fmt.Sprintf("(%s, %s, %s): syscallerr=%v socketerr=%v", familyString(so.Cookie.Family()), typeString(so.Cookie.Type()), protocolString(so.Cookie.Protocol()), so.Err, so.SocketErr)
+}
+
+// A Stat represents a per-cookie socket statistics.
+type Stat struct{
+	Family int32
+	Type int32
+	Protocol int32
+	Opened uint64
+	Connected uint64
+	Listened uint64
+	Accepted uint64
+	Closed uint64
+	OpenFailed uint64
+	ConnectFailed uint64
+	ListenFailed uint64
+	AcceptFailed uint64
+	CloseFailed uint64
+}
+
+// address family socket type protocol number
+
+// number of sockets opened number of sockets connected number of sockets
+// listened number of sockets accepted number of sockets closed
+
+// number of sockets open failed number of sockets connect failed number of
+// sockets listen failed number of sockets accept failed number of sockets close
+// failed
+func (st *Stat) String() (rs string) {
+	return fmt.Sprintf("(%s, %s, %s): opened=%d connected=%d listened=%d accepted=%d closed=%d openfailed=%d connectfailed=%d listenfailed=%d acceptfailed=%d closefailed=%d", familyString(st.Family), typeString(st.Type), protocolString(st.Protocol), st.Opened, st.Connected, st.Listened, st.Accepted, st.Closed, st.OpenFailed, st.ConnectFailed, st.ListenFailed, st.AcceptFailed, st.CloseFailed)
+}
+
+func statsGetLocked(st map[Cookie]*Stat, c Cookie) (rstat *Stat) {
+	s, ok := st[c]
+	if !ok {
+		s = &Stat{Family: c.Family(), Type: c.Type(), Protocol: c.Protocol()}
+		st[c] = s
+	}
+	return s
+}
+
+// A FilterType represents a filter type.
+type FilterType int32
+
+enum (
+	FilterSocket FilterType = iota // for Socket
+	FilterConnect // for Connect or ConnectEx
+	FilterListen // for Listen
+	FilterAccept // for Accept, Accept4 or AcceptEx
+	FilterGetsockoptInt // for GetsockoptInt
+	FilterClose // for Close or Closesocket
+)
+
+// A Filter represents a socket system call filter.
+//
+// It will only be executed before a system call for a socket that has an entry
+// in internal table.
+// If the filter returns a non-nil error, the execution of system call will be
+// canceled and the system call function returns the non-nil error.
+// It can return a non-nil [AfterFilter] for filtering after the execution of
+// the system call.
+type Filter func(*Status) (AfterFilter, error)
+
+func (f *Filter) apply(st *Status) (rafterFilter AfterFilter, rerr error) {
+	if *f == nil { return nil, nil }
+	return (*f)(st)
+}
+
+// An AfterFilter represents a socket system call filter after an execution of a
+// system call.
+//
+// It will only be executed after a system call for a socket that has an entry
+// in internal table.
+// If the filter returns a non-nil error, the system call function returns the
+// non-nil error.
+type AfterFilter func(*Status) (error)
+
+func (f *AfterFilter) apply(st *Status) (rerr error) {
+	if *f == nil { return nil }
+	return (*f)(st)
+}
+
+// Set deploys the socket system call filter f for the filter type t.
+func (sw *Switch) Set(t FilterType, f Filter) {
+	if !sw.done {
+		sw.done = true
+		sw.init()
+	}
+	sw.fltab[t] = f
+}

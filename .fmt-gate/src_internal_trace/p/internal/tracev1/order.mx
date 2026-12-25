@@ -1,0 +1,167 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package tracev1
+
+import "errors"
+
+type orderEvent struct{
+	ev Event
+	proc *proc
+}
+
+type gStatus int32
+
+type gState struct{
+	seq uint64
+	status gStatus
+}
+
+enum (
+	gDead gStatus = iota
+	gRunnable
+	gRunning
+	gWaiting
+)
+
+unordered = ^uint64(0)
+
+garbage = ^uint64(0) - 1
+
+noseq = ^uint64(0)
+
+seqinc = ^uint64(0) - 1
+
+// stateTransition returns goroutine state (sequence and status) when the event
+// becomes ready for merging (init) and the goroutine state after the event
+// (next).
+func stateTransition(ev *Event) (g uint64, istate gState, next gState) {
+	// Note that we have an explicit return in each case, as that produces
+	// slightly better code (tested on Go 1.19).
+	switch ev.Type {
+	case EvGoCreate:
+		g = ev.Arg(0)
+		istate = gState{0, gDead}
+		next = gState{1, gRunnable}
+		return
+	case EvGoWaiting, EvGoInSyscall:
+		g = ev.G
+		istate = gState{1, gRunnable}
+		next = gState{2, gWaiting}
+		return
+	case EvGoStart, EvGoStartLabel:
+		g = ev.G
+		istate = gState{ev.Arg(1), gRunnable}
+		next = gState{ev.Arg(1) + 1, gRunning}
+		return
+	case EvGoStartLocal:
+		// noseq means that this event is ready for merging as soon as frontier
+		// reaches it (EvGoStartLocal is emitted on the same P as the
+		// corresponding EvGoCreate/EvGoUnblock, and thus the latter is already
+		// merged).
+		// seqinc is a stub for cases when event increments g sequence, but
+		// since we don't know current seq we also don't know next seq.
+		g = ev.G
+		istate = gState{noseq, gRunnable}
+		next = gState{seqinc, gRunning}
+		return
+	case EvGoBlock, EvGoBlockSend, EvGoBlockRecv, EvGoBlockSelect, EvGoBlockSync, EvGoBlockCond, EvGoBlockNet, EvGoSleep, EvGoSysBlock, EvGoBlockGC:
+		g = ev.G
+		istate = gState{noseq, gRunning}
+		next = gState{noseq, gWaiting}
+		return
+	case EvGoSched, EvGoPreempt:
+		g = ev.G
+		istate = gState{noseq, gRunning}
+		next = gState{noseq, gRunnable}
+		return
+	case EvGoUnblock, EvGoSysExit:
+		g = ev.Arg(0)
+		istate = gState{ev.Arg(1), gWaiting}
+		next = gState{ev.Arg(1) + 1, gRunnable}
+		return
+	case EvGoUnblockLocal, EvGoSysExitLocal:
+		g = ev.Arg(0)
+		istate = gState{noseq, gWaiting}
+		next = gState{seqinc, gRunnable}
+		return
+	case EvGCStart:
+		g = garbage
+		istate = gState{ev.Arg(0), gDead}
+		next = gState{ev.Arg(0) + 1, gDead}
+		return
+	default:
+		// no ordering requirements
+		g = unordered
+		return
+	}
+}
+
+func transitionReady(g uint64, curr gState, istate gState) (ready bool) {
+	return g == unordered || (istate.seq == noseq || istate.seq == curr.seq) && istate.status == curr.status
+}
+
+func transition(gs map[uint64]gState, g uint64, istate gState, next gState) (rerr error) {
+	if g == unordered { return nil }
+	curr := gs[g]
+	if !transitionReady(g, curr, istate) {
+		// See comment near the call to transition, where we're building the
+		// frontier, for details on how this could possibly happen.
+		return errors.New("encountered impossible goroutine state transition")
+	}
+	switch next.seq {
+	case noseq:
+		next.seq = curr.seq
+	case seqinc:
+		next.seq = curr.seq + 1
+	}
+	gs[g] = next
+	return nil
+}
+
+func orderEventLess(l []orderEvent, i int32, j int32) (less bool) {
+	return l[i].ev.Ts < l[j].ev.Ts
+}
+
+func orderEventPush(h []orderEvent, x orderEvent) (out []orderEvent) {
+	out = push(h, x)
+	heapUp(out, len(out) - 1)
+	return out
+}
+
+func orderEventPop(h []orderEvent) (out []orderEvent, x orderEvent) {
+	n := len(h) - 1
+	h[0], h[n] = h[n], h[0]
+	heapDown(h, 0, n)
+	x = h[len(h) - 1]
+	out = h[:len(h) - 1]
+	return out, x
+}
+
+func heapUp(h []orderEvent, j int32) {
+	for  {
+		i := (j - 1) / 2 // parent
+		if i == j || !orderEventLess(h, j, i) { break }
+		h[i], h[j] = h[j], h[i]
+		j = i
+	}
+}
+
+func heapDown(h []orderEvent, i0 int32, n int32) (moved bool) {
+	i := i0
+	for  {
+		j1 := 2 * i + 1
+		if j1 >= n || j1 < 0 {
+			// j1 < 0 after int32 overflow
+			break
+		}
+		j := j1 // left child
+		if j2 := j1 + 1; j2 < n && orderEventLess(h, j2, j1) {
+			j = j2 // = 2*i + 2  // right child
+		}
+		if !orderEventLess(h, j, i) { break }
+		h[i], h[j] = h[j], h[i]
+		i = j
+	}
+	return i > i0
+}

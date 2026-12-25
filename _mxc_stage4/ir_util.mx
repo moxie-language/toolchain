@@ -8,10 +8,7 @@ import (
 	"moxielang.dev/pkg/types"
 )
 
-
-
-
-func lHasPrefix(s, prefix []byte) (ok bool) {
+func lHasPrefix(s []byte, prefix []byte) (ok bool) {
 	if len(s) < len(prefix) { return false }
 	for i := int32(0); i < int32(len(prefix)); i++ {
 		if s[i] != prefix[i] { return false }
@@ -19,18 +16,13 @@ func lHasPrefix(s, prefix []byte) (ok bool) {
 	return true
 }
 
-
-
-
-// hasString reports whether xs contains s. The compiler's name lists are
-// short (one member's loads, one function's variables), so a linear scan is
-// the table: nano has no maps, and a map for a handful of names costs more
-// than it saves.
+// hasString reports whether xs contains s. The compiler's name lists are short
+// (one member's loads, one function's variables), so a linear scan is the
+// table: nano has no maps, and a map for a handful of names costs more than it
+// saves.
 func hasString(xs []string, s string) (ok bool) {
 	for i := 0; i < len(xs); i++ {
-		if xs[i] == s {
-			return true
-		}
+		if xs[i] == s { return true }
 	}
 	return false
 }
@@ -47,39 +39,33 @@ func safeSSAName(v SSAValue) (s string) {
 	// and named it UNKNOWN: 903 of them in one net/http build, all colliding
 	// under one identifier. The only kind that is genuinely unknown is the gap
 	// between the last instruction kind and the first ValKind.
-	if k >= ValKindNone || k <= instrSelect {
-		return (v).SSAName()
-	}
+	if k >= ValKindNone || k <= instrSelect { return (v).SSAName() }
 	mxutil.WriteStr(2, "BUG: unknown SSAValue type in safeSSAName\n")
 	return "UNKNOWN"
 }
 
-
 // ibuf and strlist are the named slice types this file builds with. A named
 // slice type with a VALUE receiver is the shape a `push` becomes: the receiver
-// IS the caller's header, so `s = ns` after a grow writes the caller's variable,
-// and `resize` (which binds a slice VARIABLE) is usable inside the method - a
-// helper taking *[]T could not use it, and one RETURNING a slice would be
-// deep-copied by the return protocol.
+// IS the caller's header, so `s = ns` after a grow writes the caller's
+// variable, and `resize` (which binds a slice VARIABLE) is usable inside the
+// method - a helper taking *[]T could not use it, and one RETURNING a slice
+// would be deep-copied by the return protocol.
 type ibuf []byte
 
 func (s ibuf) add(v byte) {
 	if len(s) == cap(s) {
 		n := len(s) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		// []T{:0:n} is CAPACITY n with length 0, and the resize is what makes
-		// it writable: []T{:n} would start full and overflow on the next resize.
+		// it writable: []T{:n} would start full and overflow on the next
+		// resize.
 		ns := []byte{:0:n}
 		resize(ns, len(s))
-		for i := int32(0); i < len(s); i++ {
-			ns[i] = s[i]
-		}
+		for i := int32(0); i < len(s); i++ { ns[i] = s[i] }
 		s = ns
 	}
-	resize(s, len(s)+1)
-	s[len(s)-1] = v
+	resize(s, len(s) + 1)
+	s[len(s) - 1] = v
 }
 
 type ilist []int32
@@ -87,18 +73,14 @@ type ilist []int32
 func (s ilist) add(v int32) {
 	if len(s) == cap(s) {
 		n := len(s) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []int32{:0:n}
 		resize(ns, len(s))
-		for i := int32(0); i < len(s); i++ {
-			ns[i] = s[i]
-		}
+		for i := int32(0); i < len(s); i++ { ns[i] = s[i] }
 		s = ns
 	}
-	resize(s, len(s)+1)
-	s[len(s)-1] = v
+	resize(s, len(s) + 1)
+	s[len(s) - 1] = v
 }
 
 // typeStrTab is string -> types.Type with the arena as a CONSTRUCTOR PARAMETER:
@@ -107,74 +89,59 @@ func (s ilist) add(v int32) {
 // nothing allocates after construction and nothing escapes the named arena.
 // strSet is a string SET: keys and occupancy only, no value array. The arena is
 // a constructor parameter, so a local set dies with its frame and a field-held
-// one names the root. The zero value READS AS EMPTY, as a nil map does; add on an
-// uninitialised set panics, because writing before construction is a bug.
-type strSet struct {
-	keys []string
-	used []uint8
-	mask int32
-	n    int32
-}
+// one names the root. The zero value READS AS EMPTY, as a nil map does; add on
+// an uninitialised set panics, because writing before construction is a bug.
+type strSet struct{ keys []string; used []uint8; mask int32; n int32 }
 
 func newStrSet(a *runtime.Arena, n int32) (s strSet) {
-	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))), n)
 	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
 	s.mask = n - 1
 	return s
 }
 
 func (s *strSet) add(k string) {
-	if s.used == nil {
-		panic("strSet: add on an uninitialised set")
-	}
+	if s.used == nil { panic("strSet: add on an uninitialised set") }
 	i := int32(factHash(k)) & s.mask
-	for {
+	for  {
 		if s.used[i] == 0 {
 			s.keys[i] = k
 			s.used[i] = 1
 			s.n++
 			return
 		}
-		if s.keys[i] == k {
-			return
-		}
+		if s.keys[i] == k { return }
 		i = (i + 1) & s.mask
 	}
 }
 
 func (s *strSet) has(k string) (ok bool) {
-	if s.used == nil {
-		return false
-	}
+	if s.used == nil { return false }
 	i := int32(factHash(k)) & s.mask
-	for {
-		if s.used[i] == 0 {
-			return false
-		}
-		if s.keys[i] == k {
-			return true
-		}
+	for  {
+		if s.used[i] == 0 { return false }
+		if s.keys[i] == k { return true }
 		i = (i + 1) & s.mask
 	}
 }
 
-// strSetGrow is strSet for a membership test whose bound is not known when the set
-// is built: it keeps its arena and rehashes at three quarters load. strSet stays
-// fixed on purpose (nothing allocates after construction), so a caller that cannot
-// size the set up front takes this one instead of guessing a bound and probing
-// forever when it is wrong.
-type strSetGrow struct {
+// strSetGrow is strSet for a membership test whose bound is not known when the
+// set is built: it keeps its arena and rehashes at three quarters load. strSet
+// stays fixed on purpose (nothing allocates after construction), so a caller
+// that cannot size the set up front takes this one instead of guessing a bound
+// and probing forever when it is wrong.
+type strSetGrow struct{
 	keys []string
 	used []uint8
 	mask int32
-	n    int32
-	a    *runtime.Arena
+	n int32
+	a *runtime.Arena
 }
 
 func newStrSetGrow(a *runtime.Arena) (s strSetGrow) {
 	s.a = a
 	s.mask = 63
-	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64)*unsafe.Sizeof(""))), 64)
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64) * unsafe.Sizeof(""))), 64)
 	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, 64)), 64)
 	return s
 }
@@ -183,35 +150,27 @@ func (s *strSetGrow) grow() {
 	oldKeys, oldUsed := s.keys, s.used
 	oldLen := int32(len(oldKeys))
 	n := oldLen * 2
-	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(s.a, uintptr(n)*unsafe.Sizeof(""))), n)
+	s.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(s.a, uintptr(n) * unsafe.Sizeof(""))), n)
 	s.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(s.a, uintptr(n))), n)
 	s.mask = n - 1
 	s.n = 0
 	for i := int32(0); i < oldLen; i++ {
-		if oldUsed[i] != 0 {
-			s.add(oldKeys[i])
-		}
+		if oldUsed[i] != 0 { s.add(oldKeys[i]) }
 	}
 }
 
 func (s *strSetGrow) add(k string) {
-	if s.used == nil {
-		panic("strSetGrow: add on an uninitialised set")
-	}
-	if (s.n+1)*4 >= int32(len(s.used))*3 {
-		s.grow()
-	}
+	if s.used == nil { panic("strSetGrow: add on an uninitialised set") }
+	if (s.n + 1) * 4 >= int32(len(s.used)) * 3 { s.grow() }
 	i := int32(factHash(k)) & s.mask
-	for {
+	for  {
 		if s.used[i] == 0 {
 			s.keys[i] = k
 			s.used[i] = 1
 			s.n++
 			return
 		}
-		if s.keys[i] == k {
-			return
-		}
+		if s.keys[i] == k { return }
 		i = (i + 1) & s.mask
 	}
 }
@@ -223,37 +182,31 @@ func (s *strSetGrow) liveAt(i int32) (ok bool) { return s.used[i] != 0 }
 func (s *strSetGrow) keyAt(i int32) (k string) { return s.keys[i] }
 
 func (s *strSetGrow) has(k string) (ok bool) {
-	if s.used == nil {
-		return false
-	}
+	if s.used == nil { return false }
 	i := int32(factHash(k)) & s.mask
-	for {
-		if s.used[i] == 0 {
-			return false
-		}
-		if s.keys[i] == k {
-			return true
-		}
+	for  {
+		if s.used[i] == 0 { return false }
+		if s.keys[i] == k { return true }
 		i = (i + 1) & s.mask
 	}
 }
 
 // strStrGrow is the growing string-to-string table.
-type strStrGrow struct {
-	keys   []string
-	vals   []string
-	used   []uint8
-	mask   int32
-	n      int32
-	a      *runtime.Arena
+type strStrGrow struct{
+	keys []string
+	vals []string
+	used []uint8
+	mask int32
+	n int32
+	a *runtime.Arena
 	noGrow bool
 }
 
 func newStrStrGrow(a *runtime.Arena) (t strStrGrow) {
 	t.a = a
 	t.mask = 63
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64)*unsafe.Sizeof(""))), 64)
-	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64)*unsafe.Sizeof(""))), 64)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64) * unsafe.Sizeof(""))), 64)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(64) * unsafe.Sizeof(""))), 64)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, 64)), 64)
 	return t
 }
@@ -262,48 +215,40 @@ func (t *strStrGrow) grow() {
 	oldKeys, oldVals, oldUsed := t.keys, t.vals, t.used
 	oldLen := int32(len(oldKeys))
 	n := oldLen * 2
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(t.a, uintptr(n)*unsafe.Sizeof(""))), n)
-	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(t.a, uintptr(n)*unsafe.Sizeof(""))), n)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(t.a, uintptr(n) * unsafe.Sizeof(""))), n)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(t.a, uintptr(n) * unsafe.Sizeof(""))), n)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(t.a, uintptr(n))), n)
 	if n >= 4096 {
-		mxutil.WriteStr(2, "    TSG grow to "|mxutil.SimpleItoa(n)|" keys\n")
+		mxutil.WriteStr(2, "    TSG grow to " | mxutil.SimpleItoa(n) | " keys\n")
 	}
 	t.mask = n - 1
 	t.n = 0
 	t.noGrow = true
 	for i := int32(0); i < oldLen; i++ {
-		if oldUsed[i] != 0 {
-			t.set(oldKeys[i], oldVals[i])
-		}
+		if oldUsed[i] != 0 { t.set(oldKeys[i], oldVals[i]) }
 	}
 	t.noGrow = false
 }
 
 // own copies a key into the table's own arena. A key handed in from a caller's
-// frame is a header into memory that dies with that frame, and a table that stores
-// it keeps a dangling string - the probe then compares it and dies inside
-// stringEqual, which is what happened to globalTypes.
+// frame is a header into memory that dies with that frame, and a table that
+// stores it keeps a dangling string - the probe then compares it and dies
+// inside stringEqual, which is what happened to globalTypes.
 func (t *strStrGrow) own(k string) (r string) {
-	if len(k) == 0 {
-		return ""
-	}
+	if len(k) == 0 { return "" }
 	p := runtime.ArenaAlloc(t.a, uintptr(len(k)))
 	dst := unsafe.Slice((*byte)(p), len(k))
-	for i := int32(0); i < int32(len(k)); i++ {
-		dst[i] = k[i]
-	}
+	for i := int32(0); i < int32(len(k)); i++ { dst[i] = k[i] }
 	return string(dst)
 }
 
-func (t *strStrGrow) set(k, v string) {
+func (t *strStrGrow) set(k string, v string) {
 	if t.used == nil {
 		panic("strStrGrow: set on an uninitialised table, key=" | k | " v=" | v)
 	}
-	if !t.noGrow && (t.n+1)*4 >= int32(len(t.used))*3 {
-		t.grow()
-	}
+	if !t.noGrow && (t.n + 1) * 4 >= int32(len(t.used)) * 3 { t.grow() }
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = t.own(k)
 			t.vals[i] = v
@@ -320,43 +265,38 @@ func (t *strStrGrow) set(k, v string) {
 }
 
 // strStrFix is the string-to-string table for a path that runs across domains.
-// strStrGrow reallocates and rehashes on growth, which a reader in another domain
-// can walk into; this one never grows, so a full table panics with its capacity
-// instead of corrupting a concurrent probe. It is the strSet contract with values.
-type strStrFix struct {
+// strStrGrow reallocates and rehashes on growth, which a reader in another
+// domain can walk into; this one never grows, so a full table panics with its
+// capacity instead of corrupting a concurrent probe. It is the strSet contract
+// with values.
+type strStrFix struct{
 	keys []string
 	vals []string
 	used []uint8
 	mask int32
-	n    int32
-	a    *runtime.Arena
+	n int32
+	a *runtime.Arena
 }
 
 func newStrStrFix(a *runtime.Arena, n int32) (t strStrFix) {
 	t.a = a
 	t.mask = n - 1
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
-	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))), n)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))), n)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
 	return t
 }
 
 func (t *strStrFix) own(k string) (r string) {
-	if len(k) == 0 {
-		return ""
-	}
+	if len(k) == 0 { return "" }
 	p := runtime.ArenaAlloc(t.a, uintptr(len(k)))
 	dst := unsafe.Slice((*byte)(p), len(k))
-	for i := int32(0); i < int32(len(k)); i++ {
-		dst[i] = k[i]
-	}
+	for i := int32(0); i < int32(len(k)); i++ { dst[i] = k[i] }
 	return string(dst)
 }
 
-func (t *strStrFix) set(k, v string) {
-	if t.used == nil {
-		panic("strStrFix: set on an uninitialised table")
-	}
+func (t *strStrFix) set(k string, v string) {
+	if t.used == nil { panic("strStrFix: set on an uninitialised table") }
 	i := int32(factHash(k)) & t.mask
 	for probes := int32(0); probes <= t.mask; probes++ {
 		if t.used[i] == 0 {
@@ -376,17 +316,11 @@ func (t *strStrFix) set(k, v string) {
 }
 
 func (t *strStrFix) get2(k string) (v string, ok bool) {
-	if t.used == nil {
-		return "", false
-	}
+	if t.used == nil { return "", false }
 	i := int32(factHash(k)) & t.mask
 	for probes := int32(0); probes <= t.mask; probes++ {
-		if t.used[i] == 0 {
-			return "", false
-		}
-		if t.keys[i] == k {
-			return t.vals[i], true
-		}
+		if t.used[i] == 0 { return "", false }
+		if t.keys[i] == k { return t.vals[i], true }
 		i = (i + 1) & t.mask
 	}
 	return "", false
@@ -398,24 +332,16 @@ func (t *strStrFix) get(k string) (v string) {
 }
 
 func (t *strStrFix) len() (n int32) {
-	if t.used == nil {
-		return 0
-	}
+	if t.used == nil { return 0 }
 	return t.n
 }
 
 func (t *strStrGrow) has(k string) (ok bool) {
-	if t.used == nil {
-		return false
-	}
+	if t.used == nil { return false }
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return false
-		}
-		if t.keys[i] == k {
-			return true
-		}
+	for  {
+		if t.used[i] == 0 { return false }
+		if t.keys[i] == k { return true }
 		i = (i + 1) & t.mask
 	}
 }
@@ -426,39 +352,27 @@ func (t *strStrGrow) get(k string) (v string) {
 }
 
 func (t *strStrGrow) get2(k string) (v string, ok bool) {
-	if t.used == nil {
-		return "", false
-	}
+	if t.used == nil { return "", false }
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return "", false
-		}
-		if t.keys[i] == k {
-			return t.vals[i], true
-		}
+	for  {
+		if t.used[i] == 0 { return "", false }
+		if t.keys[i] == k { return t.vals[i], true }
 		i = (i + 1) & t.mask
 	}
 }
 
 func (t *strStrGrow) len() (n int32) {
-	if t.used == nil {
-		return 0
-	}
+	if t.used == nil { return 0 }
 	return t.n
 }
 
 func (s *strSetGrow) len() (n int32) {
-	if s.used == nil {
-		return 0
-	}
+	if s.used == nil { return 0 }
 	return s.n
 }
 
 func (s *strSet) len() (n int32) {
-	if s.used == nil {
-		return 0
-	}
+	if s.used == nil { return 0 }
 	return s.n
 }
 
@@ -466,11 +380,7 @@ func (s *strSet) len() (n int32) {
 // growable set per row. The rows are indexed by the StrTab slot, so the sets
 // slice never moves under a caller holding a row index; a caller that takes a
 // pointer from setAt must use it before the next row().
-type setByStr struct {
-	idx  mxutil.StrTab
-	sets []strSetGrow
-	a    *runtime.Arena
-}
+type setByStr struct{ idx mxutil.StrTab; sets []strSetGrow; a *runtime.Arena }
 
 func newSetByStr(a *runtime.Arena) (t setByStr) {
 	t.a = a
@@ -479,9 +389,7 @@ func newSetByStr(a *runtime.Arena) (t setByStr) {
 
 // row returns the row for k, creating an empty set for it.
 func (t *setByStr) row(k string) (si int32) {
-	if slot, ok := t.idx.Get(k); ok {
-		return slot
-	}
+	if slot, ok := t.idx.Get(k); ok { return slot }
 	si = int32(len(t.sets))
 	t.idx.Set(k, si)
 	growStrSets(&t.sets, newStrSetGrow(t.a))
@@ -493,16 +401,14 @@ func (t *setByStr) hasRow(k string) (ok bool) {
 	return ok
 }
 
-func (t *setByStr) add(k, v string) {
+func (t *setByStr) add(k string, v string) {
 	si := t.row(k)
 	t.sets[si].add(v)
 }
 
-func (t *setByStr) has(k, v string) (ok bool) {
+func (t *setByStr) has(k string, v string) (ok bool) {
 	si, found := t.idx.Get(k)
-	if !found {
-		return false
-	}
+	if !found { return false }
 	return t.sets[si].has(v)
 }
 
@@ -514,26 +420,24 @@ func (t *setByStr) reset(k string) {
 
 func (t *setByStr) setAt(k string) (s *strSetGrow) {
 	si, found := t.idx.Get(k)
-	if !found {
-		return nil
-	}
+	if !found { return nil }
 	return &t.sets[si]
 }
 
 func (t *setByStr) len() (n int32) { return t.idx.Len() }
 
-type typeStrTab struct {
+type typeStrTab struct{
 	keys []string
 	vals []types.Type
 	used []uint8
 	mask int32
-	n    int32
+	n int32
 }
 
 func newTypeStrTab(a *runtime.Arena, n int32) (t typeStrTab) {
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(""))), n)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))), n)
 	var zero types.Type
-	t.vals = unsafe.Slice((*types.Type)(runtime.ArenaAlloc(a, uintptr(n)*unsafe.Sizeof(zero))), n)
+	t.vals = unsafe.Slice((*types.Type)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(zero))), n)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(n))), n)
 	t.mask = n - 1
 	return t
@@ -545,21 +449,17 @@ func newTypeStrTab(a *runtime.Arena, n int32) (t typeStrTab) {
 func tabFromTable(src *typeByStr) (t typeStrTab) {
 	need := src.len() * 2
 	c := int32(8)
-	for c < need {
-		c = c * 2
-	}
+	for c < need { c = c * 2 }
 	t = newTypeStrTab(runtime.CurrentArena(), c)
 	for si := int32(0); si < src.idx.Slots(); si++ {
-		if k, row, okK := src.rowAt(si); okK {
-			t.set(k, src.vals[row])
-		}
+		if k, row, okK := src.rowAt(si); okK { t.set(k, src.vals[row]) }
 	}
 	return t
 }
 
 func (t *typeStrTab) set(k string, v types.Type) {
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = k
 			t.vals[i] = v
@@ -577,13 +477,9 @@ func (t *typeStrTab) set(k string, v types.Type) {
 
 func (t *typeStrTab) get(k string) (v types.Type, ok bool) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return nil, false
-		}
-		if t.keys[i] == k {
-			return t.vals[i], true
-		}
+	for  {
+		if t.used[i] == 0 { return nil, false }
+		if t.keys[i] == k { return t.vals[i], true }
 		i = (i + 1) & t.mask
 	}
 }
@@ -592,23 +488,21 @@ func (t *typeStrTab) len() (n int32) { return t.n }
 
 type strlist []string
 
-// byteList accumulates [][]byte. add hides the one push, so callers do not carry
-// a slice header they only ever append to.
+// byteList accumulates [][]byte. add hides the one push, so callers do not
+// carry a slice header they only ever append to.
 type byteList [][]byte
 
 func (l byteList) add(v []byte) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := [][]byte{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // bytesBuf accumulates []byte. Distinct from byteList, whose element is []byte.
@@ -617,16 +511,14 @@ type bytesBuf []byte
 func (l bytesBuf) add(v byte) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []byte{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // typeList accumulates types.Type. add hides the one push.
@@ -635,16 +527,14 @@ type typeList []types.Type
 func (l typeList) add(v types.Type) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []types.Type{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // pkgList accumulates *pkgInfo (main.mx's discovered packages).
@@ -653,16 +543,14 @@ type pkgList []*pkgInfo
 func (l pkgList) add(v *pkgInfo) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []*pkgInfo{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // ifaceMethodList accumulates *types.IfaceMethod.
@@ -671,16 +559,14 @@ type ifaceMethodList []*types.IfaceMethod
 func (l ifaceMethodList) add(v *types.IfaceMethod) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []*types.IfaceMethod{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // int32List accumulates int32.
@@ -689,86 +575,79 @@ type int32List []int32
 func (l int32List) add(v int32) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []int32{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // strPairList accumulates strPair (ir_rewrite's string pairs).
 type strPairList []strPair
+
 func (l strPairList) add(v strPair) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []strPair{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // instrList accumulates SSAInstruction.
 type instrList []SSAInstruction
+
 func (l instrList) add(v SSAInstruction) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []SSAInstruction{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // recvWalkList accumulates recvWalkItem (ir_deepcopy's walk stack).
 type recvWalkList []recvWalkItem
+
 func (l recvWalkList) add(v recvWalkItem) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []recvWalkItem{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // allocList accumulates []*SSAAlloc.
 type allocList [][]*SSAAlloc
+
 func (l allocList) add(v []*SSAAlloc) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := [][]*SSAAlloc{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
-
 
 // varList accumulates parameter, result and local variables. add hides the one
 // push, so callers do not carry a slice header they only ever append to.
@@ -777,16 +656,14 @@ type varList []*types.TCVar
 func (l varList) add(v *types.TCVar) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []*types.TCVar{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 // ssaList accumulates SSAValue operands and results. add hides the one push.
@@ -795,50 +672,41 @@ type ssaList []SSAValue
 func (l ssaList) add(v SSAValue) {
 	if len(l) == cap(l) {
 		n := len(l) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []SSAValue{:0:n} // capacity, not length
 		resize(ns, len(l))
 		copy(ns, l)
 		l = ns // the value receiver IS the caller's header
 	}
-	resize(l, len(l)+1)
-	l[len(l)-1] = v
+	resize(l, len(l) + 1)
+	l[len(l) - 1] = v
 }
 
 func (s strlist) add(v string) {
 	if len(s) == cap(s) {
 		n := len(s) * 2
-		if n < 4 {
-			n = 4
-		}
+		if n < 4 { n = 4 }
 		ns := []string{:0:n}
 		resize(ns, len(s))
-		for i := int32(0); i < len(s); i++ {
-			ns[i] = s[i]
-		}
+		for i := int32(0); i < len(s); i++ { ns[i] = s[i] }
 		s = ns
 	}
-	resize(s, len(s)+1)
-	s[len(s)-1] = v
+	resize(s, len(s) + 1)
+	s[len(s) - 1] = v
 }
 
 func irEscapeString(s string) (sv string) {
 	var buf ibuf
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c >= 32 && c < 127 && c != '\\' && c != '"' {
-			buf.add(c)
-		} else {
+		if c >= 32 && c < 127 && c != '\\' && c != '"' { buf.add(c) } else {
 			buf.add('\\')
-			buf.add("0123456789ABCDEF"[c>>4])
-			buf.add("0123456789ABCDEF"[c&0xf])
+			buf.add("0123456789ABCDEF"[c >> 4])
+			buf.add("0123456789ABCDEF"[c & 0xf])
 		}
 	}
 	return string(buf)
 }
-
 
 func irNeedsQuote(s string) (ok bool) {
 	for i := 0; i < len(s); i++ {
@@ -851,55 +719,42 @@ func irNeedsQuote(s string) (ok bool) {
 	return false
 }
 
-func irGlobalSymbol(pkg, name string) (s string) {
+func irGlobalSymbol(pkg string, name string) (s string) {
 	sym := pkg | "." | name
-	if irNeedsQuote(sym) {
-		return irQuoteName(sym)
-	}
+	if irNeedsQuote(sym) { return irQuoteName(sym) }
 	return "@" | sym
 }
 
 // irSymbolSuffix appends suffix to a symbol already rendered by
-// funcSymbol/irGlobalSymbol. The suffix must land INSIDE the quoted
-// identifier: LLVM's quoted form covers the whole name, so appending after
-// `@"a/b"` would place the suffix outside the quotes and clang rejects the
-// module with "expected 'to' after cast value" at the ptrtoint.
-func irSymbolSuffix(sym, suffix string) (s string) {
+// funcSymbol/irGlobalSymbol. The suffix must land INSIDE the quoted identifier:
+// LLVM's quoted form covers the whole name, so appending after `@"a/b"` would
+// place the suffix outside the quotes and clang rejects the module with
+// "expected 'to' after cast value" at the ptrtoint.
+func irSymbolSuffix(sym string, suffix string) (s string) {
 	name := sym
-	if len(name) > 0 && name[0] == '@' {
-		name = name[1:]
-	}
-	if len(name) >= 2 && name[0] == '"' && name[len(name)-1] == '"' {
-		name = name[1 : len(name)-1]
+	if len(name) > 0 && name[0] == '@' { name = name[1:] }
+	if len(name) >= 2 && name[0] == '"' && name[len(name) - 1] == '"' {
+		name = name[1:len(name) - 1]
 	}
 	name = name | suffix
-	if irNeedsQuote(name) {
-		return irQuoteName(name)
-	}
+	if irNeedsQuote(name) { return irQuoteName(name) }
 	return "@" | name
 }
 
-// irQuoteName renders a symbol as an LLVM quoted identifier, escaping the
-// bytes LLVM escapes when it prints a name ("", backslash, control and
-// non-ASCII). Legacy emits every name through go-llvm, which escapes on
-// print; the text emitter has to reproduce those bytes exactly or a name
-// carrying a struct tag (`json:"a"`) terminates its own quote and clang
-// rejects the module.
+// irQuoteName renders a symbol as an LLVM quoted identifier, escaping the bytes
+// LLVM escapes when it prints a name ("", backslash, control and non-ASCII).
+// Legacy emits every name through go-llvm, which escapes on print; the text
+// emitter has to reproduce those bytes exactly or a name carrying a struct tag
+// (`json:"a"`) terminates its own quote and clang rejects the module.
 func irQuoteName(name string) (s string) {
 	return "@\"" | irEscapeString(name) | "\""
 }
 
-
-func needsSret(retType string) (ok bool) {
-	return false
-}
-
+func needsSret(retType string) (ok bool) { return false }
 
 func parseStructFields(s string) (ss []string) {
-	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
-		return nil
-	}
-	inner := s[1 : len(s)-1]
+	if len(s) < 2 || s[0] != '{' || s[len(s) - 1] != '}' { return nil }
+	inner := s[1:len(s) - 1]
 	var fields strlist
 	depth := 0
 	start := int32(0)
@@ -907,96 +762,63 @@ func parseStructFields(s string) (ss []string) {
 	for i := int32(0); i < int32(len(inner)); i++ {
 		ch := inner[i]
 		if ch == '`' {
-			// A struct tag is verbatim between backticks and may contain
-			// the separators used here.
+			// A struct tag is verbatim between backticks and may contain the
+			// separators used here.
 			inTag = !inTag
 			continue
 		}
-		if inTag {
-			continue
-		}
-		if ch == '{' {
-			depth++
-		} else if ch == '}' {
-			depth--
-		} else if ch == ',' && depth == 0 {
+		if inTag { continue }
+		if ch == '{' { depth++ } else if ch == '}' { depth-- } else if ch == ',' && depth == 0 {
 			fv := llvmTrimSpace(string(inner[start:i]))
 			fields.add(fv)
 			start = i + 1
 		}
 	}
 	f := llvmTrimSpace(string(inner[start:]))
-	if f != "" {
-		fields.add(f)
-	}
+	if f != "" { fields.add(f) }
 	return []string(fields)
 }
 
 func llvmTrimSpace(s string) (sv string) {
 	i := int32(0)
-	for i < int32(len(s)) && s[i] == ' ' {
-		i++
-	}
+	for i < int32(len(s)) && s[i] == ' ' { i++ }
 	j := int32(len(s))
-	for j > i && s[j-1] == ' ' {
-		j--
-	}
+	for j > i && s[j - 1] == ' ' { j-- }
 	return string(s[i:j])
 }
 
-
 func looksLikeFloat(s string) (ok bool) {
-	if len(s) == 0 {
-		return false
-	}
-	if s[0] != '-' && s[0] != '+' && (s[0] < '0' || s[0] > '9') {
-		return false
-	}
+	if len(s) == 0 { return false }
+	if s[0] != '-' && s[0] != '+' && (s[0] < '0' || s[0] > '9') { return false }
 	for i := 0; i < len(s); i++ {
-		if s[i] == '.' || s[i] == 'e' || s[i] == 'E' {
-			return true
-		}
+		if s[i] == '.' || s[i] == 'e' || s[i] == 'E' { return true }
 	}
 	return false
 }
 
 func floatLitToInt(s string) (v int64, ok bool) {
-	if len(s) == 0 {
-		return 0, false
-	}
+	if len(s) == 0 { return 0, false }
 	i := 0
 	neg := false
 	if s[0] == '-' {
 		neg = true
 		i = 1
-	} else if s[0] == '+' {
-		i = 1
-	}
+	} else if s[0] == '+' { i = 1 }
 	var intPart int64
 	for ; i < len(s); i++ {
 		ch := s[i]
-		if ch == '_' {
-			continue
-		}
-		if ch < '0' || ch > '9' {
-			break
-		}
-		intPart = intPart*10 + int64(ch-'0')
+		if ch == '_' { continue }
+		if ch < '0' || ch > '9' { break }
+		intPart = intPart * 10 + int64(ch - '0')
 	}
 	var fracDigits int32
 	if i < len(s) && s[i] == '.' {
 		i++
 		for ; i < len(s); i++ {
 			ch := s[i]
-			if ch == '_' {
-				continue
-			}
-			if ch < '0' || ch > '9' {
-				break
-			}
-			if ch != '0' {
-				return 0, false
-			}
+			if ch == '_' { continue }
+			if ch < '0' || ch > '9' { break }
+			if ch != '0' { return 0, false }
 			fracDigits++
 		}
 	}
@@ -1008,54 +830,36 @@ func floatLitToInt(s string) (v int64, ok bool) {
 		if i < len(s) && s[i] == '-' {
 			expNeg = true
 			i++
-		} else if i < len(s) && s[i] == '+' {
-			i++
-		}
+		} else if i < len(s) && s[i] == '+' { i++ }
 		for ; i < len(s); i++ {
 			ch := s[i]
-			if ch < '0' || ch > '9' {
-				break
-			}
-			exp = exp*10 + int32(ch-'0')
+			if ch < '0' || ch > '9' { break }
+			exp = exp * 10 + int32(ch - '0')
 		}
-		if expNeg {
-			return 0, false
-		}
+		if expNeg { return 0, false }
 	}
 	result := intPart
 	for j := 0; j < exp; j++ {
 		result = result * 10
-		if result < 0 {
-			return 0, false
-		}
+		if result < 0 { return 0, false }
 	}
-	if neg {
-		result = -result
-	}
-	if result == 0 {
-		return 0, false
-	}
+	if neg { result = -result }
+	if result == 0 { return 0, false }
 	return result, true
 }
 
 func isConstOperand(s string) (ok bool) {
-	if len(s) == 0 {
-		return false
-	}
+	if len(s) == 0 { return false }
 	return s[0] != '%' && s[0] != '@'
 }
 
 func ensureFloatLit(s string) (sv string) {
-	if len(s) == 0 || s[0] == '%' || s[0] == '@' {
-		return s
-	}
+	if len(s) == 0 || s[0] == '%' || s[0] == '@' { return s }
 	// A hexadecimal float literal (0x1p1023) is already an LLVM float literal
 	// and has no '.'/'e' for the scan below, so it must not get a ".0".
 	hs := 0
-	if s[0] == '-' || s[0] == '+' {
-		hs = 1
-	}
-	if hs+1 < len(s) && s[hs] == '0' && (s[hs+1] == 'x' || s[hs+1] == 'X') {
+	if s[0] == '-' || s[0] == '+' { hs = 1 }
+	if hs + 1 < len(s) && s[hs] == '0' && (s[hs + 1] == 'x' || s[hs + 1] == 'X') {
 		return s
 	}
 	hasDecimal := false
@@ -1065,75 +869,54 @@ func ensureFloatLit(s string) (sv string) {
 			break
 		}
 	}
-	if !hasDecimal {
-		return s | ".0"
-	}
+	if !hasDecimal { return s | ".0" }
 	return s
 }
-
 
 func isBareLiteral(s string) (ok bool) {
 	if len(s) == 0 { return false }
 	return s[0] >= '0' && s[0] <= '9'
 }
 
-
 func parseArrayType(lt string) (count int32, elem string) {
-	if len(lt) < 5 || lt[0] != '[' {
-		return 0, ""
-	}
+	if len(lt) < 5 || lt[0] != '[' { return 0, "" }
 	i := 1
-	for i < len(lt) && lt[i] >= '0' && lt[i] <= '9' {
-		i++
-	}
+	for i < len(lt) && lt[i] >= '0' && lt[i] <= '9' { i++ }
 	n := 0
-	for j := 1; j < i; j++ {
-		n = n*10 + int32(lt[j]-'0')
-	}
-	if i+3 >= len(lt) || lt[i] != ' ' || lt[i+1] != 'x' || lt[i+2] != ' ' {
+	for j := 1; j < i; j++ { n = n * 10 + int32(lt[j] - '0') }
+	if i + 3 >= len(lt) || lt[i] != ' ' || lt[i + 1] != 'x' || lt[i + 2] != ' ' {
 		return 0, ""
 	}
-	et := lt[i+3 : len(lt)-1]
+	et := lt[i + 3:len(lt) - 1]
 	return n, et
 }
 
-
 func isNumericLiteral(s string) (ok bool) {
-	if len(s) == 0 {
-		return false
-	}
+	if len(s) == 0 { return false }
 	c := s[0]
-	if c == '-' && len(s) > 1 {
-		c = s[1]
-	}
+	if c == '-' && len(s) > 1 { c = s[1] }
 	return c >= '0' && c <= '9'
 }
-
 
 func isComparisonOp(op SSAOp) (ok bool) {
 	return op == OpEql || op == OpNeq || op == OpLss || op == OpLeq || op == OpGtr || op == OpGeq
 }
 
-
 func extractTupleField(tupType string, index int32) (s string) {
-	if len(tupType) < 3 || tupType[0] != '{' {
-		return ""
-	}
-	inner := tupType[1 : len(tupType)-1]
+	if len(tupType) < 3 || tupType[0] != '{' { return "" }
+	inner := tupType[1:len(tupType) - 1]
 	depth := 0
 	field := 0
 	start := 0
 	for i := 0; i < len(inner); i++ {
 		c := inner[i]
-		if c == '{' {
-			depth++
-		} else if c == '}' {
-			depth--
-		} else if c == ',' && depth == 0 {
+		if c == '{' { depth++ } else if c == '}' { depth-- } else if c == ',' && depth == 0 {
 			if field == index {
 				sv := inner[start:i]
 				for len(sv) > 0 && sv[0] == ' ' { sv = sv[1:] }
-				for len(sv) > 0 && sv[len(sv)-1] == ' ' { sv = sv[:len(sv)-1] }
+				for len(sv) > 0 && sv[len(sv) - 1] == ' ' {
+					sv = sv[:len(sv) - 1]
+				}
 				return sv
 			}
 			field++
@@ -1143,12 +926,11 @@ func extractTupleField(tupType string, index int32) (s string) {
 	if field == index {
 		sv := inner[start:]
 		for len(sv) > 0 && sv[0] == ' ' { sv = sv[1:] }
-		for len(sv) > 0 && sv[len(sv)-1] == ' ' { sv = sv[:len(sv)-1] }
+		for len(sv) > 0 && sv[len(sv) - 1] == ' ' { sv = sv[:len(sv) - 1] }
 		return sv
 	}
 	return ""
 }
-
 
 func fnv1a64(s string) (h uint64) {
 	h = 14695981039346656037
@@ -1160,89 +942,58 @@ func fnv1a64(s string) (h uint64) {
 }
 
 // hashToIntptr folds a 64-bit FNV-1a hash to intptr width (32-bit on wasm32).
-
-
-
 func underlyingBasic(t types.Type) (b *types.Basic) {
-	if t == nil {
-		return nil
-	}
+	if t == nil { return nil }
 	u := types.SafeUnderlying(t)
-	if u == nil {
-		return nil
-	}
-	b := types.AsBasic(u); ok := b != nil
-	if !ok {
-		return nil
-	}
+	if u == nil { return nil }
+	b := types.AsBasic(u)
+	ok := b != nil
+	if !ok { return nil }
 	return b
 }
 
-func newTCPackageWithUniverse(path, name string) (t *types.TCPackage) {
-	return &types.TCPackage{
-		Path:  path,
-		Name:  name,
-		Scope: types.NewScope(types.Universe),
-	}
+func newTCPackageWithUniverse(path string, name string) (t *types.TCPackage) {
+	return &types.TCPackage{Path: path, Name: name, Scope: types.NewScope(types.Universe)}
 }
 
 func irParseIntWidth(t string) (n int32) {
-	if len(t) < 2 || t[0] != 'i' {
-		return 0
-	}
+	if len(t) < 2 || t[0] != 'i' { return 0 }
 	n := 0
 	for i := 1; i < len(t); i++ {
-		if t[i] < '0' || t[i] > '9' {
-			return 0
-		}
-		n = n*10 + int32(t[i]-'0')
+		if t[i] < '0' || t[i] > '9' { return 0 }
+		n = n * 10 + int32(t[i] - '0')
 	}
 	return n
 }
 
-
 func irItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		buf.add(byte('0' + n%10))
+		buf.add(byte('0' + n % 10))
 		n /= 10
 	}
-	if neg {
-		buf.add('-')
-	}
-	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
+	if neg { buf.add('-') }
+	for i, j := 0, len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
 }
 
 func irItoa64(n int64) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
-	if n < 0 {
-		return "-9223372036854775808"
-	}
+	if neg { n = -n }
+	if n < 0 { return "-9223372036854775808" }
 	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		buf.add(byte('0' + n%10))
+		buf.add(byte('0' + n % 10))
 		n /= 10
 	}
-	if neg {
-		buf.add('-')
-	}
-	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
+	if neg { buf.add('-') }
+	for i, j := 0, len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
@@ -1252,32 +1003,25 @@ func irHex64(v uint64) (s string) {
 	digits := "0123456789ABCDEF"
 	buf := []byte{:16}
 	for i := 15; i >= 0; i-- {
-		buf[i] = digits[v&0xf]
+		buf[i] = digits[v & 0xf]
 		v >>= 4
 	}
 	return string(buf)
 }
 
-
 func irParseInt64(s string) (n int64) {
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c < '0' || c > '9' {
-			break
-		}
-		n = n*10 + int64(c-'0')
+		if c < '0' || c > '9' { break }
+		n = n * 10 + int64(c - '0')
 	}
 	return n
 }
 
 func runeToUTF8(r rune) (s string) {
-	if r < 0 || r > 0x10FFFF {
-		r = 0xFFFD
-	}
+	if r < 0 || r > 0x10FFFF { r = 0xFFFD }
 	var out ibuf
-	if r <= 0x7F {
-		out.add(byte(r))
-	} else if r <= 0x7FF {
+	if r <= 0x7F { out.add(byte(r)) } else if r <= 0x7FF {
 		out.add(byte(0xC0 | (r >> 6)))
 		out.add(byte(0x80 | (r & 0x3F)))
 	} else if r <= 0xFFFF {
@@ -1293,48 +1037,34 @@ func runeToUTF8(r rune) (s string) {
 	return string(out)
 }
 
-
 func simpleItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		buf.add(byte('0' + n%10))
+		buf.add(byte('0' + n % 10))
 		n /= 10
 	}
-	if neg {
-		buf.add('-')
-	}
-	for i, j := 0, len(buf)-1; i < j; i, j = i+1, j-1 {
+	if neg { buf.add('-') }
+	for i, j := 0, len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
 }
 
 func simpleItoa64(n int64) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	buf := ibuf([]byte{:0:20})
 	for n > 0 {
-		buf.add(byte('0' + n%10))
+		buf.add(byte('0' + n % 10))
 		n /= 10
 	}
-	if neg {
-		buf.add('-')
-	}
-	for i, j := int32(0), len(buf)-1; i < j; i, j = i+1, j-1 {
+	if neg { buf.add('-') }
+	for i, j := int32(0), len(buf) - 1; i < j; i, j = i + 1, j - 1 {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
 }
-

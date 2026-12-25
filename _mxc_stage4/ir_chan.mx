@@ -14,13 +14,10 @@ func (e *irEmitter) chanPanicStr() (s string) {
 	return "{ ptr " | e.strConstGlobal(idx) | ", " | ipt | " " | slen | ", " | ipt | " " | slen | " }"
 }
 
-
 func (e *irEmitter) chanElemType(chanType types.Type) (elemT string) {
 	if elem := ssaChanElemType(chanType); elem != nil {
 		et := e.llvmType(elem)
-		if et != "void" && et != "" {
-			return et
-		}
+		if et != "void" && et != "" { return et }
 	}
 	return "i8"
 }
@@ -31,33 +28,24 @@ func (e *irEmitter) chanElemTType(chanType types.Type) (t types.Type) {
 }
 
 // codecIface returns the moxie.Codec interface type. Found by scanning the
-// universe registry for a package-scope "Codec" object whose underlying type
-// is an interface, so the module path does not matter. A named interface type
-// is *Named{Under: *TCInterface}, so unwrap through SafeUnderlying.
+// universe registry for a package-scope "Codec" object whose underlying type is
+// an interface, so the module path does not matter. A named interface type is
+// *Named{Under: *TCInterface}, so unwrap through SafeUnderlying.
 //
-// The moxie package is registered only when the package being compiled (or
-// one of its registered imports) names it, so the scan misses it for a
-// package whose chan element type merely has the two Codec methods. Fall
-// back to the canonical shape in that case: whether a chan op routes through
-// the codec path must not depend on which packages happen to be in the
-// registry.
+// The moxie package is registered only when the package being compiled (or one
+// of its registered imports) names it, so the scan misses it for a package
+// whose chan element type merely has the two Codec methods. Fall back to the
+// canonical shape in that case: whether a chan op routes through the codec path
+// must not depend on which packages happen to be in the registry.
 func (e *irEmitter) codecIface() (t *types.TCInterface) {
 	for rsi := int32(0); rsi < cctx.universe.Registry.Rows(); rsi++ {
-		if cctx.universe.Registry.DeadAt(rsi) {
-			continue
-		}
+		if cctx.universe.Registry.DeadAt(rsi) { continue }
 		pkg := cctx.universe.Registry.RowAt(rsi)
-		if pkg == nil || pkg.Scope == nil {
-			continue
-		}
+		if pkg == nil || pkg.Scope == nil { continue }
 		obj := pkg.Scope.Lookup("Codec")
-		if obj == nil {
-			continue
-		}
+		if obj == nil { continue }
 		ot := types.ObjectType(obj)
-		if iface := types.AsTCInterface(ot); iface != nil {
-			return iface
-		}
+		if iface := types.AsTCInterface(ot); iface != nil { return iface }
 		if named := types.AsNamed(ot); named != nil {
 			if iface := types.AsTCInterface(types.SafeUnderlying(named.Type())); iface != nil {
 				return iface
@@ -69,33 +57,22 @@ func (e *irEmitter) codecIface() (t *types.TCInterface) {
 
 // synthCodecIface builds moxie.Codec from its fixed shape:
 //
-//	EncodeTo(w io.Writer) error
-//	DecodeFrom(r io.Reader) error
+// 	EncodeTo(w io.Writer) error 	DecodeFrom(r io.Reader) error
 //
 // io is always registered when a package can declare these methods (the
 // signatures name it), and error lives in the universe.
 func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
 	ioPkg := cctx.universe.LookupByName("io")
-	if ioPkg == nil || ioPkg.Scope == nil {
-		return nil
-	}
+	if ioPkg == nil || ioPkg.Scope == nil { return nil }
 	wObj := ioPkg.Scope.Lookup("Writer")
 	rObj := ioPkg.Scope.Lookup("Reader")
-	if wObj == nil || rObj == nil || cctx.universe.Error == nil {
-		return nil
-	}
+	if wObj == nil || rObj == nil || cctx.universe.Error == nil { return nil }
 	wT := types.ObjectType(wObj)
 	rT := types.ObjectType(rObj)
 	errT := types.ObjectType(cctx.universe.Error.Object())
-	if wT == nil || rT == nil || errT == nil {
-		return nil
-	}
-	encSig := types.NewSignature(nil,
-		types.NewTuple(types.NewTCVar(nil, "w", wT)),
-		types.NewTuple(types.NewTCVar(nil, "", errT)), false)
-	decSig := types.NewSignature(nil,
-		types.NewTuple(types.NewTCVar(nil, "r", rT)),
-		types.NewTuple(types.NewTCVar(nil, "", errT)), false)
+	if wT == nil || rT == nil || errT == nil { return nil }
+	encSig := types.NewSignature(nil, types.NewTuple(types.NewTCVar(nil, "w", wT)), types.NewTuple(types.NewTCVar(nil, "", errT)), false)
+	decSig := types.NewSignature(nil, types.NewTuple(types.NewTCVar(nil, "r", rT)), types.NewTuple(types.NewTCVar(nil, "", errT)), false)
 	methods := ifaceMethodList{:0:2}
 	methods.add(types.NewTCIfaceMethod("EncodeTo", encSig))
 	methods.add(types.NewTCIfaceMethod("DecodeFrom", decSig))
@@ -108,16 +85,10 @@ func (e *irEmitter) synthCodecIface() (iface *types.TCInterface) {
 // moxie.Codec. Mirrors the legacy elemTypeImplementsCodec: value- and
 // pointer-receiver method sets both count.
 func (e *irEmitter) elemImplementsCodec(t types.Type) (implements bool) {
-	if ch := types.AsTCChan(types.SafeUnderlying(t)); ch != nil {
-		t = ch.Elem
-	}
+	if ch := types.AsTCChan(types.SafeUnderlying(t)); ch != nil { t = ch.Elem }
 	codec := e.codecIface()
-	if codec == nil {
-		return false
-	}
-	if types.Implements(t, codec) {
-		return true
-	}
+	if codec == nil { return false }
+	if types.Implements(t, codec) { return true }
 	return types.Implements(types.NewPointer(t).Type(), codec)
 }
 
@@ -128,10 +99,26 @@ func (e *irEmitter) emitCodecIface(elemType types.Type, valPtr string) (reg stri
 	typeid := e.typeIDHash(types.NewPointer(elemType).Type())
 	e.nextReg++
 	t1 := "%codec" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" undef, ") ; e.w(e.intptrType()) ; e.w(" ") ; e.w(typeid) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(t1)
+	e.w(" = insertvalue ")
+	e.w(ity)
+	e.w(" undef, ")
+	e.w(e.intptrType())
+	e.w(" ")
+	e.w(typeid)
+	e.w(", 0\n")
 	e.nextReg++
 	reg = "%codec" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(ity) ; e.w(" ") ; e.w(t1) ; e.w(", ptr ") ; e.w(valPtr) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = insertvalue ")
+	e.w(ity)
+	e.w(" ")
+	e.w(t1)
+	e.w(", ptr ")
+	e.w(valPtr)
+	e.w(", 1\n")
 	return reg
 }
 
@@ -150,47 +137,93 @@ func (e *irEmitter) emitChanRecv(u *SSAUnOp) {
 
 // emitExtentChanRecv is the recv for a self-contained element: the frame is
 // copied straight into the receiver's slot. runtime.chanRecv routes a
-// spawn-bound channel to PipeChanRecvRaw, the receiving half of the extent path.
+// spawn-bound channel to PipeChanRecvRaw, the receiving half of the extent
+// path.
 func (e *irEmitter) emitExtentChanRecv(u *SSAUnOp) {
 	reg := e.regName(ssaMake(unsafe.Pointer(u)))
 	elemType := e.chanElemType((u.X).SSAType())
 	ch := e.operand(u.X)
 	opType := "{ptr, ptr, i32, ptr}"
-
 	e.nextReg++
 	valAlloca := "%chanrv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemType) ; e.w("\n")
-	e.w("  store ") ; e.w(elemType) ; e.w(" zeroinitializer, ptr ") ; e.w(valAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(elemType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(valAlloca)
+	e.w("\n")
 	e.nextReg++
 	opAlloca := "%chanrop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
 	e.nextReg++
 	okReg := "%chanrok" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(okReg) ; e.w(" = call i1 @runtime.chanRecv(ptr ") ; e.w(ch) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(okReg)
+	e.w(" = call i1 @runtime.chanRecv(ptr ")
+	e.w(ch)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.chanRecv", "i1", "ptr, ptr, ptr")
-
 	if u.CommaOk {
 		e.nextReg++
 		loadedVal := "%chanrlv" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(loadedVal) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
-
+		e.w("  ")
+		e.w(loadedVal)
+		e.w(" = load ")
+		e.w(elemType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 		tupleType := "{" | elemType | ", i1}"
 		e.nextReg++
 		t1 := "%chanrt1_" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" zeroinitializer, ") ; e.w(elemType) ; e.w(" ") ; e.w(loadedVal) ; e.w(", 0\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" ") ; e.w(t1) ; e.w(", i1 ") ; e.w(okReg) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(t1)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" zeroinitializer, ")
+		e.w(elemType)
+		e.w(" ")
+		e.w(loadedVal)
+		e.w(", 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" ")
+		e.w(t1)
+		e.w(", i1 ")
+		e.w(okReg)
+		e.w(", 1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = load ")
+		e.w(elemType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
 }
 
 // chanElemType returns the element type of a channel's static type.
-func chanElemType(t types.Type) (tv types.Type) {
-	return ssaChanElemType(t)
-}
+func chanElemType(t types.Type) (tv types.Type) { return ssaChanElemType(t) }
 
 // elemNeedsReloc reports whether a channel element's bytes are NOT the message:
 // the element holds a reference into an arena (a pointer, slice, string, map or
@@ -213,9 +246,7 @@ func chanElemType(t types.Type) (tv types.Type) {
 // typeAccess, answers this and the return protocol's question.
 func elemNeedsReloc(t types.Type) (ok bool) {
 	raw, _, known := typeAccess(t)
-	if !known {
-		return true
-	}
+	if !known { return true }
 	return raw
 }
 
@@ -226,7 +257,11 @@ func (e *irEmitter) emitTypeDescFor(t types.Type) (reg string) {
 	tn := e.reflectTypeName(t)
 	e.nextReg++
 	reg = "%chtd" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(reg) ; e.w(" = bitcast ptr ") ; e.w(irQuoteName(tn)) ; e.w(" to ptr\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = bitcast ptr ")
+	e.w(irQuoteName(tn))
+	e.w(" to ptr\n")
 	return reg
 }
 
@@ -239,30 +274,55 @@ func (e *irEmitter) emitStructuralChanSend(s *SSASend) {
 	ch := e.operand(s.Chan)
 	val := e.operand(s.X)
 	opType := "{ptr, ptr, i32, ptr}"
-
 	e.nextReg++
 	valAlloca := "%chanssv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemTType) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemTType)
+	e.w("\n")
 	valSrcType := e.llvmType((s.X).SSAType())
 	resolved := e.resolvedType(s.X, valSrcType)
-	if resolved != valSrcType {
-		valSrcType = resolved
-	}
+	if resolved != valSrcType { valSrcType = resolved }
 	if valSrcType == elemTType {
-		e.w("  store ") ; e.w(elemTType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(elemTType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	} else {
-		e.w("  store ") ; e.w(valSrcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(valSrcType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
-
 	td := e.emitTypeDescFor(elemType)
-
 	e.nextReg++
 	opAlloca := "%chanssop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
-	e.w("  call void @runtime.ChanSendStructural(ptr ") ; e.w(ch) ; e.w(", ptr ") ; e.w(td) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
+	e.w("  call void @runtime.ChanSendStructural(ptr ")
+	e.w(ch)
+	e.w(", ptr ")
+	e.w(td)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.ChanSendStructural", "void", "ptr, ptr, ptr, ptr")
 }
 
@@ -273,28 +333,52 @@ func (e *irEmitter) emitExtentChanSend(s *SSASend, elemType string) {
 	ch := e.operand(s.Chan)
 	val := e.operand(s.X)
 	opType := "{ptr, ptr, i32, ptr}"
-
 	e.nextReg++
 	valAlloca := "%chansv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemType) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemType)
+	e.w("\n")
 	valSrcType := e.llvmType((s.X).SSAType())
 	resolved := e.resolvedType(s.X, valSrcType)
-	if resolved != valSrcType {
-		valSrcType = resolved
-	}
+	if resolved != valSrcType { valSrcType = resolved }
 	if valSrcType == elemType {
-		e.w("  store ") ; e.w(elemType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(elemType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	} else {
-		e.w("  store ") ; e.w(valSrcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(valSrcType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
-
 	e.nextReg++
 	opAlloca := "%chansop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
-	e.w("  call void @runtime.chanSend(ptr ") ; e.w(ch) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
+	e.w("  call void @runtime.chanSend(ptr ")
+	e.w(ch)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.chanSend", "void", "ptr, ptr, ptr")
 }
 
@@ -307,35 +391,84 @@ func (e *irEmitter) emitStructuralChanRecv(u *SSAUnOp) {
 	elemTType := e.chanElemType((u.X).SSAType())
 	ch := e.operand(u.X)
 	opType := "{ptr, ptr, i32, ptr}"
-
 	e.nextReg++
 	valAlloca := "%chanrsv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemTType) ; e.w("\n")
-	e.w("  store ") ; e.w(elemTType) ; e.w(" zeroinitializer, ptr ") ; e.w(valAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemTType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(elemTType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(valAlloca)
+	e.w("\n")
 	td := e.emitTypeDescFor(elemType)
-
 	e.nextReg++
 	opAlloca := "%chanrsop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
 	e.nextReg++
 	okReg := "%chanrsok" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(okReg) ; e.w(" = call i1 @runtime.ChanRecvStructural(ptr ") ; e.w(ch) ; e.w(", ptr ") ; e.w(td) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(okReg)
+	e.w(" = call i1 @runtime.ChanRecvStructural(ptr ")
+	e.w(ch)
+	e.w(", ptr ")
+	e.w(td)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.ChanRecvStructural", "i1", "ptr, ptr, ptr, ptr")
-
 	if u.CommaOk {
 		e.nextReg++
 		loadedVal := "%chanrslv" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(loadedVal) ; e.w(" = load ") ; e.w(elemTType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  ")
+		e.w(loadedVal)
+		e.w(" = load ")
+		e.w(elemTType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 		tupleType := "{" | elemTType | ", i1}"
 		e.nextReg++
 		t1 := "%chanrst1_" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" zeroinitializer, ") ; e.w(elemTType) ; e.w(" ") ; e.w(loadedVal) ; e.w(", 0\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" ") ; e.w(t1) ; e.w(", i1 ") ; e.w(okReg) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(t1)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" zeroinitializer, ")
+		e.w(elemTType)
+		e.w(" ")
+		e.w(loadedVal)
+		e.w(", 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" ")
+		e.w(t1)
+		e.w(", i1 ")
+		e.w(okReg)
+		e.w(", 1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(elemTType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = load ")
+		e.w(elemTType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
 }
 
@@ -352,107 +485,206 @@ func (e *irEmitter) emitChanSend(s *SSASend) {
 	e.emitStructuralChanSend(s)
 }
 
-// emitCodecChanRecv emits the dual-path chan recv for a chan whose element
-// type implements moxie.Codec. Calls runtime.ChanRecvDual with a Codec
-// interface wrapping *T; the runtime dispatches on the channel's concurrency
-// the ring-codec path or the in-runtime queue.
+// emitCodecChanRecv emits the dual-path chan recv for a chan whose element type
+// implements moxie.Codec. Calls runtime.ChanRecvDual with a Codec interface
+// wrapping *T; the runtime dispatches on the channel's concurrency the
+// ring-codec path or the in-runtime queue.
 func (e *irEmitter) emitCodecChanRecv(u *SSAUnOp) {
 	reg := e.regName(ssaMake(unsafe.Pointer(u)))
 	elemType := e.chanElemType((u.X).SSAType())
 	ch := e.operand(u.X)
 	opType := "{ptr, ptr, i32, ptr}"
 	ity := e.ifaceType()
-
 	e.nextReg++
 	valAlloca := "%chanrv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemType) ; e.w("\n")
-	e.w("  store ") ; e.w(elemType) ; e.w(" zeroinitializer, ptr ") ; e.w(valAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(elemType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(valAlloca)
+	e.w("\n")
 	codecReg := e.emitCodecIface(e.chanElemTType((u.X).SSAType()), valAlloca)
-
 	e.nextReg++
 	opAlloca := "%chanrop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
 	e.nextReg++
 	okReg := "%chanrok" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(okReg) ; e.w(" = call i1 @runtime.ChanRecvDual(ptr ") ; e.w(ch) ; e.w(", ") ; e.w(ity) ; e.w(" ") ; e.w(codecReg) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(okReg)
+	e.w(" = call i1 @runtime.ChanRecvDual(ptr ")
+	e.w(ch)
+	e.w(", ")
+	e.w(ity)
+	e.w(" ")
+	e.w(codecReg)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.ChanRecvDual", "i1", "ptr, " | ity | ", ptr, ptr")
-
 	if u.CommaOk {
 		e.nextReg++
 		loadedVal := "%chanrlv" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(loadedVal) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
-
+		e.w("  ")
+		e.w(loadedVal)
+		e.w(" = load ")
+		e.w(elemType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 		tupleType := "{" | elemType | ", i1}"
 		e.nextReg++
 		t1 := "%chanrt1_" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(t1) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" zeroinitializer, ") ; e.w(elemType) ; e.w(" ") ; e.w(loadedVal) ; e.w(", 0\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(tupleType) ; e.w(" ") ; e.w(t1) ; e.w(", i1 ") ; e.w(okReg) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(t1)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" zeroinitializer, ")
+		e.w(elemType)
+		e.w(" ")
+		e.w(loadedVal)
+		e.w(", 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = insertvalue ")
+		e.w(tupleType)
+		e.w(" ")
+		e.w(t1)
+		e.w(", i1 ")
+		e.w(okReg)
+		e.w(", 1\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(elemType) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = load ")
+		e.w(elemType)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
 }
 
-// emitCodecChanSend emits the dual-path chan send for a chan whose element
-// type implements moxie.Codec.
+// emitCodecChanSend emits the dual-path chan send for a chan whose element type
+// implements moxie.Codec.
 func (e *irEmitter) emitCodecChanSend(s *SSASend) {
 	elemType := e.chanElemType((s.Chan).SSAType())
 	ch := e.operand(s.Chan)
 	val := e.operand(s.X)
 	opType := "{ptr, ptr, i32, ptr}"
 	ity := e.ifaceType()
-
 	e.nextReg++
 	valAlloca := "%chansv" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(valAlloca) ; e.w(" = alloca ") ; e.w(elemType) ; e.w("\n")
-
+	e.w("  ")
+	e.w(valAlloca)
+	e.w(" = alloca ")
+	e.w(elemType)
+	e.w("\n")
 	valSrcType := e.llvmType((s.X).SSAType())
 	resolved := e.resolvedType(s.X, valSrcType)
-	if resolved != valSrcType {
-		valSrcType = resolved
-	}
+	if resolved != valSrcType { valSrcType = resolved }
 	if valSrcType == elemType {
-		e.w("  store ") ; e.w(elemType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(elemType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	} else {
-		e.w("  store ") ; e.w(valSrcType) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w("\n")
+		e.w("  store ")
+		e.w(valSrcType)
+		e.w(" ")
+		e.w(val)
+		e.w(", ptr ")
+		e.w(valAlloca)
+		e.w("\n")
 	}
-
 	codecReg := e.emitCodecIface(e.chanElemTType((s.Chan).SSAType()), valAlloca)
-
 	e.nextReg++
 	opAlloca := "%chansop" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(opAlloca) ; e.w(" = alloca ") ; e.w(opType) ; e.w("\n")
-	e.w("  store ") ; e.w(opType) ; e.w(" zeroinitializer, ptr ") ; e.w(opAlloca) ; e.w("\n")
-
-	e.w("  call void @runtime.ChanSendDual(ptr ") ; e.w(ch) ; e.w(", ") ; e.w(ity) ; e.w(" ") ; e.w(codecReg) ; e.w(", ptr ") ; e.w(valAlloca) ; e.w(", ptr ") ; e.w(opAlloca) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(opAlloca)
+	e.w(" = alloca ")
+	e.w(opType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(opType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(opAlloca)
+	e.w("\n")
+	e.w("  call void @runtime.ChanSendDual(ptr ")
+	e.w(ch)
+	e.w(", ")
+	e.w(ity)
+	e.w(" ")
+	e.w(codecReg)
+	e.w(", ptr ")
+	e.w(valAlloca)
+	e.w(", ptr ")
+	e.w(opAlloca)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.ChanSendDual", "void", "ptr, " | ity | ", ptr, ptr")
 }
 
-// emitSelectFrame stores the frame-format words of a select state: the element's
-// codec when its type has one, the structural codec's type descriptor when it
-// does not, and nothing at all for a self-contained element, whose extent is the
-// message. dest is the value slot the frame encodes from (send) or decodes into
-// (receive).
+// emitSelectFrame stores the frame-format words of a select state: the
+// element's codec when its type has one, the structural codec's type descriptor
+// when it does not, and nothing at all for a self-contained element, whose
+// extent is the message. dest is the value slot the frame encodes from (send)
+// or decodes into (receive).
 func (e *irEmitter) emitSelectFrame(st *SSASelectState, dest string, gep string) {
 	elemT := e.chanElemTType((st.Chan).SSAType())
-	if !elemNeedsReloc(elemT) {
-		return
-	}
+	if !elemNeedsReloc(elemT) { return }
 	if e.elemImplementsCodec((st.Chan).SSAType()) {
 		e.nextReg++
 		cGep := "%selcg" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(cGep) ; e.w(" = getelementptr inbounds ") ; e.w("{ptr, ptr, ") ; e.w(e.ifaceType()) ; e.w(", ptr}, ptr ") ; e.w(gep) ; e.w(", i32 0, i32 2\n")
+		e.w("  ")
+		e.w(cGep)
+		e.w(" = getelementptr inbounds ")
+		e.w("{ptr, ptr, ")
+		e.w(e.ifaceType())
+		e.w(", ptr}, ptr ")
+		e.w(gep)
+		e.w(", i32 0, i32 2\n")
 		codec := e.emitCodecIface(elemT, dest)
-		e.w("  store ") ; e.w(e.ifaceType()) ; e.w(" ") ; e.w(codec) ; e.w(", ptr ") ; e.w(cGep) ; e.w("\n")
+		e.w("  store ")
+		e.w(e.ifaceType())
+		e.w(" ")
+		e.w(codec)
+		e.w(", ptr ")
+		e.w(cGep)
+		e.w("\n")
 		return
 	}
 	td := e.emitTypeDescFor(elemT)
 	e.nextReg++
 	tGep := "%seltg" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(tGep) ; e.w(" = getelementptr inbounds ") ; e.w("{ptr, ptr, ") ; e.w(e.ifaceType()) ; e.w(", ptr}, ptr ") ; e.w(gep) ; e.w(", i32 0, i32 3\n")
-	e.w("  store ptr ") ; e.w(td) ; e.w(", ptr ") ; e.w(tGep) ; e.w("\n")
+	e.w("  ")
+	e.w(tGep)
+	e.w(" = getelementptr inbounds ")
+	e.w("{ptr, ptr, ")
+	e.w(e.ifaceType())
+	e.w(", ptr}, ptr ")
+	e.w(gep)
+	e.w(", i32 0, i32 3\n")
+	e.w("  store ptr ")
+	e.w(td)
+	e.w(", ptr ")
+	e.w(tGep)
+	e.w("\n")
 }
 
 func (e *irEmitter) emitSelect(s *SSASelect) {
@@ -479,179 +711,340 @@ func (e *irEmitter) emitSelect(s *SSASelect) {
 	// element (extent) and for every local arm.
 	stateType := "{ptr, ptr, " | e.ifaceType() | ", ptr}"
 	opType := "{ptr, ptr, i32, ptr}" // channelOp
-
 	// Find largest recv element type for recvbuf.
 	maxElemType := "i8"
 	for _, st := range s.States {
 		if st.Dir == SelectDirRecv && !ssaIsNil(st.Chan) {
 			et := e.chanElemType((st.Chan).SSAType())
-			if et != "i8" {
-				maxElemType = et
-			}
+			if et != "i8" { maxElemType = et }
 		}
 	}
-
 	// Alloca recvbuf.
 	e.nextReg++
 	recvbuf := "%selrb" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(recvbuf) ; e.w(" = alloca ") ; e.w(maxElemType) ; e.w("\n")
-	e.w("  store ") ; e.w(maxElemType) ; e.w(" zeroinitializer, ptr ") ; e.w(recvbuf) ; e.w("\n")
-
+	e.w("  ")
+	e.w(recvbuf)
+	e.w(" = alloca ")
+	e.w(maxElemType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(maxElemType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(recvbuf)
+	e.w("\n")
 	// Alloca states array.
 	statesArrayType := "[" | irItoa(nStates) | " x " | stateType | "]"
 	e.nextReg++
 	statesArr := "%selst" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(statesArr) ; e.w(" = alloca ") ; e.w(statesArrayType) ; e.w("\n")
-	e.w("  store ") ; e.w(statesArrayType) ; e.w(" zeroinitializer, ptr ") ; e.w(statesArr) ; e.w("\n")
-
+	e.w("  ")
+	e.w(statesArr)
+	e.w(" = alloca ")
+	e.w(statesArrayType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(statesArrayType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(statesArr)
+	e.w("\n")
 	// Fill each state.
 	for i, st := range s.States {
 		ch := "null"
-		if !ssaIsNil(st.Chan) {
-			ch = e.operand(st.Chan)
-		}
+		if !ssaIsNil(st.Chan) { ch = e.operand(st.Chan) }
 		e.nextReg++
 		gep := "%selgep" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(gep) ; e.w(" = getelementptr inbounds ") ; e.w(stateType)
-		e.w(", ptr ") ; e.w(statesArr) ; e.w(", i32 ") ; e.w(irItoa(int32(i))) ; e.w("\n")
-
+		e.w("  ")
+		e.w(gep)
+		e.w(" = getelementptr inbounds ")
+		e.w(stateType)
+		e.w(", ptr ")
+		e.w(statesArr)
+		e.w(", i32 ")
+		e.w(irItoa(int32(i)))
+		e.w("\n")
 		// Store ch at field 0.
 		e.nextReg++
 		chGep := "%selch" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(chGep) ; e.w(" = getelementptr inbounds ") ; e.w(stateType)
-		e.w(", ptr ") ; e.w(gep) ; e.w(", i32 0, i32 0\n")
-		e.w("  store ptr ") ; e.w(ch) ; e.w(", ptr ") ; e.w(chGep) ; e.w("\n")
-
+		e.w("  ")
+		e.w(chGep)
+		e.w(" = getelementptr inbounds ")
+		e.w(stateType)
+		e.w(", ptr ")
+		e.w(gep)
+		e.w(", i32 0, i32 0\n")
+		e.w("  store ptr ")
+		e.w(ch)
+		e.w(", ptr ")
+		e.w(chGep)
+		e.w("\n")
 		// Store value at field 1 (nil for recv, ptr for send).
 		e.nextReg++
 		valGep := "%selval" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(valGep) ; e.w(" = getelementptr inbounds ") ; e.w(stateType)
-		e.w(", ptr ") ; e.w(gep) ; e.w(", i32 0, i32 1\n")
+		e.w("  ")
+		e.w(valGep)
+		e.w(" = getelementptr inbounds ")
+		e.w(stateType)
+		e.w(", ptr ")
+		e.w(gep)
+		e.w(", i32 0, i32 1\n")
 		if st.Dir == SelectDirSend && !ssaIsNil(st.Send) {
 			// Alloca for send value.
 			sendElemType := e.chanElemType((st.Chan).SSAType())
 			sendVal := e.operand(st.Send)
 			e.nextReg++
 			svAlloca := "%selsv" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(svAlloca) ; e.w(" = alloca ") ; e.w(sendElemType) ; e.w("\n")
-			e.w("  store ") ; e.w(sendElemType) ; e.w(" ") ; e.w(sendVal) ; e.w(", ptr ") ; e.w(svAlloca) ; e.w("\n")
-			e.w("  store ptr ") ; e.w(svAlloca) ; e.w(", ptr ") ; e.w(valGep) ; e.w("\n")
+			e.w("  ")
+			e.w(svAlloca)
+			e.w(" = alloca ")
+			e.w(sendElemType)
+			e.w("\n")
+			e.w("  store ")
+			e.w(sendElemType)
+			e.w(" ")
+			e.w(sendVal)
+			e.w(", ptr ")
+			e.w(svAlloca)
+			e.w("\n")
+			e.w("  store ptr ")
+			e.w(svAlloca)
+			e.w(", ptr ")
+			e.w(valGep)
+			e.w("\n")
 			e.emitSelectFrame(st, svAlloca, gep)
 		} else {
-			e.w("  store ptr null, ptr ") ; e.w(valGep) ; e.w("\n")
+			e.w("  store ptr null, ptr ")
+			e.w(valGep)
+			e.w("\n")
 			if st.Dir == SelectDirRecv && !ssaIsNil(st.Chan) {
 				e.emitSelectFrame(st, recvbuf, gep)
 			}
 		}
 	}
-
 	// Build states slice: {ptr, ipt len, ipt cap}.
 	e.nextReg++
 	statesSlice := "%selss" | irItoa(e.nextReg)
 	nStr := irItoa(nStates)
-	e.w("  ") ; e.w(statesSlice) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" zeroinitializer, ptr ") ; e.w(statesArr) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(statesSlice)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" zeroinitializer, ptr ")
+	e.w(statesArr)
+	e.w(", 0\n")
 	e.nextReg++
 	ss2 := "%selss" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(ss2) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(statesSlice) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(nStr) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(ss2)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(statesSlice)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(nStr)
+	e.w(", 1\n")
 	e.nextReg++
 	ss3 := "%selss" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(ss3) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(ss2) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(nStr) ; e.w(", 2\n")
-
+	e.w("  ")
+	e.w(ss3)
+	e.w(" = insertvalue ")
+	e.w(sty)
+	e.w(" ")
+	e.w(ss2)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(nStr)
+	e.w(", 2\n")
 	// Alloca ops array (only needed for blocking select).
 	opsArrayType := "[" | irItoa(nStates) | " x " | opType | "]"
 	e.nextReg++
 	opsArr := "%selops" | irItoa(e.nextReg)
 	if s.Blocking {
-		e.w("  ") ; e.w(opsArr) ; e.w(" = alloca ") ; e.w(opsArrayType) ; e.w("\n")
-		e.w("  store ") ; e.w(opsArrayType) ; e.w(" zeroinitializer, ptr ") ; e.w(opsArr) ; e.w("\n")
+		e.w("  ")
+		e.w(opsArr)
+		e.w(" = alloca ")
+		e.w(opsArrayType)
+		e.w("\n")
+		e.w("  store ")
+		e.w(opsArrayType)
+		e.w(" zeroinitializer, ptr ")
+		e.w(opsArr)
+		e.w("\n")
 	} else {
-		e.w("  ") ; e.w(opsArr) ; e.w(" = alloca ") ; e.w(opType) ; e.w(" ; unused\n")
+		e.w("  ")
+		e.w(opsArr)
+		e.w(" = alloca ")
+		e.w(opType)
+		e.w(" ; unused\n")
 	}
-
 	// Build ops slice.
 	e.nextReg++
 	opsSlice := "%selos" | irItoa(e.nextReg)
 	if s.Blocking {
-		e.w("  ") ; e.w(opsSlice) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" zeroinitializer, ptr ") ; e.w(opsArr) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(opsSlice)
+		e.w(" = insertvalue ")
+		e.w(sty)
+		e.w(" zeroinitializer, ptr ")
+		e.w(opsArr)
+		e.w(", 0\n")
 		e.nextReg++
 		os2 := "%selos" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(os2) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(opsSlice) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(nStr) ; e.w(", 1\n")
+		e.w("  ")
+		e.w(os2)
+		e.w(" = insertvalue ")
+		e.w(sty)
+		e.w(" ")
+		e.w(opsSlice)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(nStr)
+		e.w(", 1\n")
 		e.nextReg++
 		os3 := "%selos" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(os3) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" ") ; e.w(os2) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(nStr) ; e.w(", 2\n")
+		e.w("  ")
+		e.w(os3)
+		e.w(" = insertvalue ")
+		e.w(sty)
+		e.w(" ")
+		e.w(os2)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(nStr)
+		e.w(", 2\n")
 		opsSlice = os3
 	} else {
 		// Non-blocking: pass empty slice (len=0).
-		e.w("  ") ; e.w(opsSlice) ; e.w(" = insertvalue ") ; e.w(sty) ; e.w(" zeroinitializer, ptr null, 0\n")
+		e.w("  ")
+		e.w(opsSlice)
+		e.w(" = insertvalue ")
+		e.w(sty)
+		e.w(" zeroinitializer, ptr null, 0\n")
 	}
-
 	// Frame root map: the compiler-built array and the call that publishes it
 	// for the whole park, so a compaction can see and rewrite this frame's
 	// pointer slots.
 	if nRoots := int32(len(s.Roots)); nRoots > 0 {
-		total := int32(1) + 3*nRoots
-		for _, r := range s.Roots {
-			total += r.Words
-		}
+		total := int32(1) + 3 * nRoots
+		for _, r := range s.Roots { total += r.Words }
 		arr := "%selroot" | irItoa(e.nextReg)
 		arrType := "[" | irItoa(total) | " x " | ipt | "]"
-		e.w("  ") ; e.w(arr) ; e.w(" = alloca ") ; e.w(arrType) ; e.w("\n")
+		e.w("  ")
+		e.w(arr)
+		e.w(" = alloca ")
+		e.w(arrType)
+		e.w("\n")
 		e.emitRootStore(arr, arrType, 0, ipt, irItoa(nRoots))
-		base := int32(1) + 3*nRoots
+		base := int32(1) + 3 * nRoots
 		for i, r := range s.Roots {
-			e.emitRootStore(arr, arrType, 1+3*int32(i), ipt, irItoa(r.Kind))
-			e.emitRootStore(arr, arrType, 2+3*int32(i), ipt, irItoa(r.Off))
-			e.emitRootStore(arr, arrType, 3+3*int32(i), ipt, irItoa(r.Words))
-			if r.Words == 0 {
-				continue
-			}
+			e.emitRootStore(arr, arrType, 1 + 3 * int32(i), ipt, irItoa(r.Kind))
+			e.emitRootStore(arr, arrType, 2 + 3 * int32(i), ipt, irItoa(r.Off))
+			e.emitRootStore(arr, arrType, 3 + 3 * int32(i), ipt, irItoa(r.Words))
+			if r.Words == 0 { continue }
 			sv := e.nextReg2("selv")
-			e.w("  ") ; e.w(sv) ; e.w(" = load ") ; e.w(e.llvmType(r.Typ)) ; e.w(", ptr ") ; e.w(e.operand(r.Val)) ; e.w("\n")
+			e.w("  ")
+			e.w(sv)
+			e.w(" = load ")
+			e.w(e.llvmType(r.Typ))
+			e.w(", ptr ")
+			e.w(e.operand(r.Val))
+			e.w("\n")
 			if r.Kind == 1 {
 				st := e.llvmType(r.Typ)
 				f0 := e.nextReg2("self")
-				e.w("  ") ; e.w(f0) ; e.w(" = extractvalue ") ; e.w(st) ; e.w(" ") ; e.w(sv) ; e.w(", 0\n")
+				e.w("  ")
+				e.w(f0)
+				e.w(" = extractvalue ")
+				e.w(st)
+				e.w(" ")
+				e.w(sv)
+				e.w(", 0\n")
 				i0 := e.nextReg2("seli")
-				e.w("  ") ; e.w(i0) ; e.w(" = ptrtoint ptr ") ; e.w(f0) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
+				e.w("  ")
+				e.w(i0)
+				e.w(" = ptrtoint ptr ")
+				e.w(f0)
+				e.w(" to ")
+				e.w(ipt)
+				e.w("\n")
 				f1 := e.nextReg2("self")
-				e.w("  ") ; e.w(f1) ; e.w(" = extractvalue ") ; e.w(st) ; e.w(" ") ; e.w(sv) ; e.w(", 1\n")
+				e.w("  ")
+				e.w(f1)
+				e.w(" = extractvalue ")
+				e.w(st)
+				e.w(" ")
+				e.w(sv)
+				e.w(", 1\n")
 				f2 := e.nextReg2("self")
-				e.w("  ") ; e.w(f2) ; e.w(" = extractvalue ") ; e.w(st) ; e.w(" ") ; e.w(sv) ; e.w(", 2\n")
-				e.emitRootStore(arr, arrType, base+r.Off, ipt, i0)
-				e.emitRootStore(arr, arrType, base+r.Off+1, ipt, f1)
-				e.emitRootStore(arr, arrType, base+r.Off+2, ipt, f2)
+				e.w("  ")
+				e.w(f2)
+				e.w(" = extractvalue ")
+				e.w(st)
+				e.w(" ")
+				e.w(sv)
+				e.w(", 2\n")
+				e.emitRootStore(arr, arrType, base + r.Off, ipt, i0)
+				e.emitRootStore(arr, arrType, base + r.Off + 1, ipt, f1)
+				e.emitRootStore(arr, arrType, base + r.Off + 2, ipt, f2)
 			} else {
 				i0 := e.nextReg2("seli")
-				e.w("  ") ; e.w(i0) ; e.w(" = ptrtoint ptr ") ; e.w(sv) ; e.w(" to ") ; e.w(ipt) ; e.w("\n")
-				e.emitRootStore(arr, arrType, base+r.Off, ipt, i0)
+				e.w("  ")
+				e.w(i0)
+				e.w(" = ptrtoint ptr ")
+				e.w(sv)
+				e.w(" to ")
+				e.w(ipt)
+				e.w("\n")
+				e.emitRootStore(arr, arrType, base + r.Off, ipt, i0)
 			}
 		}
-		e.w("  call void @runtime.RootMapEnter(ptr ") ; e.w(arr) ; e.w(", ptr null)\n")
+		e.w("  call void @runtime.RootMapEnter(ptr ")
+		e.w(arr)
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.RootMapEnter", "void", "ptr")
 		s.RootArr = arr
 		s.RootTotal = total
 	}
-
-	// Call runtime.chanSelect(recvbuf ptr, states slice, ops slice) -> {i32, i1}.
+	// Call runtime.chanSelect(recvbuf ptr, states slice, ops slice) -> {i32,
+	// i1}.
 	e.nextReg++
 	selResult := "%selres" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(selResult) ; e.w(" = call {i32, i1} @runtime.chanSelect(ptr ") ; e.w(recvbuf)
-	e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(ss3)
-	e.w(", ") ; e.w(sty) ; e.w(" ") ; e.w(opsSlice) ; e.w(", ptr null)\n")
+	e.w("  ")
+	e.w(selResult)
+	e.w(" = call {i32, i1} @runtime.chanSelect(ptr ")
+	e.w(recvbuf)
+	e.w(", ")
+	e.w(sty)
+	e.w(" ")
+	e.w(ss3)
+	e.w(", ")
+	e.w(sty)
+	e.w(" ")
+	e.w(opsSlice)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.chanSelect", "{i32, i1}", "ptr, " | sty | ", " | sty)
 	if len(s.Roots) > 0 {
 		e.w("  call void @runtime.RootMapLeave(ptr null)\n")
 		e.declareRuntime("runtime.RootMapLeave", "void", "")
 	}
-
 	// Extract index and ok from runtime result.
 	e.nextReg++
 	selIdx := "%selidx" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(selIdx) ; e.w(" = extractvalue {i32, i1} ") ; e.w(selResult) ; e.w(", 0\n")
+	e.w("  ")
+	e.w(selIdx)
+	e.w(" = extractvalue {i32, i1} ")
+	e.w(selResult)
+	e.w(", 0\n")
 	e.nextReg++
 	selOk := "%selok" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(selOk) ; e.w(" = extractvalue {i32, i1} ") ; e.w(selResult) ; e.w(", 1\n")
-
+	e.w("  ")
+	e.w(selOk)
+	e.w(" = extractvalue {i32, i1} ")
+	e.w(selResult)
+	e.w(", 1\n")
 	// Build the SSA result tuple: {i32, i1, recvElem0, recvElem1, ...}.
 	// Index 0 = selected index (i32), index 1 = recvOk (i1).
 	// Index 2+ = received value for each recv case (loaded from recvbuf).
@@ -663,17 +1056,28 @@ func (e *irEmitter) emitSelect(s *SSASelect) {
 		}
 	}
 	tupType = tupType | "}"
-
 	// Start building tuple.
 	e.nextReg++
 	tup := "%selt" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(tup) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" zeroinitializer, i32 ") ; e.w(selIdx) ; e.w(", 0\n")
-
+	e.w("  ")
+	e.w(tup)
+	e.w(" = insertvalue ")
+	e.w(tupType)
+	e.w(" zeroinitializer, i32 ")
+	e.w(selIdx)
+	e.w(", 0\n")
 	e.nextReg++
 	tup2 := "%selt" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(tup2) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(tup) ; e.w(", i1 ") ; e.w(selOk) ; e.w(", 1\n")
+	e.w("  ")
+	e.w(tup2)
+	e.w(" = insertvalue ")
+	e.w(tupType)
+	e.w(" ")
+	e.w(tup)
+	e.w(", i1 ")
+	e.w(selOk)
+	e.w(", 1\n")
 	prev := tup2
-
 	// For each recv state, load from recvbuf and insert at tuple index 2+.
 	tupIdx := int32(2)
 	for _, st := range s.States {
@@ -681,36 +1085,79 @@ func (e *irEmitter) emitSelect(s *SSASelect) {
 			et := e.chanElemType((st.Chan).SSAType())
 			e.nextReg++
 			rv := "%selrv" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(rv) ; e.w(" = load ") ; e.w(et) ; e.w(", ptr ") ; e.w(recvbuf) ; e.w("\n")
+			e.w("  ")
+			e.w(rv)
+			e.w(" = load ")
+			e.w(et)
+			e.w(", ptr ")
+			e.w(recvbuf)
+			e.w("\n")
 			e.nextReg++
 			next := "%selt" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(next) ; e.w(" = insertvalue ") ; e.w(tupType) ; e.w(" ") ; e.w(prev) ; e.w(", ") ; e.w(et) ; e.w(" ") ; e.w(rv) ; e.w(", ") ; e.w(irItoa(tupIdx)) ; e.w("\n")
+			e.w("  ")
+			e.w(next)
+			e.w(" = insertvalue ")
+			e.w(tupType)
+			e.w(" ")
+			e.w(prev)
+			e.w(", ")
+			e.w(et)
+			e.w(" ")
+			e.w(rv)
+			e.w(", ")
+			e.w(irItoa(tupIdx))
+			e.w("\n")
 			prev = next
 			tupIdx++
 		}
 	}
-
 	// Map the select SSA value to the final tuple register.
 	e.allocTypes.set(ssaMake(unsafe.Pointer(s)), tupType)
 	e.valName.set(ssaMake(unsafe.Pointer(s)), prev)
 }
 
 // emitRootStore stores one word of the frame root array.
-func (e *irEmitter) emitRootStore(arr, arrType string, idx int32, ipt, val string) {
+func (e *irEmitter) emitRootStore(arr string, arrType string, idx int32, ipt string, val string) {
 	e.nextReg++
 	gep := "%selrg" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(gep) ; e.w(" = getelementptr inbounds ") ; e.w(arrType)
-	e.w(", ptr ") ; e.w(arr) ; e.w(", i32 0, i32 ") ; e.w(irItoa(idx)) ; e.w("\n")
-	e.w("  store ") ; e.w(ipt) ; e.w(" ") ; e.w(val) ; e.w(", ptr ") ; e.w(gep) ; e.w("\n")
+	e.w("  ")
+	e.w(gep)
+	e.w(" = getelementptr inbounds ")
+	e.w(arrType)
+	e.w(", ptr ")
+	e.w(arr)
+	e.w(", i32 0, i32 ")
+	e.w(irItoa(idx))
+	e.w("\n")
+	e.w("  store ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(val)
+	e.w(", ptr ")
+	e.w(gep)
+	e.w("\n")
 }
 
 // emitRootLoadWord loads one word of the frame root array into a register.
-func (e *irEmitter) emitRootLoadWord(arr, arrType string, idx int32, ipt string) (reg string) {
+func (e *irEmitter) emitRootLoadWord(arr string, arrType string, idx int32, ipt string) (reg string) {
 	gep := e.nextReg2("selrl")
-	e.w("  ") ; e.w(gep) ; e.w(" = getelementptr inbounds ") ; e.w(arrType)
-	e.w(", ptr ") ; e.w(arr) ; e.w(", i32 0, i32 ") ; e.w(irItoa(idx)) ; e.w("\n")
+	e.w("  ")
+	e.w(gep)
+	e.w(" = getelementptr inbounds ")
+	e.w(arrType)
+	e.w(", ptr ")
+	e.w(arr)
+	e.w(", i32 0, i32 ")
+	e.w(irItoa(idx))
+	e.w("\n")
 	reg = e.nextReg2("selrw")
-	e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(ipt) ; e.w(", ptr ") ; e.w(gep) ; e.w("\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = load ")
+	e.w(ipt)
+	e.w(", ptr ")
+	e.w(gep)
+	e.w("\n")
 	return reg
 }
 
@@ -724,26 +1171,76 @@ func (e *irEmitter) emitRootLoad(r *SSARootLoad) {
 	t := e.llvmType((ssaMake(unsafe.Pointer(r))).SSAType())
 	ipt := e.intptrType()
 	root := r.Sel.Roots[r.Idx]
-	base := int32(1) + 3*int32(len(r.Sel.Roots)) + root.Off
+	base := int32(1) + 3 * int32(len(r.Sel.Roots)) + root.Off
 	arr := r.Sel.RootArr
 	arrType := "[" | irItoa(r.Sel.RootTotal) | " x " | ipt | "]"
 	if root.Kind == 1 {
 		s0 := e.emitRootLoadWord(arr, arrType, base, ipt)
 		p0 := e.nextReg2("selrp")
-		e.w("  ") ; e.w(p0) ; e.w(" = inttoptr ") ; e.w(ipt) ; e.w(" ") ; e.w(s0) ; e.w(" to ptr\n")
-		w1 := e.emitRootLoadWord(arr, arrType, base+1, ipt)
-		w2 := e.emitRootLoadWord(arr, arrType, base+2, ipt)
+		e.w("  ")
+		e.w(p0)
+		e.w(" = inttoptr ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(s0)
+		e.w(" to ptr\n")
+		w1 := e.emitRootLoadWord(arr, arrType, base + 1, ipt)
+		w2 := e.emitRootLoadWord(arr, arrType, base + 2, ipt)
 		r1 := e.nextReg2("selrv")
-		e.w("  ") ; e.w(r1) ; e.w(" = insertvalue ") ; e.w(t) ; e.w(" undef, ptr ") ; e.w(p0) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(r1)
+		e.w(" = insertvalue ")
+		e.w(t)
+		e.w(" undef, ptr ")
+		e.w(p0)
+		e.w(", 0\n")
 		r2 := e.nextReg2("selrv")
-		e.w("  ") ; e.w(r2) ; e.w(" = insertvalue ") ; e.w(t) ; e.w(" ") ; e.w(r1) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(w1) ; e.w(", 1\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = insertvalue ") ; e.w(t) ; e.w(" ") ; e.w(r2) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(w2) ; e.w(", 2\n")
-		e.w("  store ") ; e.w(t) ; e.w(" ") ; e.w(reg) ; e.w(", ptr ") ; e.w(e.operand(root.Val)) ; e.w("\n")
+		e.w("  ")
+		e.w(r2)
+		e.w(" = insertvalue ")
+		e.w(t)
+		e.w(" ")
+		e.w(r1)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(w1)
+		e.w(", 1\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = insertvalue ")
+		e.w(t)
+		e.w(" ")
+		e.w(r2)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(w2)
+		e.w(", 2\n")
+		e.w("  store ")
+		e.w(t)
+		e.w(" ")
+		e.w(reg)
+		e.w(", ptr ")
+		e.w(e.operand(root.Val))
+		e.w("\n")
 		return
 	}
 	pw0 := e.emitRootLoadWord(arr, arrType, base, ipt)
-	e.w("  ") ; e.w(reg) ; e.w(" = inttoptr ") ; e.w(ipt) ; e.w(" ") ; e.w(pw0) ; e.w(" to ptr\n")
-	e.w("  store ") ; e.w(t) ; e.w(" ") ; e.w(reg) ; e.w(", ptr ") ; e.w(e.operand(root.Val)) ; e.w("\n")
+	e.w("  ")
+	e.w(reg)
+	e.w(" = inttoptr ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(pw0)
+	e.w(" to ptr\n")
+	e.w("  store ")
+	e.w(t)
+	e.w(" ")
+	e.w(reg)
+	e.w(", ptr ")
+	e.w(e.operand(root.Val))
+	e.w("\n")
 }
 
 func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
@@ -753,9 +1250,7 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	var elem types.Type
 	if ch := types.AsTCChan(types.SafeUnderlying((ssaMake(unsafe.Pointer(m))).SSAType())); ch != nil && (ch.Elem != nil) {
 		et := e.llvmType(ch.Elem)
-		if et != "void" && et != "" {
-			elemType = et
-		}
+		if et != "void" && et != "" { elemType = et }
 		elem = ch.Elem
 	}
 	if w := opaquePointerPath(elem, 0); w != "" {
@@ -763,51 +1258,72 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	}
 	e.nextReg++
 	elemSz := "%mc" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(elemSz) ; e.w(" = ptrtoint ptr getelementptr (")
-	e.w(elemType) ; e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
+	e.w("  ")
+	e.w(elemSz)
+	e.w(" = ptrtoint ptr getelementptr (")
+	e.w(elemType)
+	e.w(", ptr null, i32 1) to ")
+	e.w(ipt)
+	e.w("\n")
 	bufSz := "0"
-	if !ssaIsNil(m.Size) {
-		bufSz = e.sextToIpt(m.Size, e.operand(m.Size))
-	}
+	if !ssaIsNil(m.Size) { bufSz = e.sextToIpt(m.Size, e.operand(m.Size)) }
 	budget := int32(4096)
 	budgetReg := ""
 	if elem != nil {
 		budget = e.frameBudget(elem, nil, 0)
-		if budget > 16<<20 {
+		if budget > 16 << 20 {
 			reportCompileError("spawn: " | types.TypeString(elem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 			budget = 16 << 20
 		}
 	}
 	if !ssaIsNil(m.Budget) {
-		// `chan T{depth, bytes}` states the frame budget in the declaration, and
-		// it may be a run-time expression so relay policy read from config can
-		// size the ring. A constant over the ceiling is caught here; a computed
-		// one is caught by the send's frame-budget check.
+		// `chan T{depth, bytes}` states the frame budget in the declaration,
+		// and it may be a run-time expression so relay policy read from config
+		// can size the ring. A constant over the ceiling is caught here; a
+		// computed one is caught by the send's frame-budget check.
 		if c := (*SSAConst)(asSSAConst(m.Budget)); c != nil {
-			if ci := types.AsConstInt(c.val); ci != nil && (ci != nil && ci.V > 16<<20) {
+			if ci := types.AsConstInt(c.val); ci != nil && (ci != nil && ci.V > 16 << 20) {
 				reportCompileError("spawn: channel frame budget is over the 16MB maximum")
 			}
 		}
 		budgetReg = e.sextToIpt(m.Budget, e.operand(m.Budget))
 	}
 	note := ""
-	if elem != nil {
-		note = e.frameNote(elem, "", "")
-	}
+	if elem != nil { note = e.frameNote(elem, "", "") }
 	notePtr := "ptr null"
 	noteLen := "0"
 	if len(note) > 0 {
 		notePtr = "ptr " | e.strConstGlobal(e.addStringConst(note))
 		noteLen = irItoa64(int64(len(note)))
 	}
-	e.w("  ") ; e.w(reg) ; e.w(" = call ptr @runtime.chanMake(")
-	e.w(ipt) ; e.w(" ") ; e.w(elemSz) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(bufSz)
+	e.w("  ")
+	e.w(reg)
+	e.w(" = call ptr @runtime.chanMake(")
+	e.w(ipt)
+	e.w(" ")
+	e.w(elemSz)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(bufSz)
 	if budgetReg != "" {
-		e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(budgetReg)
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(budgetReg)
 	} else {
-		e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(irItoa(budget))
+		e.w(", ")
+		e.w(ipt)
+		e.w(" ")
+		e.w(irItoa(budget))
 	}
-	e.w(", ") ; e.w(notePtr) ; e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(noteLen) ; e.w(", ptr null)\n")
+	e.w(", ")
+	e.w(notePtr)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(noteLen)
+	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.chanMake", "ptr", ipt | ", " | ipt | ", " | ipt | ", ptr, " | ipt)
 	// The channel's storage is the runtime allocator's; the byte size is not
 	// known here, so the site is counted with a zero size.
@@ -815,8 +1331,8 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 }
 
 // opaquePointerPath reports where t carries an unsafe.Pointer the codec will
-// not follow - "raw.unsafe.Pointer", "[]unsafe.Pointer", "*unsafe.Pointer" -
-// or "" when it carries none. This is the BOUNDARY test, and the criterion is
+// not follow - "raw.unsafe.Pointer", "[]unsafe.Pointer", "*unsafe.Pointer" - or
+// "" when it carries none. This is the BOUNDARY test, and the criterion is
 // OPACITY, not boundability: `unsafe.Pointer` is a basic kind to the codec
 // (codecEncodeValue writes its eight bytes raw and never follows), so a value
 // carrying one across a channel, a spawn or an export copies an ADDRESS into
@@ -829,33 +1345,27 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 // Structs, arrays, slices and pointers are walked because the codec follows
 // each of them and then stops at the unsafe pointer inside.
 func opaquePointerPath(t types.Type, depth int32) (where string) {
-	if t == nil || depth > 16 {
-		return ""
-	}
+	if t == nil || depth > 16 { return "" }
 	if u := types.AsBasic(types.SafeUnderlying(t)); u != nil {
-		if u.Kind == types.UnsafePointer {
-			return "unsafe.Pointer"
-		}
+		if u.Kind == types.UnsafePointer { return "unsafe.Pointer" }
 	}
 	if u := types.AsPointer(types.SafeUnderlying(t)); u != nil {
-		if w := opaquePointerPath(u.Base, depth+1); w != "" {
-			return "*" | w
-		}
+		if w := opaquePointerPath(u.Base, depth + 1); w != "" { return "*" | w }
 	}
 	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
-		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
+		if w := opaquePointerPath(u.Elem, depth + 1); w != "" {
 			return "[]" | w
 		}
 	}
 	if u := types.AsArray(types.SafeUnderlying(t)); u != nil {
-		if w := opaquePointerPath(u.Elem, depth+1); w != "" {
+		if w := opaquePointerPath(u.Elem, depth + 1); w != "" {
 			return "[" | irItoa64(u.Len) | "]" | w
 		}
 	}
 	if u := types.AsTCStruct(types.SafeUnderlying(t)); u != nil {
 		for i := int32(0); i < u.NumFields(); i++ {
 			f := u.Field(i)
-			if w := opaquePointerPath(f.Typ, depth+1); w != "" {
+			if w := opaquePointerPath(f.Typ, depth + 1); w != "" {
 				return f.Name | "." | w
 			}
 		}
@@ -873,20 +1383,18 @@ func opaquePointerCrossing(what string, t types.Type, w string) (msg string) {
 // frameBudget is an upper bound, in bytes, on the structural encoding of one
 // value of type t as written by codecEncodeValue: a tag byte per non-basic
 // value, a varint count (at most 5 bytes for a uint32), then the payload. A
-// slice, string or map dimension takes its count from the enclosing field's
-// cap tag, which states ELEMENTS of that dimension (bytes for a byte/string
-// leaf); an unstated dimension is one memory page. The value sizes the shared
-// ring a spawn channel carries, so a dimension that cannot be bounded at all
-// (channel, interface, function, type parameter) is an error, never a guess.
+// slice, string or map dimension takes its count from the enclosing field's cap
+// tag, which states ELEMENTS of that dimension (bytes for a byte/string leaf);
+// an unstated dimension is one memory page. The value sizes the shared ring a
+// spawn channel carries, so a dimension that cannot be bounded at all (channel,
+// interface, function, type parameter) is an error, never a guess.
 func (e *irEmitter) frameBudget(t types.Type, dims []int64, di int32) (n int32) {
 	n = e.frameBudgetDepth(t, dims, di, 0)
-	// The ring must hold whichever representation the element uses: the
-	// compact structural encoding, or the offset frame (a memory image plus a
-	// 4-byte magic). The offset sizer is the codec's own; a new representation
-	// adds a sizer here rather than editing this formula twice.
-	if om := e.offsetFrameMax(t, dims); om > n {
-		n = om
-	}
+	// The ring must hold whichever representation the element uses: the compact
+	// structural encoding, or the offset frame (a memory image plus a 4-byte
+	// magic). The offset sizer is the codec's own; a new representation adds a
+	// sizer here rather than editing this formula twice.
+	if om := e.offsetFrameMax(t, dims); om > n { n = om }
 	return n
 }
 
@@ -894,7 +1402,7 @@ func (e *irEmitter) frameBudget(t types.Type, dims []int64, di int32) (n int32) 
 // scalars and string/[]byte, or a struct of only those.
 // offsetScalarOrText reports a scalar (integer, float, bool) or text.
 func offsetScalarOrText(b *types.Basic) (ok bool) {
-	return b.Info&types.IsString != 0 || b.Info&types.IsInteger != 0 || b.Info&types.IsFloat != 0 || b.Kind == types.Bool
+	return b.Info & types.IsString != 0 || b.Info & types.IsInteger != 0 || b.Info & types.IsFloat != 0 || b.Kind == types.Bool
 }
 
 // offsetBytesType reports Moxie text. The type model spells string/[]byte as
@@ -902,9 +1410,7 @@ func offsetScalarOrText(b *types.Basic) (ok bool) {
 // the runtime's KindBytes does.
 func offsetBytesType(t types.Type) (ok bool) {
 	u := types.SafeUnderlying(t)
-	if b := types.AsBasic(u); b != nil {
-		return b.Info&types.IsString != 0
-	}
+	if b := types.AsBasic(u); b != nil { return b.Info & types.IsString != 0 }
 	if sl := types.AsSlice(u); sl != nil {
 		if eb := types.AsBasic(types.SafeUnderlying(sl.Elem)); eb != nil {
 			return eb.Kind == types.Uint8
@@ -920,25 +1426,18 @@ func offsetIsStruct(u types.Type) (ok bool) {
 
 func offsetEligibleType(t types.Type) (ok bool) {
 	u := types.SafeUnderlying(t)
-	if tt := types.AsBasic(u); tt != nil {
-		return offsetScalarOrText(tt)
-	}
-	if tt := types.AsSlice(u); tt != nil {
-		return offsetBytesType(tt.Type())
-	}
+	if tt := types.AsBasic(u); tt != nil { return offsetScalarOrText(tt) }
+	if tt := types.AsSlice(u); tt != nil { return offsetBytesType(tt.Type()) }
 	if tt := types.AsTCStruct(u); tt != nil {
 		for i := int32(0); i < tt.NumFields(); i++ {
 			fu := types.SafeUnderlying(tt.Field(i).Typ)
-			fb := types.AsBasic(fu); isB := fb != nil
+			fb := types.AsBasic(fu)
+			isB := fb != nil
 			if isB {
-				if !offsetScalarOrText(fb) {
-					return false
-				}
+				if !offsetScalarOrText(fb) { return false }
 				continue
 			}
-			if !offsetBytesType(fu) {
-				return false
-			}
+			if !offsetBytesType(fu) { return false }
 		}
 		return true
 	}
@@ -950,34 +1449,25 @@ func offsetEligibleType(t types.Type) (ok bool) {
 // its cap (4096 for an unstated dimension). Unknown values of the size walk
 // under-count, so this mirrors frameBudget's over-estimate policy.
 func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
-	if !offsetEligibleType(t) {
-		return 0
-	}
+	if !offsetEligibleType(t) { return 0 }
 	n = 4 + typeDescSize(t)
 	u := types.SafeUnderlying(t)
 	if !offsetIsStruct(u) {
 		if offsetBytesType(u) {
 			c := budgetDim(dims, 0)
-			if c == 0 {
-				c = 4096
-			}
+			if c == 0 { c = 4096 }
 			n += int32(c)
 		}
 		return n
 	}
-	st := types.AsTCStruct(u); isS := st != nil
-	if !isS {
-		return 0
-	}
+	st := types.AsTCStruct(u)
+	isS := st != nil
+	if !isS { return 0 }
 	for i := int32(0); i < st.NumFields(); i++ {
 		fu := types.SafeUnderlying(st.Field(i).Typ)
-		if !offsetBytesType(fu) {
-			continue
-		}
+		if !offsetBytesType(fu) { continue }
 		c := budgetDim(budgetTagCounts(st.Tag(i)), 0)
-		if c == 0 {
-			c = 4096
-		}
+		if c == 0 { c = 4096 }
 		n += int32(c)
 	}
 	return n
@@ -987,22 +1477,14 @@ func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
 // cycle (a struct pointing at itself) would otherwise recurse until the stack
 // dies; past the bound the walk counts one page, which can only over-estimate.
 func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth int32) (n int32) {
-	if depth > 48 {
-		return 4096
-	}
-	if t == nil {
-		return 4096
-	}
+	if depth > 48 { return 4096 }
+	if t == nil { return 4096 }
 	u := types.SafeUnderlying(t)
-	if u == nil {
-		u = t
-	}
+	if u == nil { u = t }
 	if ut := types.AsBasic(u); ut != nil {
-		if ut.Info&types.IsString != 0 {
+		if ut.Info & types.IsString != 0 {
 			c := budgetDim(dims, di)
-			if c == 0 {
-				c = 4096
-			}
+			if c == 0 { c = 4096 }
 			// tag + varint length + varint capacity + bytes
 			return int32(1 + 10 + c)
 		}
@@ -1011,54 +1493,54 @@ func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth
 	}
 	if ut := types.AsSlice(u); ut != nil {
 		if c := budgetDim(dims, di); c > 0 {
-			return int32(1 + 10 + c*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
+			return int32(1 + 10 + c * int64(e.frameBudgetDepth(ut.Elem, dims, di + 1, depth + 1)))
 		}
 		return 1 + 10 + 4096
 	}
 	if ut := types.AsArray(u); ut != nil {
-		return int32(1 + 10 + ut.Len*int64(e.frameBudgetDepth(ut.Elem, dims, di+1, depth+1)))
+		return int32(1 + 10 + ut.Len * int64(e.frameBudgetDepth(ut.Elem, dims, di + 1, depth + 1)))
 	}
 	if ut := types.AsPointer(u); ut != nil {
-		return 1 + e.frameBudgetDepth(ut.Base, dims, di, depth+1)
+		return 1 + e.frameBudgetDepth(ut.Base, dims, di, depth + 1)
 	}
 	if ut := types.AsTCMap(u); ut != nil {
 		if c := budgetDim(dims, di); c > 0 {
-			return int32(1 + 5 + c*int64(e.frameBudgetDepth(ut.Key, nil, 0, depth+1)+e.frameBudgetDepth(ut.Elem, nil, 0, depth+1)))
+			return int32(1 + 5 + c * int64(e.frameBudgetDepth(ut.Key, nil, 0, depth + 1) + e.frameBudgetDepth(ut.Elem, nil, 0, depth + 1)))
 		}
 		return 1 + 5 + 4096
 	}
 	if ut := types.AsTCStruct(u); ut != nil {
 		n = 1 + 5
 		for i := int32(0); i < ut.NumFields(); i++ {
-			n += e.frameBudgetDepth(ut.Field(i).Typ, budgetTagCounts(ut.Tag(i)), 0, depth+1)
+			n += e.frameBudgetDepth(ut.Field(i).Typ, budgetTagCounts(ut.Tag(i)), 0, depth + 1)
 		}
 		return n
 	}
 	if ut := types.AsTCChan(u); ut != nil {
 		// Not sizeable, and not legal in a spawn frame either: the spawn
-		// validator refuses those types by name, so the budget is not the
-		// gate. Counting one page keeps the number an over-estimate instead of
+		// validator refuses those types by name, so the budget is not the gate.
+		// Counting one page keeps the number an over-estimate instead of
 		// crashing the compiler while it prints a diagnostic for every channel
 		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
 	}
 	if ut := types.AsTCInterface(u); ut != nil {
 		// Not sizeable, and not legal in a spawn frame either: the spawn
-		// validator refuses those types by name, so the budget is not the
-		// gate. Counting one page keeps the number an over-estimate instead of
+		// validator refuses those types by name, so the budget is not the gate.
+		// Counting one page keeps the number an over-estimate instead of
 		// crashing the compiler while it prints a diagnostic for every channel
 		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
 	}
 	if ut := types.AsSignature(u); ut != nil {
 		// Not sizeable, and not legal in a spawn frame either: the spawn
-		// validator refuses those types by name, so the budget is not the
-		// gate. Counting one page keeps the number an over-estimate instead of
+		// validator refuses those types by name, so the budget is not the gate.
+		// Counting one page keeps the number an over-estimate instead of
 		// crashing the compiler while it prints a diagnostic for every channel
 		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
 	}
 	if ut := types.AsTypeParam(u); ut != nil {
 		// Not sizeable, and not legal in a spawn frame either: the spawn
-		// validator refuses those types by name, so the budget is not the
-		// gate. Counting one page keeps the number an over-estimate instead of
+		// validator refuses those types by name, so the budget is not the gate.
+		// Counting one page keeps the number an over-estimate instead of
 		// crashing the compiler while it prints a diagnostic for every channel
 		// it sees (the walk runs for EVERY make(chan), not only spawn ones).
 	}
@@ -1067,9 +1549,7 @@ func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth
 
 // budgetDim is the stated element count for dimension di, or 0 when unstated.
 func budgetDim(dims []int64, di int32) (n int64) {
-	if di >= 0 && di < int32(len(dims)) {
-		return dims[di]
-	}
+	if di >= 0 && di < int32(len(dims)) { return dims[di] }
 	return 0
 }
 
@@ -1090,33 +1570,23 @@ func budgetBasicWidth(k types.BasicKind) (n int32) {
 // unstated, which takes the page default.
 func budgetTagCounts(tag string) (dims []int64) {
 	i := mxsrc.LIndex(tag, []byte("cap:\""))
-	if i < 0 {
-		return nil
-	}
-	rest := tag[i+5:]
-	if j := mxsrc.LIndexByte(rest, '"'); j >= 0 {
-		rest = rest[:j]
-	}
+	if i < 0 { return nil }
+	rest := tag[i + 5:]
+	if j := mxsrc.LIndexByte(rest, '"'); j >= 0 { rest = rest[:j] }
 	start := int32(0)
 	n := int32(0)
 	for k := int32(0); k <= len(rest); k++ {
-		if k < len(rest) && rest[k] != ',' {
-			continue
-		}
+		if k < len(rest) && rest[k] != ',' { continue }
 		c := budgetParseCount(rest[start:k])
 		start = k + 1
-		if c <= 0 {
-			continue
-		}
+		if c <= 0 { continue }
 		if n >= cap(dims) {
 			old := dims
 			dims = []int64{:n + 4}
-			for j := int32(0); j < n; j++ {
-				dims[j] = old[j]
-			}
+			for j := int32(0); j < n; j++ { dims[j] = old[j] }
 			dims = resize(dims, n)
 		}
-		dims = resize(dims, n+1)
+		dims = resize(dims, n + 1)
 		dims[n] = c
 		n++
 	}
@@ -1127,10 +1597,8 @@ func budgetParseCount(s []byte) (n int64) {
 	s = mxsrc.LTrimSpace(s)
 	for i := int32(0); i < len(s); i++ {
 		c := s[i]
-		if c < '0' || c > '9' {
-			return 0
-		}
-		n = n*10 + int64(c-'0')
+		if c < '0' || c > '9' { return 0 }
+		n = n * 10 + int64(c - '0')
 	}
 	return n
 }
@@ -1139,69 +1607,51 @@ func budgetParseCount(s []byte) (n int64) {
 // tag that sizes it, or "unstated (4096)" when no tag is present. The text is
 // carried on the channel and appears in the panic that fires when an encoding
 // overruns its budget, so it must name the declaration a programmer changes.
-func (e *irEmitter) frameNote(t types.Type, path, tag string) (s string) {
+func (e *irEmitter) frameNote(t types.Type, path string, tag string) (s string) {
 	return e.frameNoteDepth(t, path, tag, 0)
 }
 
-func (e *irEmitter) frameNoteDepth(t types.Type, path, tag string, depth int32) (s string) {
-	if depth > 48 {
-		return ""
-	}
-	if t == nil {
-		return ""
-	}
+func (e *irEmitter) frameNoteDepth(t types.Type, path string, tag string, depth int32) (s string) {
+	if depth > 48 { return "" }
+	if t == nil { return "" }
 	u := types.SafeUnderlying(t)
-	if u == nil {
-		u = t
-	}
+	if u == nil { u = t }
 	if ut := types.AsBasic(u); ut != nil {
-		if ut.Info&types.IsString != 0 {
-			return capNoteEntry(path, tag)
-		}
+		if ut.Info & types.IsString != 0 { return capNoteEntry(path, tag) }
 	}
 	if ut := types.AsSlice(u); ut != nil {
 		if mxsrc.LIndex(tag, []byte("cap:\"")) >= 0 || budgetElemIsByte(ut.Elem) {
 			return capNoteEntry(path, tag)
 		}
-		if sub := e.frameNoteDepth(ut.Elem, path|"[]", "", depth+1); sub != "" {
+		if sub := e.frameNoteDepth(ut.Elem, path | "[]", "", depth + 1); sub != "" {
 			return capNoteEntry(path, tag) | "; " | sub
 		}
 		return capNoteEntry(path, tag)
 	}
 	if ut := types.AsArray(u); ut != nil {
-		return e.frameNoteDepth(ut.Elem, path, tag, depth+1)
+		return e.frameNoteDepth(ut.Elem, path, tag, depth + 1)
 	}
 	if ut := types.AsPointer(u); ut != nil {
-		return e.frameNoteDepth(ut.Base, path, tag, depth+1)
+		return e.frameNoteDepth(ut.Base, path, tag, depth + 1)
 	}
-	if ut := types.AsTCMap(u); ut != nil {
-		return capNoteEntry(path, tag)
-	}
+	if ut := types.AsTCMap(u); ut != nil { return capNoteEntry(path, tag) }
 	if ut := types.AsTCStruct(u); ut != nil {
-		if path == "" {
-			path = types.TypeString(t)
-		}
+		if path == "" { path = types.TypeString(t) }
 		parts := ""
 		for i := int32(0); i < ut.NumFields(); i++ {
-			sub := e.frameNoteDepth(ut.Field(i).Typ, path|"."|ut.Field(i).Name, ut.Tag(i), depth+1)
-			if sub == "" {
-				continue
-			}
-			if parts != "" {
-				parts = parts | "; " | sub
-			} else {
-				parts = sub
-			}
+			sub := e.frameNoteDepth(ut.Field(i).Typ, path | "." | ut.Field(i).Name, ut.Tag(i), depth + 1)
+			if sub == "" { continue }
+			if parts != "" { parts = parts | "; " | sub } else { parts = sub }
 		}
 		return parts
 	}
 	return ""
 }
 
-func capNoteEntry(path, tag string) (s string) {
+func capNoteEntry(path string, tag string) (s string) {
 	i := mxsrc.LIndex(tag, []byte("cap:\""))
 	if i >= 0 {
-		rest := tag[i+5:]
+		rest := tag[i + 5:]
 		if j := mxsrc.LIndexByte(rest, '"'); j >= 0 {
 			return path | " cap:\"" | rest[:j] | "\""
 		}
@@ -1211,10 +1661,9 @@ func capNoteEntry(path, tag string) (s string) {
 
 func budgetElemIsByte(t types.Type) (ok bool) {
 	u := types.SafeUnderlying(t)
-	if u == nil {
-		return false
-	}
-	b := types.AsBasic(u); isB := b != nil
+	if u == nil { return false }
+	b := types.AsBasic(u)
+	isB := b != nil
 	return isB && b.Kind == types.Uint8
 }
 
@@ -1232,25 +1681,30 @@ func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 	}
 	inT := "i8"
 	if inElem != nil {
-		if t := e.llvmType(inElem); t != "void" && t != "" {
-			inT = t
-		}
+		if t := e.llvmType(inElem); t != "void" && t != "" { inT = t }
 	}
 	outT := "i8"
 	if outElem != nil {
-		if t := e.llvmType(outElem); t != "void" && t != "" {
-			outT = t
-		}
+		if t := e.llvmType(outElem); t != "void" && t != "" { outT = t }
 	}
 	e.nextReg++
 	inSz := "%mei" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(inSz) ; e.w(" = ptrtoint ptr getelementptr (") ; e.w(inT)
-	e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
+	e.w("  ")
+	e.w(inSz)
+	e.w(" = ptrtoint ptr getelementptr (")
+	e.w(inT)
+	e.w(", ptr null, i32 1) to ")
+	e.w(ipt)
+	e.w("\n")
 	e.nextReg++
 	outSz := "%meo" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(outSz) ; e.w(" = ptrtoint ptr getelementptr (") ; e.w(outT)
-	e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
-
+	e.w("  ")
+	e.w(outSz)
+	e.w(" = ptrtoint ptr getelementptr (")
+	e.w(outT)
+	e.w(", ptr null, i32 1) to ")
+	e.w(ipt)
+	e.w("\n")
 	if w := opaquePointerPath(inElem, 0); w != "" {
 		reportCompileError(opaquePointerCrossing("edge receive element type", inElem, w))
 	}
@@ -1258,29 +1712,42 @@ func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 		reportCompileError(opaquePointerCrossing("edge send element type", outElem, w))
 	}
 	inBudget := int32(4096)
-	if inElem != nil {
-		inBudget = e.frameBudget(inElem, nil, 0)
-	}
+	if inElem != nil { inBudget = e.frameBudget(inElem, nil, 0) }
 	outBudget := int32(4096)
-	if outElem != nil {
-		outBudget = e.frameBudget(outElem, nil, 0)
-	}
-	if inBudget > 16<<20 {
+	if outElem != nil { outBudget = e.frameBudget(outElem, nil, 0) }
+	if inBudget > 16 << 20 {
 		reportCompileError("edge: " | types.TypeString(inElem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 		inBudget = 16 << 20
 	}
-	if outBudget > 16<<20 {
+	if outBudget > 16 << 20 {
 		reportCompileError("edge: " | types.TypeString(outElem) | " has a frame budget over the 16MB maximum; reduce its cap dimensions")
 		outBudget = 16 << 20
 	}
 	depth := e.sextToIpt(m.Size, e.operand(m.Size))
-	e.w("  call void @runtime.EdgeMake(ptr ") ; e.w(e.operand(m.Parent))
-	e.w(", ptr ") ; e.w(e.operand(m.Child))
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(inSz)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(irItoa(inBudget))
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(outSz)
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(irItoa(outBudget))
-	e.w(", ") ; e.w(ipt) ; e.w(" ") ; e.w(depth)
+	e.w("  call void @runtime.EdgeMake(ptr ")
+	e.w(e.operand(m.Parent))
+	e.w(", ptr ")
+	e.w(e.operand(m.Child))
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(inSz)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(irItoa(inBudget))
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(outSz)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(irItoa(outBudget))
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(depth)
 	e.w(", ptr null)\n")
 	e.declareRuntime("runtime.EdgeMake", "void", ipt | ", " | ipt | ", " | ipt | ", " | ipt | ", " | ipt | ", ptr")
 }

@@ -423,20 +423,31 @@ func keyword(d syntax.Decl) (kw []byte) {
 // Group. A group is printed as a block because splitting one changes meaning:
 // iota counts positions inside the block.
 func (p *printer) decls(list []syntax.Decl) {
+	prevBinding := false
+	prevLine := uint32(0)
 	i := int32(0)
 	for i < int32(len(list)) {
-		p.newline()
 		d := list[i]
+		line := d.Pos().Line()
+		binding := d.KindOf() == syntax.DeclConst || d.KindOf() == syntax.DeclVar
+		// A run of package-scope bindings is one block: a blank line between
+		// every one of them turns a table of constants into a wall of single
+		// lines. The blank is kept when the author put one in the source, so
+		// grouping by hand survives, and non-bindings always get theirs.
+		contiguous := binding && prevBinding && line <= prevLine + 1
+		if !contiguous { p.newline() }
 		g := groupOf(d)
 		if g == nil {
 			p.decl(d)
 			i++
+			prevBinding, prevLine = binding, line
 			continue
 		}
 		j := i + 1
 		for j < int32(len(list)) && groupOf(list[j]) == g { j++ }
 		p.declGroup(list[i:j])
 		i = j
+		prevBinding, prevLine = binding, line
 	}
 }
 
@@ -697,14 +708,10 @@ func (p *printer) expr(e syntax.Expr) {
 		p.expr(v.Elem)
 	case syntax.ExprStructType:
 		v, _ := syntax.AsStructType(e)
-		p.out([]byte("struct{"))
-		p.fieldList(v.FieldList, v.TagList, false)
-		p.out([]byte{'}'})
+		p.structBody(v.FieldList, v.TagList, false)
 	case syntax.ExprInterfaceType:
 		v, _ := syntax.AsInterfaceType(e)
-		p.out([]byte("interface{"))
-		p.fieldList(v.MethodList, nil, true)
-		p.out([]byte{'}'})
+		p.structBody(v.MethodList, nil, true)
 	case syntax.ExprFuncType:
 		v, _ := syntax.AsFuncType(e)
 		p.out([]byte("func"))
@@ -738,6 +745,39 @@ func (p *printer) expr(e syntax.Expr) {
 	default:
 		panic("moxiefmt: unsupported expression kind")
 	}
+}
+
+// structBody prints a struct or interface type with its braces, inline when the
+// body fits in 80 columns and holds no comment - the same rule a brace block
+// follows. Fields are separated by "; " in the inline form, which is the style
+// doc's one-line separator.
+func (p *printer) structBody(list []*syntax.Field, tags []*syntax.BasicLit, iface bool) {
+	keyword := "struct"
+	if iface { keyword = "interface" }
+	if int32(len(list)) > 0 {
+		q := newSub(p)
+		q.out([]byte(keyword))
+		q.out([]byte("{ "))
+		for i := int32(0); i < int32(len(list)); i++ {
+			if i > 0 { q.out([]byte("; ")) }
+			if iface { q.ifaceField(list[i]) } else { q.field(list[i]) }
+			if tags != nil && i < int32(len(tags)) && tags[i] != nil {
+				q.out([]byte{' '})
+				q.out([]byte(tags[i].Value))
+			}
+		}
+		q.out([]byte(" }"))
+		if q.col <= maxWidth && q.next == p.next {
+			p.out(q.buf.Bytes())
+			p.releaseSub(q)
+			return
+		}
+		p.releaseSub(q)
+	}
+	p.out([]byte(keyword))
+	p.out([]byte{'{'})
+	p.fieldList(list, tags, iface)
+	p.out([]byte{'}'})
 }
 
 // funcTypeTail prints the parameter and result lists. The func keyword is the

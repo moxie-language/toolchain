@@ -1,0 +1,1675 @@
+package main
+
+import (
+	"unsafe"
+	"runtime"
+	"moxielang.dev/pkg/mxutil"
+	"moxielang.dev/pkg/types"
+)
+
+// typeAccess classifies how a value of type t is named, which is what decides
+// whether it can move and what it costs (D29).
+//
+// 	raw - the value names memory inside an arena: a pointer, a slice or 	 string
+// header, an interface, a map. It must be relocated by the 	 codec at a
+// boundary and patched by the sweep when its arena moves.
+// 	handle - the bytes ARE the handle: a channel's ring pair, a function's 	
+// code pointer. It is never relocated, only copied as a word.
+// 	neither - a static type: an immediate at base + offset.
+//
+// A struct or array is the union of its fields, so it can carry both and the
+// walker must descend rather than treat the value as one or the other.
+//
+// known is false when the type cannot be classified (nil, no underlying, an
+// unrecognised kind, nesting past 20). The two boundaries answer that
+// differently and each says so at its own call site rather than here: the
+// return path treats it as nothing to relocate, the channel path as something
+// that must be. That divergence is deliberate and predates this function; what
+// this removes is the second switch, which disagreed about chan and func.
+func typeAccess(t types.Type) (raw bool, handle bool, known bool) {
+	return typeAccessDepth(t, 0)
+}
+
+func typeAccessDepth(t types.Type, depth int32) (raw bool, handle bool, known bool) {
+	if t == nil || depth > 20 { return false, false, false }
+	u := types.SafeUnderlying(t)
+	if u == nil { return false, false, false }
+	if tt := types.AsPointer(u); tt != nil { return true, false, true }
+	if tt := types.AsSlice(u); tt != nil { return true, false, true }
+	if tt := types.AsBasic(u); tt != nil {
+		return tt.Kind == types.TCString || tt.Kind == types.UntypedString, false, true
+	}
+	if tt := types.AsTCMap(u); tt != nil { return true, false, true }
+	if tt := types.AsTCChan(u); tt != nil { return false, true, true }
+	if tt := types.AsSignature(u); tt != nil { return false, true, true }
+	if tt := types.AsTCInterface(u); tt != nil { return true, false, true }
+	if tt := types.AsTCStruct(u); tt != nil {
+		r, h := false, false
+		for i := int32(0); i < tt.NumFields(); i++ {
+			fr, fh, fk := typeAccessDepth(tt.Field(i).Typ, depth + 1)
+			if !fk { return false, false, false }
+			r = r || fr
+			h = h || fh
+		}
+		return r, h, true
+	}
+	if tt := types.AsArray(u); tt != nil {
+		return typeAccessDepth(tt.Elem, depth + 1)
+	}
+	return false, false, false
+}
+
+// typeNeedsCodec reports whether the return protocol must relocate a value of
+// type t: it names memory that can move, or it is a handle whose word is
+// carried through the codec unchanged.
+func typeNeedsCodec(t types.Type) (ok bool) {
+	raw, handle, known := typeAccess(t)
+	if !known { return false }
+	return raw || handle
+}
+
+// funcNeedsCodec reports whether f gets the frame arena and the return
+// relocation: it returns a value the return path must relocate.
+func (e *irEmitter) funcNeedsCodec(f *SSAFunction) (ok bool) {
+	if f == nil || f.Blocks == nil { return false }
+	if f.Pkg != nil && f.Pkg.Pkg != nil {
+		path := f.Pkg.Pkg.Path
+		// ONLY runtime and unsafe are exempt, and that is not a policy
+		// exemption: they ARE the arena system, so an FnArenaPush at their
+		// entry would recurse through alloc into itself. Every other package -
+		// the toolchain's own infrastructure packages included, package main
+		// included, os and syscall included - gets the frame arena and the
+		// return relocation exactly like user code. Mirrors legacy
+		// funcNeedsArenaCopy.
+		if path == "runtime" || path == "unsafe" { return false }
+	}
+	if f.Signature == nil || f.Signature.Results == nil || f.Signature.Results.Len() == 0 {
+		return false
+	}
+	for i := int32(0); i < int32(f.Signature.Results.Len()); i++ {
+		if typeNeedsCodec(f.Signature.Results.At(i).Typ) { return true }
+	}
+	return false
+}
+
+// recvNamedType returns the named type a method's receiver denotes. The
+// declared receiver may be a value (a named slice/map, passed as a reference),
+// while Params[0] is always *T; unwrapping the PARAM keeps the sovereign
+// classification identical for both receiver spellings.
+func (e *irEmitter) recvNamedType() (named *types.Named) {
+	if e.curFunc == nil || e.curFunc.Signature == nil || e.curFunc.Signature.Recv == nil || len(e.curFunc.Params) == 0 {
+		return nil
+	}
+	t := e.curFunc.Signature.Recv.Typ
+	if p := types.AsPointer(types.SafeUnderlying(t)); p != nil { t = p.Base }
+	n := types.AsNamed(t)
+	isN := n != nil
+	if !isN { return nil }
+	return n
+}
+
+func (e *irEmitter) isSovereignNamedType(named *types.Named) (ok bool) {
+	return ssaIsSovereignNamedType(e.pkg, named)
+}
+
+// recvClassArena holds, for the life of ONE package's emit, the bodies of the
+// methods belonging to a type whose receiver-write answer is being asked for.
+//
+// The query walks CALLEE bodies (ssaFuncHasReceiverWriteSeen), so in a
+// one-body-at-a-time pipeline a callee's body is either not built yet or
+// already cleared by its own emit, and every transitive receiver write was
+// invisible.
+// Measured on one fixture: legacy - which has every body when it decides -
+// calls a method that mutates only by calling a mutating method on the receiver
+// MUTATING, while stage4 called it read-only. That is not a cosmetic
+// difference: read-only selects the other arena policy (a per-call frame
+// instead of borrowing the receiver's arena) and makes the loop-scratch rule
+// accept a program legacy rejects. Building the type's methods once into an
+// arena that outlives the member makes the answer exact and independent of the
+// order the members happen to be emitted in.
+// The state lives on cctx: a package global may not be assigned outside init(),
+// and a mutation through a pointer global is the sanctioned route.
+//
+// recvClassReset frees the classification arena and forgets its answers. It
+// runs at the end of every package's emit: the bodies it holds belong to that
+// package's members.
+func recvClassReset() {
+	if cctx == nil { return }
+	if cctx.recvClassArena != nil {
+		runtime.ArenaFree(cctx.recvClassArena)
+		cctx.recvClassArena = nil
+	}
+	cctx.recvClassCache.Clear()
+	cctx.recvClassBusy = false
+	cctx.recvClassProvisional.Clear()
+	cctx.sovTypeCache.Clear()
+}
+
+// recvMethodName reports whether mname names a method of the type called tname,
+// including an instantiation of it (`(*Bag[int32]).add`).
+func recvMethodName(mname string, tname string) (ok bool) {
+	pfx := "(*" | tname | ")"
+	if !mxutil.HasPrefix(mname, pfx) { return false }
+	rest := mname[len(pfx):]
+	if len(rest) == 0 { return false }
+	return rest[0] == '.' || rest[0] == '['
+}
+
+// recvNamedOf returns the named type a method's receiver names, or nil.
+func recvNamedOf(fn *SSAFunction) (named *types.Named) {
+	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil {
+		return nil
+	}
+	if ptr := types.AsPointer(types.SafeUnderlying(fn.Signature.Recv.Typ)); ptr != nil {
+		if n := types.AsNamed(ptr.Base); n != nil { return n }
+	}
+	return nil
+}
+
+// markRecvProvisional records a member whose live body was built for the
+// receiver-write classification rather than by the emit loop. The table is
+// package state (the clone loop reads it while emitting a LATER member), so the
+// insert runs in a durable scope: the insert site has the member's arena
+// current, and a table that grew there would be reclaimed by that member's own
+// reset while the next member is still reading it.
+func markRecvProvisional(mname string) {
+	if cctx == nil { return }
+	saveD := durableBegin()
+	cctx.recvClassProvisional.Set(mname, 1)
+	durableEnd(saveD)
+}
+
+// recvProvisional reports whether a member's live body was built by the
+// classification rather than by the emit loop.
+func recvProvisional(mname string) (ok bool) {
+	if cctx == nil { return false }
+	return cctx.recvClassProvisional.Has(mname)
+}
+
+// ensureRecvBodies builds every method of named that has a declared body and no
+// live one, into the classification arena.
+func ensureRecvBodies(p *SSAPackage, named *types.Named) {
+	if p == nil || p.b == nil || named == nil || named.Obj == nil || cctx == nil || cctx.recvClassBusy {
+		return
+	}
+	if named.Obj.Pkg != nil && p.Pkg != nil && named.Obj.Pkg.Path != p.Pkg.Path {
+		// Another package's type: its own emit owns those bodies.
+		return
+	}
+	if cctx.recvClassArena == nil {
+		// The Arena struct itself must outlive the member: this runs with the
+		// per-member arena current, and that arena is reset at the member's
+		// end.
+		saveD := durableBegin()
+		cctx.recvClassArena = runtime.ArenaNew(4 * 1024 * 1024)
+		durableEnd(saveD)
+	}
+	// Collect the names first: a build can add members (a monomorphised clone),
+	// and a range must not see the map change under it.
+	names := strlist{}
+	for md1 := int32(0); md1 < p.Members.n; md1++ {
+		mname := p.Members.keys[md1]
+		member := p.Members.vals[md1]
+		if !recvMethodName(mname, named.Obj.Name) { continue }
+		fn := (*SSAFunction)(memberFunc(member))
+		if fn == nil || fn.Blocks != nil { continue }
+		if !p.HasBody(mname) { continue }
+		names.add(mname)
+	}
+	if len(names) == 0 { return }
+	cctx.recvClassBusy = true
+	for _, mname := range names {
+		clsSave := runtime.CurrentArena()
+		runtime.SetCurrentArena(cctx.recvClassArena)
+		// The emit loop registers the package arena stable around a build; a
+		// build outside that registration makes the codec's return rule judge a
+		// type in the package arena as dying at return and deep-copy it, which
+		// splits type identity - the same defect region.md 0.2w records.
+		runtime.SovereignRegStable(cctx.compileArena)
+		p.BuildBody(mname)
+		runtime.SovereignRegRestore()
+		runtime.SetCurrentArena(clsSave)
+		// A body built here must not be mistaken for a monomorphised clone by
+		// emitAllFunctions' clone loop, which emits anything with a live body
+		// that has not been emitted yet - and does so WITHOUT the per-member
+		// checks, so the loop-scratch rule would never see the member and the
+		// member would be emitted out of the arena the emit loop expects.
+		// Mark it provisional: the clone loop skips it, the loop below reaches
+		// it by name at its own turn, finds the live body, runs its checks and
+		// emits it like any other member.
+		markRecvProvisional(mname)
+	}
+	cctx.recvClassBusy = false
+}
+
+// recvWritesReceiver answers "does this method mutate its receiver, directly or
+// through a method it calls on the receiver", with the receiver type's bodies
+// alive, and remembers the answer for the whole type in one pass.
+//
+// Both emit-time decisions (borrow the receiver's arena; register it stable
+// instead) and the loop-scratch check ask THIS, at the same moment for the same
+// member, so they cannot disagree.
+func recvWritesReceiver(p *SSAPackage, fn *SSAFunction) (ok bool) {
+	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil || cctx == nil {
+		return false
+	}
+	if v, hit := cctx.recvClassCache.Get(fn.name); hit { return v != 0 }
+	named := recvNamedOf(fn)
+	if named == nil { return false }
+	ensureRecvBodies(p, named)
+	// Classify the WHOLE method set of the type now, while every body is alive:
+	// a later ask happens after its own member's emit cleared that body, and
+	// rebuilding it per ask would accumulate copies in the arena.
+	//
+	// Durable: the table's slices belong to the PACKAGE arena, because this
+	// runs with the per-member arena current and a table that grew there would
+	// be reclaimed by the member's own reset while the next member reads it.
+	saveD := durableBegin()
+	for md2 := int32(0); md2 < p.Members.n; md2++ {
+		mname := p.Members.keys[md2]
+		member := p.Members.vals[md2]
+		if !recvMethodName(mname, named.Obj.Name) { continue }
+		mfn := (*SSAFunction)(memberFunc(member))
+		if mfn == nil || len(mfn.Blocks) == 0 { continue }
+		if cctx.recvClassCache.Has(mname) { continue }
+		writes := int32(0)
+		if ssaFuncHasReceiverWrite(mfn) { writes = 1 }
+		cctx.recvClassCache.Set(mname, writes)
+	}
+	durableEnd(saveD)
+	if v, hit := cctx.recvClassCache.Get(fn.name); hit { return v != 0 }
+	// No live body to judge (a bodyless member, or a type from another
+	// package).
+	return false
+}
+
+// ssaIsSovereignNamedType reports whether named is a self-mutating (sovereign)
+// type: a named type that needs a codec and has at least one method that writes
+// the receiver. A receiver with a non-struct descriptor can only be an ALIAS of
+// a slice or map - `type S = []T` introduces no new type identity, and an alias
+// carries the method set of the type it names - so the runtime roots compaction
+// at the receiver value itself (sovFullMark/sovRebaseRoots). The syntax package
+// and the compiler's main package are excluded (mirrors the legacy compiler).
+func ssaIsSovereignNamedType(p *SSAPackage, named *types.Named) (ok bool) {
+	if named == nil || named.Obj == nil { return false }
+	if named.Obj.Pkg != nil {
+		pp := named.Obj.Pkg.Path
+		// -no-main-arena excludes package main here too: the compiler's own
+		// main accumulates transient IR/SSA scratch that must live in the
+		// compile arena, not in a per-receiver sovereign data arena. Every
+		// other build - user programs and test binaries (which compile the
+		// package under test as "main") - owns its types like any other
+		// package. Without this, a *big.Int compiled into main lost its
+		// sovereign arena, filled its fields in the frame arena that the
+		// store-back then popped, and read back zeroed.
+		if bst != nil && (bst.noMainArena || bst.noSov) && pp == "main" {
+			return false
+		}
+		if pp == "moxielang.dev/pkg/syntax" || pp == "syntax" { return false }
+	}
+	if !typeNeedsCodec(named.Type()) { return false }
+	// The answer is a property of the package's method set, so it is asked once
+	// per type. Without the cache every mutating method of the type re-ranged
+	// the whole member map and re-walked the type's methods transitively.
+	if cctx != nil {
+		if v, hit := cctx.sovTypeCache.Get(named.Obj.Name); hit {
+			return v != 0
+		}
+	}
+	// The scan below skips a method whose body is not live, so the type's
+	// methods have to be alive before it runs - otherwise a type whose ONLY
+	// mutating method is transitive looks read-only and the whole sovereign
+	// machinery is skipped for it.
+	ensureRecvBodies(p, named)
+	mangledPrefix := "(*" | named.Obj.Name | ")."
+	sov := false
+	for md3 := int32(0); md3 < p.Members.n; md3++ {
+		mname := p.Members.keys[md3]
+		member := p.Members.vals[md3]
+		if !mxutil.HasPrefix(mname, mangledPrefix) { continue }
+		fn := (*SSAFunction)(memberFunc(member))
+		if fn == nil || fn.Blocks == nil { continue }
+		if ssaFuncHasReceiverWrite(fn) {
+			sov = true
+			break
+		}
+	}
+	if cctx != nil {
+		v := int32(0)
+		if sov { v = 1 }
+		saveD := durableBegin()
+		cctx.sovTypeCache.Set(named.Obj.Name, v)
+		durableEnd(saveD)
+	}
+	return sov
+}
+
+func ssaFuncHasReceiverWrite(fn *SSAFunction) (ok bool) {
+	seen := ptrTab{}
+	return ssaFuncHasReceiverWriteSeen(fn, &seen, 0)
+}
+
+// ssaFuncHasReceiverWriteDirectly is the direct-only query, the mirror of
+// legacy's ssaFuncWritesReceiverDirectly. It is NOT what the loop-scratch rule
+// asks: that rule asks recvWritesReceiver, the same transitive question the
+// sovereign prologue asks, because a method that mutates only through a callee
+// DOES run with the receiver's arena borrowed and its loop scratch DOES persist
+// there. (An earlier comment here claimed the restriction asked the direct
+// question and pointed at the delegation port as future work; the code asked
+// the transitive one, and the port is still the list of sites whose loop
+// scratch has to move into a helper: bufio's collectFragments, cryptobyte's
+// readBase128Int, dnsmessage's four All* readers, net.Buffers, x509's
+// AppendCertsFromPEM, tls's writeRecordLocked and loadSession, filter.F.Marshal
+// and store/sorted's File.Get/GetPrefix/Last/lowerBound - and it continues.)
+func ssaFuncHasReceiverWriteDirectly(fn *SSAFunction) (ok bool) {
+	return ssaFuncHasDirectReceiverWrite(fn)
+}
+
+// ssaFuncHasDirectReceiverWrite is the direct scan the transitive walk performs
+// at each level.
+func ssaFuncHasDirectReceiverWrite(fn *SSAFunction) (ok bool) {
+	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil || len(fn.Params) == 0 {
+		return false
+	}
+	recvParam := fn.Params[0]
+	ls := ssaBySSA{}
+	localStore := &ls
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			store := (*SSAStore)(asStore(instr))
+			if store == nil { continue }
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil { continue }
+			localStore.set(store.Addr, store.Val)
+		}
+	}
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, ssaMake(unsafe.Pointer(recvParam)), localStore) {
+					return true
+				}
+				continue
+			}
+			store := (*SSAStore)(asStore(instr))
+			if store == nil { continue }
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil { continue }
+			if ssaRecvRooted(store.Addr, ssaMake(unsafe.Pointer(recvParam)), localStore) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ssaFuncHasReceiverWriteSeen is ssaFuncHasReceiverWrite with the call chain
+// that reached fn. A cycle (a method calling another method of the same type
+// that calls back) is cut by the seen set: the inner visit answers false, which
+// is conservative for the cycle and exact for every acyclic path.
+func ssaFuncHasReceiverWriteSeen(fn *SSAFunction, seen *ptrTab, depth int32) (ok bool) {
+	if fn == nil || fn.Signature == nil || fn.Signature.Recv == nil || len(fn.Params) == 0 || depth > 8 {
+		return false
+	}
+	if seen.Has(unsafe.Pointer(fn)) { return false }
+	seen.Add(unsafe.Pointer(fn))
+	recvParam := fn.Params[0]
+	// The stage4 SSA spills the receiver and locals into allocas and reloads
+	// them. Map each alloca to the value stored into it so the walk can follow
+	// a load back to its source (e.g. xLimbs := x.limbs[:size]).
+	ls := ssaBySSA{}
+	localStore := &ls
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			store := (*SSAStore)(asStore(instr))
+			if store == nil { continue }
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) == nil { continue }
+			localStore.set(store.Addr, store.Val)
+		}
+	}
+	for _, block := range fn.Blocks {
+		for _, instr := range block.Instrs {
+			// A map update through the receiver is a receiver write even though
+			// no Store instruction carries it: it mutates the map's storage
+			// (and a push into a value can reallocate its backing).
+			// Missing this classified a method whose only mutation is a map
+			// update as READ-ONLY, so it pushed its own frame arena instead of
+			// borrowing the receiver's - mime's setExtensionType stored parsed
+			// lines into the package store and every key and value pointed at a
+			// frame that was released when the loader returned.
+			if mu := (*SSAMapUpdate)(asMapUpdate(instr)); mu != nil {
+				if !ssaIsNil(mu.Map) && ssaRecvRooted(mu.Map, ssaMake(unsafe.Pointer(recvParam)), localStore) {
+					return true
+				}
+				continue
+			}
+			// A method call ON the receiver mutates it exactly as a field store
+			// does: the callee borrows the same object and stores through it.
+			// Missing this classified a method whose only mutation is
+			// `g.advanceAfterOwnCommit(...)` as READ-ONLY, so it pushed a frame
+			// arena instead of borrowing the receiver's, and the callee's
+			// store-back left the receiver's fields pointing into that frame.
+			// Measured on mls.(*Group).CreateWelcome: the group context hash
+			// and confirmed transcript hash dangled as soon as it returned and
+			// the next Marshal dereferenced a released arena.
+			if call := (*SSACall)(asCall(instr)); call != nil {
+				if ssaCallHasReceiverWrite(call, ssaMake(unsafe.Pointer(recvParam)), localStore, seen, depth) {
+					return true
+				}
+				continue
+			}
+			store := (*SSAStore)(asStore(instr))
+			if store == nil { continue }
+			if (*SSAAlloc)(asSSAAlloc(store.Addr)) != nil { continue }
+			if ssaRecvRooted(store.Addr, ssaMake(unsafe.Pointer(recvParam)), localStore) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ssaCallHasReceiverWrite reports whether a call in fn mutates fn's receiver by
+// calling a method on it.
+func ssaCallHasReceiverWrite(call *SSACall, recvParam SSAValue, localStore *ssaBySSA, seen *ptrTab, depth int32) (ok bool) {
+	if call == nil || ssaIsNil(recvParam) || len(call.Call.Args) == 0 {
+		return false
+	}
+	if !ssaRecvRooted(call.Call.Args[0], recvParam, localStore) { return false }
+	callee := (*SSAFunction)(asSSAFunction(call.Call.Value))
+	okF := callee != nil
+	if !okF || callee == nil || callee.Signature == nil || callee.Signature.Recv == nil {
+		return false
+	}
+	if !sameRecvType((recvParam).SSAType(), callee.Params) { return false }
+	return ssaFuncHasReceiverWriteSeen(callee, seen, depth + 1)
+}
+
+// sameRecvType reports whether a receiver parameter's type names the same
+// object type as the callee's receiver parameter, ignoring the pointer.
+func sameRecvType(recvType types.Type, calleeParams []*SSAParameter) (ok bool) {
+	if recvType == nil || len(calleeParams) == 0 || calleeParams[0] == nil {
+		return false
+	}
+	a := recvType
+	if pa := types.AsPointer(types.SafeUnderlying(a)); pa != nil { a = pa.Base }
+	b := (ssaMake(unsafe.Pointer(calleeParams[0]))).SSAType()
+	if pb := types.AsPointer(types.SafeUnderlying(b)); pb != nil { b = pb.Base }
+	// Pointer identity is the wrong test here: a receiver type that was copied
+	// through a durable boundary (or re-materialised from a reloaded graph) is
+	// the same type by STRUCTURE but not by address, and the address test then
+	// answers "different receiver" for one object type. Identical is what "same
+	// receiver type" means (region 0.3ac's recommended step).
+	return types.Identical(a, b)
+}
+
+// recvWalkItem is one node of the receiver-derivation walk with its depth, so
+// the walk can be iterative: recursion needs a closure, and a Moxie function
+// value carries no environment for that closure to read.
+type recvWalkItem struct{
+	v SSAValue
+	depth int32
+}
+
+// ssaRecvRooted reports whether v derives from the receiver param through
+// field/index/slice operations, resolving loads of local allocas to the value
+// stored into them.
+//
+// Iterative with an explicit worklist. It used to be a recursive closure
+// capturing seen, recvParam, walk and localStore, which was the last closure
+// capture in the compiler's own source (the -report-closure-captures run lists
+// it): the compiler must obey the rule it enforces. Reachability is the same
+// question either way - the first node popped that IS the receiver param
+// answers it - and seen keeps the worklist bounded.
+func ssaRecvRooted(v SSAValue, recvParam SSAValue, localStore *ssaBySSA) (ok bool) {
+	if ssaIsNil(v) { return false }
+	seen := ssaTab{}
+	work := recvWalkList{:0:16}
+	work.add(recvWalkItem{v: v, depth: 0})
+	for i := int32(0); i < len(work); i++ {
+		x := work[i].v
+		depth := work[i].depth + 1
+		if ssaIsNil(x) || depth > 64 || seen.Has(x) { continue }
+		seen.Add(x)
+		if x == recvParam { return true }
+		if vv := (*SSAFieldAddr)(asSSAFieldAddr(x)); vv != nil {
+			work.add(recvWalkItem{v: vv.X, depth: depth})
+		}
+		if vv := (*SSAIndexAddr)(asSSAIndexAddr(x)); vv != nil {
+			work.add(recvWalkItem{v: vv.X, depth: depth})
+		}
+		if vv := (*SSASlice)(asSSASlice(x)); vv != nil {
+			work.add(recvWalkItem{v: vv.X, depth: depth})
+		}
+		if vv := (*SSAUnOp)(asSSAUnOp(x)); vv != nil {
+			next := vv.X
+			if vv.Op == OpMul {
+				if sv, has := localStore.get(vv.X); has && !ssaIsNil(sv) {
+					next = sv
+				}
+			}
+			work.add(recvWalkItem{v: next, depth: depth})
+		}
+		if vv := (*SSAMakeInterface)(asSSAMakeInterface(x)); vv != nil {
+			work.add(recvWalkItem{v: vv.X, depth: depth})
+		}
+	}
+	return false
+}
+
+// noteSovereignMutating prints one line to stderr for a MUTATING method of a
+// sovereign receiver: the same decision that borrows the arena below. The
+// classification is invisible in the source - a method that calls a method on a
+// receiver field borrows the receiver's arena, and every allocation it makes
+// lives there until compaction instead of dying at return - so the point of the
+// note is to make a group writer visible when it is compiled. User code only,
+// silenced by -no-sov-notes, never an error, and it emits no IR.
+// Mirrors legacy compiler.go noteSovereignMutating; the text is identical, so
+// the two compilers name the same methods in the same words.
+func (e *irEmitter) noteSovereignMutating(named *types.Named) {
+	if bst != nil && bst.noSovNotes { return }
+	if e.pkg == nil || e.pkg.Pkg == nil { return }
+	// The toolchain's own infrastructure packages are not the stdlib, but every
+	// program pulls them in and they are not the subject of the note. Same gate
+	// as legacy, so both compilers stay silent on the same packages.
+	if p := e.pkg.Pkg.Path; !isUserPackagePath(restrictPath(p)) || mxutil.HasPrefix(p, "moxielang.dev/pkg") {
+		return
+	}
+	if named.Obj == nil || named.Obj.Pkg == nil { return }
+	// stage4 names a method's SSA function "(*Acc).Add" where legacy's Name()
+	// is "Add", so the two build the same line from different pieces:
+	// the receiver type comes from the function name here and from the
+	// signature there. Everything after the type is byte-identical.
+	fnName := e.curFunc.name
+	if isInitFuncName(fnName) {
+		// A package initialiser is not a method anybody calls.
+		return
+	}
+	msg := "note: method " | named.Obj.Pkg.Name | "." | fnName | " is mutating: its allocations land in the receiver's sovereign arena (they persist until compaction; put scratch in a free helper function), silence with -no-sov-notes\n"
+	if e.curFunc.pos > 0 && len(cctx.concatSourceMap) > 0 {
+		file, srcLine := concatLineToFile(e.curFunc.pos)
+		if file != "" { msg = file | ":" | simpleItoa(srcLine) | ": " | msg }
+	}
+	mxutil.WriteStr(2, msg)
+}
+
+// recvEntryName is the receiver's name in the ENTRY block. In a self-tail-call
+// function the parameter's value name is a PHI in the loop block, which does
+// not dominate the entry, so a prologue that used it produced IR clang rejects
+// with "Instruction does not dominate all uses" (R48). The entry block has the
+// ARGUMENT, and that is what both prologues (sovereign borrow and read-only
+// stable registration) need.
+func (e *irEmitter) recvEntryName() (s string) {
+	s = e.operand(ssaMake(unsafe.Pointer(e.curFunc.Params[0])))
+	if e.tailOn && len(e.tailArgNames) > 0 && e.tailArgNames[0] != "" {
+		s = e.tailArgNames[0]
+	}
+	return s
+}
+
+// emitNilReceiverCheck names the fault a call through a nil receiver would
+// otherwise produce as SIGTRAP with nothing on stderr.
+//
+// Without it the call runs with a null receiver, the first field load from it
+// is undefined behaviour, and the optimiser is free to fold the whole tail to
+// `unreachable`: the program then runs into the int3 the linker pads the
+// function with and dies on SIGTRAP, exit 133 (R34).
+//
+// It sits in the CALLEE's prologue, before the arena prologue, so every route
+// reaches it - a direct call, an interface dispatch, a deferred replay - and so
+// a nil receiver never borrows an arena it does not have. Only a pointer
+// receiver is checked: a receiver of a named slice or map type is a header, and
+// nil is a legitimate value for it.
+//
+// A pointer to a ZERO-SIZE object is also left alone. Such a pointer carries no
+// address information - there is nothing at the end of it and nothing to
+// dereference - so nil is not a fault there, and a method on an empty handle
+// (os.unixFilesystem is the one in this tree) never reads its receiver. The
+// check exists to name a fault, not to invent one.
+func (e *irEmitter) emitNilReceiverCheck() {
+	f := e.curFunc
+	if f == nil || f.Signature == nil || f.Signature.Recv == nil || len(f.Params) == 0 {
+		return
+	}
+	ptr := types.AsPointer(types.SafeUnderlying(f.Signature.Recv.Typ))
+	if ptr == nil { return }
+	if typeDescSize(ptr.Base) == 0 { return }
+	recv := e.recvEntryName()
+	if recv == "" { return }
+	sym := e.funcSymbol(f)
+	if len(sym) > 0 && sym[0] == '@' { sym = sym[1:] }
+	if len(sym) >= 2 && sym[0] == '"' && sym[len(sym) - 1] == '"' {
+		sym = sym[1:len(sym) - 1]
+	}
+	msg := "nil receiver: " | sym | " called on nil"
+	sty := e.sliceType()
+	idx := e.addStringConst(msg)
+	ipt := e.intptrType()
+	slen := irItoa64(int64(len(msg)))
+	e.w("  call void @runtime.nilReceiverPanic(ptr ")
+	e.w(recv)
+	e.w(", ")
+	e.w(sty)
+	e.w(" { ptr ")
+	e.w(e.strConstGlobal(idx))
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(slen)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(slen)
+	e.w(" }, ptr null)\n")
+	e.declareRuntime("runtime.nilReceiverPanic", "void", "ptr, " | sty)
+}
+
+func (e *irEmitter) emitArenaPrologue() (ok bool) {
+	// Sovereign arena prologue: borrow the receiver's arena instead of
+	// FnArenaPush. This is decided before the codec gate below: that gate asks
+	// whether the *return values* need relocating, but a mutating method that
+	// returns nothing (or only an error) still fills receiver fields, and those
+	// allocations must land in the receiver's arena rather than in whatever
+	// frame happens to be current - otherwise the caller's frame is released
+	// while the receiver still points into it. The legacy compiler checks the
+	// sovereign case first for the same reason.
+	// Only methods that actually write to receiver fields borrow; read-only
+	// methods get a regular per-function arena so their scratch is cleared at
+	// return.
+	if e.curFunc.Signature != nil && e.curFunc.Signature.Recv != nil && len(e.curFunc.Params) > 0 && recvWritesReceiver(e.pkg, e.curFunc) {
+		named := e.recvNamedType()
+		if named != nil {
+			if e.isSovereignNamedType(named) {
+				e.noteSovereignMutating(named)
+				recvName := e.recvEntryName()
+				// Acquire the receiver's sovereign group (root-arena hashmap
+				// keyed by receiver address), register its data arena as
+				// stable, open an allocation batch, and borrow the data arena
+				// as this method's working arena. Allocations land there and
+				// are recorded; codecSovereignEndCall at return reclaims the
+				// batch.
+				// The receiver's own type descriptor is required by the
+				// runtime: sovFullMark and sovRebaseRoots walk the receiver's
+				// fields (or the receiver value itself when the descriptor is
+				// not a struct - an alias of a slice) as the compaction roots,
+				// and without the descriptor every block is unreachable, so
+				// compaction empties the arena and the receiver's fields keep
+				// pointing into the unmapped old region.
+				e.collectTypeDesc(named.Type())
+				e.nextReg++
+				group := "%sov_group"
+				group = group | irItoa(e.nextReg)
+				e.w("  ")
+				e.w(group)
+				e.w(" = call ptr @runtime.codecSovereignArena(ptr ")
+				e.w(recvName)
+				e.w(", ptr ")
+				e.w(irQuoteName(e.reflectTypeName(named.Type())))
+				e.w(", ptr null)\n")
+				e.declareRuntime("runtime.codecSovereignArena", "ptr", "ptr, ptr")
+				e.nextReg++
+				parentArena := "%sov_parent"
+				parentArena = parentArena | irItoa(e.nextReg)
+				e.w("  ")
+				e.w(parentArena)
+				e.w(" = call ptr @runtime.CurrentArena(ptr null)\n")
+				e.declareRuntime("runtime.CurrentArena", "ptr", "")
+				e.nextReg++
+				dataArena := "%sov_data"
+				dataArena = dataArena | irItoa(e.nextReg)
+				e.w("  ")
+				e.w(dataArena)
+				e.w(" = call ptr @runtime.sovDataArena(ptr ")
+				e.w(group)
+				e.w(", ptr null)\n")
+				e.declareRuntime("runtime.sovDataArena", "ptr", "ptr")
+				e.w("  call void @runtime.SovereignRegStable(ptr ")
+				e.w(dataArena)
+				e.w(", ptr null)\n")
+				e.declareRuntime("runtime.SovereignRegStable", "void", "ptr")
+				e.w("  call void @runtime.codecSovereignEnter(ptr ")
+				e.w(group)
+				e.w(", ptr null)\n")
+				e.declareRuntime("runtime.codecSovereignEnter", "void", "ptr")
+				e.w("  call void @runtime.SovereignSetArena(ptr ")
+				e.w(dataArena)
+				e.w(", ptr null)\n")
+				e.declareRuntime("runtime.SovereignSetArena", "void", "ptr")
+				e.sovereignGroupReg = group
+				e.parentArenaReg = parentArena
+				e.arenaActive = true
+				e.arenaBorrowed = true
+				e.stableReg = true
+				return true
+			}
+		}
+	}
+	if e.funcNeedsCodec(e.curFunc) {
+		ipt := e.intptrType()
+		e.w("  %fn_arena = call ptr @runtime.FnArenaPush(")
+		e.w(ipt)
+		e.w(" 65536, ptr null)\n")
+		e.declareRuntime("runtime.FnArenaPush", "ptr", ipt)
+		// Read-only method of a sovereign type: register the receiver's arena
+		// as stable so returned views into receiver data stay views, while the
+		// method's own scratch lives in this fn arena and is freed at return.
+		if named := e.recvNamedType(); named != nil && e.isSovereignNamedType(named) && !recvWritesReceiver(e.pkg, e.curFunc) {
+			recvName := e.recvEntryName()
+			e.w("  call void @runtime.codecRegStable(ptr ")
+			e.w(recvName)
+			e.w(", ptr null)\n")
+			e.declareRuntime("runtime.codecRegStable", "void", "ptr")
+			e.stableReg = true
+		}
+		e.arenaActive = true
+	}
+	// Initialisation code that writes a package global allocates in the ROOT
+	// arena, not in whatever frame happens to be current. The restriction pass
+	// permits global stores in any init-named function, but a lazy `initFoo`
+	// called from deep inside a frame allocated into that frame's arena: the
+	// global then dangled as soon as the caller returned and the next reader
+	// saw a recycled block. ecdsa's `_p256Cached` was built by initP256 lazily
+	// during GenerateKey (whose arena is then reused) and read as garbage
+	// during Sign. The package's real init() has always run this way - it
+	// pushes no frame arena, so the current arena is the root - and the switch
+	// gives every initialiser the same target. Restored at every return, before
+	// the return encode, so the encode buffer still lands in the frame arena.
+	if (e.curFunc.name == "__varinit" || isInitFuncName(e.curFunc.name)) && ssaFuncStoresGlobal(e.curFunc) {
+		e.nextReg++
+		e.initArenaNum = e.nextReg
+		e.w("  %init_arena")
+		e.w(irItoa(e.initArenaNum))
+		e.w(" = call ptr @runtime.CurrentArena(ptr null)\n")
+		e.declareRuntime("runtime.CurrentArena", "ptr", "")
+		e.nextReg++
+		rootNum := e.nextReg
+		e.w("  %init_root")
+		e.w(irItoa(rootNum))
+		e.w(" = call ptr @runtime.RootArena(ptr null)\n")
+		e.declareRuntime("runtime.RootArena", "ptr", "")
+		e.w("  call void @runtime.SetCurrentArena(ptr %init_root")
+		e.w(irItoa(rootNum))
+		e.w(", ptr null)\n")
+		e.declareRuntime("runtime.SetCurrentArena", "void", "ptr")
+	}
+	return e.arenaActive
+}
+
+// ssaFuncStoresGlobal reports whether f stores into a package-level global,
+// directly or through a field or index path rooted at one. Such a store is only
+// legal in initialisation code (checkGlobalMutation enforces that), and the
+// memory it stores must outlive every frame.
+func ssaFuncStoresGlobal(f *SSAFunction) (ok bool) {
+	if f == nil || f.Blocks == nil { return false }
+	for _, b := range f.Blocks {
+		for _, instr := range b.Instrs {
+			if st := (*SSAStore)(asStore(instr)); st != nil && ssaGlobalRoot(st.Addr, 0) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// emitSovereignCleanup hands the receiver's borrowed data arena back, marking
+// this call's batch dead so the receiver-rooted mark-compact at region
+// exhaustion reclaims the dead blocks. EVERY return path out of a mutating
+// method on a sovereign receiver must run it: the borrow occupies a slot on the
+// runtime's fn-stack, and leaving it there keeps the group's arena marked
+// borrowed for the life of the process, which makes the group permanently
+// un-compactable - its arena then grows without bound, which is exactly what
+// the pending-compaction queue exists to prevent.
+func (e *irEmitter) emitSovereignCleanup() {
+	e.w("  call void @runtime.codecSovereignEndCall(ptr ")
+	e.w(e.sovereignGroupReg)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecSovereignEndCall", "void", "ptr")
+	e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+	e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+	e.w("  call void @runtime.SovereignRestoreArena(ptr ")
+	e.w(e.parentArenaReg)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.SovereignRestoreArena", "void", "ptr")
+}
+
+// emitArenaExit releases whatever arena this frame pushed, without relocating a
+// return value. Used by return paths that carry no value of their own - the
+// recover block of a function without named results. Mirrors legacy
+// emitArenaEpilogue's zero-result branch.
+func (e *irEmitter) emitArenaExit() {
+	if !e.arenaActive { return }
+	if e.arenaBorrowed {
+		e.emitSovereignCleanup()
+		return
+	}
+	if e.stableReg {
+		e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+		e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+	}
+	e.w("  call void @runtime.FnArenaPopFree(ptr null)\n")
+	e.declareRuntime("runtime.FnArenaPopFree", "void", "")
+}
+
+func (e *irEmitter) emitSovereignEpilogue(llvmType string, val string) {
+	if llvmType == "void" || e.curFunc.Signature.Results == nil || int32(e.curFunc.Signature.Results.Len()) == 0 {
+		e.emitSovereignCleanup()
+		e.w("  ret void\n")
+		return
+	}
+	// Mark this call's batch dead FIRST, exactly where legacy's
+	// emitArenaEpilogue does it: the batch is this call's allocation record,
+	// and a return that leaves it open keeps the group's arena marked borrowed
+	// for the life of the process - it can never be compacted, and every drain
+	// marks every record the call ever made. The void path above closes it via
+	// emitSovereignCleanup, which is why the omission only showed on methods
+	// that return a value: measured in a compiler binary, 103
+	// codecSovereignEnter sites against 67 EndCall sites, and 14x the live
+	// sovereign records at the same point as the legacy-built binary.
+	e.w("  call void @runtime.codecSovereignEndCall(ptr ")
+	e.w(e.sovereignGroupReg)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecSovereignEndCall", "void", "ptr")
+	needsCodec := false
+	sig := e.curFunc.Signature
+	if sig != nil && sig.Results != nil {
+		for i := int32(0); i < int32(sig.Results.Len()); i++ {
+			if typeNeedsCodec(sig.Results.At(i).Typ) {
+				needsCodec = true
+				break
+			}
+		}
+	}
+	if !needsCodec {
+		e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+		e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+		e.w("  call void @runtime.SovereignRestoreArena(ptr ")
+		e.w(e.parentArenaReg)
+		e.w(", ptr null)\n")
+		e.declareRuntime("runtime.SovereignRestoreArena", "void", "ptr")
+		e.w("  ret ")
+		e.w(llvmType)
+		e.w(" ")
+		e.w(val)
+		e.w("\n")
+		return
+	}
+	ipt := e.intptrType()
+	st := e.sliceType()
+	// The codec buffer's layout, spelled exactly as llvmStructType spells every
+	// other struct: no space after the opening brace, ", " between fields. The
+	// previous "{ " | st | ", i32 }" put a space after the brace, so the
+	// buffer's local was a DIFFERENT LLVM type from the one the codec
+	// descriptor and the extractvalue/insertvalue code around it used - clang
+	// reported it as "invalid cast opcode for cast from '{ {ptr, i32, i32}, i32
+	// }' to '{ptr, i32, i32}'", and the extra layer was nothing but whitespace.
+	codecBufType := "{" | st | ", i32}"
+	// Encode with relocate mode.
+	e.nextReg++
+	cb := "%cb"
+	cb = cb | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cb)
+	e.w(" = alloca ")
+	e.w(codecBufType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(codecBufType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(cb)
+	e.w("\n")
+	e.nextReg++
+	ss := "%ss"
+	ss = ss | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ss)
+	e.w(" = alloca [64 x ptr]\n")
+	e.w("  store [64 x ptr] zeroinitializer, ptr ")
+	e.w(ss)
+	e.w("\n")
+	e.w("  call void @runtime.codecBufInit(ptr ")
+	e.w(cb)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecBufInit", "void", "ptr")
+	e.w("  call void @runtime.codecSeenInit(ptr ")
+	e.w(ss)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecSeenInit", "void", "ptr")
+	// Return-value encode: only the callee's own fn arena is transient so
+	// pointers into ancestor arenas (e.g. the caller's locals used as chained
+	// method receivers) keep identity instead of being copied.
+	e.w("  call void @runtime.codecSetRetTransient(i1 true, ptr null)\n")
+	e.declareRuntime("runtime.codecSetRetTransient", "void", "i1")
+	for i := int32(0); i < int32(e.curFunc.Signature.Results.Len()); i++ {
+		rt := e.curFunc.Signature.Results.At(i).Typ
+		if !typeNeedsCodec(rt) { continue }
+		var rootReg string
+		if e.curFunc.Signature.Results.Len() == 1 { rootReg = val } else {
+			e.nextReg++
+			rootReg = "%cext"
+			rootReg = rootReg | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(rootReg)
+			e.w(" = extractvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(val)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+		}
+		e.emitCodecEncode(rootReg, rt, cb, ss)
+	}
+	e.w("  call void @runtime.codecSetRetTransient(i1 false, ptr null)\n")
+	// Save CodecBuf data pointer and position.
+	e.nextReg++
+	cl := "%cbl"
+	cl = cl | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cl)
+	e.w(" = load ")
+	e.w(codecBufType)
+	e.w(", ptr ")
+	e.w(cb)
+	e.w("\n")
+	e.nextReg++
+	sd := "%csd"
+	sd = sd | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(sd)
+	e.w(" = extractvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cl)
+	e.w(", 0\n")
+	e.nextReg++
+	sp := "%csp"
+	sp = sp | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(sp)
+	e.w(" = extractvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(sd)
+	e.w(", 1\n")
+	// Restore the caller's arena for the decode phase. The data arena is
+	// borrowed, not freed.
+	e.w("  call void @runtime.SovereignRestoreArena(ptr ")
+	e.w(e.parentArenaReg)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.SovereignRestoreArena", "void", "ptr")
+	e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+	e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+	e.nextReg++
+	cb2 := "%dcb"
+	cb2 = cb2 | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cb2)
+	e.w(" = alloca ")
+	e.w(codecBufType)
+	e.w("\n")
+	// The buffer is rebuilt from the saved encode data below, so legacy builds
+	// it by storing a constructed CodecBuf rather than calling codecBufInit -
+	// which would allocate a 256-byte buffer this code immediately discards,
+	// once per call that returns a pointer-containing value.
+	e.nextReg++
+	cd := "%dcd"
+	cd = cd | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cd)
+	e.w(" = extractvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(sd)
+	e.w(", 0\n")
+	e.nextReg++
+	cdp := "%dcp"
+	cdp = cdp | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cdp)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" zeroinitializer, ptr ")
+	e.w(cd)
+	e.w(", 0\n")
+	e.nextReg++
+	cf := "%dcf"
+	cf = cf | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cf)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(cdp)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(sp)
+	e.w(", 1\n")
+	e.nextReg++
+	cg := "%dcg"
+	cg = cg | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cg)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(cf)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(sp)
+	e.w(", 2\n")
+	e.nextReg++
+	cl2 := "%dbl"
+	cl2 = cl2 | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cl2)
+	e.w(" = load ")
+	e.w(codecBufType)
+	e.w(", ptr ")
+	e.w(cb2)
+	e.w("\n")
+	e.nextReg++
+	ci := "%dci"
+	ci = ci | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ci)
+	e.w(" = insertvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cl2)
+	e.w(", ")
+	e.w(st)
+	e.w(" ")
+	e.w(cg)
+	e.w(", 0\n")
+	e.nextReg++
+	cj := "%dcj"
+	cj = cj | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cj)
+	e.w(" = insertvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(ci)
+	e.w(", i32 0, 1\n")
+	e.w("  store ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cj)
+	e.w(", ptr ")
+	e.w(cb2)
+	e.w("\n")
+	e.nextReg++
+	ds := "%cds"
+	ds = ds | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ds)
+	e.w(" = alloca [64 x ptr]\n")
+	e.w("  call void @runtime.codecDecodeSeenInit(ptr ")
+	e.w(ds)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecDecodeSeenInit", "void", "ptr")
+	cur := val
+	for i := int32(0); i < int32(e.curFunc.Signature.Results.Len()); i++ {
+		rt := e.curFunc.Signature.Results.At(i).Typ
+		if !typeNeedsCodec(rt) { continue }
+		var fixReg string
+		if e.curFunc.Signature.Results.Len() == 1 { fixReg = val } else {
+			e.nextReg++
+			fixReg = "%cdext"
+			fixReg = fixReg | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(fixReg)
+			e.w(" = extractvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(cur)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+		}
+		newReg := e.emitCodecDecode(fixReg, rt, cb2, ds)
+		if e.curFunc.Signature.Results.Len() == 1 { cur = newReg } else if newReg != fixReg {
+			e.nextReg++
+			ins := "%cdins"
+			ins = ins | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(ins)
+			e.w(" = insertvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(cur)
+			e.w(", ")
+			e.w(e.llvmType(rt))
+			e.w(" ")
+			e.w(newReg)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+			cur = ins
+		}
+	}
+	e.w("  ret ")
+	e.w(llvmType)
+	e.w(" ")
+	e.w(cur)
+	e.w("\n")
+}
+
+func (e *irEmitter) emitRetWithCodec(llvmType string, val string) {
+	if !e.arenaActive {
+		if llvmType == "void" { e.w("  ret void\n") } else {
+			e.w("  ret ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(val)
+			e.w("\n")
+		}
+		return
+	}
+	if e.arenaBorrowed {
+		e.emitSovereignEpilogue(llvmType, val)
+		return
+	}
+	needsCodec := false
+	if val != "zeroinitializer" && llvmType != "void" {
+		sig := e.curFunc.Signature
+		if sig != nil && sig.Results != nil {
+			for i := int32(0); i < int32(sig.Results.Len()); i++ {
+				if typeNeedsCodec(sig.Results.At(i).Typ) {
+					needsCodec = true
+					break
+				}
+			}
+		}
+	}
+	if !needsCodec {
+		if e.stableReg {
+			e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+			e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+		}
+		e.w("  call void @runtime.FnArenaPopFree(ptr null)\n")
+		e.declareRuntime("runtime.FnArenaPopFree", "void", "")
+		if llvmType == "void" { e.w("  ret void\n") } else {
+			e.w("  ret ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(val)
+			e.w("\n")
+		}
+		return
+	}
+	// Fast path: a single result whose every pointer is already stable needs no
+	// relocation. See codecRetStable.
+	if e.curFunc.Signature != nil && e.curFunc.Signature.Results != nil && e.curFunc.Signature.Results.Len() == 1 {
+		rt := e.curFunc.Signature.Results.At(0).Typ
+		if typeNeedsCodec(rt) {
+			elt := e.llvmType(rt)
+			e.nextReg++
+			hold := "%ffh"
+			hold = hold | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(hold)
+			e.w(" = alloca ")
+			e.w(elt)
+			e.w("\n")
+			e.w("  store ")
+			e.w(elt)
+			e.w(" ")
+			e.w(val)
+			e.w(", ptr ")
+			e.w(hold)
+			e.w("\n")
+			e.collectTypeDesc(rt)
+			tn := e.reflectTypeName(rt)
+			e.nextReg++
+			ff := "%ffr"
+			ff = ff | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(ff)
+			e.w(" = call i1 @runtime.codecRetStable(ptr ")
+			e.w(hold)
+			e.w(", ptr ")
+			e.w(irQuoteName(tn))
+			e.w(", ptr null)\n")
+			e.declareRuntime("runtime.codecRetStable", "i1", "ptr, ptr")
+			ffid := irItoa(e.nextReg)
+			fastLbl := "ff.fast" | ffid
+			slowLbl := "ff.slow" | ffid
+			e.w("  br i1 ")
+			e.w(ff)
+			e.w(", label %")
+			e.w(fastLbl)
+			e.w(", label %")
+			e.w(slowLbl)
+			e.w("\n")
+			e.w(fastLbl)
+			e.w(":\n")
+			if e.stableReg {
+				e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+				e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+			}
+			e.w("  call void @runtime.FnArenaPopFree(ptr null)\n")
+			e.declareRuntime("runtime.FnArenaPopFree", "void", "")
+			e.w("  ret ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(val)
+			e.w("\n")
+			e.w(slowLbl)
+			e.w(":\n")
+		}
+	}
+	ipt := e.intptrType()
+	st := e.sliceType()
+	// The codec buffer's layout, spelled exactly as llvmStructType spells every
+	// other struct: no space after the opening brace, ", " between fields. The
+	// previous "{ " | st | ", i32 }" put a space after the brace, so the
+	// buffer's local was a DIFFERENT LLVM type from the one the codec
+	// descriptor and the extractvalue/insertvalue code around it used - clang
+	// reported it as "invalid cast opcode for cast from '{ {ptr, i32, i32}, i32
+	// }' to '{ptr, i32, i32}'", and the extra layer was nothing but whitespace.
+	codecBufType := "{" | st | ", i32}"
+	// Encode phase (allocations in fn_arena)
+	e.nextReg++
+	cb := "%cb"
+	cb = cb | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cb)
+	e.w(" = alloca ")
+	e.w(codecBufType)
+	e.w("\n")
+	e.w("  store ")
+	e.w(codecBufType)
+	e.w(" zeroinitializer, ptr ")
+	e.w(cb)
+	e.w("\n")
+	e.nextReg++
+	ss := "%ss"
+	ss = ss | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ss)
+	e.w(" = alloca [64 x ptr]\n")
+	e.w("  store [64 x ptr] zeroinitializer, ptr ")
+	e.w(ss)
+	e.w("\n")
+	e.w("  call void @runtime.codecBufInit(ptr ")
+	e.w(cb)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecBufInit", "void", "ptr")
+	e.w("  call void @runtime.codecSeenInit(ptr ")
+	e.w(ss)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecSeenInit", "void", "ptr")
+	// Return-value encode: only the callee's own fn arena is transient so
+	// pointers into ancestor arenas (e.g. the caller's locals used as chained
+	// method receivers) keep identity instead of being copied.
+	e.w("  call void @runtime.codecSetRetTransient(i1 true, ptr null)\n")
+	e.declareRuntime("runtime.codecSetRetTransient", "void", "i1")
+	for i := int32(0); i < int32(e.curFunc.Signature.Results.Len()); i++ {
+		rt := e.curFunc.Signature.Results.At(i).Typ
+		if !typeNeedsCodec(rt) { continue }
+		var rootReg string
+		if e.curFunc.Signature.Results.Len() == 1 { rootReg = val } else {
+			e.nextReg++
+			rootReg = "%cext"
+			rootReg = rootReg | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(rootReg)
+			e.w(" = extractvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(val)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+		}
+		e.emitCodecEncode(rootReg, rt, cb, ss)
+	}
+	e.w("  call void @runtime.codecSetRetTransient(i1 false, ptr null)\n")
+	// Save CodecBuf data pointer and position (scalars survive FnArenaPop)
+	e.nextReg++
+	cl := "%cbl"
+	cl = cl | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cl)
+	e.w(" = load ")
+	e.w(codecBufType)
+	e.w(", ptr ")
+	e.w(cb)
+	e.w("\n")
+	e.nextReg++
+	sd := "%csd"
+	sd = sd | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(sd)
+	e.w(" = extractvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cl)
+	e.w(", 0\n")
+	e.nextReg++
+	sp := "%csp"
+	sp = sp | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(sp)
+	e.w(" = extractvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(sd)
+	e.w(", 1\n")
+	// Reclaim fn arena position
+	e.nextReg++
+	fn := "%cfn"
+	fn = fn | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(fn)
+	e.w(" = call ptr @runtime.FnArenaPop(ptr null)\n")
+	e.declareRuntime("runtime.FnArenaPop", "ptr", "")
+	// Decode phase: build cb2 from saved data
+	e.nextReg++
+	cb2 := "%dcb"
+	cb2 = cb2 | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cb2)
+	e.w(" = alloca ")
+	e.w(codecBufType)
+	e.w("\n")
+	// The buffer is rebuilt from the saved encode data below, so legacy builds
+	// it by storing a constructed CodecBuf rather than calling codecBufInit -
+	// which would allocate a 256-byte buffer this code immediately discards,
+	// once per call that returns a pointer-containing value.
+	e.nextReg++
+	cd := "%dcd"
+	cd = cd | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cd)
+	e.w(" = extractvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(sd)
+	e.w(", 0\n")
+	e.nextReg++
+	cdp := "%dcp"
+	cdp = cdp | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cdp)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" zeroinitializer, ptr ")
+	e.w(cd)
+	e.w(", 0\n")
+	e.nextReg++
+	cf := "%dcf"
+	cf = cf | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cf)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(cdp)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(sp)
+	e.w(", 1\n")
+	e.nextReg++
+	cg := "%dcg"
+	cg = cg | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cg)
+	e.w(" = insertvalue ")
+	e.w(st)
+	e.w(" ")
+	e.w(cf)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(sp)
+	e.w(", 2\n")
+	e.nextReg++
+	cl2 := "%dbl"
+	cl2 = cl2 | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cl2)
+	e.w(" = load ")
+	e.w(codecBufType)
+	e.w(", ptr ")
+	e.w(cb2)
+	e.w("\n")
+	e.nextReg++
+	ci := "%dci"
+	ci = ci | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ci)
+	e.w(" = insertvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cl2)
+	e.w(", ")
+	e.w(st)
+	e.w(" ")
+	e.w(cg)
+	e.w(", 0\n")
+	e.nextReg++
+	cj := "%dcj"
+	cj = cj | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(cj)
+	e.w(" = insertvalue ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(ci)
+	e.w(", i32 0, 1\n")
+	e.w("  store ")
+	e.w(codecBufType)
+	e.w(" ")
+	e.w(cj)
+	e.w(", ptr ")
+	e.w(cb2)
+	e.w("\n")
+	e.nextReg++
+	ds := "%cds"
+	ds = ds | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(ds)
+	e.w(" = alloca [64 x ptr]\n")
+	e.w("  call void @runtime.codecDecodeSeenInit(ptr ")
+	e.w(ds)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecDecodeSeenInit", "void", "ptr")
+	cur := val
+	for i := int32(0); i < int32(e.curFunc.Signature.Results.Len()); i++ {
+		rt := e.curFunc.Signature.Results.At(i).Typ
+		if !typeNeedsCodec(rt) { continue }
+		var fixReg string
+		if e.curFunc.Signature.Results.Len() == 1 { fixReg = val } else {
+			e.nextReg++
+			fixReg = "%cdext"
+			fixReg = fixReg | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(fixReg)
+			e.w(" = extractvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(cur)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+		}
+		newReg := e.emitCodecDecode(fixReg, rt, cb2, ds)
+		if e.curFunc.Signature.Results.Len() == 1 { cur = newReg } else if newReg != fixReg {
+			elt := e.llvmType(rt)
+			e.nextReg++
+			ins := "%cdins"
+			ins = ins | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(ins)
+			e.w(" = insertvalue ")
+			e.w(llvmType)
+			e.w(" ")
+			e.w(cur)
+			e.w(", ")
+			e.w(elt)
+			e.w(" ")
+			e.w(newReg)
+			e.w(", ")
+			e.w(irItoa(i))
+			e.w("\n")
+			cur = ins
+		}
+	}
+	// A pointer that escaped into the returned graph from the fn arena must
+	// stay alive for the caller: leak the arena instead of releasing it to the
+	// pool when the codec saw an escape. Mirrors legacy/compiler/compiler.go
+	// (codecEscapeOccurred), which has always done this - without it stage4
+	// released the frame the return value still pointed into and the caller
+	// read freed memory (SIGSEGV in main after filter.UnmarshalFilters).
+	esc := e.nextReg2("cesc")
+	e.w("  ")
+	e.w(esc)
+	e.w(" = call i1 @runtime.codecEscapeOccurred(ptr null)\n")
+	e.declareRuntime("runtime.codecEscapeOccurred", "i1", "")
+	escCmp := e.nextReg2("cesccmp")
+	e.w("  ")
+	e.w(escCmp)
+	e.w(" = icmp eq i1 ")
+	e.w(esc)
+	e.w(", false\n")
+	id := irItoa(e.nextReg)
+	relLbl := "rel.release" | id
+	leakLbl := "rel.leak" | id
+	joinLbl := "rel.join" | id
+	e.w("  br i1 ")
+	e.w(escCmp)
+	e.w(", label %")
+	e.w(relLbl)
+	e.w(", label %")
+	e.w(leakLbl)
+	e.w("\n")
+	e.w(relLbl)
+	e.w(":\n")
+	e.w("  call void @runtime.ArenaRelease(ptr ")
+	e.w(fn)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.ArenaRelease", "void", "ptr")
+	e.w("  br label %")
+	e.w(joinLbl)
+	e.w("\n")
+	e.w(leakLbl)
+	e.w(":\n")
+	e.w("  br label %")
+	e.w(joinLbl)
+	e.w("\n")
+	e.w(joinLbl)
+	e.w(":\n")
+	if e.stableReg {
+		e.w("  call void @runtime.SovereignRegRestore(ptr null)\n")
+		e.declareRuntime("runtime.SovereignRegRestore", "void", "")
+	}
+	e.w("  ret ")
+	e.w(llvmType)
+	e.w(" ")
+	e.w(cur)
+	e.w("\n")
+}
+
+// collectAllTypeDescs records a descriptor for t and for everything t reaches.
+//
+// The dedupe is pendTypeDescs itself. A type is recorded BEFORE its children
+// are walked, so a type already present has already had its closure collected,
+// and a cyclic graph stops on the ancestor that opened the cycle. The `seen
+// *strSet` this replaces held exactly the same keys as pendTypeDescs and cost
+// an 8.5KB set per member result - roughly 3,000 of them for the compiler's own
+// main package - to answer a question the map already answers.
+func (e *irEmitter) collectAllTypeDescs(t types.Type) {
+	if t == nil { return }
+	u := types.SafeUnderlying(t)
+	if u == nil { return }
+	tail := e.typeDescName(t)
+	if _, ok := e.pendTypeDescs.get(tail); ok { return }
+	e.pendTypeDescs.set(tail, t)
+	if tt := types.AsPointer(u); tt != nil { e.collectAllTypeDescs(tt.Base) }
+	if tt := types.AsSlice(u); tt != nil { e.collectAllTypeDescs(tt.Elem) }
+	if tt := types.AsTCMap(u); tt != nil {
+		e.collectAllTypeDescs(tt.Key)
+		e.collectAllTypeDescs(tt.Elem)
+	}
+	if tt := types.AsTCChan(u); tt != nil { e.collectAllTypeDescs(tt.Elem) }
+	if tt := types.AsTCStruct(u); tt != nil {
+		for i := int32(0); i < tt.NumFields(); i++ {
+			e.collectAllTypeDescs(tt.Field(i).Typ)
+		}
+	}
+	if tt := types.AsTCInterface(u); tt != nil {
+	}
+}
+
+func (e *irEmitter) emitCodecEncode(reg string, t types.Type, cb string, ss string) {
+	if t == nil || !typeNeedsCodec(t) { return }
+	lt := e.llvmType(t)
+	e.nextReg++
+	tmp := "%cet"
+	tmp = tmp | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(tmp)
+	e.w(" = alloca ")
+	e.w(lt)
+	e.w("\n")
+	e.w("  store ")
+	e.w(lt)
+	e.w(" ")
+	e.w(reg)
+	e.w(", ptr ")
+	e.w(tmp)
+	e.w("\n")
+	e.collectTypeDesc(t)
+	tn := e.reflectTypeName(t)
+	e.w("  call void @runtime.codecEncodeValue(ptr ")
+	e.w(cb)
+	e.w(", ptr ")
+	e.w(ss)
+	e.w(", ptr ")
+	e.w(tmp)
+	e.w(", ptr ")
+	e.w(irQuoteName(tn))
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecEncodeValue", "void", "ptr, ptr, ptr, ptr")
+}
+
+func (e *irEmitter) emitCodecDecode(reg string, t types.Type, cb string, ds string) (newReg string) {
+	if t == nil || !typeNeedsCodec(t) { return reg }
+	lt := e.llvmType(t)
+	tn := e.reflectTypeName(t)
+	e.nextReg++
+	dec := "%cdv"
+	dec = dec | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(dec)
+	e.w(" = call ptr @runtime.codecDecodeValue(ptr ")
+	e.w(cb)
+	e.w(", ptr ")
+	e.w(ds)
+	e.w(", ptr ")
+	e.w(irQuoteName(tn))
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.codecDecodeValue", "ptr", "ptr, ptr, ptr")
+	e.nextReg++
+	res := "%cdl"
+	res = res | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(res)
+	e.w(" = load ")
+	e.w(lt)
+	e.w(", ptr ")
+	e.w(dec)
+	e.w("\n")
+	return res
+}
+
+func isStringLike(t types.Type) (ok bool) {
+	if t == nil { return false }
+	if b := types.AsBasic(t); b != nil {
+		return b.Kind == types.TCString || b.Kind == types.UntypedString
+	}
+	return false
+}

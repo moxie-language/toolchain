@@ -1,0 +1,442 @@
+package main
+
+import (
+	"unsafe"
+	"moxielang.dev/pkg/mxutil"
+	"moxielang.dev/pkg/types"
+)
+
+// wasm spawn: parent and child halves of a domain boundary that crosses a
+// Worker instead of a fork.
+//
+// On wasm a spawned domain is a dedicated Worker running the same module.
+// Channels that cross the boundary are SPSC rings over SharedArrayBuffer, and
+// the module only ever holds an int32 handle for one: bridge.channel_create
+// returns it, bridge.channel_send/recv/close take it, and bridge.spawn_domain
+// starts the Worker with the target's dispatch index and the handle list.
+//
+// The parent side packs scalar arguments into a byte buffer and the handles
+// into an i32 array; the child's __spawn_entry switches on the index, reloads
+// the scalars at the offsets the parent used, turns each handle back into the
+// pointer-shaped value the channel parameter holds, and calls the target.
+//
+// The enumeration of targets and their indices lives in cctx and is filled by
+// scanWasmSpawnTarget, so both halves agree on the numbering.
+
+// emitWasmSpawnCall emits spawn(fn, args...) for the wasm target.
+func (e *irEmitter) emitWasmSpawnCall(c *SSACall) {
+	mxutil.WriteStr(2, "  wasm-spawn: call\n")
+	ipt := e.intptrType()
+	i32 := "i32"
+	reg := e.regName(ssaMake(unsafe.Pointer(c)))
+	targetFn := (*SSAFunction)(asSSAFunction(c.Call.Args[0]))
+	ok := targetFn != nil
+	if !ok {
+		addCompileError("spawn: the target must be a static top-level function")
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
+		return
+	}
+	if !e.checkSpawnTarget(targetFn) {
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
+		return
+	}
+	fnIdx := int32(-1)
+	ok2 := false
+	if e.wasmSpawnIndex.Slots() != 0 {
+		fnIdx, ok2 = e.wasmSpawnIndex.Get(targetFn.name)
+	}
+	if !ok2 {
+		// The scan in the same package should have found it. Reaching here
+		// means the numbering would not match the child's switch, so refuse
+		// rather than hand spawn_domain an index that dispatches nowhere.
+		addCompileError("spawn: " | targetFn.name | " is not in the wasm dispatch table; a wasm spawn target must be a static function in the same package as the spawn call")
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
+		return
+	}
+	mxutil.WriteStr(2, "    call: target=" | targetFn.name | "\n")
+	if targetFn.Signature == nil {
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
+		return
+	}
+	// A function with no parameters has a NIL Params list, not an empty one.
+	// Treating nil as "not a target" made spawn(worker) with zero arguments
+	// emit a nil result and start nothing - silently.
+	nParams := int32(0)
+	if targetFn.Signature.Params != nil {
+		nParams = targetFn.Signature.Params.Len()
+	}
+	if len(c.Call.Args) - 1 != nParams {
+		addCompileError("spawn: " | targetFn.name | " argument count does not match its parameters")
+		e.emitZeroReg(reg, (ssaMake(unsafe.Pointer(c))).SSAType())
+		return
+	}
+	// Channel arguments become SAB handles: one ring per channel, sized from
+	// the element type. Both sides keep the handle, not the ring.
+	handles := strlist{:0:nParams}
+	for i := int32(0); i < nParams; i++ {
+		arg := c.Call.Args[i + 1]
+		isChan2 := false
+		if types.AsTCChan(types.SafeUnderlying((arg).SSAType())) != nil {
+			isChan2 = true
+		}
+		if !isChan2 { continue }
+		elemT := e.chanElemTType((arg).SSAType())
+		elemSz := int32(64)
+		if elemT != nil {
+			if tsz := types.TypeSize(elemT); tsz > 0 { elemSz = int32(tsz) }
+		}
+		slotSize := int32(64)
+		for slotSize < elemSz + 12 { slotSize = slotSize * 2 }
+		e.nextReg++
+		h := "%sabch" | irItoa(e.nextReg)
+		// SpawnChannelHandle reuses the ring of a channel that is already on a
+		// boundary and creates one only for a channel that has never crossed
+		// one. It also tags the channel, at run time, which is what keeps the
+		// parent's sends and receives on the same ring through the copies and
+		// reloads SSA introduces.
+		e.w("  ")
+		e.w(h)
+		e.w(" = call ")
+		e.w(i32)
+		e.w(" @runtime.SpawnChannelHandle(ptr ")
+		e.w(e.operand(arg))
+		e.w(", ")
+		e.w(i32)
+		e.w(" ")
+		e.w(irItoa(slotSize))
+		e.w(", ")
+		e.w(i32)
+		e.w(" 16, ptr null)\n")
+		e.declareRuntime("runtime.SpawnChannelHandle", i32, "ptr, " | i32 | ", " | i32)
+		handles.add(h)
+	}
+	// Pack the scalar arguments in parameter order, skipping channels, at the
+	// same offsets the child will read them from.
+	scalarVals := strlist{:0:nParams}
+	scalarTys := strlist{:0:nParams}
+	scalarSizes := int32List{:0:nParams}
+	total := int32(0)
+	for i := int32(0); i < nParams; i++ {
+		arg := c.Call.Args[i + 1]
+		if types.AsTCChan(types.SafeUnderlying((arg).SSAType())) != nil {
+			continue
+		}
+		lt := e.llvmType((arg).SSAType())
+		if lt == "" || lt == "void" { lt = ipt }
+		sz := int32(types.TypeSize((arg).SSAType()))
+		scalarVals.add(e.operand(arg))
+		scalarTys.add(lt)
+		scalarSizes.add(sz)
+		total += sz
+	}
+	mxutil.WriteStr(2, "    call: scalars=" | simpleItoa(int32(len(scalarVals))) | " bytes=" | simpleItoa(total) | "\n")
+	argPtr := "null"
+	argLen := "0"
+	if total > 0 {
+		e.nextReg++
+		buf := "%sabargs" | irItoa(e.nextReg)
+		e.w("  ")
+		e.w(buf)
+		e.w(" = alloca [")
+		e.w(irItoa(total))
+		e.w(" x i8], align 8\n")
+		off := int32(0)
+		for i := 0; i < len(scalarVals); i++ {
+			if scalarSizes[i] <= 0 { continue }
+			e.nextReg++
+			g := "%sabarg" | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(g)
+			e.w(" = getelementptr inbounds [")
+			e.w(irItoa(total))
+			e.w(" x i8], ptr ")
+			e.w(buf)
+			e.w(", i32 0, i32 ")
+			e.w(irItoa(off))
+			e.w("\n")
+			e.w("  store ")
+			e.w(scalarTys[i])
+			e.w(" ")
+			e.w(scalarVals[i])
+			e.w(", ptr ")
+			e.w(g)
+			e.w("\n")
+			off += scalarSizes[i]
+		}
+		e.nextReg++
+		ap := "%sabargp" | irItoa(e.nextReg)
+		e.w("  ")
+		e.w(ap)
+		e.w(" = getelementptr inbounds [")
+		e.w(irItoa(total))
+		e.w(" x i8], ptr ")
+		e.w(buf)
+		e.w(", i32 0, i32 0\n")
+		argPtr = ap
+		argLen = irItoa(total)
+	}
+	// The handle array mirrors the child's channel-parameter order.
+	chanPtr := "null"
+	nChans := int32(len(handles))
+	if nChans > 0 {
+		e.nextReg++
+		harr := "%sabharr" | irItoa(e.nextReg)
+		e.w("  ")
+		e.w(harr)
+		e.w(" = alloca [")
+		e.w(irItoa(nChans))
+		e.w(" x ")
+		e.w(ipt)
+		e.w("], align 8\n")
+		for i := 0; i < len(handles); i++ {
+			e.nextReg++
+			g := "%sabhp" | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(g)
+			e.w(" = getelementptr inbounds [")
+			e.w(irItoa(nChans))
+			e.w(" x ")
+			e.w(ipt)
+			e.w("], ptr ")
+			e.w(harr)
+			e.w(", i32 0, i32 ")
+			e.w(irItoa(int32(i)))
+			e.w("\n")
+			e.w("  store ")
+			e.w(ipt)
+			e.w(" ")
+			e.w(handles[i])
+			e.w(", ptr ")
+			e.w(g)
+			e.w("\n")
+		}
+		e.nextReg++
+		hp := "%sabhp0" | irItoa(e.nextReg)
+		e.w("  ")
+		e.w(hp)
+		e.w(" = getelementptr inbounds [")
+		e.w(irItoa(nChans))
+		e.w(" x ")
+		e.w(ipt)
+		e.w("], ptr ")
+		e.w(harr)
+		e.w(", i32 0, i32 0\n")
+		chanPtr = hp
+	}
+	// The breaker ring, created by the parent BEFORE the domain starts: spawn
+	// returns the parent's end and the child binds the same ring as its
+	// `closed`. Without it the child's breaker would be a local channel the
+	// parent cannot close, and close(done) - the way a worker is stopped -
+	// would reach nothing.
+	e.nextReg++
+	brk := "%sabbrk" | irItoa(e.nextReg)
+	e.w("  ")
+	e.w(brk)
+	e.w(" = call ")
+	e.w(ipt)
+	e.w(" @runtime.SpawnChannelCreate(")
+	e.w(i32)
+	e.w(" 64, ")
+	e.w(i32)
+	e.w(" 16, ptr null)\n")
+	e.declareRuntime("runtime.SpawnChannelCreate", ipt, i32 | ", " | i32)
+	e.declareRuntime("runtime.SpawnChannelWrap", "ptr", ipt | ", " | ipt)
+	mxutil.WriteStr(2, "    call: emitting spawn_domain\n")
+	e.w("  call void @runtime.SpawnDomain(")
+	e.w(i32)
+	e.w(" ")
+	e.w(irItoa(fnIdx))
+	e.w(", ptr ")
+	e.w(argPtr)
+	e.w(", ")
+	e.w(i32)
+	e.w(" ")
+	e.w(argLen)
+	e.w(", ptr ")
+	e.w(chanPtr)
+	e.w(", ")
+	e.w(i32)
+	e.w(" ")
+	e.w(irItoa(nChans))
+	e.w(", ")
+	e.w(i32)
+	e.w(" ")
+	e.w(brk)
+	e.w(", ptr null)\n")
+	e.declareRuntime("runtime.SpawnDomain", "void", i32 | ", ptr, " | i32 | ", ptr, " | i32 | ", " | i32)
+	// spawn() yields the domain's lifecycle channel: the parent's end of the
+	// breaker ring, marked spawn-bound so close() and <- reach the child.
+	e.w("  ")
+	e.w(e.regName(ssaMake(unsafe.Pointer(c))))
+	e.w(" = call ptr @runtime.SpawnChannelWrap(")
+	e.w(ipt)
+	e.w(" ")
+	e.w(brk)
+	e.w(", ")
+	e.w(ipt)
+	e.w(" 0, ptr null)\n")
+}
+
+// emitWasmSpawnEntry emits the child-side dispatch the Worker calls instead of
+// _start: __spawn_entry(fnIdx, argPtr, argLen, chanHandlesPtr, nChans).
+//
+// One block per target reloads that target's scalars from the same offsets
+// emitWasmSpawnCall wrote, converts each handle back to the pointer-shaped
+// value the channel parameter holds, and calls it. An unknown index traps,
+// because silently returning would leave the parent waiting on a domain that
+// never existed.
+func (e *irEmitter) emitWasmSpawnEntry() {
+	if e.ptrBits != 32 || len(e.wasmSpawnTargets) == 0 { return }
+	mxutil.WriteStr(2, "  wasm-spawn: entry\n")
+	ipt := e.intptrType()
+	i32 := "i32"
+	// Declared here rather than through declareRuntime: the declaration block
+	// is emitted before this runs, so anything registered now would be dropped.
+	e.w("\ndeclare ptr @runtime.SpawnChannelWrap(")
+	e.w(ipt)
+	e.w(", ")
+	e.w(ipt)
+	e.w(", ptr)\n")
+	e.w("declare void @runtime.WasmSpawnInit(ptr)\n")
+	e.w("declare void @runtime.WasmBreakerSet(")
+	e.w(i32)
+	e.w(", ptr)\n")
+	e.w("declare void @runtime.WasmBreakerClose(ptr)\n")
+	e.w("declare void @llvm.trap()\n")
+	e.w("\ndefine void @__spawn_entry(")
+	e.w(i32)
+	e.w(" %fnIdx, ptr %argPtr, ")
+	e.w(i32)
+	e.w(" %argLen, ptr %chanHandlesPtr, ")
+	e.w(i32)
+	e.w(" %nChans, ")
+	e.w(i32)
+	e.w(" %breaker) {\nentry:\n")
+	// A spawned domain never runs _start: this call is its runtime
+	// initialization (root arena, package initialisers) before any target code
+	// or argument decode can allocate.
+	e.w("  call void @runtime.WasmSpawnInit(ptr null)\n")
+	// The parent's breaker ring becomes this domain's `closed` before any
+	// target code runs, so a worker parked on it can be stopped.
+	e.w("  call void @runtime.WasmBreakerSet(")
+	e.w(i32)
+	e.w(" %breaker, ptr null)\n")
+	e.w("  switch ")
+	e.w(i32)
+	e.w(" %fnIdx, label %spawn.bad [\n")
+	for _, t := range e.wasmSpawnTargets {
+		e.w("    ")
+		e.w(i32)
+		e.w(" ")
+		e.w(irItoa(t.fnIdx))
+		e.w(", label %spawn.case")
+		e.w(irItoa(t.fnIdx))
+		e.w("\n")
+	}
+	e.w("  ]\n\n")
+	e.w("spawn.bad:\n  call void @llvm.trap()\n  unreachable\n")
+	for _, t := range e.wasmSpawnTargets {
+		e.w("\nspawn.case")
+		e.w(irItoa(t.fnIdx))
+		e.w(":\n")
+		sig := t.fn.Signature
+		if sig == nil {
+			e.w("  ret void\n")
+			continue
+		}
+		// Nil Params is a function with no parameters, not a broken target: it
+		// still has to be called (with just the context pointer).
+		nP := int32(0)
+		if sig.Params != nil { nP = sig.Params.Len() }
+		// Scalars arrive in parameter order at the offsets the parent used;
+		// channel parameters take the next handle from the handle array.
+		scalarOff := int32(0)
+		chanN := int32(0)
+		var callArgs strlist
+		callArgs = strlist{:0:nP}
+		for i := int32(0); i < nP; i++ {
+			pt := sig.Params.At(i).Typ
+			if types.AsTCChan(types.SafeUnderlying(pt)) != nil {
+				e.nextReg++
+				hg := "%seh" | irItoa(e.nextReg)
+				e.w("  ")
+				e.w(hg)
+				e.w(" = getelementptr inbounds ")
+				e.w(ipt)
+				e.w(", ptr %chanHandlesPtr, i32 ")
+				e.w(irItoa(chanN))
+				e.w("\n")
+				e.nextReg++
+				hv := "%shv" | irItoa(e.nextReg)
+				e.w("  ")
+				e.w(hv)
+				e.w(" = load ")
+				e.w(ipt)
+				e.w(", ptr ")
+				e.w(hg)
+				e.w("\n")
+				e.nextReg++
+				hp := "%shp" | irItoa(e.nextReg)
+				// The child gets an ordinary channel whose handle routes send,
+				// receive and close to the parent's ring.
+				// The wrapper's element size is the ELEMENT's, not the channel
+				// type's (a channel value is a pointer, which would say 4 for
+				// every channel and truncate a []byte frame).
+				elemSz := int32(4)
+				if et := e.chanElemTType(pt); et != nil {
+					if tsz := types.TypeSize(et); tsz > 0 {
+						elemSz = int32(tsz)
+					}
+				}
+				e.w("  ")
+				e.w(hp)
+				e.w(" = call ptr @runtime.SpawnChannelWrap(")
+				e.w(ipt)
+				e.w(" ")
+				e.w(hv)
+				e.w(", ")
+				e.w(ipt)
+				e.w(" ")
+				e.w(irItoa(elemSz))
+				e.w(", ptr null)\n")
+				callArgs.add("ptr " | hp)
+				chanN++
+				continue
+			}
+			lt := e.llvmType(pt)
+			if lt == "" || lt == "void" { lt = ipt }
+			e.nextReg++
+			g := "%sag" | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(g)
+			e.w(" = getelementptr inbounds i8, ptr %argPtr, i32 ")
+			e.w(irItoa(scalarOff))
+			e.w("\n")
+			e.nextReg++
+			v := "%sav" | irItoa(e.nextReg)
+			e.w("  ")
+			e.w(v)
+			e.w(" = load ")
+			e.w(lt)
+			e.w(", ptr ")
+			e.w(g)
+			e.w("\n")
+			callArgs.add(lt | " " | v)
+			scalarOff += int32(types.TypeSize(pt))
+		}
+		e.w("  call void ")
+		e.w(e.funcSymbol(t.fn))
+		e.w("(")
+		for i, a := range callArgs {
+			if i > 0 { e.w(", ") }
+			e.w(a)
+		}
+		if len(callArgs) > 0 { e.w(", ") }
+		e.w("ptr null)\n")
+		// The domain is finished: closing the breaker wakes the parent's
+		// `<-done` (and any other holder) the way a native domain's exit does.
+		e.w("  call void @runtime.WasmBreakerClose(ptr null)\n")
+		e.w("  ret void\n")
+	}
+	e.w("}\n")
+}

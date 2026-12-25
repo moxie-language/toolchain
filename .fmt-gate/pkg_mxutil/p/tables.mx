@@ -1,0 +1,142 @@
+package mxutil
+
+// A string-keyed table of string lists, in the same shape as StrTab: open
+// addressing with linear probing, FNV-1a hashing, a 3/4 load factor and Del
+// tombstones.
+//
+// They exist because the compiler's closure has 215 map sites and the two
+// commonest value types have no table yet:
+//
+// map[string][]string 22 sites -> StrStrs
+//
+// The 30 map[string]types.Type sites are not served here: ir_util's typeStrTab
+// already is that table, arena-sized, and a growable duplicate in mxutil would
+// be a second authority for the same job.
+//
+// The zero value is an empty table. The slices are allocated in whatever arena
+// was current when they grew and the KEY strings are the caller's, exactly the
+// rule StrTab documents.
+
+// StrStrs is a string-keyed table of string lists.
+type StrStrs struct{
+	keys []string
+	vals [][]string
+	used []uint8
+	mask int32
+	count int32
+}
+
+func (t *StrStrs) grow() {
+	if len(t.keys) == 0 {
+		t.keys = []string{:8}
+		t.vals = [][]string{:8}
+		t.used = []uint8{:8}
+		t.mask = 7
+		return
+	}
+	oldKeys := t.keys
+	oldVals := t.vals
+	oldUsed := t.used
+	n := int32(len(oldKeys)) * 2
+	t.keys = []string{:n}
+	t.vals = [][]string{:n}
+	t.used = []uint8{:n}
+	t.mask = n - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 { t.Set(oldKeys[i], oldVals[i]) }
+	}
+}
+
+// Set stores v under k, replacing any existing value.
+func (t *StrStrs) Set(k string, v []string) {
+	if len(t.keys) == 0 || (t.count + 1) * 4 > int32(len(t.keys)) * 3 {
+		t.grow()
+	}
+	i := int32(strHash(k) & uint32(t.mask))
+	dead := int32(-1)
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			if dead >= 0 { i = dead }
+			t.keys[i] = k
+			t.vals[i] = v
+			t.used[i] = 1
+			t.count = t.count + 1
+			return
+		}
+		if u == 2 {
+			if dead < 0 { dead = i }
+		} else if t.keys[i] == k {
+			t.vals[i] = v
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+	panic("mxutil.StrStrs.Set: no free slot")
+}
+
+// Get returns the list stored under k.
+func (t *StrStrs) Get(k string) (v []string, ok bool) {
+	if len(t.keys) == 0 { return nil, false }
+	i := int32(strHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 { return nil, false }
+		if u == 1 && t.keys[i] == k { return t.vals[i], true }
+		i = (i + 1) & t.mask
+	}
+	return nil, false
+}
+
+// Has reports whether k is present.
+func (t *StrStrs) Has(k string) (ok bool) {
+	_, ok = t.Get(k)
+	return ok
+}
+
+// Del removes k.
+func (t *StrStrs) Del(k string) {
+	if len(t.keys) == 0 { return }
+	i := int32(strHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 { return }
+		if u == 1 && t.keys[i] == k {
+			t.used[i] = 2
+			t.keys[i] = ""
+			t.vals[i] = nil
+			t.count = t.count - 1
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+// Len is the number of live entries.
+func (t *StrStrs) Len() (n int32) { return t.count }
+
+// Slots is the table's capacity, the bound for KeyAt.
+func (t *StrStrs) Slots() (n int32) { return int32(len(t.keys)) }
+
+// KeyAt returns the key in slot i, if the slot is live.
+func (t *StrStrs) KeyAt(i int32) (k string, ok bool) {
+	if i < 0 || i >= int32(len(t.keys)) || t.used[i] != 1 { return "", false }
+	return t.keys[i], true
+}
+
+// ValAt returns the list in slot i, if the slot is live.
+func (t *StrStrs) ValAt(i int32) (v []string, ok bool) {
+	if i < 0 || i >= int32(len(t.vals)) || t.used[i] != 1 { return nil, false }
+	return t.vals[i], true
+}
+
+// Clear drops every entry, keeping the allocation.
+func (t *StrStrs) Clear() {
+	for i := int32(0); i < int32(len(t.used)); i++ {
+		t.used[i] = 0
+		t.keys[i] = ""
+		t.vals[i] = nil
+	}
+	t.count = 0
+}

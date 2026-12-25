@@ -9,7 +9,7 @@
 // (src/runtime/codec.mx, return-value stability: the root arena was treated as
 // the callee's transient top frame).
 //
-// usage: muxmatch            exit 0 when every shape matches, 1 otherwise
+// usage: muxmatch exit 0 when every shape matches, 1 otherwise
 package main
 
 import (
@@ -22,10 +22,7 @@ import (
 // rec is the smallest stand-in for a routing node: a mutating method that
 // allocates a child of its own arena and stores it, with the ROOT arena made
 // current exactly the way mux registration does it.
-type rec struct {
-	key   string
-	child *rec
-}
+type rec struct{ key string; child *rec }
 
 func (x *rec) add(key string) (c *rec) {
 	c = &rec{key: key}
@@ -35,22 +32,16 @@ func (x *rec) add(key string) (c *rec) {
 
 // tally counts failures. A package global may not be written outside init, so
 // the counter is a sovereign type reached through its initialiser.
-type tally struct {
-	n int32
-}
+type tally struct{ n int32 }
 
-func (c *tally) fail() {
-	c.n = c.n + 1
-}
+func (c *tally) fail() { c.n = c.n + 1 }
 
 fails *tally = &tally{}
 
-func body(w http.ResponseWriter, r *http.Request) {
-	w.Write([]byte("ok\n"))
-}
+func body(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) }
 
 // probe asks the mux to match a request and compares the pattern it reports.
-func probe(label string, mux *http.ServeMux, method, rawurl, wantPat string) {
+func probe(label string, mux *http.ServeMux, method string, rawurl string, wantPat string) {
 	req, err := http.NewRequest(method, rawurl, nil)
 	if err != nil {
 		fmt.Printf("FAIL %-16s request: %v\n", label, err)
@@ -97,46 +88,37 @@ func main() {
 		return
 	default:
 	}
-
 	identity()
-
 	// Exact path.
 	exact := http.NewServeMux()
 	exact.HandleFunc("/smoke", body)
 	probe("exact", exact, "GET", "http://host/smoke", "/smoke")
 	probe("exact-miss", exact, "GET", "http://host/other", "")
-
 	// Subtree, both the root subtree and a named one.
 	root := http.NewServeMux()
 	root.HandleFunc("/", body)
 	probe("subtree-root", root, "GET", "http://host/", "/")
 	probe("subtree-root-deep", root, "GET", "http://host/a/b/c", "/")
-
 	api := http.NewServeMux()
 	api.HandleFunc("/api/", body)
 	probe("subtree-api", api, "GET", "http://host/api/v1/x", "/api/")
-
 	// Method pattern, and HEAD falling back to GET.
 	meth := http.NewServeMux()
 	meth.HandleFunc("GET /x", body)
 	probe("method", meth, "GET", "http://host/x", "GET /x")
 	probe("method-head", meth, "HEAD", "http://host/x", "GET /x")
 	probe("method-miss", meth, "POST", "http://host/x", "")
-
 	// Host pattern.
 	host := http.NewServeMux()
 	host.HandleFunc("example.com/y", body)
 	probe("host", host, "GET", "http://example.com/y", "example.com/y")
-
 	// Host + method + exact path, the fully specified shape.
 	all := http.NewServeMux()
 	all.HandleFunc("POST example.com/z/deep", body)
 	probe("host-method-path", all, "POST", "http://example.com/z/deep", "POST example.com/z/deep")
-
 	// The package-level mux, the shape every main() uses.
 	http.HandleFunc("/pkg", body)
 	probe("pkg-default", http.DefaultServeMux, "GET", "http://host/pkg", "/pkg")
-
 	if fails.n != 0 {
 		fmt.Printf("muxmatch: %d shape(s) did not match\n", fails.n)
 		os.Exit(1)

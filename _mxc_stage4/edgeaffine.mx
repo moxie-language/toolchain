@@ -5,30 +5,24 @@ import (
 	"moxielang.dev/pkg/token"
 )
 
-// edgeAffinityCtx enforces D19 rule 4 on one function body: a declared pair owns
-// one pair of rings and one pair of handles, so it has one owner and MOVES
+// edgeAffinityCtx enforces D19 rule 4 on one function body: a declared pair
+// owns one pair of rings and one pair of handles, so it has one owner and MOVES
 // ONCE - into a spawn, or out of the function as a return value. Reading its
 // fields (e.Send / e.Recv) is a read, not a copy. Everything else is a copy:
-// `e2 := e1`, `f(e1)` for a non-spawn f, a struct literal field, a send, a slice
-// element. A second spawn would give two domains the same handles.
+// `e2 := e1`, `f(e1)` for a non-spawn f, a struct literal field, a send, a
+// slice element. A second spawn would give two domains the same handles.
 //
 // The walk judges an expression by its TYPE rather than by tracking declared
 // objects. The declaration is compiler-generated ("var p Edge[...]"), and every
 // expression carries the checker's TypeAndValue, so "is this value an Edge"
 // answers the question directly and shadowing cannot confuse it.
-type edgeAffinityCtx struct {
-	// vars are the names this body declares as a pair: the lowered declaration
-	// is `var p Edge[In, Out]`, and Edge is a universe generic, so the shape is
-	// syntactic and needs no type information.
-	vars  []string
-	moved []string
-	msg   string
-}
+type edgeAffinityCtx struct{ vars []string; moved []string; msg string }
 
+// vars are the names this body declares as a pair: the lowered declaration is
+// `var p Edge[In, Out]`, and Edge is a universe generic, so the shape is
+// syntactic and needs no type information.
 func (c *edgeAffinityCtx) fail(m string) {
-	if c.msg == "" {
-		c.msg = m
-	}
+	if c.msg == "" { c.msg = m }
 }
 
 // edgeAffinityFile runs the check over every function body in one file. The
@@ -36,27 +30,21 @@ func (c *edgeAffinityCtx) fail(m string) {
 // into a build failure: the typecheck pass drops its own compileErrors on
 // purpose (their slices live in the pass arena).
 func edgeAffinityFile(f *syntax.File, pkgName string) {
-	if f == nil {
-		return
-	}
+	if f == nil { return }
 	for i := int32(0); i < int32(len(f.DeclList)); i++ {
 		fd, ok := syntax.AsFuncDecl(f.DeclList[i])
-		if !ok || fd == nil || fd.Body == nil {
-			continue
-		}
+		if !ok || fd == nil || fd.Body == nil { continue }
 		c := &edgeAffinityCtx{}
 		c.collectFields(fd.Type.ParamList)
 		c.collectFields(fd.Type.ResultList)
 		c.collectStmts(fd.Body.List)
-		if len(c.vars) == 0 {
-			continue
-		}
+		if len(c.vars) == 0 { continue }
 		c.stmts(fd.Body.List)
 		if c.msg != "" {
 			// addCompileError writes into the durable compile arena and appends
 			// to the table the build actually reads. It used to call
-			// reportConstOverflow, which wrote into constErrPkg/constErrMsg -
-			// a table NOTHING reads - so every edge violation was recorded and
+			// reportConstOverflow, which wrote into constErrPkg/constErrMsg - a
+			// table NOTHING reads - so every edge violation was recorded and
 			// silently dropped, and the check has never produced a diagnostic.
 			addCompileError(pkgName | ": " | c.msg)
 			return
@@ -67,9 +55,7 @@ func edgeAffinityFile(f *syntax.File, pkgName string) {
 func (c *edgeAffinityCtx) collectFields(list []*syntax.Field) {
 	for i := int32(0); i < int32(len(list)); i++ {
 		f := list[i]
-		if f == nil || f.Name == nil || f.Type.IsNil() {
-			continue
-		}
+		if f == nil || f.Name == nil || f.Type.IsNil() { continue }
 		if c.isEdgeTypeExpr(f.Type) {
 			if !hasString(c.vars, f.Name.Value) {
 				growStrings(&c.vars, f.Name.Value)
@@ -91,12 +77,8 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 			s, _ := syntax.AsDeclStmt(list[i])
 			for j := int32(0); j < int32(len(s.DeclList)); j++ {
 				vd, ok := syntax.AsVarDecl(s.DeclList[j])
-				if !ok || vd.Type.IsNil() {
-					continue
-				}
-				if !c.isEdgeTypeExpr(vd.Type) {
-					continue
-				}
+				if !ok || vd.Type.IsNil() { continue }
+				if !c.isEdgeTypeExpr(vd.Type) { continue }
 				for k := int32(0); k < int32(len(vd.NameList)); k++ {
 					if !hasString(c.vars, vd.NameList[k].Value) {
 						growStrings(&c.vars, vd.NameList[k].Value)
@@ -106,9 +88,7 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 		case syntax.StmtIf:
 			s, _ := syntax.AsIfStmt(list[i])
 			c.collectStmts([]syntax.Stmt{s.Then.AsStmt()})
-			if !s.Else.IsNil() {
-				c.collectStmts([]syntax.Stmt{s.Else})
-			}
+			if !s.Else.IsNil() { c.collectStmts([]syntax.Stmt{s.Else}) }
 		case syntax.StmtFor:
 			s, _ := syntax.AsForStmt(list[i])
 			c.collectStmts([]syntax.Stmt{s.Body.AsStmt()})
@@ -129,9 +109,7 @@ func (c *edgeAffinityCtx) collectStmts(list []syntax.Stmt) {
 // isEdgeTypeExpr reports whether e is the syntactic Edge[...] instantiation.
 func (c *edgeAffinityCtx) isEdgeTypeExpr(e syntax.Expr) (ok bool) {
 	ix, isIndex := syntax.AsIndexExpr(e)
-	if !isIndex {
-		return false
-	}
+	if !isIndex { return false }
 	n, isName := syntax.AsName(ix.X)
 	return isName && n.Value == "Edge"
 }
@@ -141,9 +119,7 @@ func (c *edgeAffinityCtx) isEdgeName(name string) (ok bool) {
 }
 
 func (c *edgeAffinityCtx) stmts(list []syntax.Stmt) {
-	for i := int32(0); i < int32(len(list)); i++ {
-		c.stmt(list[i])
-	}
+	for i := int32(0); i < int32(len(list)); i++ { c.stmt(list[i]) }
 }
 
 func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
@@ -158,9 +134,7 @@ func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
 		s, _ := syntax.AsDeclStmt(st)
 		for i := int32(0); i < int32(len(s.DeclList)); i++ {
 			vd, ok := syntax.AsVarDecl(s.DeclList[i])
-			if !ok || vd.Values.IsNil() {
-				continue
-			}
+			if !ok || vd.Values.IsNil() { continue }
 			c.expr(vd.Values, false)
 		}
 	case syntax.StmtAssign:
@@ -183,9 +157,7 @@ func (c *edgeAffinityCtx) stmt(st syntax.Stmt) {
 		c.simple(s.Init)
 		c.expr(s.Cond, false)
 		c.stmt(s.Then.AsStmt())
-		if !s.Else.IsNil() {
-			c.stmt(s.Else)
-		}
+		if !s.Else.IsNil() { c.stmt(s.Else) }
 	case syntax.StmtFor:
 		s, _ := syntax.AsForStmt(st)
 		c.simple(s.Init)
@@ -219,9 +191,7 @@ func (c *edgeAffinityCtx) blankTarget(e syntax.Expr) (ok bool) {
 }
 
 func (c *edgeAffinityCtx) simple(st syntax.Stmt) {
-	if st.IsNil() {
-		return
-	}
+	if st.IsNil() { return }
 	switch st.KindOf() {
 	case syntax.StmtAssign:
 		s, _ := syntax.AsAssignStmt(st)
@@ -243,15 +213,11 @@ func (c *edgeAffinityCtx) simple(st syntax.Stmt) {
 // expr walks one expression; allow is true only where reading the value IS the
 // move or a field read.
 func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
-	if e.IsNil() {
-		return
-	}
+	if e.IsNil() { return }
 	switch e.KindOf() {
 	case syntax.ExprName:
 		x, _ := syntax.AsName(e)
-		if !c.isEdgeName(x.Value) || allow {
-			return
-		}
+		if !c.isEdgeName(x.Value) || allow { return }
 		c.fail("an Edge cannot be copied; pass it to one spawn or return it")
 	case syntax.ExprParen:
 		x, _ := syntax.AsParenExpr(e)
@@ -295,7 +261,6 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 		}
 	case syntax.ExprCompositeLit:
 		x, _ := syntax.AsCompositeLit(e)
-
 		for i := int32(0); i < int32(len(x.ElemList)); i++ {
 			c.expr(x.ElemList[i], false)
 		}
@@ -325,20 +290,16 @@ func (c *edgeAffinityCtx) expr(e syntax.Expr, allow bool) {
 }
 
 // move records the spawn that takes the pair and rejects a second one. Identity
-// is the name: the pair is a local `var` in this function, and two spawns of one
-// pair is the fault the doc names.
+// is the name: the pair is a local `var` in this function, and two spawns of
+// one pair is the fault the doc names.
 func (c *edgeAffinityCtx) move(e syntax.Expr) {
 	n, ok := syntax.AsName(e)
-	if !ok || !c.isEdgeName(n.Value) {
-		return
-	}
+	if !ok || !c.isEdgeName(n.Value) { return }
 	if hasString(c.moved, n.Value) {
 		c.fail("this Edge was already passed to spawn; a pair has one child")
 		return
 	}
-	if !hasString(c.moved, n.Value) {
-		growStrings(&c.moved, n.Value)
-	}
+	if !hasString(c.moved, n.Value) { growStrings(&c.moved, n.Value) }
 }
 
 // isEdgeBuiltinCall reports whether the call invokes the named builtin. The

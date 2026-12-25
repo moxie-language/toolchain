@@ -1,0 +1,719 @@
+//:build linux
+package runtime
+
+// Spawn channel IPC - bridges channels across spawn domain boundaries over
+// shared SPSC ring buffers (mmap MAP_SHARED). No socketpair, no pipe: a domain
+// is a thread, both ends share the address space, so the ring is the one true
+// transport. This file is the ring-routing layer the compiler-emitted chan ops
+// dispatch through.
+//
+// A frame is the element's own bytes when the element holds no references, and
+// its codec's output otherwise (see PipeChanSendRaw). The ring does not care
+// which: it carries a length-prefixed frame.
+//
+// Control signals ride the same shared memory:
+// - channel close -> ringClose (the ring header's closed flag) - child-ready ->
+// a shared spawnCtl.ready atomic - child death -> the child's DomainClosed
+// flag, published as it returns
+import (
+	"moxie"
+	"unsafe"
+)
+
+// channelIsPipeBound reports whether the channel is on a spawn boundary.
+// chSendRing and chRecvRing resolve a channel's direction for THIS domain.
+// The parent sends on the parent->child ring and receives on the other; a spawn
+// target does the reverse. One shared object, role-based direction.
+func chSendRing(ch *channel) (out uintptr) {
+	if ch.dirFixed { return ch.ringA }
+	if ch.childDomain != 0 && domainID == ch.childDomain { return ch.ringB }
+	return ch.ringA
+}
+
+func chRecvRing(ch *channel) (out uintptr) {
+	if ch.dirFixed { return ch.ringB }
+	if ch.childDomain != 0 && domainID == ch.childDomain { return ch.ringA }
+	return ch.ringB
+}
+
+// channelDropRings releases this handle's references to its ring pair, once.
+//
+// The ring pair is refcounted one per end, so neither side ever frees storage
+// the other still reads: the child drops its references when its domain ends,
+// the parent drops its own when it closes the channel, and whichever drop is
+// last unmaps the pair (section 11, acceptance test 18). The domain breaker
+// (chanID 0) is excluded: its ring is the spawn's control ring, owned by the
+// spawn rather than by a channel, and nothing sends on it.
+func channelDropRings(ch *channel) {
+	if ch == nil || ch.class != chanClassShared || ch.ringsDropped || ch.spawnChanID == 0 {
+		return
+	}
+	ch.ringsDropped = true
+	ringEndDrop(chSendRing(ch))
+	ringEndDrop(chRecvRing(ch))
+}
+
+// A spawn-bound channel always has both rings bound; the compiler and chan.mx
+// dispatch on the shared class to route off the in-runtime queue.
+func channelIsPipeBound(ch *channel) (out bool) {
+	return ch != nil && ch.class == chanClassShared
+}
+
+// MarkChannelPipeBound tags ch as spawn-bound at chanID. Both the parent's and
+// the child's view of the same logical channel call this with the same chanID;
+// each then binds its own ring halves.
+func MarkChannelPipeBound(ch *channel, chanID uint16) {
+	if ch == nil { return }
+	ch.class = chanClassShared
+	ch.spawnChanID = chanID
+}
+
+// ChildChannelCopy gives the child domain its own handle for a spawn channel.
+//
+// A spawned domain must write only to its own memory. The child's channel
+// parameter names the PARENT's channel struct, which lives in the spawning
+// frame, and MarkChildPipeChannel then stamped the shared class, childDomain,
+// ringA and ringB into it - one thread writing into another thread's frame, on
+// memory that frame may already have released. Those marks belong on the
+// child's own copy.
+//
+// The copy lives in the child's ROOT arena because a channel outlives the
+// function that first received it; a frame-arena copy would die with the target
+// function's frame while the domain still held the capability.
+//
+// The rings themselves stay shared - they are the transport, and both sides
+// keep pointing at the same pair. Direction is chosen by role: chSendRing and
+// chRecvRing compare domainID against childDomain in whichever copy they are
+// handed, so the two sides do not need to be one struct. That is also why the
+// parent keeps its own copy, untouched by anything the child does.
+func ChildChannelCopy(ch *channel) (out *channel) {
+	if ch == nil { return nil }
+	// Only a spawn child gets its own handle. The same function may be invoked
+	// directly, and that call must keep the channel the caller passed - the
+	// mirror of MarkChildPipeChannel's own childSpawnTarget test.
+	if !childSpawnTarget { return ch }
+	cp := (*channel)(alloc(unsafe.Sizeof(channel{}), nil, nil))
+	*cp = *ch
+	return cp
+}
+
+// MarkChildPipeChannel is the child-side variant emitted by
+// setupNativeSpawnTargetChannels: it binds ch to the shared rings if and only
+// if the function is running as a spawn target (childSpawnTarget).
+// Calling the function as a regular local invocation leaves the parameter as a
+// plain local channel.
+func MarkChildPipeChannel(ch *channel, chanID uint16) {
+	if !childSpawnTarget { return }
+	// A nil channel argument is legal: the target may take a channel it never
+	// uses. Binding it is how the one sighting of a `MarkChildPipeChannel`
+	// SIGSEGV happened (the store wrote %rdi through a nil *channel), so the
+	// check is the boundary, not a guard over a wrong state.
+	if ch == nil { return }
+	MarkChannelPipeBound(ch, chanID)
+	// This domain is the child of the spawn: its token is the channel's
+	// childDomain, so both this domain and its parent resolve the direction
+	// from the same shared struct.
+	ch.childDomain = domainID
+	// One pair, bound identically from either side: chSendRing/chRecvRing pick
+	// the direction by role, because both domains hold this same object.
+	idx := int32(chanID) - 1
+	if idx >= 0 && idx < spawnRingCount {
+		ch.ringA = spawnRingSet[idx][0] // parent->child
+		ch.ringB = spawnRingSet[idx][1] // child->parent
+	}
+	ch.spawnPid = 0 // threads: the peer is this process, liveness is the closed flag
+}
+
+// MarkParentPipeChannel binds ch to the most recently spawned child's ring pair
+// at chanID. Emitted by createSpawn after spawnDomain returns.
+// No-op if no spawn has occurred (defensive - should not happen).
+func MarkParentPipeChannel(ch *channel, chanID uint16) {
+	// Same boundary as the child side: a nil channel argument carries no ring.
+	// `ch.childDomain` two lines down dereferenced it unconditionally.
+	if ch == nil { return }
+	MarkChannelPipeBound(ch, chanID)
+	ch.childDomain = lastChildDomain
+	idx := int32(chanID) - 1
+	if idx >= 0 && idx < spawnRingCount {
+		ch.ringA = spawnRingSet[idx][0] // parent->child
+		ch.ringB = spawnRingSet[idx][1] // child->parent
+	}
+	ch.spawnPid = 0 // threads: the peer is this process, liveness is the closed flag
+}
+
+// peerAlive reports whether this domain should keep WAITING on ch. A spawn
+// target's peer is its parent in the same process - there is no pid to poll, so
+// the domain's own breaker is the signal: once the parent closes DomainClosed,
+// every blocking operation in the target must return instead of parking
+// forever. That is what makes termination observable inside a work loop, which
+// is where a cooperative domain actually spends its time: a worker parked on
+// its inbox has not returned to the top-level select and never will on its own.
+//
+// In the parent the peer cannot be observed this way (a channel does not know
+// which domain owns it); the parent's liveness test is the breaker it holds,
+// and a parent that must not block uses a non-blocking poll.
+func peerAlive(ch *channel) (out bool) {
+	if childSpawnTarget && DomainClosed != nil {
+		return !ringIsClosed(DomainClosed.ringA) && !DomainClosed.closed
+	}
+	if ch != nil && ch.ownerBreaker != nil {
+		return !ringIsClosed(ch.ownerBreaker.ringA) && !ch.ownerBreaker.closed
+	}
+	return true
+}
+
+// breakerFallback is the native answer to a nil breaker: the target was called
+// instead of spawned, so no domain and no breaker exist. Fail loud.
+func breakerFallback() (out *channel) {
+	runtimePanic("spawn target called directly: closed breaker is nil; spawn it instead of calling it")
+	return nil
+}
+
+// PipeChanSend is the runtime entry the compiler emits in place of the
+// in-runtime queue send for spawn-bound channels. Writes the encoded bytes to
+// the send ring. The channel's declared capacity is how many messages may be
+// OUTSTANDING - sent and not yet received - so a send returns as soon as its
+// frame is in the ring and parks only when that many are already waiting. Parks
+// on the ring's read index, which the receiver advances on every consume; the
+// park is bounded and the loop rechecks liveness after each return, so a
+// crashed peer surfaces as a failed send rather than a hang. Returns false on
+// close or peer death.
+// Fail-loud on frames that can never fit the ring.
+func PipeChanSend(ch *channel, encoded []byte) (out bool) {
+	if ch == nil || ch.class != chanClassShared { return false }
+	ring := chSendRing(ch)
+	if ring == 0 { return false }
+	// The budget is the bound the declaration promised. Both sides of a spawn
+	// channel are trusted code, so an overrun means the cap tags do not
+	// describe the data: die naming the actual size, the budget and the fields
+	// to fix.
+	chanDbgSent++
+	chanDbgSendCh = uintptr(unsafe.Pointer(ch))
+	chanDbgLastLen = uintptr(len(encoded))
+	if uintptr(len(encoded)) > ch.frameBudget {
+		pipeBudgetPanic(ch, uintptr(len(encoded)))
+	}
+	// One slot is the default (`chan T{}`): the mailbox the event-loop model
+	// needs, where the first send never blocks and the second waits for the
+	// receiver to take the first. A deeper buffer trades latency for slack.
+	slots := uint32(ch.bufCap)
+	if slots == 0 { slots = 1 }
+	chunkMax := ringChunkCap(ring)
+	pos := int32(0)
+	for  {
+		if ringIsClosed(ring) { return false }
+		first := pos == 0
+		if !first || ringDepth(ring) < slots {
+			remaining := int32(len(encoded)) - pos
+			final := remaining <= chunkMax
+			n, ok := ringSendChunk(ring, encoded, pos, first, final)
+			if ok {
+				pos += n
+				if final { return true }
+				continue
+			}
+		}
+		if !peerAlive(ch) {
+			ringClose(ring)
+			return false
+		}
+		ringParkRead(ring, ringAlign8(uint32(ringChunkHdr) + uint32(chunkMax)), slots)
+	}
+}
+
+// pipeBudgetPanic is the loud failure for a frame that overruns the channel's
+// declared frame budget. Both sides of a spawn channel are trusted - the code
+// is fixed at compile time - so an overrun is a declaration that does not
+// describe the data, and the programmer is expected to fix the cap tag rather
+// than have the ring quietly wrap. The note carried on the channel is the
+// compiler's list of the variable-length fields and the caps they declare.
+func pipeBudgetPanic(ch *channel, actual uintptr) {
+	head := "spawn channel: encoded frame of " | codecItoa(int32(actual)) | " bytes exceeds the "
+	tail := "-byte frame budget. Variable-length fields and their cap tags: " | ch.frameNote
+	runtimePanic(head | codecItoa(int32(ch.frameBudget)) | tail)
+}
+
+// PipeChanRecv is the runtime entry the compiler emits in place of the
+// in-runtime queue recv for spawn-bound channels. Parks on the recv ring's
+// write index until data arrives, the channel closes, or the bounded wait
+// elapses; the loop rechecks both ring state and peer liveness on every return,
+// so a dead peer is reported, never waited on forever. Returns (encoded_bytes,
+// ok). ok=false means closed/dead.
+func PipeChanRecv(ch *channel) (out []byte, res bool) {
+	if ch == nil || ch.class != chanClassShared { return nil, false }
+	ring := chRecvRing(ch)
+	if ring == 0 { return nil, false }
+	// A message may be several chunks. Consume as much as is published, then
+	// park for the rest: consuming a chunk is what frees the space the sender
+	// needs for the next one, so a message larger than the ring still arrives.
+	var msg []byte
+	for  {
+		chunk, final, ok := ringRecvChunk(ring)
+		if ok {
+			if len(msg) == 0 && final { return chunk, true }
+			msg = push(msg, chunk...)
+			if final { return msg, true }
+			continue
+		}
+		if ringIsClosed(ring) { return nil, false }
+		if !peerAlive(ch) {
+			// The final chunk may have landed just before the close; deliver a
+			// complete message before declaring the channel dead.
+			if lateChunk, lateFinal, late := ringRecvChunk(ring); late && lateFinal && len(msg) == 0 {
+				return lateChunk, true
+			}
+			ringClose(ring)
+			// ok=false is the answer. A forked child used to exit() the PROCESS
+			// here, which is right for a process and fatal for a thread: it
+			// terminated every other domain in the program. The target gets
+			// false and returns, which is its termination arm.
+			return nil, false
+		}
+		ringParkWrite(ring)
+	}
+}
+
+// PipeChanCloseSignal notifies the remote end that the local end of ch has been
+// closed. Ring-only: closes both rings so the peer's recv observes ringIsClosed
+// and its send observes ringIsClosed.
+func PipeChanCloseSignal(ch *channel) {
+	if ch == nil || ch.class != chanClassShared { return }
+	if chSendRing(ch) != 0 { ringClose(chSendRing(ch)) }
+	if chRecvRing(ch) != 0 { ringClose(chRecvRing(ch)) }
+}
+
+// PipeChanSendRaw routes a raw memory-layout chan send through the send ring.
+// Non-blocking with retry-and-yield, same as PipeChanSend.
+//
+// This is the extent path, and it is the whole protocol for an element type
+// that holds no references: both ends are threads in one address space running
+// the same binary, so the value's bytes ARE its wire form, and the codec that
+// used to re-encode them was paying a method dispatch and a tag per field to
+// reproduce bytes that were already there. An element that holds references
+// stays on the codec path - its pointers point into the sender's arena, and the
+// relocation the codec performs is the point.
+func PipeChanSendRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
+	if ch == nil || ch.class != chanClassShared { return false }
+	frame, ok := codecFrameEncode(nil, nil, ptr, uintptr(size))
+	if !ok { return false }
+	return PipeChanSend(ch, frame)
+}
+
+// PipeChanRecvRaw routes a raw chan recv through the recv ring into ptr (which
+// must point to a buffer of size bytes). Returns ok (true on receive, false on
+// closed/dead).
+//
+// A frame whose length is not the element size means the two ends disagree
+// about the element type. Both ends are generated from one declaration, so that
+// is a compiler bug, and it is reported as one: returning false here would
+// present it as an ordinary close and the receiver would loop or exit on a
+// channel that is perfectly alive.
+func PipeChanRecvRaw(ch *channel, ptr unsafe.Pointer, size int32) (out bool) {
+	if ch == nil || ch.class != chanClassShared { return false }
+	data, ok := PipeChanRecv(ch)
+	if !ok { return false }
+	return codecFrameDecode(nil, nil, ptr, uintptr(size), data)
+}
+
+// SharedBuffer maps n bytes of MAP_SHARED anonymous memory and returns it as a
+// slice. Both sides of a fork see the same pages, which is what makes it usable
+// as a queue-owned slot ring: the parent writes a message into slot i and sends
+// the INDEX, and the worker reads the bytes without a second copy and without
+// an allocation. An ordinary arena cannot serve this: after fork the child's
+// copy of the parent's arenas is private (copy-on-write), so a slot written
+// after the fork is invisible to the child.
+//
+// Must be called BEFORE the spawn that will use it: pages mapped afterwards are
+// not inherited.
+func SharedBuffer(n int32) (b []byte) {
+	if n <= 0 { return nil }
+	p := sysMapShared(uintptr(n))
+	if uintptr(p) == 0 { runtimePanic("SharedBuffer: mmap failed") }
+	return unsafe.Slice((*byte)(p), n)
+}
+
+// --- structural codec at the spawn boundary ---
+//
+// A channel element that holds a slice, map, interface or pointer CANNOT cross
+// the boundary as raw bytes: the raw bytes are a reference into this domain's
+// arenas, and the receiver's frame that owns them is gone by the time it looks.
+// Measured under fork (where the reference read the CHILD's copy-on-write
+// view):
+// the child received the right length and the bytes [4, 0, 0, ...] - 4 is the
+// first-batch floor of the push allocator, i.e. allocator metadata, not the
+// payload.
+//
+// So such an element is encoded - with its own Codec when the type has one,
+// with the STRUCTURAL codec (codecEncodeValue / codecDecodeValue, the same walk
+// spawn's argument codec uses) when it does not - and decoded into the
+// receiver's arena. The decode is the relocation: the payload crosses by value
+// and the receiver owns the bytes it gets.
+//
+// ChanSendStructural / ChanRecvStructural are the compiler's entries for such
+// elements. They dispatch exactly like ChanSendDual / ChanRecvDual: a local
+// channel keeps the in-runtime queue path, where no encoding is needed.
+
+// PipeChanSendStructural encodes one value structurally onto the send ring.
+func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
+	chanDbgSendStruct++
+	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
+		chanDbgSendEarly++
+		if td == nil { chanDbgSendTdNil++ }
+		return false
+	}
+	frame, ok := codecFrameEncode(nil, td, value, ch.elementSize)
+	if !ok { return false }
+	return PipeChanSend(ch, frame)
+}
+
+// PipeChanRecvStructural drains one frame and decodes it into value, which is
+// the receiver's own T-sized slot. A slice element therefore arrives with a
+// fresh backing in the receiver's current arena.
+func PipeChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
+	chanDbgRecvStruct++
+	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
+		chanDbgRecvEarly++
+		if td == nil { chanDbgRecvTdNil++ }
+		return false
+	}
+	data, ok := PipeChanRecv(ch)
+	if !ok { return false }
+	return codecFrameDecode(nil, td, value, ch.elementSize, data)
+}
+
+// ChanSendStructural is ChanSendDual's structural counterpart, emitted for chan
+// elements that hold pointers. A local channel takes the raw in-runtime queue
+// path: only a spawn boundary needs the encode.
+func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) {
+	if ch != nil && ch.class == chanClassShared {
+		PipeChanSendStructural(ch, td, value)
+		return
+	}
+	if ch == nil || td == nil {
+		chanSend(ch, value, op)
+		return
+	}
+	// LOCAL channel, relocating element. The queue is a ring of fixed slots
+	// written with a memcpy, so storing the element's bytes would hand the
+	// receiver the SENDER's pointers - a map would cross as its hashmap pointer
+	// and the two ends would share one map (R53). The bytes are still what goes
+	// in the slot, but their CONTENT is decoded into the channel's own arena
+	// first, so the receiver gets a copy that outlives this frame.
+	frame, ok := codecFrameEncode(nil, td, value, ch.elementSize)
+	if !ok { runtimePanic("chan: cannot encode a local send") }
+	tmp := alloc(ch.elementSize, nil, nil)
+	SovereignSetArena(ch.arena)
+	decoded := codecFrameDecode(nil, td, tmp, ch.elementSize, frame)
+	SovereignRestoreArena(ch.arena)
+	if !decoded {
+		runtimePanic("chan: cannot decode a local send into the channel arena")
+	}
+	chanSend(ch, tmp, op)
+}
+
+// ChanRecvStructural is ChanRecvDual's structural counterpart.
+func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) (out bool) {
+	if ch != nil && ch.class == chanClassShared {
+		return PipeChanRecvStructural(ch, td, value)
+	}
+	if ch == nil || td == nil { return chanRecv(ch, value, op) }
+	// LOCAL channel, relocating element: the slot holds a copy owned by the
+	// channel's arena, so it is encoded again and decoded into the CALLER's
+	// arena - which is what makes the received value the receiver's own.
+	tmp := alloc(ch.elementSize, nil, nil)
+	if !chanRecv(ch, tmp, op) { return false }
+	frame, ok := codecFrameEncode(nil, td, tmp, ch.elementSize)
+	if !ok { runtimePanic("chan: cannot encode a local receive") }
+	return codecFrameDecode(nil, td, value, ch.elementSize, frame)
+}
+
+// tryPipeSend attempts a NON-blocking send on a spawn-bound channel, encoding
+// the element at the moment the select arm fires - a frame premised on an arm
+// that may never win would pay the encode for nothing, and EncodeTo is a
+// caller-written method.
+//
+// It must not block: the cooperative event loop would deadlock, since the peer
+// that would unblock it is the one this loop has to keep servicing.
+func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType) (out bool) {
+	frame, ok := codecFrameEncode(c, td, value, ch.elementSize)
+	if !ok { return false }
+	ring := chSendRing(ch)
+	if ring == 0 || ringDepth(ring) >= uint32(ch.bufCap) { return false }
+	if uintptr(len(frame)) > ch.frameBudget {
+		pipeBudgetPanic(ch, uintptr(len(frame)))
+	}
+	// A select arm cannot park, so it cannot carry a chained message: a frame
+	// larger than one chunk would need the arm to block between chunks and the
+	// whole loop it belongs to would stall. The arm loses instead; a blocking
+	// send on the same channel carries the chained form.
+	if int32(len(frame)) > ringChunkCap(ring) { return false }
+	n, wrote := ringSendChunk(ring, frame, 0, true, true)
+	return wrote && n == int32(len(frame))
+}
+
+// tryPipeRecv attempts a non-blocking receive on a spawn-bound channel.
+// Returns:
+// (true, true) : data received into value (true, false) : channel closed
+// (false, _) : no data right now, would block; caller should retry
+func (ch *channel) tryPipeRecv(value unsafe.Pointer, c moxie.Codec, td *RawType) (received bool, ok bool) {
+	ring := chRecvRing(ch)
+	if ring == 0 { return false, false }
+	// The loop scratch is declared once, outside: this method mutates the
+	// receiver (rxPartial), so its direct allocations land in the receiver's
+	// sovereign arena and a per-iteration declaration would persist as garbage.
+	var chunk []byte
+	var final, got bool
+	var data []byte
+	for  {
+		chunk, final, got = ringRecvChunk(ring)
+		if !got { break }
+		if final && len(ch.rxPartial) == 0 {
+			chanDbgRecv++
+			chanDbgRecvCh = uintptr(unsafe.Pointer(ch))
+			chanDbgLastLen = uintptr(len(chunk))
+			// value is nil for a select case that binds nothing (`case
+			// <-closed:`), so there is nowhere to put the payload.
+			if value == nil { return true, true }
+			if !codecFrameDecode(c, td, value, ch.elementSize, chunk) {
+				return true, false
+			}
+			return true, true
+		}
+		ch.rxPartial = rootPushBytes(ch.rxPartial, chunk)
+		if final {
+			data = ch.rxPartial
+			ch.rxPartial = nil
+			chanDbgRecv++
+			chanDbgRecvCh = uintptr(unsafe.Pointer(ch))
+			chanDbgLastLen = uintptr(len(data))
+			if value == nil { return true, true }
+			if !codecFrameDecode(c, td, value, ch.elementSize, data) {
+				return true, false
+			}
+			return true, true
+		}
+	}
+	if ringIsClosed(ring) {
+		chanDbgClosed++
+		if value != nil {
+			chanDbgZero++
+			recvZero(value, ch.elementSize)
+		}
+		return true, false
+	}
+	return false, false
+}
+
+// rootPushBytes appends src to dst with ROOT-lifetime backing. A select's frame
+// dies between attempts, so a reassembly buffer kept on the channel must not
+// live in it.
+func rootPushBytes(dst []byte, src []byte) (out []byte) {
+	out = push(dst, src...)
+	return out
+}
+
+// ChanSendDual is the runtime dispatch the compiler emits for any chan-send
+// whose element type implements moxie.Codec. It branches on ch.class ==
+// chanClassShared to pick the path:
+// shared -> PipeChanSendCodec (codec encode + ring write) otherwise -> chanSend
+// (in-runtime queue, the existing path)
+//
+// Runtime dispatch instead of compile-time SSA tracking so chans stored in
+// arrays / slices / struct fields still route correctly:
+// the compiler can't always tell from the SSA value whether a given chan-op
+// site refers to a spawn-bound chan, but the channel struct itself always
+// knows.
+func ChanSendDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) {
+	if ch != nil && ch.class == chanClassShared {
+		PipeChanSendCodec(ch, c)
+		return
+	}
+	chanSend(ch, value, op)
+}
+
+// ChanRecvDual is the recv counterpart of ChanSendDual.
+func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) (out bool) {
+	if ch != nil && ch.class == chanClassShared {
+		return PipeChanRecvCodec(ch, c)
+	}
+	return chanRecv(ch, value, op)
+}
+
+// PipeChanSendCodec is the runtime entry the compiler emits for chan sends on
+// spawn-bound channels. Encodes c via Codec.EncodeTo into a PipeWriter, then
+// writes the bytes to the send ring. Returns false on EncodeTo error or ring
+// write failure.
+func PipeChanSendCodec(ch *channel, c moxie.Codec) (out bool) {
+	if ch == nil || ch.class != chanClassShared { return false }
+	frame, ok := codecFrameEncode(c, nil, nil, ch.elementSize)
+	if !ok { return false }
+	return PipeChanSend(ch, frame)
+}
+
+// PipeChanRecvCodec drains a frame from the recv ring and decodes into c (which
+// must be a Codec interface wrapping a *T pointer so DecodeFrom can mutate the
+// underlying value).
+//
+// Returns ok (true on successful receive+decode, false on closed/decode error).
+func PipeChanRecvCodec(ch *channel, c moxie.Codec) (out bool) {
+	if ch == nil || ch.class != chanClassShared { return false }
+	data, ok := PipeChanRecv(ch)
+	if !ok { return false }
+	return codecFrameDecode(c, nil, nil, ch.elementSize, data)
+}
+
+// PipeChildReady sets the shared ready flag so the parent's PipeWaitChildReady
+// unblocks. Called by compiler-emitted code in the child's prologue after all
+// MarkChildPipeChannel calls complete.
+func PipeChildReady() {
+	if !childSpawnTarget || spawnCtlPtr == 0 { return }
+	ctl := (*spawnCtl)(unsafe.Pointer(spawnCtlPtr))
+	atomicStoreU32(&ctl.ready, 1)
+	moxie_futex_wake_all_shared(&ctl.ready)
+}
+
+// PipeWaitChildReady blocks until the child sets the shared ready flag (i.e.
+// its channels are marked and it is running), or the child dies first. Uses
+// non-blocking yield + waitpid for the liveness check.
+func PipeWaitChildReady() (out bool) {
+	if spawnCtlPtr == 0 { return false }
+	ctl := (*spawnCtl)(unsafe.Pointer(spawnCtlPtr))
+	for i := 0; i < 500; i++ {
+		if atomicLoadU32(&ctl.ready) != 0 { return true }
+		// Block on the ready word itself: the child wakes it the moment its
+		// channels are bound. Polling with a timer sleep made every spawn pay
+		// the full timeout whenever the parent got there before the child.
+		moxie_futex_wait_timeout_shared(&ctl.ready, 0, 1_000_000)
+	}
+	return false
+}
+
+// ChildPipeClosed returns true once the parent has died (the child is
+// orphaned), signaling that the child should terminate. The child's event loop
+// should poll this and exit cleanly when it returns true, rather than blocking
+// forever on a recv that will never come.
+//
+func ChildPipeClosed() (out bool) {
+	// A domain thread cannot be orphaned: its parent is the same process. The
+	// process ending ends the thread with it.
+	return false
+}
+
+// --- the declared ownership pair (section 4, D19) ---
+
+// edgeHandle creates one fixed-direction handle: one ring for sends, one for
+// receives, and never both. The handle is a root-arena object because the pair
+// outlives the declaring frame (section 4: the declaration allocates the
+// storage in the root arena, never a function arena). No buffer is allocated:
+// a shared handle carries its payload in the ring, and bufCap is the declared
+// outstanding-message count, not a slot array.
+func edgeHandle(depth int32, size uintptr, budget uintptr, sendRing uintptr, recvRing uintptr) (ch *channel) {
+	ch = (*channel)(alloc(unsafe.Sizeof(channel{}), nil, nil))
+	ch.elementSize = size
+	ch.bufCap = uintptr(depth)
+	ch.frameBudget = budget
+	ch.class = chanClassShared
+	ch.dirFixed = true
+	ch.ringA = sendRing
+	ch.ringB = recvRing
+	return ch
+}
+
+// EdgeMake creates the declared ownership pair: two SPSC rings (one per
+// direction) and four fixed-direction handles, in the root arena. parent and
+// child point at the caller's Edge values, each written as two words { Recv,
+// Send } in that order (the builtin Edge layout).
+//
+// This is the factory the `edge[In, Out]{depth}` declaration lowers to. It is
+// not reachable from user source directly; the compiler emits the call with the
+// element sizes and frame budgets its type walk computed.
+func EdgeMake(parent unsafe.Pointer, child unsafe.Pointer, inElem uintptr, inBudget uintptr, outElem uintptr, outBudget uintptr, depth uintptr) {
+	if parent == nil || child == nil {
+		runtimePanic("EdgeMake: nil destination")
+	}
+	if depth < 1 { runtimePanic("EdgeMake: depth must be at least 1") }
+	// ringIn carries the parent's Out to the child; ringOut carries the child's
+	// In back to the parent.
+	ringIn := ringCreate(ringDefaultDataSize())
+	ringOut := ringCreate(ringDefaultDataSize())
+	if ringIn == 0 || ringOut == 0 {
+		runtimePanic("EdgeMake: ring mmap failed")
+	}
+	// The parent sends Out and receives In; the child is the complement, so it
+	// receives Out on the same ring the parent writes and sends In on the
+	// other.
+	// The element sizes follow the HANDLE, not the ring: a receive handle and
+	// its peer sender carry the same element, and the two directions do not.
+	parentRecv := edgeHandle(int32(depth), inElem, inBudget, 0, ringOut)
+	parentSend := edgeHandle(int32(depth), outElem, outBudget, ringIn, 0)
+	childRecv := edgeHandle(int32(depth), outElem, outBudget, 0, ringIn)
+	childSend := edgeHandle(int32(depth), inElem, inBudget, ringOut, 0)
+	// The pair record is the hidden third word of both Edge values. It exists
+	// so spawn can reach all four handles to bind the child's breaker without
+	// deriving the mirror from an argument (A1); the word is a uintptr, not a
+	// pointer, so the argument codec copies it verbatim instead of following
+	// it.
+	pair := (*edgePair)(alloc(unsafe.Sizeof(edgePair{}), nil, nil))
+	pair.parentRecv = parentRecv
+	pair.parentSend = parentSend
+	pair.childRecv = childRecv
+	pair.childSend = childSend
+	parentRecv.edgePair = unsafe.Pointer(pair)
+	parentSend.edgePair = unsafe.Pointer(pair)
+	childRecv.edgePair = unsafe.Pointer(pair)
+	childSend.edgePair = unsafe.Pointer(pair)
+	word := unsafe.Sizeof(uintptr(0))
+	*(*uintptr)(parent) = uintptr(unsafe.Pointer(parentRecv))
+	*(*uintptr)(unsafe.Add(parent, word)) = uintptr(unsafe.Pointer(parentSend))
+	*(*uintptr)(unsafe.Add(parent, 2 * word)) = uintptr(unsafe.Pointer(pair))
+	*(*uintptr)(child) = uintptr(unsafe.Pointer(childRecv))
+	*(*uintptr)(unsafe.Add(child, word)) = uintptr(unsafe.Pointer(childSend))
+	*(*uintptr)(unsafe.Add(child, 2 * word)) = uintptr(unsafe.Pointer(pair))
+}
+
+// edgePair is the record behind an Edge value's hidden third word: the four
+// fixed-direction handles of one declared pair. spawn binds the child's breaker
+// on every handle through it.
+type edgePair struct{
+	parentRecv *channel
+	parentSend *channel
+	childRecv *channel
+	childSend *channel
+}
+
+// EdgeSpawnBind records breaker on every handle of the pair the given Edge
+// value belongs to, so a parent parked on any of the four wakes when the child
+// ends. The value may be either side's Edge: they share the record.
+func EdgeSpawnBind(edge unsafe.Pointer, breaker *channel) {
+	if edge == nil { runtimePanic("spawn: nil Edge argument") }
+	word := unsafe.Sizeof(uintptr(0))
+	pair := (*edgePair)(unsafe.Pointer(*(*uintptr)(unsafe.Add(edge, 2 * word))))
+	if pair == nil {
+		runtimePanic("spawn: Edge value was not created by an edge declaration")
+	}
+	bindEdgePair(pair, breaker)
+}
+
+// EdgeBindHandle is EdgeSpawnBind for a BARE end: a Sender/Receiver value
+// handed to spawn. The handle carries its pair, so binding through it reaches
+// the other three handles - the parent's end included, which is the one that
+// has to wake.
+func EdgeBindHandle(handle unsafe.Pointer, breaker *channel) {
+	if handle == nil { runtimePanic("spawn: nil ownership handle") }
+	ch := (*channel)(handle)
+	if ch.edgePair == nil {
+		runtimePanic("spawn: ownership end was not created by an edge declaration")
+	}
+	bindEdgePair((*edgePair)(ch.edgePair), breaker)
+}
+
+// bindEdgePair binds the child's breaker on all four handles of one pair.
+func bindEdgePair(pair *edgePair, breaker *channel) {
+	if pair == nil || breaker == nil {
+		runtimePanic("spawn: Edge bind with no pair or breaker")
+	}
+	pair.parentRecv.ownerBreaker = breaker
+	pair.parentSend.ownerBreaker = breaker
+	pair.childRecv.ownerBreaker = breaker
+	pair.childSend.ownerBreaker = breaker
+}

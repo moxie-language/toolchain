@@ -1,0 +1,432 @@
+// Copyright 2021 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package slices defines various functions useful with slices of any type.
+package slices
+
+import (
+	"cmp"
+	"math/bits"
+	"unsafe"
+)
+
+// Growable reports whether a slice's storage may be grown - false for a
+// //:linkdata binding, whose capacity is foreign. This is the one predicate
+// every growth path uses: cap() reports len for such a slice, so it cannot
+// answer the question, and a helper that invented its own test would split the
+// storage-class count.
+func Growable[S ~[]E, E comparable](s S) (ok bool) {
+	hdr := unsafe.Pointer(&s)
+	if hdr == nil { return false }
+	capWord := (*uintptr)(unsafe.Pointer(uintptr(hdr) + 2 * unsafe.Sizeof(uintptr(0))))
+	return *capWord != ^uintptr(0)
+}
+
+// Equal reports whether two slices are equal: the same length and all elements
+// equal. If the lengths are different, Equal returns false.
+// Otherwise, the elements are compared in increasing index order, and the
+// comparison stops at the first unequal pair.
+// Empty and nil slices are considered equal.
+// Floating point NaNs are not considered equal.
+func Equal[S ~[]E, E comparable](s1 S, s2 S) (eq bool) {
+	if len(s1) != len(s2) { return false }
+	for i := range s1 {
+		if s1[i] != s2[i] { return false }
+	}
+	return true
+}
+
+// EqualFunc reports whether two slices are equal using an equality function on
+// each pair of elements. If the lengths are different, EqualFunc returns false.
+// Otherwise, the elements are compared in increasing index order, and the
+// comparison stops at the first index for which eq returns false.
+func EqualFunc[S1 ~[]E1, S2 ~[]E2, E1 comparable, E2 comparable](s1 S1, s2 S2, eq func(E1, E2) (bool)) (same bool) {
+	if len(s1) != len(s2) { return false }
+	for i, v1 := range s1 {
+		v2 := s2[i]
+		if !eq(v1, v2) { return false }
+	}
+	return true
+}
+
+// Compare compares the elements of s1 and s2, using [cmp.Compare] on each pair
+// of elements. The elements are compared sequentially, starting at index 0,
+// until one element is not equal to the other.
+// The result of comparing the first non-matching elements is returned.
+// If both slices are equal until one of them ends, the shorter slice is
+// considered less than the longer one.
+// The result is 0 if s1 == s2, -1 if s1 < s2, and +1 if s1 > s2.
+func Compare[S ~[]E, E cmp.Ordered](s1 S, s2 S) (res int32) {
+	for i, v1 := range s1 {
+		if i >= len(s2) { return +1 }
+		v2 := s2[i]
+		if c := cmp.Compare(v1, v2); c != 0 { return c }
+	}
+	if len(s1) < len(s2) { return -1 }
+	return 0
+}
+
+// CompareFunc is like [Compare] but uses a custom comparison function on each
+// pair of elements.
+// The result is the first non-zero result of cmp; if cmp always returns 0 the
+// result is 0 if len(s1) == len(s2), -1 if len(s1) < len(s2), and +1 if len(s1)
+// > len(s2).
+func CompareFunc[S1 ~[]E1, S2 ~[]E2, E1 comparable, E2 comparable](s1 S1, s2 S2, less func(E1, E2) (int32)) (res int32) {
+	for i, v1 := range s1 {
+		if i >= len(s2) { return +1 }
+		v2 := s2[i]
+		if c := less(v1, v2); c != 0 { return c }
+	}
+	if len(s1) < len(s2) { return -1 }
+	return 0
+}
+
+// Index returns the index of the first occurrence of v in s, or -1 if not
+// present.
+func Index[S ~[]E, E comparable](s S, v E) (idx int32) {
+	for i := range s {
+		if v == s[i] { return i }
+	}
+	return -1
+}
+
+// IndexFunc returns the first index i satisfying f(s[i]), or -1 if none do.
+func IndexFunc[S ~[]E, E comparable](s S, f func(E) (bool)) (idx int32) {
+	for i := range s {
+		if f(s[i]) { return i }
+	}
+	return -1
+}
+
+// Contains reports whether v is present in s.
+func Contains[S ~[]E, E comparable](s S, v E) (found bool) {
+	return Index(s, v) >= 0
+}
+
+// ContainsFunc reports whether at least one element e of s satisfies f(e).
+func ContainsFunc[S ~[]E, E comparable](s S, f func(E) (bool)) (found bool) {
+	return IndexFunc(s, f) >= 0
+}
+
+// Insert inserts the values v... into s at index i, returning the modified
+// slice.
+// The elements at s[i:] are shifted up to make room.
+// In the returned slice r, r[i] == v[0], and, if i < len(s), r[i+len(v)] ==
+// value originally at r[i].
+// Insert panics if i > len(s).
+// This function is O(len(s) + len(v)).
+// If the result is empty, it has the same nilness as s.
+func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
+	_ = s[i:] // bounds check
+	m := len(v)
+	if m == 0 { return s }
+	n := len(s)
+	if i == n { return push(s, v...) }
+	if n + m > cap(s) {
+		// Use append rather than make so that we bump the size of the slice up
+		// to the next storage class.
+		// This is what Grow does but we don't call Grow because that might copy
+		// the values twice.
+		s2 := push(s[:i], S{:n + m - i}...)
+		// Index loops, not copy(s2[i:], v): a sub-slice is a copy, so the
+		// writes would land in a throwaway.
+		for ci := int32(0); ci < int32(len(v)); ci++ { s2[i + ci] = v[ci] }
+		for ci := int32(0); ci < int32(len(s)) - i; ci++ {
+			s2[i + m + ci] = s[i + ci]
+		}
+		return s2
+	}
+	s = resize(s, n + m)
+	// before:
+	// s: aaaaaaaabbbbccccccccdddd ^ ^ ^ ^ i i+m n n+m after:
+	// s: aaaaaaaavvvvbbbbcccccccc ^ ^ ^ ^ i i+m n n+m
+	//
+	// a are the values that don't move in s.
+	// v are the values copied in from v.
+	// b and c are the values from s that are shifted up in index.
+	// d are the values that get overwritten, never to be seen again.
+	if !overlaps(v, s[i + m:]) {
+		// Easy case - v does not overlap either the c or d regions.
+		// (It might be in some of a or b, or elsewhere entirely.) The data we
+		// copy up doesn't write to v at all, so just do it.
+		for ci := int32(0); ci < int32(len(s)) - i; ci++ {
+			s[i + m + ci] = s[i + ci]
+		}
+		// Now we have s: aaaaaaaabbbbbbbbcccccccc ^ ^ ^ ^ i i+m n n+m Note the
+		// b values are duplicated.
+		for ci := int32(0); ci < int32(len(v)); ci++ { s[i + ci] = v[ci] }
+		// Now we have s: aaaaaaaavvvvbbbbcccccccc ^ ^ ^ ^ i i+m n n+m That's
+		// the result we want.
+		return s
+	}
+	// The hard case - v overlaps c or d. We can't just shift up the data
+	// because we'd move or clobber the values we're trying to insert.
+	// So instead, write v on top of d, then rotate.
+	for ci := int32(0); ci < int32(len(v)); ci++ { s[n + ci] = v[ci] }
+	// Now we have s: aaaaaaaabbbbccccccccvvvv ^ ^ ^ ^ i i+m n n+m
+	rotateRight(s[i:], m)
+	// Now we have s: aaaaaaaavvvvbbbbcccccccc ^ ^ ^ ^ i i+m n n+m That's the
+	// result we want.
+	return s
+}
+
+// Delete removes the elements s[i:j] from s, returning the modified slice.
+// Delete panics if j > len(s) or s[i:j] is not a valid slice of s.
+// Delete is O(len(s)-i), so if many items must be deleted, it is better to make
+// a single call deleting them all together than to delete one at a time.
+// The elements it removed from the end of the buffer are left as they are:
+// there is no garbage collector to keep honest.
+// If the result is empty, it has the same nilness as s.
+func Delete[S ~[]E, E comparable](s S, i int32, j int32) (out S) {
+	_ = s[i:j:len(s)] // bounds check
+	if i == j { return s }
+	s = push(s[:i], s[j:]...)
+	return s
+}
+
+// DeleteFunc removes any elements from s for which del returns true, returning
+// the modified slice.
+// If the result is empty, it has the same nilness as s.
+func DeleteFunc[S ~[]E, E comparable](s S, del func(E) (bool)) (out S) {
+	i := IndexFunc(s, del)
+	if i == -1 { return s }
+	// Don't start copying elements until we find one to delete.
+	for j := i + 1; j < len(s); j++ {
+		if v := s[j]; !del(v) {
+			s[i] = v
+			i++
+		}
+	}
+	return s[:i]
+}
+
+// Replace replaces the elements s[i:j] by the given v, and returns the modified
+// slice.
+// Replace panics if j > len(s) or s[i:j] is not a valid slice of s.
+// If the result is empty, it has the same nilness as s.
+func Replace[S ~[]E, E comparable](s S, i int32, j int32, v ...E) (out S) {
+	_ = s[i:j] // bounds check
+	if i == j { return Insert(s, i, v...) }
+	if j == len(s) { return push(s[:i], v...) }
+	tot := len(s[:i]) + len(v) + len(s[j:])
+	if tot > cap(s) {
+		// Too big to fit, allocate and copy over.
+		s2 := push(s[:i], S{:tot - i}...) // See Insert
+		for ci := int32(0); ci < int32(len(v)); ci++ { s2[i + ci] = v[ci] }
+		for ci := int32(0); ci < int32(len(s)) - j; ci++ {
+			s2[i + len(v) + ci] = s[j + ci]
+		}
+		return s2
+	}
+	r := s[:tot]
+	if i + len(v) <= j {
+		// Easy, as v fits in the deleted portion.
+		for ci := int32(0); ci < int32(len(v)); ci++ { r[i + ci] = v[ci] }
+		for ci := int32(0); ci < int32(len(s)) - j; ci++ {
+			r[i + len(v) + ci] = s[j + ci]
+		}
+		return r
+	}
+	// We are expanding (v is bigger than j-i).
+	// The situation is something like this:
+	// (example has i=4,j=8,len(s)=16,len(v)=6) s: aaaaxxxxbbbbbbbbyy ^ ^ ^ ^ i
+	// j len(s) tot a: prefix of s x: deleted range b: more of s y: area to
+	// expand into
+	if !overlaps(r[i + len(v):], v) {
+		// Easy, as v is not clobbered by the first copy.
+		for ci := int32(0); ci < int32(len(s)) - j; ci++ {
+			r[i + len(v) + ci] = s[j + ci]
+		}
+		for ci := int32(0); ci < int32(len(v)); ci++ { r[i + ci] = v[ci] }
+		return r
+	}
+	// This is a situation where we don't have a single place to which we can
+	// copy v. Parts of it need to go to two different places.
+	// We want to copy the prefix of v into y and the suffix into x, then rotate
+	// |y| spots to the right.
+	//
+	// v[2:] v[:2] | | s: aaaavvvvbbbbbbbbvv ^ ^ ^ ^ i j len(s) tot
+	//
+	// If either of those two destinations don't alias v, then we're good.
+	y := len(v) - (j - i) // length of y portion
+	if !overlaps(r[i:j], v) {
+		for ci := int32(0); ci < j - i; ci++ { r[i + ci] = v[y + ci] }
+		for ci := int32(0); ci < y; ci++ { r[len(s) + ci] = v[ci] }
+		rotateRight(r[i:], y)
+		return r
+	}
+	if !overlaps(r[len(s):], v) {
+		for ci := int32(0); ci < y; ci++ { r[len(s) + ci] = v[ci] }
+		for ci := int32(0); ci < j - i; ci++ { r[i + ci] = v[y + ci] }
+		rotateRight(r[i:], y)
+		return r
+	}
+	// Now we know that v overlaps both x and y.
+	// That means that the entirety of b is *inside* v.
+	// So we don't need to preserve b at all; instead we can copy v first, then
+	// copy the b part of v out of v to the right destination.
+	k := startIdx(v, s[j:])
+	for ci := int32(0); ci < int32(len(v)); ci++ { r[i + ci] = v[ci] }
+	for ci := int32(0); ci < len(r) - i - len(v); ci++ {
+		r[i + len(v) + ci] = r[i + k + ci]
+	}
+	return r
+}
+
+// Clone returns a copy of the slice.
+// The elements are copied using assignment, so this is a shallow clone.
+// The result may have additional unused capacity.
+// The result preserves the nilness of s.
+func Clone[S ~[]E, E comparable](s S) (out S) {
+	if s == nil { return nil }
+	return push(S(nil), s...)
+}
+
+// Compact replaces consecutive runs of equal elements with a single copy.
+// This is like the uniq command found on Unix.
+// Compact modifies the contents of the slice s and returns the modified slice,
+// which may have a smaller length.
+// The result preserves the nilness of s.
+func Compact[S ~[]E, E comparable](s S) (out S) {
+	if len(s) < 2 { return s }
+	for k := 1; k < len(s); k++ {
+		if s[k] == s[k - 1] {
+			s2 := s[k:]
+			for k2 := 1; k2 < len(s2); k2++ {
+				if s2[k2] != s2[k2 - 1] {
+					s[k] = s2[k2]
+					k++
+				}
+			}
+			return s[:k]
+		}
+	}
+	return s
+}
+
+// CompactFunc is like [Compact] but uses an equality function to compare
+// elements.
+// For runs of elements that compare equal, CompactFunc keeps the first one.
+// The result preserves the nilness of s.
+func CompactFunc[S ~[]E, E comparable](s S, eq func(E, E) (bool)) (out S) {
+	if len(s) < 2 { return s }
+	for k := 1; k < len(s); k++ {
+		if eq(s[k], s[k - 1]) {
+			s2 := s[k:]
+			for k2 := 1; k2 < len(s2); k2++ {
+				if !eq(s2[k2], s2[k2 - 1]) {
+					s[k] = s2[k2]
+					k++
+				}
+			}
+			return s[:k]
+		}
+	}
+	return s
+}
+
+// Grow increases the slice's capacity, if necessary, to guarantee space for
+// another n elements. After Grow(n), at least n elements can be appended to the
+// slice without another allocation. If n is negative or too large to allocate
+// the memory, Grow panics.
+// The result preserves the nilness of s.
+func Grow[S ~[]E, E comparable](s S, n int32) (out S) {
+	if n < 0 { panic("cannot be negative") }
+	if n -= cap(s) - len(s); n > 0 {
+		// Allocates once. resize, not s[:cap(s)]/[:len(s)]: a sub-slice is a
+		// copy, so the slice forms would give back a slice whose capacity is
+		// its length and the grow would not have happened.
+		oldLen := len(s)
+		s = resize(push(resize(s, cap(s)), []E{:n}...), oldLen)
+	}
+	return s
+}
+
+// Clip removes unused capacity from the slice, returning s[:len(s):len(s)].
+// The result preserves the nilness of s.
+func Clip[S ~[]E, E comparable](s S) (out S) { return resize(s, len(s)) }
+
+// TODO: There are other rotate algorithms.
+// This algorithm has the desirable property that it moves each element at most
+// twice.
+// The follow-cycles algorithm can be 1-write but it is not very cache friendly.
+
+// rotateLeft rotates s left by r spaces.
+// s_final[i] = s_orig[i+r], wrapping around.
+func rotateLeft[E comparable](s []E, r int32) {
+	Reverse(s[:r])
+	Reverse(s[r:])
+	Reverse(s)
+}
+
+func rotateRight[E comparable](s []E, r int32) { rotateLeft(s, len(s) - r) }
+
+// overlaps reports whether the memory ranges a[:len(a)] and b[:len(b)] overlap.
+func overlaps[E comparable](a []E, b []E) (ov bool) {
+	if len(a) == 0 || len(b) == 0 { return false }
+	elemSize := unsafe.Sizeof(a[0])
+	if elemSize == 0 { return false }
+	// TODO: use a runtime/unsafe facility once one becomes available. See issue
+	// 12445.
+	// Also see crypto/internal/fips140/alias/alias.go:AnyOverlap
+	return uintptr(unsafe.Pointer(&a[0])) <= uintptr(unsafe.Pointer(&b[len(b) - 1])) + (elemSize - 1) && uintptr(unsafe.Pointer(&b[0])) <= uintptr(unsafe.Pointer(&a[len(a) - 1])) + (elemSize - 1)
+}
+
+// startIdx returns the index in haystack where the needle starts.
+// prerequisite: the needle must be aliased entirely inside the haystack.
+func startIdx[E comparable](haystack []E, needle []E) (idx int32) {
+	p := &needle[0]
+	for i := range haystack {
+		if p == &haystack[i] { return i }
+	}
+	// TODO: what if the overlap is by a non-integral number of Es?
+	panic("needle not found")
+}
+
+// Reverse reverses the elements of the slice in place.
+func Reverse[S ~[]E, E comparable](s S) {
+	for i, j := 0, len(s) - 1; i < j; i, j = i + 1, j - 1 {
+		s[i], s[j] = s[j], s[i]
+	}
+}
+
+// Concat returns a new slice concatenating the passed in slices.
+// If the concatenation is empty, the result is nil.
+func Concat[S ~[]E, E comparable](slices ...S) (out S) {
+	size := 0
+	for _, s := range slices {
+		size += len(s)
+		if size < 0 { panic("len out of range") }
+	}
+	// Use Grow, not make, to round up to the size class:
+	// the extra space is otherwise unused and helps callers that append a few
+	// elements to the result.
+	newslice := Grow[S](nil, size)
+	for _, s := range slices { newslice = push(newslice, s...) }
+	return newslice
+}
+
+// Repeat returns a new slice that repeats the provided slice the given number
+// of times.
+// The result has length and capacity (len(x) * count).
+// The result is never nil.
+// Repeat panics if count is negative or if the result of (len(x) * count)
+// overflows.
+func Repeat[S ~[]E, E comparable](x S, count int32) (out S) {
+	if count < 0 { panic("cannot be negative") }
+	var maxInt = ^uint32(0) >> 1
+	hi, lo := bits.Mul(uint32(len(x)), uint32(count))
+	if hi > 0 || lo > maxInt {
+		panic("the result of (len(x) * count) overflows")
+	}
+	newslice := S{:int32(lo)} // lo = len(x) * count
+	n := copy(newslice, x)
+	for n < len(newslice) {
+		c := int32(len(newslice)) - n
+		if c > n { c = n }
+		for ci := int32(0); ci < c; ci++ { newslice[n + ci] = newslice[ci] }
+		n += c
+	}
+	return newslice
+}

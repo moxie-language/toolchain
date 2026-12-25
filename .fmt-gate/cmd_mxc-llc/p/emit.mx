@@ -1,0 +1,2378 @@
+package main
+
+// The selector and encoder: IR model -> machine code for one function.
+//
+// M3 model (docs/plan-amd64-backend.md §5.1): every value lives in a frame
+// slot. An instruction loads its operands into RAX/RCX (RDX for division),
+// computes, and stores the result. A phi is a store on the edge. There is no
+// register allocation; correctness first, and the block-local scan is measured
+// against this.
+//
+// Encodings cover the integer and pointer subset. Anything outside it fails by
+// name with a line number; a silent wrong instruction is the one outcome this
+// file must never produce.
+type Reloc struct{
+	at int32
+	nameOff int32
+	nameLen int32
+	addend int32
+	sym int32
+	typ uint32
+	name string
+}
+
+type EmitResult struct{
+	code []byte
+	relocs []Reloc
+	ok bool
+	err string
+	line int32
+}
+
+type Fix struct{
+	at int32
+	label int32
+}
+
+type Emitter struct{
+	src []byte
+	m *Mod
+	tt *TypeTab
+	fn *Func
+	code []byte
+	fix []Fix
+	labels []int32
+	nBlk int32
+	frame int32
+	phiTmp []int32
+	constTmp int32
+	sretSlot int32
+	canarySlot int32
+	extra int32
+	ok bool
+	err string
+	line int32
+	rel []Reloc
+}
+
+// sretSlot holds the hidden result pointer for a MEMORY-class return. It has to
+// be spilled at entry: the epilogue stores the result through it, and a body
+// that makes any call at all clobbers RDI, the register the caller passes it
+// in. Without the spill a non-leaf aggregate-returning function wrote its
+// result through whatever RDI happened to hold - measured as `array.At`
+// returning garbage to `os.runtime_args`, which then ran strlen on it in the
+// self-hosted compiler.
+func (e *Emitter) bad(msg string, line int32) {
+	if !e.ok { return }
+	e.ok = false
+	e.err = msg
+	e.line = line
+}
+
+func (e *Emitter) b(x byte) { e.code = push(e.code, x) }
+
+func (e *Emitter) u32(v uint32) {
+	e.b(byte(v))
+	e.b(byte(v >> 8))
+	e.b(byte(v >> 16))
+	e.b(byte(v >> 24))
+}
+
+func (e *Emitter) i32(v int32) { e.u32(uint32(v)) }
+
+func (e *Emitter) u64(v uint64) {
+	e.u32(uint32(v))
+	e.u32(uint32(v >> 32))
+}
+
+func rexByte(w int32, reg int32, rm int32) (r byte) {
+	r = 0x40
+	if w != 0 { r = r | 8 }
+	if reg >= 8 { r = r | 4 }
+	if rm >= 8 { r = r | 1 }
+	return r
+}
+
+func (e *Emitter) rex(w int32, reg int32, rm int32) {
+	r := rexByte(w, reg, rm)
+	if r != 0x40 { e.b(r) }
+}
+
+// rexForced always emits a REX byte. A byte operation on sil/dil needs it even
+// with no other bit set, or the same encoding names ah/ch/dh/bh.
+func (e *Emitter) rexForced(w int32, reg int32, rm int32) {
+	e.b(rexByte(w, reg, rm))
+}
+
+// modrmReg is mod=11: register to register.
+func modrmReg(reg int32, rm int32) (b byte) {
+	return 0xc0 | byte((reg & 7) << 3) | byte(rm & 7)
+}
+
+// modrmMem32 is mod=10 with a 32-bit displacement from base.
+func (e *Emitter) modrmMem32(reg int32, base int32, disp int32) {
+	e.b(0x80 | byte((reg & 7) << 3) | byte(base & 7))
+	if (base & 7) == 4 {
+		// rm=100 names a SIB byte: RSP and R12 cannot be addressed without it.
+		e.b(0x24 | byte(base & 7))
+	}
+	e.i32(disp)
+}
+
+// movRegReg moves dst <- src.
+func (e *Emitter) movRegReg(dst int32, src int32, w int32) {
+	e.rex(w, src, dst)
+	e.b(0x89)
+	e.b(modrmReg(src, dst))
+}
+
+// movRegImm32 loads a 32-bit immediate (zero-extended into a 64-bit register).
+func (e *Emitter) movRegImm32(reg int32, v int32) {
+	e.rex(1, 0, reg)
+	e.b(byte(0xb8 + (reg & 7)))
+	e.i32(v)
+}
+
+func (e *Emitter) movRegImm64(reg int32, v int64) {
+	e.rex(1, 0, reg)
+	e.b(byte(0xb8 + (reg & 7)))
+	e.u64(uint64(v))
+}
+
+// alu is the two-operand 64-bit form: dst = dst op src.
+func (e *Emitter) alu(opcode byte, dst int32, src int32) {
+	e.rex(1, src, dst)
+	e.b(opcode)
+	e.b(modrmReg(src, dst))
+}
+
+// aluImm adds a 32-bit immediate to rax (used for GEP offsets).
+func (e *Emitter) addRaxImm(v int32) {
+	e.rex(1, 0, regRAX)
+	e.b(0x05)
+	e.i32(v)
+}
+
+func (e *Emitter) leaRaxDisp(disp int32) {
+	e.rex(1, regRAX, regRBP)
+	e.b(0x8d)
+	e.modrmMem32(regRAX, regRBP, disp)
+}
+
+func (e *Emitter) leaRegDisp(reg int32, base int32, disp int32) {
+	e.rex(1, reg, base)
+	e.b(0x8d)
+	e.modrmMem32(reg, base, disp)
+}
+
+// loadReg loads width bytes from [base+disp] into reg, extending to 64 bits.
+func (e *Emitter) loadReg(reg int32, base int32, disp int32, size int32, signed bool) {
+	if size == 8 {
+		e.rex(1, reg, base)
+		e.b(0x8b)
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	if size == 4 {
+		if signed {
+			e.rex(1, reg, base)
+			e.b(0x63)
+			e.modrmMem32(reg, base, disp)
+			return
+		}
+		e.rex(0, reg, base)
+		e.b(0x8b)
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	if size == 2 {
+		e.rex(1, reg, base)
+		e.b(0x0f)
+		if signed { e.b(0xbf) } else { e.b(0xb7) }
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	e.rex(1, reg, base)
+	e.b(0x0f)
+	if signed { e.b(0xbe) } else { e.b(0xb6) }
+	e.modrmMem32(reg, base, disp)
+}
+
+func (e *Emitter) storeReg(base int32, disp int32, reg int32, size int32) {
+	// A store through the frame base must land inside this function's frame.
+	// Anything at rbp+0 or above writes the caller's saved frame pointer and
+	// return address, which corrupts the unwinding without moving rsp - the one
+	// mechanism left that produces a fault at address 0 with a plausible stack
+	// pointer. Off by default; `-check` sweeps a whole closure with it.
+	if emitOpts.check && base == regRBP && (disp >= 0 || disp <= -e.frame) {
+		e.bad("store at rbp" | itoa32(disp) | " is outside the frame (" | itoa32(-e.frame) | ")", 0)
+	}
+	if size == 8 {
+		e.rex(1, reg, base)
+		e.b(0x89)
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	if size == 4 {
+		e.rex(0, reg, base)
+		e.b(0x89)
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	if size == 2 {
+		e.b(0x66)
+		e.rex(0, reg, base)
+		e.b(0x89)
+		e.modrmMem32(reg, base, disp)
+		return
+	}
+	e.rexForced(0, reg, base)
+	e.b(0x88)
+	e.modrmMem32(reg, base, disp)
+}
+
+// movssXmmMem / movsdXmmMem load a scalar float from memory into an xmm.
+func (e *Emitter) movsXmmMem(xmm int32, base int32, disp int32, double bool) {
+	if double { e.b(0xf2) } else { e.b(0xf3) }
+	e.rex(0, xmm, base)
+	e.b(0x0f)
+	e.b(0x10)
+	e.modrmMem32(xmm, base, disp)
+}
+
+// movsMemXmm stores an xmm to memory.
+func (e *Emitter) movsMemXmm(base int32, disp int32, xmm int32, double bool) {
+	if double { e.b(0xf2) } else { e.b(0xf3) }
+	e.rex(0, xmm, base)
+	e.b(0x0f)
+	e.b(0x11)
+	e.modrmMem32(xmm, base, disp)
+}
+
+// movqXmmGpr moves a 64-bit GPR into an xmm.
+func (e *Emitter) movqXmmGpr(xmm int32, gpr int32) {
+	e.b(0x66)
+	e.rex(1, xmm, gpr)
+	e.b(0x0f)
+	e.b(0x6e)
+	e.b(modrmReg(xmm, gpr))
+}
+
+// movqGprXmm moves an xmm into a 64-bit GPR.
+func (e *Emitter) movqGprXmm(gpr int32, xmm int32) {
+	e.b(0x66)
+	e.rex(1, gpr, xmm)
+	e.b(0x0f)
+	e.b(0x7e)
+	e.b(modrmReg(gpr, xmm))
+}
+
+// xmmArith applies an SSE scalar arithmetic opcode to reg and a memory operand.
+func (e *Emitter) xmmArith(opcode byte, xmm int32, base int32, disp int32, double bool) {
+	if double { e.b(0xf2) } else { e.b(0xf3) }
+	e.rex(0, xmm, base)
+	e.b(0x0f)
+	e.b(opcode)
+	e.modrmMem32(xmm, base, disp)
+}
+
+// loadOpF loads a float/double operand into an xmm register.
+func (e *Emitter) loadOpF(o Operand, xmm int32, double bool) {
+	m := e.m
+	size := int32(4)
+	if double { size = 8 }
+	switch o.kind {
+	case okLocal:
+		e.movsXmmMem(xmm, regRBP, -m.vals[int32(o.val)].slot, double)
+	case okFloat:
+		e.movRegImm64(regRAX, o.val)
+		e.movqXmmGpr(xmm, regRAX)
+	default:
+		e.bad("expected a floating value operand", e.line)
+	}
+	_ = size
+}
+
+// storeResF stores an xmm into the instruction's result slot.
+func (e *Emitter) storeResF(in *Instr, xmm int32, double bool) {
+	if in.res < 0 {
+		e.bad("floating result has no slot", in.line)
+		return
+	}
+	e.movsMemXmm(regRBP, -e.m.vals[in.res].slot, xmm, double)
+}
+
+// ucomis compares xmm with a memory operand: ucomisd (66 0F 2E) or ucomiss.
+func (e *Emitter) ucomis(xmm int32, base int32, disp int32, double bool) {
+	if double { e.b(0x66) }
+	e.rex(0, xmm, base)
+	e.b(0x0f)
+	e.b(0x2e)
+	e.modrmMem32(xmm, base, disp)
+}
+
+// setccAl sets al from the flags.
+func (e *Emitter) setccAl(cc byte) {
+	e.b(0x0f)
+	e.b(0x90 | cc)
+	e.b(0xc0)
+}
+
+// cvtXmmGpr converts an integer in gpr to a float in xmm.
+func (e *Emitter) cvtXmmGpr(xmm int32, gpr int32, double bool) {
+	if double { e.b(0xf2) } else { e.b(0xf3) }
+	e.rex(1, xmm, gpr)
+	e.b(0x0f)
+	e.b(0x2a)
+	e.b(modrmReg(xmm, gpr))
+}
+
+// cvtGprXmm truncates a float in xmm to a signed integer in gpr.
+func (e *Emitter) cvtGprXmm(gpr int32, xmm int32, wide bool, double bool) {
+	if double { e.b(0xf2) } else { e.b(0xf3) }
+	if wide { e.rex(1, gpr, xmm) } else { e.rex(0, gpr, xmm) }
+	e.b(0x0f)
+	e.b(0x2c)
+	e.b(modrmReg(gpr, xmm))
+}
+
+// cvtFpWidth converts between float and double in place.
+func (e *Emitter) cvtFpWidth(xmm int32, base int32, disp int32, toDouble bool) {
+	if toDouble {
+		e.b(0xf3) // cvtss2sd
+	} else {
+		e.b(0xf2) // cvtsd2ss
+	}
+	e.rex(0, xmm, base)
+	e.b(0x0f)
+	e.b(0x5a)
+	e.modrmMem32(xmm, base, disp)
+}
+
+// fldlMem pushes a double from memory onto the x87 stack (ST0).
+func (e *Emitter) fldlMem(base int32, disp int32) {
+	e.b(0xdd)
+	e.modrmMem32(0, base, disp)
+}
+
+// fstplMem pops the x87 stack into memory. Two of them store ST0 then ST1.
+func (e *Emitter) fstplMem(base int32, disp int32) {
+	e.b(0xdd)
+	e.modrmMem32(3, base, disp)
+}
+
+func (e *Emitter) isDouble(ty int32) (ok bool) {
+	return e.tt.kind(ty) == tkDouble
+}
+
+// newLabel appends a synthetic label after the block labels. One per use: a
+// fixed slot shared by every select or conditional branch in a function makes
+// each fixup resolve to the last caller's position.
+func (e *Emitter) newLabel() (l int32) {
+	l = int32(len(e.labels))
+	e.labels = push(e.labels, -1)
+	return l
+}
+
+func (e *Emitter) bind(l int32) {
+	if l >= 0 && l < int32(len(e.labels)) { e.labels[l] = int32(len(e.code)) }
+}
+
+func (e *Emitter) addFix(at int32, label int32) {
+	e.fix = push(e.fix, Fix{at: at, label: label})
+}
+
+func (e *Emitter) jmp(label int32) {
+	e.b(0xe9)
+	at := int32(len(e.code))
+	e.i32(0)
+	e.addFix(at, label)
+}
+
+func (e *Emitter) jcc(cc byte, label int32) {
+	e.b(0x0f)
+	e.b(byte(0x80 + (cc & 0x0f)))
+	at := int32(len(e.code))
+	e.i32(0)
+	e.addFix(at, label)
+}
+
+// localLabel maps a global block id to its label slot.
+func (e *Emitter) localLabel(bid int32) (i int32) { return bid - e.fn.firstBlk }
+
+// ---- frame ----------------------------------------------------------------
+func (e *Emitter) allocSlot(size int32, align int32) (slot int32) {
+	if align < 1 { align = 1 }
+	e.frame = roundUp(e.frame + size, align)
+	return e.frame
+}
+
+func (e *Emitter) layoutFrame() {
+	m := e.m
+	tt := e.tt
+	fn := e.fn
+	e.frame = 0
+	// Alloca objects first: their sizes come from the instruction, not the
+	// pointer value.
+	for i := fn.firstIns; i < fn.firstIns + fn.nIns; i++ {
+		in := m.instrs[i]
+		if in.op != opAlloca || in.res < 0 { continue }
+		if in.n > 0 {
+			// A dynamic alloca has no frame object; it lives below rsp.
+			continue
+		}
+		sz := tt.size(in.ty)
+		al := tt.align(in.ty)
+		if sz <= 0 { sz = 1 }
+		m.vals[in.res].objSlot = e.allocSlot(sz, al)
+	}
+	// Value cells.
+	for i := fn.firstVal; i < fn.firstVal + fn.nVal; i++ {
+		v := m.vals[i]
+		sz := int32(8)
+		al := int32(8)
+		if v.ty >= 0 {
+			s := tt.size(v.ty)
+			if s > sz { sz = roundUp(s, 8) }
+			a := tt.align(v.ty)
+			if a > al { al = a }
+		}
+		m.vals[i].slot = e.allocSlot(sz, al)
+	}
+	// One temp cell per phi, for the edge copy.
+	nPhi := int32(0)
+	for i := fn.firstIns; i < fn.firstIns + fn.nIns; i++ {
+		if m.instrs[i].op == opPhi { nPhi++ }
+	}
+	e.phiTmp = []int32{:nPhi}
+	pi := int32(0)
+	for i := fn.firstIns; i < fn.firstIns + fn.nIns; i++ {
+		in := m.instrs[i]
+		if in.op != opPhi { continue }
+		sz := tt.size(in.ty)
+		if sz < 8 { sz = 8 }
+		al := tt.align(in.ty)
+		if al < 8 { al = 8 }
+		e.phiTmp[pi] = e.allocSlot(sz, al)
+		pi++
+	}
+	// One scratch object for aggregate constants, sized by the largest one used
+	// in this function. It is filled at the point of use.
+	//
+	// `zeroinitializer` parses as an integer constant, not as an aggregate, so
+	// a scan that only counts okAgg misses every zero-valued aggregate operand
+	// - and the argument position is exactly where they appear (`stringEqual(s,
+	// zeroinitializer)`). constTmp then stayed 0, which is also the "not
+	// allocated" sentinel, and the zero fill ran at rbp+0: three words of zero
+	// over the saved frame pointer and the return address. That is what the
+	// canary trapped in main.initCompileCtx.
+	maxConst := int32(0)
+	for i := fn.firstIns; i < fn.firstIns + fn.nIns; i++ {
+		in := m.instrs[i]
+		for k := int32(0); k < in.n; k++ {
+			o := m.ops[in.first + k]
+			k0 := tt.kind(o.ty)
+			if o.kind == okAgg || (o.kind == okInt && (k0 == tkStruct || k0 == tkArray)) {
+				sz := tt.size(o.ty)
+				if sz > maxConst { maxConst = sz }
+			}
+		}
+	}
+	if maxConst > 0 { e.constTmp = e.allocSlot(maxConst, 8) }
+	if e.tt.kind(fn.retTy) != tkVoid && e.isMemReturn(fn.retTy) {
+		e.sretSlot = e.allocSlot(8, 8)
+	}
+	e.frame = roundUp(e.frame, 16)
+	// -canary keeps a private copy of the return address at the bottom of the
+	// frame and checks it before every `leave`. A corrupted return address then
+	// dies at a known pc inside a named function instead of executing at 0 with
+	// no frame to unwind, which is what the self-hosted compiler does.
+	if emitOpts.canary {
+		e.frame += 16
+		e.canarySlot = e.frame
+	}
+}
+
+// ---- value access ---------------------------------------------------------
+func (e *Emitter) valSize(ty int32) (size int32) {
+	tt := e.tt
+	k := tt.kind(ty)
+	if k == tkPtr { return 8 }
+	if k == tkInt {
+		b := tt.bits(ty)
+		if b <= 8 { return 1 }
+		if b <= 16 { return 2 }
+		if b <= 32 { return 4 }
+		return 8
+	}
+	if k == tkFloat { return 4 }
+	if k == tkDouble { return 8 }
+	return tt.size(ty)
+}
+
+func (e *Emitter) loadVal(vid int32, reg int32, signed bool) {
+	m := e.m
+	if vid < 0 || vid >= m.nVals {
+		e.bad("bad value id", e.line)
+		return
+	}
+	v := m.vals[vid]
+	if v.ty < 0 {
+		e.bad("value %" | spanText(e.src, v.off, v.len) | " has no type", e.line)
+		return
+	}
+	k := e.tt.kind(v.ty)
+	if k == tkStruct || k == tkArray {
+		e.bad("value %" | spanText(e.src, v.off, v.len) | ": aggregate values move by memory, not through a register", e.line)
+		return
+	}
+	// A float copied through a GPR is a bit copy; the same width is stored on
+	// the other side, so the pattern survives.
+	e.loadReg(reg, regRBP, -v.slot, e.valSize(v.ty), signed)
+}
+
+func (e *Emitter) storeVal2(vid int32, off int32, reg int32, size int32) {
+	m := e.m
+	if vid < 0 || vid >= m.nVals {
+		e.bad("bad value id", e.line)
+		return
+	}
+	e.storeReg(regRBP, -m.vals[vid].slot + off, reg, size)
+}
+
+func (e *Emitter) storeVal(vid int32, reg int32) {
+	m := e.m
+	if vid < 0 || vid >= m.nVals {
+		e.bad("bad value id", e.line)
+		return
+	}
+	v := m.vals[vid]
+	e.storeReg(regRBP, -v.slot, reg, e.valSize(v.ty))
+}
+
+// evalConstExpr evaluates the constant expressions the emitter uses for sizes:
+// a getelementptr with a null base and constant indices, which is a byte
+// offset. Anything else is refused rather than guessed.
+func (e *Emitter) evalConstExpr(o Operand) (v int64, ok bool) {
+	if o.off <= 0 || o.len <= 0 { return 0, false }
+	c := Ctx{src: e.src, tt: e.tt, mod: e.m}
+	sp := P{ok: true, ctx: &c}
+	sp.lx.src = e.src
+	sp.lx.n = int32(len(e.src))
+	sp.lx.pos = o.off
+	sp.lx.line = 1
+	sp.advance()
+	if !sp.atWord("getelementptr") { return 0, false }
+	sp.advance()
+	for sp.tok.kind == kWord && (sp.atWord("inbounds") || sp.atWord("nuw") || sp.atWord("nusw") || sp.atWord("nneg")) {
+		sp.advance()
+	}
+	if !sp.atPunct('(') { return 0, false }
+	sp.advance()
+	ty := sp.parseType()
+	if !sp.ok || !sp.atPunct(',') { return 0, false }
+	sp.advance()
+	sp.parseType() // the pointer's own type
+	if !sp.ok || !sp.atWord("null") { return 0, false }
+	sp.advance()
+	off := int64(0)
+	cur := ty
+	first := true
+	for sp.atPunct(',') {
+		sp.advance()
+		sp.parseType() // the index's written type
+		if !sp.ok || sp.tok.kind != kInt { return 0, false }
+		idx := int32(spanIntSigned(e.src, sp.tok.off, sp.tok.len))
+		sp.advance()
+		if first {
+			st := e.tt.size(cur)
+			if st < 1 { st = 1 }
+			off += int64(idx) * int64(st)
+			first = false
+			continue
+		}
+		k := e.tt.kind(cur)
+		if k == tkStruct {
+			off += int64(e.tt.fieldOffset(cur, idx))
+			cur = e.tt.fieldAt(cur, idx)
+			continue
+		}
+		if k == tkArray {
+			es := e.tt.size(e.tt.recs[cur].elem)
+			off += int64(idx) * int64(es)
+			cur = e.tt.recs[cur].elem
+			continue
+		}
+		return 0, false
+	}
+	if !sp.atPunct(')') { return 0, false }
+	return off, true
+}
+
+// evalConstGlobal evaluates a constant expression whose value is the address of
+// a module-level symbol: ptrtoint (ptr @x to i64) and its bitcast siblings.
+func (e *Emitter) evalConstGlobal(o Operand) (nameOff int32, nameLen int32, ok bool) {
+	if o.off <= 0 || o.len <= 0 { return 0, 0, false }
+	c := Ctx{src: e.src, tt: e.tt, mod: e.m}
+	sp := P{ok: true, ctx: &c}
+	sp.lx.src = e.src
+	sp.lx.n = int32(len(e.src))
+	sp.lx.pos = o.off
+	sp.lx.line = 1
+	sp.advance()
+	if !(sp.atWord("ptrtoint") || sp.atWord("bitcast") || sp.atWord("inttoptr")) {
+		return 0, 0, false
+	}
+	sp.advance()
+	if !sp.atPunct('(') { return 0, 0, false }
+	sp.advance()
+	sp.parseType()
+	if !sp.ok || sp.tok.kind != kGlobal { return 0, 0, false }
+	nameOff = sp.tok.off
+	nameLen = sp.tok.len
+	sp.advance()
+	if !sp.atWord("to") { return 0, 0, false }
+	sp.advance()
+	sp.parseType()
+	if !sp.ok || !sp.atPunct(')') { return 0, 0, false }
+	return nameOff, nameLen, true
+}
+
+// isTls reports whether a global name is a thread_local variable.
+func (e *Emitter) isTls(nameOff int32, nameLen int32) (tls bool) {
+	sidx, ok := e.m.syms.get(e.src, nameOff, nameLen)
+	if !ok { return false }
+	if e.m.symRecs[sidx].tls == 1 { return true }
+	if e.m.symRecs[sidx].kind != symGlobal { return false }
+	gi := e.m.symRecs[sidx].funcIdx
+	if gi < 0 || gi >= e.m.nGlobals { return false }
+	return e.m.globals[gi].tls == 1
+}
+
+// emitGlobalAddr materialises the address of a module-level symbol in reg.
+// A thread_local variable is addressed through %fs with TPOFF32; everything
+// else is RIP-relative with PC32.
+func (e *Emitter) emitGlobalAddr(o Operand, reg int32) {
+	if e.isTls(o.off, o.len) {
+		// mov reg, fs:0
+		e.b(0x64)
+		e.rex(1, reg, 0)
+		e.b(0x8b)
+		e.b(0x04 | byte((reg & 7) << 3))
+		e.b(0x25)
+		e.i32(0)
+		// lea reg, [reg + disp32]
+		e.rex(1, reg, reg)
+		e.b(0x8d)
+		e.b(0x80 | byte((reg & 7) << 3) | byte(reg & 7))
+		if (reg & 7) == 4 { e.b(0x24 | byte(reg & 7)) }
+		at2 := int32(len(e.code))
+		e.i32(0)
+		e.rel = push(e.rel, Reloc{at: at2, nameOff: o.off, nameLen: o.len, addend: 0, typ: rX86Tpoff32})
+		return
+	}
+	e.rex(1, reg, 0)
+	e.b(0x8d)
+	e.b(0x05 | byte((reg & 7) << 3)) // reg field names the destination
+	at := int32(len(e.code))
+	e.i32(0)
+	e.rel = push(e.rel, Reloc{at: at, nameOff: o.off, nameLen: o.len, addend: -4, typ: rX86Pc32})
+}
+
+func (e *Emitter) loadOp(o Operand, reg int32, signed bool) {
+	switch o.kind {
+	case okLocal:
+		e.loadVal(int32(o.val), reg, signed)
+	case okInt:
+		e.movRegImm64(reg, o.val)
+	case okGlobal:
+		e.emitGlobalAddr(o, reg)
+	case okAgg:
+		e.bad("aggregate constant operand is not supported yet", e.line)
+	case okFloat:
+		e.movRegImm64(reg, o.val)
+	case okExpr:
+		if noff, nlen, gok := e.evalConstGlobal(o); gok {
+			e.emitGlobalAddr(Operand{kind: okGlobal, off: noff, len: nlen}, reg)
+			return
+		}
+		if v, vok := e.evalConstExpr(o); vok {
+			e.movRegImm64(reg, v)
+			return
+		}
+		e.bad("constant expression operand is not supported yet", e.line)
+	default:
+		e.bad("unsupported operand", e.line)
+	}
+}
+
+func (e *Emitter) storeRes(in *Instr, reg int32) {
+	if in.res >= 0 { e.storeVal(in.res, reg) }
+}
+
+// ---- ABI ------------------------------------------------------------------
+
+// argIsInt reports whether a scalar argument travels in an INTEGER register.
+func (e *Emitter) argIsInt(ty int32) (ok bool) {
+	k := e.tt.kind(ty)
+	return k == tkInt || k == tkPtr
+}
+
+// ---- instructions ---------------------------------------------------------
+func (e *Emitter) phiIndex(inIdx int32) (i int32) {
+	n := int32(0)
+	for j := e.fn.firstIns; j < inIdx; j++ {
+		if e.m.instrs[j].op == opPhi { n++ }
+	}
+	return n
+}
+
+// emitPhiCopies stores the incoming values for every phi at the top of the
+// target block when control arrives from fromBlk. Two passes through temp cells
+// so a cycle (a<->b) cannot clobber itself.
+func (e *Emitter) emitPhiCopies(fromBlk int32, toBlk int32) {
+	m := e.m
+	blk := m.blocks[toBlk]
+	// Pass one: every incoming value into its own temp cell. Two passes keep a
+	// cycle (a<->b) from clobbering itself.
+	for i := blk.first; i < blk.first + blk.n; i++ {
+		in := m.instrs[i]
+		if in.op != opPhi { break }
+		found := int32(-1)
+		for k := int32(0); k + 1 < in.n; k += 2 {
+			if m.ops[in.first + k + 1].aux == fromBlk {
+				found = in.first + k
+				break
+			}
+		}
+		if found < 0 {
+			e.bad("phi has no incoming value for this edge", in.line)
+			return
+		}
+		o := m.ops[found]
+		pi := e.phiIndex(i)
+		size := e.tt.size(in.ty)
+		if e.isAgg(in.ty) {
+			if o.kind == okAgg {
+				e.materializeAgg(o, -e.phiTmp[pi])
+				continue
+			}
+			if o.kind == okInt {
+				// `zeroinitializer`, `undef` and `poison` all arrive as the
+				// integer constant 0. For an aggregate incoming that is the
+				// zeroed value, the same reading the call-argument path gives
+				// it; without this a phi joined to a zero aggregate was
+				// rejected (fmt.doPrint, ed25519.Equal in the corpus).
+				e.zeroMem(regRBP, -e.phiTmp[pi], size)
+				continue
+			}
+			if o.kind != okLocal {
+				e.bad("phi incoming aggregate is not a value", in.line)
+				return
+			}
+			e.copyMem(regRBP, -e.phiTmp[pi], regRBP, -m.vals[int32(o.val)].slot, size)
+			continue
+		}
+		e.loadOp(o, regRAX, false)
+		if !e.ok { return }
+		e.storeReg(regRBP, -e.phiTmp[pi], regRAX, 8)
+	}
+	// Pass two: temp -> the phi's slot.
+	for i := blk.first; i < blk.first + blk.n; i++ {
+		in := m.instrs[i]
+		if in.op != opPhi { break }
+		pi := e.phiIndex(i)
+		if e.isAgg(in.ty) {
+			e.copyMem(regRBP, -m.vals[in.res].slot, regRBP, -e.phiTmp[pi], e.tt.size(in.ty))
+			continue
+		}
+		e.loadReg(regRAX, regRBP, -e.phiTmp[pi], 8, false)
+		e.storeReg(regRBP, -m.vals[in.res].slot, regRAX, e.valSize(in.ty))
+	}
+}
+
+// skipWrittenType consumes a type written inside an aggregate constant.
+func skipWrittenType(lx *Lexer) {
+	t := lx.next()
+	if t.kind == kLocal || t.kind == kWord { return }
+	if t.kind != kPunct || (t.ch != '{' && t.ch != '[') { return }
+	open := t.ch
+	clos := byte('}')
+	if open == '[' { clos = ']' }
+	depth := int32(1)
+	for lx.pos < lx.n && depth > 0 {
+		u := lx.next()
+		if u.kind == kEOF { return }
+		if u.kind == kPunct {
+			if u.ch == open { depth++ } else if u.ch == clos { depth-- }
+		}
+	}
+}
+
+func eatComma(lx *Lexer) {
+	save := lx.pos
+	t := lx.next()
+	if t.kind == kPunct && t.ch == ',' { return }
+	lx.pos = save
+}
+
+// materializeAgg fills the constant scratch slot from the aggregate literal at
+// the operand's span. Integers are immediates; a global leaf is a RIP-relative
+// address with a PC32 relocation.
+func (e *Emitter) materializeAgg(o Operand, dstDisp int32) {
+	lx := Lexer{src: e.src, n: int32(len(e.src)), pos: o.off, line: 1}
+	e.fillAggAt(o.ty, dstDisp, &lx, true)
+}
+
+func (e *Emitter) fillAggAt(ty int32, base int32, lx *Lexer, top bool) {
+	if !e.ok { return }
+	k := e.tt.kind(ty)
+	if k == tkStruct || k == tkArray {
+		if !top { skipWrittenType(lx) }
+		lx.next() // the opening bracket
+		if k == tkStruct {
+			off := int32(0)
+			for i := int32(0); i < e.tt.recs[ty].count; i++ {
+				f := e.tt.fieldAt(ty, i)
+				off = roundUp(off, e.tt.align(f))
+				e.fillAggAt(f, base + off, lx, false)
+				eatComma(lx)
+				off += e.tt.size(f)
+			}
+		} else {
+			elem := e.tt.recs[ty].elem
+			es := e.tt.size(elem)
+			for i := int32(0); i < e.tt.recs[ty].n; i++ {
+				e.fillAggAt(elem, base + i * es, lx, false)
+				eatComma(lx)
+			}
+		}
+		lx.next() // the closing bracket
+		return
+	}
+	if !top { skipWrittenType(lx) }
+	v := lx.next()
+	size := e.valSize(ty)
+	if v.kind == kGlobal {
+		e.emitGlobalAddr(Operand{kind: okGlobal, off: v.off, len: v.len}, regRAX)
+		e.storeReg(regRBP, base, regRAX, 8)
+		return
+	}
+	if v.kind == kInt {
+		e.movRegImm64(regRAX, spanIntSigned(e.src, v.off, v.len))
+		e.storeReg(regRBP, base, regRAX, size)
+		return
+	}
+	if v.kind == kFloat {
+		bits, fok := floatBitsOf(e.src, v.off, v.len, e.tt.kind(ty) == tkFloat)
+		if !fok {
+			e.bad("malformed floating literal in an aggregate constant", e.line)
+			return
+		}
+		e.movRegImm64(regRAX, bits)
+		e.storeReg(regRBP, base, regRAX, size)
+		return
+	}
+	if v.kind == kWord && (spanEq(e.src, v.off, v.len, "null") || spanEq(e.src, v.off, v.len, "undef") || spanEq(e.src, v.off, v.len, "poison") || spanEq(e.src, v.off, v.len, "zeroinitializer")) {
+		e.movRegImm64(regRAX, 0)
+		e.storeReg(regRBP, base, regRAX, size)
+		return
+	}
+	e.bad("unsupported aggregate constant element", e.line)
+}
+
+// narrowOp loads an operand for a comparison or an unsigned division, where the
+// value must be brought to the operation's own width. A local loads with the
+// requested extension already; a constant carries its full 64-bit literal, so
+// `icmp ult i16 %x, -3000` would compare against a huge unsigned number unless
+// the constant is truncated to 16 bits and zero-extended first.
+func (e *Emitter) narrowOp(o Operand, reg int32, signed bool) {
+	if o.kind != okInt || o.ty < 0 {
+		e.loadOp(o, reg, signed)
+		return
+	}
+	bits := e.tt.bits(o.ty)
+	if bits <= 0 || bits >= 64 {
+		e.loadOp(o, reg, signed)
+		return
+	}
+	mask := (int64(1) << bits) - 1
+	v := o.val & mask
+	if signed && v > mask / 2 { v = v - mask - 1 }
+	e.movRegImm64(reg, v)
+}
+
+// copyArm copies one operand of an aggregate select into a frame slot.
+func (e *Emitter) copyArm(o Operand, dstDisp int32, ty int32) {
+	size := e.tt.size(ty)
+	switch o.kind {
+	case okLocal:
+		e.copyMem(regRBP, dstDisp, regRBP, -e.m.vals[int32(o.val)].slot, size)
+	case okAgg:
+		e.materializeAgg(o, -e.constTmp)
+		e.copyMem(regRBP, dstDisp, regRBP, -e.constTmp, size)
+	case okInt:
+		e.zeroMem(regRBP, dstDisp, size)
+	default:
+		e.bad("select arm is not a value", e.line)
+	}
+}
+
+// copyMem copies size bytes from [srcBase+srcDisp] to [dstBase+dstDisp].
+func (e *Emitter) copyMem(dstBase int32, dstDisp int32, srcBase int32, srcDisp int32, size int32) {
+	off := int32(0)
+	for size - off >= 8 {
+		e.loadReg(regRAX, srcBase, srcDisp + off, 8, false)
+		e.storeReg(dstBase, dstDisp + off, regRAX, 8)
+		off += 8
+	}
+	if size - off >= 4 {
+		e.loadReg(regRAX, srcBase, srcDisp + off, 4, false)
+		e.storeReg(dstBase, dstDisp + off, regRAX, 4)
+		off += 4
+	}
+	if size - off >= 2 {
+		e.loadReg(regRAX, srcBase, srcDisp + off, 2, false)
+		e.storeReg(dstBase, dstDisp + off, regRAX, 2)
+		off += 2
+	}
+	if size - off >= 1 {
+		e.loadReg(regRAX, srcBase, srcDisp + off, 1, false)
+		e.storeReg(dstBase, dstDisp + off, regRAX, 1)
+		off++
+	}
+}
+
+// zeroMem writes size zero bytes at [base+disp].
+func (e *Emitter) zeroMem(base int32, disp int32, size int32) {
+	e.b(0x31)
+	e.b(0xc0) // xor eax, eax
+	off := int32(0)
+	for size - off >= 8 {
+		e.storeReg(base, disp + off, regRAX, 8)
+		off += 8
+	}
+	if size - off >= 4 {
+		e.storeReg(base, disp + off, regRAX, 4)
+		off += 4
+	}
+	if size - off >= 2 {
+		e.storeReg(base, disp + off, regRAX, 2)
+		off += 2
+	}
+	if size - off >= 1 {
+		e.storeReg(base, disp + off, regRAX, 1)
+		off++
+	}
+}
+
+func (e *Emitter) isAgg(ty int32) (ok bool) {
+	k := e.tt.kind(ty)
+	return k == tkStruct || k == tkArray
+}
+
+// aggOffset walks constant aggregate indices from first, returning the byte
+// offset and the type reached.
+func (e *Emitter) aggOffset(ty int32, first int32, n int32) (off int32, cur int32) {
+	cur = ty
+	for k := int32(0); k < n; k++ {
+		o := e.m.ops[first + k]
+		if o.kind != okInt {
+			e.bad("non-constant aggregate index", e.line)
+			return 0, cur
+		}
+		idx := int32(o.val)
+		if e.tt.kind(cur) == tkStruct {
+			off += e.tt.fieldOffset(cur, idx)
+			cur = e.tt.fieldAt(cur, idx)
+			continue
+		}
+		if e.tt.kind(cur) == tkArray {
+			off += idx * e.tt.size(e.tt.recs[cur].elem)
+			cur = e.tt.recs[cur].elem
+			continue
+		}
+		e.bad("aggregate index on a scalar", e.line)
+		return 0, cur
+	}
+	return off, cur
+}
+
+// addScaledIndex adds index*stride to base.
+func (e *Emitter) addScaledIndex(o Operand, stride int32, base int32) {
+	// A GEP index is a signed value of its own width, sign-extended to the
+	// pointer width, so a negative i32 index must not be zero-extended.
+	signed := o.ty >= 0 && e.tt.bits(o.ty) > 0 && e.tt.bits(o.ty) < 64
+	e.loadOp(o, regRCX, signed)
+	if stride != 1 {
+		e.movRegImm64(regRDX, int64(stride))
+		e.rex(1, regRCX, regRDX)
+		e.b(0x0f)
+		e.b(0xaf)
+		e.b(modrmReg(regRCX, regRDX)) // imul rcx, rdx
+	}
+	e.rex(1, regRCX, base)
+	e.b(0x01)
+	e.b(modrmReg(regRCX, base)) // add base, rcx
+}
+
+func (e *Emitter) emitGep(in *Instr) {
+	m := e.m
+	tt := e.tt
+	if in.n < 2 {
+		e.bad("getelementptr with no base", in.line)
+		return
+	}
+	e.loadOp(m.ops[in.first], regRAX, false)
+	ty := in.ty
+	off := int32(0)
+	first := true
+	for k := int32(1); k < in.n; k++ {
+		o := m.ops[in.first + k]
+		idx := int32(0)
+		idxKnown := o.kind == okInt
+		if idxKnown { idx = int32(o.val) }
+		// The first index scales the source element type: pointer arithmetic.
+		// Later indices walk a struct field or an array element.
+		if first {
+			// llc rejects a getelementptr whose element type has no size:
+			// "void type only allowed for function results". The front end can
+			// emit one when a type it needed is nil (see the []error case), and
+			// accepting it here would silently allocate zero bytes per element
+			// instead of failing where llc fails.
+			if tt.kind(ty) == tkVoid {
+				e.bad("getelementptr on a void element type", in.line)
+				return
+			}
+			stride0 := tt.size(ty)
+			if stride0 < 1 { stride0 = 1 }
+			if idxKnown { off += idx * stride0 } else {
+				e.addScaledIndex(o, stride0, regRAX)
+			}
+			first = false
+			continue
+		}
+		k0 := tt.kind(ty)
+		if k0 == tkStruct {
+			if !idxKnown {
+				e.bad("dynamic struct index", in.line)
+				return
+			}
+			off += tt.fieldOffset(ty, idx)
+			ty = tt.fieldAt(ty, idx)
+			continue
+		}
+		if k0 == tkArray {
+			strideA := tt.size(tt.recs[ty].elem)
+			if strideA < 1 { strideA = 1 }
+			if idxKnown { off += idx * strideA } else {
+				e.addScaledIndex(o, strideA, regRAX)
+			}
+			ty = tt.recs[ty].elem
+			continue
+		}
+		// LLVM refuses a second index into a non-aggregate element type, so the
+		// backend does too rather than inventing an address.
+		e.bad("getelementptr index into a non-aggregate element type", in.line)
+		return
+	}
+	if off != 0 { e.addRaxImm(off) }
+	e.storeRes(in, regRAX)
+}
+
+type Leaf struct{
+	off int32
+	ty int32
+}
+
+// leaves flattens a value type into scalar leaves at base offsets, in the order
+// of §4 of the plan.
+func (e *Emitter) leaves(ty int32, base int32, out []Leaf) (res []Leaf) {
+	k := e.tt.kind(ty)
+	if k == tkStruct {
+		off := int32(0)
+		for i := int32(0); i < e.tt.recs[ty].count; i++ {
+			f := e.tt.fieldAt(ty, i)
+			off = roundUp(off, e.tt.align(f))
+			out = e.leaves(f, base + off, out)
+			off += e.tt.size(f)
+		}
+		return out
+	}
+	if k == tkArray {
+		elem := e.tt.recs[ty].elem
+		sz := e.tt.size(elem)
+		for i := int32(0); i < e.tt.recs[ty].n; i++ {
+			out = e.leaves(elem, base + i * sz, out)
+		}
+		return out
+	}
+	out = push(out, Leaf{off: base, ty: ty})
+	return out
+}
+
+func (e *Emitter) leafIsSse(ty int32) (ok bool) {
+	k := e.tt.kind(ty)
+	return k == tkFloat || k == tkDouble
+}
+
+// isMemReturn reports whether the return is MEMORY: more than three INTEGER
+// leaves or more than four SSE leaves.
+func (e *Emitter) isMemReturn(ty int32) (ok bool) {
+	ls := e.leaves(ty, 0, []Leaf{:0})
+	ni := int32(0)
+	ns := int32(0)
+	for i := int32(0); i < int32(len(ls)); i++ {
+		if e.leafIsSse(ls[i].ty) { ns++ } else { ni++ }
+	}
+	return ni > 3 || ns > 4
+}
+
+retIntReg = []int32{regRAX, regRDX, regRCX}
+
+func (e *Emitter) emitCall(in *Instr) {
+	m := e.m
+	if in.n < 1 {
+		e.bad("call with no callee", in.line)
+		return
+	}
+	callee := m.ops[in.first]
+	if callee.kind == okExpr {
+		e.emitAsm(in, callee)
+		return
+	}
+	indirect := false
+	if callee.kind == okLocal { indirect = true } else if callee.kind != okGlobal {
+		e.bad("unsupported callee", in.line)
+		return
+	}
+	// Intrinsics the emitter produces are lowered here, not called.
+	if callee.kind == okGlobal {
+		nm := spanText(e.src, callee.off, callee.len)
+		if e.emitIntrinsic(in, nm) { return }
+	}
+	mem := false
+	if in.ty >= 0 && e.tt.kind(in.ty) != tkVoid { mem = e.isMemReturn(in.ty) }
+	if mem && in.res < 0 {
+		e.bad("aggregate call result is unused; no sret buffer", in.line)
+		return
+	}
+	// Count the stack leaves first, so the call site can reserve exactly.
+	nStack := int32(0)
+	intN := int32(0)
+	sseN := int32(0)
+	if mem {
+		intN = 1 // the hidden pointer takes RDI
+	}
+	for k := int32(1); k < in.n; k++ {
+		o := m.ops[in.first + k]
+		ls := e.leaves(o.ty, 0, []Leaf{:0})
+		for j := int32(0); j < int32(len(ls)); j++ {
+			if e.leafIsSse(ls[j].ty) {
+				if sseN < 8 { sseN++ } else { nStack++ }
+				continue
+			}
+			if intN < 6 { intN++ } else { nStack++ }
+		}
+	}
+	stackBytes := roundUp(nStack * 8, 16)
+	if stackBytes > 0 {
+		e.b(0x48)
+		e.b(0x81)
+		e.b(0xec)
+		e.i32(stackBytes)
+	}
+	if mem { e.leaRegDisp(regRDI, regRBP, -m.vals[in.res].slot) }
+	intN = 0
+	if mem { intN = 1 }
+	sseN = 0
+	stackK := int32(0)
+	for k := int32(1); k < in.n; k++ {
+		o := m.ops[in.first + k]
+		scalar := !e.isAgg(o.ty)
+		if scalar && o.kind == okFloat {
+			dbl := e.isDouble(o.ty)
+			e.movRegImm64(regRAX, o.val)
+			if sseN < 8 {
+				e.movqXmmGpr(sseN, regRAX)
+				sseN++
+			} else {
+				// XMM8 is scratch: XMM0-XMM7 may already hold arguments.
+				e.movqXmmGpr(8, regRAX)
+				e.movsMemXmm(regRSP, stackK * 8, 8, dbl)
+				stackK++
+			}
+			continue
+		}
+		if scalar && (o.kind == okInt || o.kind == okGlobal) {
+			if intN >= 6 {
+				e.loadOp(o, regRAX, false)
+				e.storeReg(regRSP, stackK * 8, regRAX, 8)
+				stackK++
+				continue
+			}
+			e.loadOp(o, intArgReg[intN], false)
+			intN++
+			continue
+		}
+		if e.isAgg(o.ty) {
+			cbase := int32(0)
+			if o.kind == okAgg {
+				e.materializeAgg(o, -e.constTmp)
+				cbase = e.constTmp
+			} else if o.kind == okInt {
+				e.zeroMem(regRBP, -e.constTmp, e.tt.size(o.ty))
+				cbase = e.constTmp
+			} else if o.kind == okLocal { cbase = m.vals[int32(o.val)].slot } else {
+				e.bad("call argument is not a value", in.line)
+				return
+			}
+			cls := e.leaves(o.ty, 0, []Leaf{:0})
+			for j := int32(0); j < int32(len(cls)); j++ {
+				lf := cls[j]
+				if e.leafIsSse(lf.ty) {
+					dbl := e.isDouble(lf.ty)
+					if sseN < 8 {
+						e.movsXmmMem(sseN, regRBP, -cbase + lf.off, dbl)
+						sseN++
+					} else {
+						e.movsXmmMem(0, regRBP, -cbase + lf.off, dbl)
+						e.movsMemXmm(regRSP, stackK * 8, 0, dbl)
+						stackK++
+					}
+					continue
+				}
+				if intN < 6 {
+					e.loadReg(intArgReg[intN], regRBP, -cbase + lf.off, e.valSize(lf.ty), false)
+					intN++
+				} else {
+					e.loadReg(regRAX, regRBP, -cbase + lf.off, e.valSize(lf.ty), false)
+					e.storeReg(regRSP, stackK * 8, regRAX, 8)
+					stackK++
+				}
+			}
+			continue
+		}
+		if o.kind != okLocal {
+			e.bad("call argument is not a value", in.line)
+			return
+		}
+		base := m.vals[int32(o.val)].slot
+		ls := e.leaves(o.ty, 0, []Leaf{:0})
+		for j := int32(0); j < int32(len(ls)); j++ {
+			lf := ls[j]
+			if e.leafIsSse(lf.ty) {
+				dbl := e.isDouble(lf.ty)
+				if sseN < 8 {
+					e.movsXmmMem(sseN, regRBP, -base + lf.off, dbl)
+					sseN++
+				} else {
+					// XMM8 is scratch: XMM0-XMM7 may already hold arguments.
+					e.movsXmmMem(8, regRBP, -base + lf.off, dbl)
+					e.movsMemXmm(regRSP, stackK * 8, 8, dbl)
+					stackK++
+				}
+				continue
+			}
+			if intN < 6 {
+				e.loadReg(intArgReg[intN], regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				intN++
+			} else {
+				e.loadReg(regRAX, regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				e.storeReg(regRSP, stackK * 8, regRAX, 8)
+				stackK++
+			}
+		}
+	}
+	_ = sseN
+	if indirect {
+		e.loadVal(int32(callee.val), regR11, false)
+		e.rex(0, 0, regR11)
+		e.b(0xff)
+		e.b(modrmReg(2, regR11)) // call *r11
+	} else {
+		e.b(0xe8)
+		at := int32(len(e.code))
+		e.i32(0)
+		e.rel = push(e.rel, Reloc{at: at, nameOff: callee.off, nameLen: callee.len, addend: -4, typ: rX86Plt32})
+	}
+	if stackBytes > 0 {
+		e.b(0x48)
+		e.b(0x81)
+		e.b(0xc4)
+		e.i32(stackBytes)
+	}
+	if mem { return }
+	if in.res >= 0 && in.ty >= 0 && e.tt.kind(in.ty) != tkVoid {
+		ls := e.leaves(in.ty, 0, []Leaf{:0})
+		di := int32(0)
+		dxi := int32(0)
+		for j := int32(0); j < int32(len(ls)); j++ {
+			lf := ls[j]
+			if e.leafIsSse(lf.ty) {
+				if dxi >= 4 {
+					e.bad("too many SSE return leaves", in.line)
+					return
+				}
+				if dxi < 2 {
+					e.movsMemXmm(regRBP, -m.vals[in.res].slot + lf.off, dxi, e.isDouble(lf.ty))
+				} else { e.fstplMem(regRBP, -m.vals[in.res].slot + lf.off) }
+				dxi++
+				continue
+			}
+			if di >= 3 {
+				e.bad("too many INTEGER return leaves", in.line)
+				return
+			}
+			e.storeVal2(in.res, lf.off, retIntReg[di], e.valSize(lf.ty))
+			di++
+		}
+	}
+}
+
+// emitAsm lowers the single inline asm template the emitter produces: the
+// defer-frame setup, which stores the address after the block into frame+8 and
+// returns zero. The template's clobber list is ignored because every value
+// lives in a frame slot; the input pointer is used from r10 rather than rbx so
+// that no callee-saved register is touched.
+func (e *Emitter) emitAsm(in *Instr, body Operand) {
+	m := e.m
+	tmpl := "leaq 1f(%rip), %rax\\0Amovq %rax, 8($1)\\0Axorq %rax, %rax\\0A1:"
+	if !spanEq(e.src, body.off, body.len, tmpl) {
+		e.bad("inline asm template is not the defer-frame one", in.line)
+		return
+	}
+	if in.n < 2 {
+		e.bad("defer asm with no frame argument", in.line)
+		return
+	}
+	e.loadOp(m.ops[in.first + 1], regR10, false)
+	if !e.ok { return }
+	end := e.newLabel()
+	e.b(0x48)
+	e.b(0x8d)
+	e.b(0x05)
+	at := int32(len(e.code))
+	e.i32(0)
+	e.addFix(at, end)
+	e.rex(1, regRAX, regR10)
+	e.b(0x89)
+	e.b(0x42)
+	e.b(0x08) // mov [r10+8], rax
+	e.b(0x31)
+	e.b(0xc0) // xor eax, eax
+	e.bind(end)
+	if in.res >= 0 { e.storeRes(in, regRAX) }
+}
+
+// canarySave copies the return address into this frame's private slot. It runs
+// after the argument spills so no live argument register is touched.
+func (e *Emitter) canarySave() {
+	if !emitOpts.canary { return }
+	e.loadReg(regRAX, regRBP, 8, 8, false)
+	e.storeReg(regRBP, -e.canarySlot, regRAX, 8)
+}
+
+// canaryCheck traps when the return address no longer matches the saved copy.
+//
+// It must not touch RAX, RDX, RCX or RDI: those carry the function's result at
+// every return site, and an earlier version of this check loaded the return
+// address into RAX and so made every instrumented function return its own
+// return address. R11 is the scratch register the rest of the emitter already
+// treats as free at a call boundary.
+func (e *Emitter) canaryCheck() {
+	if !emitOpts.canary { return }
+	e.loadReg(regR11, regRBP, 8, 8, false)
+	e.rex(1, regR11, regRBP)
+	e.b(0x3b)
+	e.modrmMem32(regR11, regRBP, -e.canarySlot) // cmp r11, [rbp-canarySlot]
+	ok := e.newLabel()
+	e.jcc(0x84, ok)
+	e.b(0x0f)
+	e.b(0x0b) // ud2: SIGILL with a valid pc inside the function that lost it
+	e.bind(ok)
+}
+
+// emitIntrinsic lowers one of the llvm.* calls the emitter emits. It answers
+// whether it handled the call.
+func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
+	m := e.m
+	if nm == "llvm.memset.p0.i64" || nm == "llvm.memset.p0.i32" {
+		if in.n < 4 {
+			e.bad("memset with too few arguments", in.line)
+			return true
+		}
+		e.loadOp(m.ops[in.first + 1], regRDI, false) // dst
+		e.loadOp(m.ops[in.first + 2], regRAX, false) // value
+		e.loadOp(m.ops[in.first + 3], regRCX, false) // length
+		e.b(0xf3)
+		e.b(0xaa) // rep stosb
+		return true
+	}
+	if nm == "llvm.memcpy.p0.p0.i64" || nm == "llvm.memcpy.p0.p0.i32" {
+		if in.n < 4 {
+			e.bad("memcpy with too few arguments", in.line)
+			return true
+		}
+		e.loadOp(m.ops[in.first + 1], regRDI, false) // dst
+		e.loadOp(m.ops[in.first + 2], regRSI, false) // src
+		e.loadOp(m.ops[in.first + 3], regRCX, false) // length
+		e.b(0xf3)
+		e.b(0xa4) // rep movsb
+		return true
+	}
+	if nm == "llvm.stacksave.p0" {
+		// There are no dynamic allocas in this backend, so the current rsp is
+		// the value to restore and the pair is a no-op in practice.
+		e.b(0x48)
+		e.b(0x89)
+		e.b(0xe0) // mov rax, rsp
+		if in.res >= 0 { e.storeRes(in, regRAX) }
+		return true
+	}
+	if nm == "llvm.stackrestore.p0" {
+		if in.n >= 2 {
+			e.loadOp(m.ops[in.first + 1], regRAX, false)
+			e.b(0x48)
+			e.b(0x89)
+			e.b(0xc4) // mov rsp, rax
+		}
+		return true
+	}
+	if nm == "llvm.trap" {
+		e.b(0x0f)
+		e.b(0x0b) // ud2
+		return true
+	}
+	if nm == "llvm.sqrt.f64" || nm == "llvm.sqrt.f32" {
+		dbl := nm == "llvm.sqrt.f64"
+		if in.n < 2 {
+			e.bad("sqrt with no argument", in.line)
+			return true
+		}
+		o := m.ops[in.first + 1]
+		if o.kind == okLocal {
+			if dbl { e.b(0xf2) } else { e.b(0xf3) }
+			e.b(0x0f)
+			e.b(0x51)
+			e.modrmMem32(0, regRBP, -m.vals[int32(o.val)].slot)
+		} else {
+			e.loadOpF(o, 0, dbl)
+			if dbl { e.b(0xf2) } else { e.b(0xf3) }
+			e.b(0x0f)
+			e.b(0x51)
+			e.b(0xc0)
+		}
+		if in.res >= 0 { e.storeResF(in, 0, dbl) }
+		return true
+	}
+	if nm == "llvm.fabs.f64" || nm == "llvm.fabs.f32" {
+		dbl := nm == "llvm.fabs.f64"
+		if in.n < 2 {
+			e.bad("fabs with no argument", in.line)
+			return true
+		}
+		e.loadOpF(m.ops[in.first + 1], 0, dbl)
+		if dbl {
+			e.movRegImm64(regRAX, 9223372036854775807) // 0x7FFFFFFFFFFFFFFF
+		} else { e.movRegImm64(regRAX, 0x7fffffff) }
+		e.movqXmmGpr(1, regRAX)
+		if dbl { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x54)
+		e.b(0xc1) // andps/andpd xmm0, xmm1
+		if in.res >= 0 { e.storeResF(in, 0, dbl) }
+		return true
+	}
+	if nm == "llvm.fma.f64" || nm == "llvm.fma.f32" {
+		dbl := strHasSuffix(nm, "f64")
+		libc := "fma"
+		if !dbl { libc = "fmaf" }
+		if in.n < 4 {
+			e.bad("fma with too few arguments", in.line)
+			return true
+		}
+		e.loadOpF(m.ops[in.first + 1], 0, dbl)
+		e.loadOpF(m.ops[in.first + 2], 1, dbl)
+		e.loadOpF(m.ops[in.first + 3], 2, dbl)
+		e.b(0xe8)
+		at := int32(len(e.code))
+		e.i32(0)
+		e.rel = push(e.rel, Reloc{at: at, addend: -4, typ: rX86Plt32, name: libc})
+		if in.res >= 0 { e.storeResF(in, 0, dbl) }
+		return true
+	}
+	if nm == "llvm.minnum.f64" || nm == "llvm.minnum.f32" || nm == "llvm.maxnum.f64" || nm == "llvm.maxnum.f32" {
+		dbl := strHasSuffix(nm, "f64")
+		op := byte(0x5d)
+		if strHasPrefix(nm, "llvm.maxnum") { op = 0x5f }
+		if in.n < 3 {
+			e.bad("minnum/maxnum with too few arguments", in.line)
+			return true
+		}
+		e.loadOpF(m.ops[in.first + 1], 0, dbl)
+		if m.ops[in.first + 2].kind == okLocal {
+			e.xmmArith(op, 0, regRBP, -m.vals[int32(m.ops[in.first + 2].val)].slot, dbl)
+		} else {
+			e.loadOpF(m.ops[in.first + 2], 1, dbl)
+			if dbl { e.b(0xf2) } else { e.b(0xf3) }
+			e.b(0x0f)
+			e.b(op)
+			e.b(0xc1)
+		}
+		if in.res >= 0 { e.storeResF(in, 0, dbl) }
+		return true
+	}
+	if nm == "llvm.copysign.f64" || nm == "llvm.copysign.f32" {
+		dbl := strHasSuffix(nm, "f64")
+		if in.n < 3 {
+			e.bad("copysign with too few arguments", in.line)
+			return true
+		}
+		e.loadOpF(m.ops[in.first + 2], 1, dbl) // the sign source
+		e.loadOpF(m.ops[in.first + 1], 0, dbl)
+		if dbl { e.movRegImm64(regRAX, 9223372036854775807) } else {
+			e.movRegImm64(regRAX, 0x7fffffff)
+		}
+		e.movqXmmGpr(2, regRAX)
+		if dbl { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x54)
+		e.b(0xc2) // andps/andpd xmm0, xmm2
+		if dbl { e.movRegImm64(regRAX, -9223372036854775808) } else {
+			e.movRegImm64(regRAX, 0x80000000)
+		}
+		e.movqXmmGpr(3, regRAX)
+		if dbl { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x54)
+		e.b(0xd9) // andps/andpd xmm1, xmm3
+		if dbl { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x56)
+		e.b(0xc1) // orps/orpd xmm0, xmm1
+		if in.res >= 0 { e.storeResF(in, 0, dbl) }
+		return true
+	}
+	if e.libcFloatCall(in, nm) { return true }
+	if nm == "llvm.lifetime.start.p0" || nm == "llvm.lifetime.end.p0" || nm == "llvm.lifetime.start" || nm == "llvm.lifetime.end" {
+		return true
+	}
+	if nm == "llvm.returnaddress" {
+		e.loadReg(regRAX, regRBP, 8, 8, false) // the return address
+		if in.res >= 0 { e.storeRes(in, regRAX) }
+		return true
+	}
+	if strHasPrefix(nm, "llvm.dbg.") { return true }
+	if strHasPrefix(nm, "llvm.") {
+		e.bad("unsupported intrinsic: " | nm, in.line)
+		return true
+	}
+	return false
+}
+
+// libcFloatCall lowers the rounding intrinsics to the libc entry of the same
+// name, which takes the same argument in XMM0 and returns in XMM0.
+func (e *Emitter) libcFloatCall(in *Instr, nm string) (handled bool) {
+	base := ""
+	dbl := false
+	if strHasPrefix(nm, "llvm.floor.f") { base = "floor" } else if strHasPrefix(nm, "llvm.ceil.f") {
+		base = "ceil"
+	} else if strHasPrefix(nm, "llvm.trunc.f") { base = "trunc" } else if strHasPrefix(nm, "llvm.rint.f") {
+		base = "rint"
+	} else if strHasPrefix(nm, "llvm.round.f") { base = "round" } else if strHasPrefix(nm, "llvm.nearbyint.f") {
+		base = "nearbyint"
+	} else { return false }
+	if strHasSuffix(nm, "f64") { dbl = true } else if strHasSuffix(nm, "f32") {
+		base = base | "f"
+	} else { return false }
+	if in.n < 2 {
+		e.bad("rounding intrinsic with no argument", in.line)
+		return true
+	}
+	e.loadOpF(e.m.ops[in.first + 1], 0, dbl)
+	e.b(0xe8)
+	at := int32(len(e.code))
+	e.i32(0)
+	e.rel = push(e.rel, Reloc{at: at, addend: -4, typ: rX86Plt32, name: base})
+	if in.res >= 0 { e.storeResF(in, 0, dbl) }
+	return true
+}
+
+func (e *Emitter) emitInstr(idx int32) {
+	m := e.m
+	in := m.instrs[idx]
+	e.line = in.line
+	switch in.op {
+	case opFAdd, opFSub, opFMul, opFDiv:
+		dbl := e.isDouble(in.ty)
+		e.loadOpF(m.ops[in.first], 0, dbl)
+		op := byte(0x58)
+		if in.op == opFSub { op = 0x5c } else if in.op == opFMul { op = 0x59 } else if in.op == opFDiv {
+			op = 0x5e
+		}
+		if m.ops[in.first + 1].kind == okLocal {
+			e.xmmArith(op, 0, regRBP, -m.vals[int32(m.ops[in.first + 1].val)].slot, dbl)
+		} else {
+			// A literal operand: materialise it into xmm1 and use the register
+			// form.
+			e.loadOpF(m.ops[in.first + 1], 1, dbl)
+			if dbl { e.b(0xf2) } else { e.b(0xf3) }
+			e.b(0x0f)
+			e.b(op)
+			e.b(0xc1)
+		}
+		e.storeResF(&in, 0, dbl)
+	case opFcmp:
+		dbl := e.isDouble(in.ty)
+		e.loadOpF(m.ops[in.first], 0, dbl)
+		if m.ops[in.first + 1].kind == okLocal {
+			e.ucomis(0, regRBP, -m.vals[int32(m.ops[in.first + 1].val)].slot, dbl)
+		} else {
+			e.loadOpF(m.ops[in.first + 1], 1, dbl)
+			if dbl { e.b(0x66) }
+			e.b(0x0f)
+			e.b(0x2e)
+			e.b(0xc1) // ucomis xmm0, xmm1
+		}
+		pred := in.pred
+		if pred == fcmpFalse {
+			e.b(0x31)
+			e.b(0xc0)
+		} else if pred == fcmpTrue {
+			e.b(0xb0)
+			e.b(0x01)
+		} else {
+			cc := byte(0)
+			second := byte(0)
+			andOr := byte(0)
+			if pred == fcmpOeq || pred == fcmpUeq {
+				cc = 4 // e
+				second = 0x9b // setnp cl
+				andOr = 0x20 // and
+			} else if pred == fcmpOne || pred == fcmpUne {
+				cc = 5
+				second = 0x9b
+				andOr = 0x20
+			} else if pred == fcmpOlt || pred == fcmpUlt {
+				cc = 2
+				second = 0x9b
+				andOr = 0x20
+			} else if pred == fcmpOle || pred == fcmpUle {
+				cc = 6
+				second = 0x9b
+				andOr = 0x20
+			} else if pred == fcmpOgt || pred == fcmpUgt {
+				cc = 7
+				second = 0x9b
+				andOr = 0x20
+			} else if pred == fcmpOge || pred == fcmpUge {
+				cc = 3
+				second = 0x9b
+				andOr = 0x20
+			} else if pred == fcmpOrd {
+				e.b(0x0f)
+				e.b(0x9b)
+				e.b(0xc0)
+				e.storeRes(&in, regRAX)
+				return
+			} else if pred == fcmpUno {
+				e.b(0x0f)
+				e.b(0x9a)
+				e.b(0xc0)
+				e.storeRes(&in, regRAX)
+				return
+			}
+			if pred == fcmpUeq || pred == fcmpUne || pred == fcmpUlt || pred == fcmpUle || pred == fcmpUgt || pred == fcmpUge {
+				second = 0x9a // setp cl
+				andOr = 0x08 // or
+			}
+			e.setccAl(cc)
+			e.b(0x0f)
+			e.b(second)
+			e.b(0xc1)
+			e.b(andOr)
+			e.b(0xc8)
+		}
+		e.storeRes(&in, regRAX)
+	case opFpToSi, opFpToUi:
+		srcDouble := e.isDouble(m.ops[in.first].ty)
+		dstSize := e.valSize(in.ty)
+		if in.op == opFpToSi || dstSize < 8 {
+			e.loadOpF(m.ops[in.first], 0, srcDouble)
+			e.cvtGprXmm(regRAX, 0, dstSize == 8, srcDouble)
+			e.storeRes(&in, regRAX)
+			return
+		}
+		// Unsigned 64-bit: values at or above 2^63 need the bias step.
+		e.loadOpF(m.ops[in.first], 0, srcDouble)
+		if srcDouble {
+			e.movRegImm64(regRAX, 4890909195324358656) // 0x43E0000000000000, 2^63
+		} else {
+			e.movRegImm64(regRAX, 0x5f000000) // 2^63 as a float bit pattern
+		}
+		e.movqXmmGpr(1, regRAX)
+		if srcDouble { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x2e)
+		e.b(0xc1) // ucomis xmm0, xmm1
+		small := e.newLabel()
+		done := e.newLabel()
+		e.jcc(0x2, small) // jb
+		if srcDouble { e.b(0xf2) } else { e.b(0xf3) }
+		e.b(0x0f)
+		e.b(0x5c)
+		e.b(0xc1) // subsd xmm0, xmm1
+		e.cvtGprXmm(regRAX, 0, true, srcDouble)
+		e.movRegImm64(regRDX, -9223372036854775808)
+		e.rex(1, regRAX, regRDX)
+		e.b(0x09)
+		e.b(modrmReg(regRAX, regRDX)) // or rax, rdx
+		e.jmp(done)
+		e.bind(small)
+		e.cvtGprXmm(regRAX, 0, true, srcDouble)
+		e.bind(done)
+		e.storeRes(&in, regRAX)
+	case opSiToFp, opUiToFp:
+		srcSize := e.valSize(m.ops[in.first].ty)
+		signed := in.op == opSiToFp
+		o := m.ops[in.first]
+		if !signed && srcSize == 8 && o.kind == okLocal {
+			// Unsigned 64-bit to float: a value at or above 2^63 is halved with
+			// round-to-odd, converted, then doubled.
+			e.loadReg(regRAX, regRBP, -m.vals[int32(o.val)].slot, 8, false)
+			e.b(0x48)
+			e.b(0x85)
+			e.b(0xc0) // test rax, rax
+			high := e.newLabel()
+			done := e.newLabel()
+			e.jcc(0x8, high) // js
+			e.cvtXmmGpr(0, regRAX, e.isDouble(in.ty))
+			e.jmp(done)
+			e.bind(high)
+			e.rex(1, regRCX, regRAX)
+			e.b(0x89)
+			e.b(modrmReg(regRCX, regRAX)) // mov rcx, rax
+			e.b(0x48)
+			e.b(0x83)
+			e.b(0xe1)
+			e.b(0x01) // and rcx, 1
+			e.b(0x48)
+			e.b(0xd1)
+			e.b(0xe8) // shr rax, 1
+			e.rex(1, regRAX, regRCX)
+			e.b(0x09)
+			e.b(modrmReg(regRAX, regRCX)) // or rax, rcx
+			e.cvtXmmGpr(0, regRAX, e.isDouble(in.ty))
+			if e.isDouble(in.ty) { e.b(0xf2) } else { e.b(0xf3) }
+			e.b(0x0f)
+			e.b(0x58)
+			e.b(0xc0) // addss/addsd xmm0, xmm0
+			e.bind(done)
+			e.storeResF(&in, 0, e.isDouble(in.ty))
+			return
+		}
+		if o.kind == okInt {
+			if signed { e.movRegImm64(regRAX, o.val) } else {
+				e.movRegImm64(regRAX, o.val)
+			}
+		} else if o.kind == okLocal {
+			e.loadReg(regRAX, regRBP, -m.vals[int32(o.val)].slot, srcSize, signed)
+		} else {
+			e.bad("unsupported integer operand for float conversion", in.line)
+			return
+		}
+		e.cvtXmmGpr(0, regRAX, e.isDouble(in.ty))
+		e.storeResF(&in, 0, e.isDouble(in.ty))
+	case opFpExt:
+		// float -> double
+		srcDisp := int32(0)
+		if m.ops[in.first].kind == okLocal {
+			srcDisp = -m.vals[int32(m.ops[in.first].val)].slot
+		} else if m.ops[in.first].kind == okFloat {
+			e.movRegImm64(regRAX, m.ops[in.first].val)
+			e.storeReg(regRBP, -e.constTmp, regRAX, 4)
+			srcDisp = -e.constTmp
+		} else {
+			e.bad("float extension of an unsupported operand", in.line)
+			return
+		}
+		e.cvtFpWidth(0, regRBP, srcDisp, true)
+		e.storeResF(&in, 0, true)
+	case opFpTrunc:
+		srcDisp2 := int32(0)
+		if m.ops[in.first].kind == okLocal {
+			srcDisp2 = -m.vals[int32(m.ops[in.first].val)].slot
+		} else if m.ops[in.first].kind == okFloat {
+			e.movRegImm64(regRAX, m.ops[in.first].val)
+			e.storeReg(regRBP, -e.constTmp, regRAX, 8)
+			srcDisp2 = -e.constTmp
+		} else {
+			e.bad("float truncation of an unsupported operand", in.line)
+			return
+		}
+		e.cvtFpWidth(0, regRBP, srcDisp2, false)
+		e.storeResF(&in, 0, false)
+	case opFNeg:
+		dbl := e.isDouble(in.ty)
+		e.loadOpF(m.ops[in.first], 0, dbl)
+		if dbl {
+			e.movRegImm64(regRAX, -9223372036854775808) // 0x8000000000000000
+		} else { e.movRegImm64(regRAX, 0x80000000) }
+		e.movqXmmGpr(1, regRAX)
+		if dbl { e.b(0x66) }
+		e.b(0x0f)
+		e.b(0x57)
+		e.b(0xc1) // xorps/xorpd xmm0, xmm1
+		e.storeResF(&in, 0, dbl)
+	case opAlloca:
+		if in.res < 0 {
+			e.bad("alloca without a result", in.line)
+			return
+		}
+		if in.n > 0 {
+			// Dynamic alloca: the object lives below rsp, rounded to 16 so the
+			// stack stays aligned at every later call. Slots are rbp-relative,
+			// so moving rsp does not disturb them, and leave restores it.
+			size := e.tt.size(in.ty)
+			if size < 1 { size = 1 }
+			e.loadOp(m.ops[in.first], regRAX, false)
+			if !e.ok { return }
+			if size != 1 {
+				e.movRegImm64(regRCX, int64(size))
+				e.rex(1, regRAX, regRCX)
+				e.b(0x0f)
+				e.b(0xaf)
+				e.b(modrmReg(regRAX, regRCX)) // imul rax, rcx
+			}
+			e.addRaxImm(15)
+			e.b(0x48)
+			e.b(0x83)
+			e.b(0xe0)
+			e.b(0xf0) // and rax, -16
+			e.b(0x48)
+			e.b(0x29)
+			e.b(0xc4) // sub rsp, rax
+			e.storeReg(regRBP, -m.vals[in.res].slot, regRSP, 8)
+			return
+		}
+		e.leaRegDisp(regRAX, regRBP, -m.vals[in.res].objSlot)
+		e.storeRes(&in, regRAX)
+	case opLoad:
+		if e.isAgg(in.ty) {
+			if in.res < 0 {
+				e.bad("aggregate load without a result", in.line)
+				return
+			}
+			e.loadOp(m.ops[in.first], regRAX, false)
+			e.movRegReg(regR11, regRAX, 1)
+			e.leaRegDisp(regR10, regRBP, -m.vals[in.res].slot)
+			e.copyMem(regR10, 0, regR11, 0, e.tt.size(in.ty))
+			return
+		}
+		e.loadOp(m.ops[in.first], regRAX, false)
+		size := e.valSize(in.ty)
+		if size > 8 {
+			e.bad("load of a non-scalar type", in.line)
+			return
+		}
+		e.loadReg(regRCX, regRAX, 0, size, false)
+		e.storeRes(&in, regRCX)
+	case opStore:
+		if e.isAgg(in.ty) {
+			if m.ops[in.first].kind == okAgg {
+				e.materializeAgg(m.ops[in.first], -e.constTmp)
+				e.loadOp(m.ops[in.first + 1], regRAX, false)
+				e.movRegReg(regR10, regRAX, 1)
+				e.leaRegDisp(regR11, regRBP, -e.constTmp)
+				e.copyMem(regR10, 0, regR11, 0, e.tt.size(in.ty))
+				return
+			}
+			if m.ops[in.first].kind == okInt {
+				e.loadOp(m.ops[in.first + 1], regRAX, false)
+				e.movRegReg(regR10, regRAX, 1)
+				e.zeroMem(regR10, 0, e.tt.size(in.ty))
+				return
+			}
+			if m.ops[in.first].kind != okLocal {
+				e.bad("store of an aggregate constant is not supported yet", in.line)
+				return
+			}
+			e.loadOp(m.ops[in.first + 1], regRAX, false)
+			e.movRegReg(regR10, regRAX, 1)
+			e.leaRegDisp(regR11, regRBP, -m.vals[int32(m.ops[in.first].val)].slot)
+			e.copyMem(regR10, 0, regR11, 0, e.tt.size(in.ty))
+			return
+		}
+		size := e.valSize(in.ty)
+		if size > 8 {
+			e.bad("store of a non-scalar type", in.line)
+			return
+		}
+		e.loadOp(m.ops[in.first], regRCX, false)
+		e.loadOp(m.ops[in.first + 1], regRAX, false)
+		e.storeReg(regRAX, 0, regRCX, size)
+	case opGep:
+		e.emitGep(&in)
+	case opAdd, opSub, opAnd, opOr, opXor, opMul:
+		e.loadOp(m.ops[in.first], regRAX, false)
+		e.loadOp(m.ops[in.first + 1], regRCX, false)
+		if in.op == opMul {
+			e.rex(1, regRAX, regRCX)
+			e.b(0x0f)
+			e.b(0xaf)
+			e.b(modrmReg(regRAX, regRCX))
+		} else if in.op == opAdd { e.alu(0x01, regRAX, regRCX) } else if in.op == opSub {
+			e.alu(0x29, regRAX, regRCX)
+		} else if in.op == opAnd { e.alu(0x21, regRAX, regRCX) } else if in.op == opOr {
+			e.alu(0x09, regRAX, regRCX)
+		} else { e.alu(0x31, regRAX, regRCX) }
+		e.storeRes(&in, regRAX)
+	case opShl, opLshr, opAshr:
+		e.loadOp(m.ops[in.first], regRAX, in.op == opAshr)
+		e.loadOp(m.ops[in.first + 1], regRCX, false)
+		e.rex(1, 0, regRAX)
+		e.b(0xd3)
+		sub := byte(0xe0) // shl rax, cl
+		if in.op == opLshr { sub = 0xe8 } else if in.op == opAshr { sub = 0xf8 }
+		e.b(sub)
+		e.storeRes(&in, regRAX)
+	case opUDiv, opURem, opSDiv, opSRem:
+		signed := in.op == opSDiv || in.op == opSRem
+		e.narrowOp(m.ops[in.first], regRAX, signed)
+		e.narrowOp(m.ops[in.first + 1], regRCX, signed)
+		if signed {
+			e.b(0x48)
+			e.b(0x99) // cqo
+			e.rex(1, 0, regRCX)
+			e.b(0xf7)
+			e.b(0xf9) // idiv rcx
+		} else {
+			e.b(0x31)
+			e.b(0xd2) // xor edx, edx
+			e.rex(1, 0, regRCX)
+			e.b(0xf7)
+			e.b(0xf1) // div rcx
+		}
+		if in.op == opURem || in.op == opSRem { e.movRegReg(regRAX, regRDX, 1) }
+		e.storeRes(&in, regRAX)
+	case opIcmp:
+		signed := in.pred >= icmpSlt && in.pred <= icmpSge
+		e.narrowOp(m.ops[in.first], regRAX, signed)
+		e.narrowOp(m.ops[in.first + 1], regRCX, signed)
+		e.alu(0x39, regRAX, regRCX) // cmp rax, rcx
+		cc := byte(0x94)
+		if in.pred == icmpNe { cc = 0x95 } else if in.pred == icmpSlt {
+			cc = 0x9c
+		} else if in.pred == icmpSle { cc = 0x9e } else if in.pred == icmpSgt {
+			cc = 0x9f
+		} else if in.pred == icmpSge { cc = 0x9d } else if in.pred == icmpUlt {
+			cc = 0x92
+		} else if in.pred == icmpUle { cc = 0x96 } else if in.pred == icmpUgt {
+			cc = 0x97
+		} else if in.pred == icmpUge { cc = 0x93 }
+		e.b(0x0f)
+		e.b(cc)
+		e.b(0xc0) // setcc al
+		e.b(0x0f)
+		e.b(0xb6)
+		e.b(0xc0) // movzx eax, al
+		e.storeRes(&in, regRAX)
+	case opTrunc, opZext:
+		e.loadOp(m.ops[in.first], regRAX, false)
+		e.storeRes(&in, regRAX)
+	case opSext:
+		e.loadOp(m.ops[in.first], regRAX, true)
+		e.storeRes(&in, regRAX)
+	case opBitcast, opPtrToInt, opIntToPtr:
+		e.loadOp(m.ops[in.first], regRAX, false)
+		e.storeRes(&in, regRAX)
+	case opExtractVal:
+		if in.n < 2 {
+			e.bad("extractvalue with no index", in.line)
+			return
+		}
+		base := m.ops[in.first]
+		if in.res < 0 {
+			e.bad("extractvalue without a result", in.line)
+			return
+		}
+		off, fty := e.aggOffset(in.ty, in.first + 1, in.n - 1)
+		if !e.ok { return }
+		baseDisp := int32(0)
+		if base.kind == okLocal {
+			baseDisp = -m.vals[int32(base.val)].slot + off
+		} else if base.kind == okAgg {
+			e.materializeAgg(base, -e.constTmp)
+			baseDisp = -e.constTmp + off
+		} else if base.kind == okInt {
+			e.zeroMem(regRBP, -e.constTmp, e.tt.size(in.ty))
+			baseDisp = -e.constTmp + off
+		} else {
+			e.bad("extractvalue base is not a value", in.line)
+			return
+		}
+		if e.isAgg(fty) {
+			e.leaRegDisp(regR10, regRBP, -m.vals[in.res].slot)
+			e.leaRegDisp(regR11, regRBP, baseDisp)
+			e.copyMem(regR10, 0, regR11, 0, e.tt.size(fty))
+			return
+		}
+		e.loadReg(regRAX, regRBP, baseDisp, e.valSize(fty), false)
+		e.storeRes(&in, regRAX)
+	case opInsertVal:
+		if in.n < 3 {
+			e.bad("insertvalue with no index", in.line)
+			return
+		}
+		if in.res < 0 {
+			e.bad("insertvalue without a result", in.line)
+			return
+		}
+		resDisp := -m.vals[in.res].slot
+		base := m.ops[in.first]
+		if base.kind == okLocal {
+			e.copyMem(regRBP, resDisp, regRBP, -m.vals[int32(base.val)].slot, e.tt.size(in.ty))
+		} else if base.kind == okAgg {
+			e.materializeAgg(base, -e.constTmp)
+			e.copyMem(regRBP, resDisp, regRBP, -e.constTmp, e.tt.size(in.ty))
+		} else if base.kind == okInt {
+			e.zeroMem(regRBP, resDisp, e.tt.size(in.ty))
+		} else {
+			e.bad("insertvalue base is not a value", in.line)
+			return
+		}
+		off, fty := e.aggOffset(in.ty, in.first + 2, in.n - 2)
+		if !e.ok { return }
+		elt := m.ops[in.first + 1]
+		if e.isAgg(fty) {
+			if elt.kind == okLocal {
+				e.copyMem(regRBP, resDisp + off, regRBP, -m.vals[int32(elt.val)].slot, e.tt.size(fty))
+			} else if elt.kind == okAgg {
+				e.materializeAgg(elt, -e.constTmp)
+				e.copyMem(regRBP, resDisp + off, regRBP, -e.constTmp, e.tt.size(fty))
+			} else if elt.kind == okInt {
+				e.zeroMem(regRBP, resDisp + off, e.tt.size(fty))
+			} else { e.bad("insertvalue element is not a value", in.line) }
+			return
+		}
+		e.loadOp(elt, regRCX, false)
+		if !e.ok { return }
+		e.storeReg(regRBP, resDisp + off, regRCX, e.valSize(fty))
+	case opSelect:
+		if e.isAgg(in.ty) {
+			if in.res < 0 {
+				e.bad("aggregate select without a result", in.line)
+				return
+			}
+			e.loadOp(m.ops[in.first], regRAX, false)
+			aElse := e.newLabel()
+			aEnd := e.newLabel()
+			e.b(0xa8)
+			e.b(0x01) // test al, 1
+			e.jcc(0x84, aElse)
+			e.copyArm(m.ops[in.first + 1], -m.vals[in.res].slot, in.ty)
+			e.jmp(aEnd)
+			e.bind(aElse)
+			e.copyArm(m.ops[in.first + 2], -m.vals[in.res].slot, in.ty)
+			e.bind(aEnd)
+			return
+		}
+		e.loadOp(m.ops[in.first], regRAX, false)
+		elseL := e.newLabel()
+		endL := e.newLabel()
+		e.b(0xa8)
+		e.b(0x01) // test al, 1
+		e.jcc(0x84, elseL)
+		e.loadOp(m.ops[in.first + 1], regRAX, false)
+		e.jmp(endL)
+		e.bind(elseL)
+		e.loadOp(m.ops[in.first + 2], regRAX, false)
+		e.bind(endL)
+		e.storeRes(&in, regRAX)
+	case opBr:
+		if in.n == 1 {
+			from := e.curBlockOf(idx)
+			to := int32(m.ops[in.first].aux)
+			e.emitPhiCopies(from, to)
+			e.jmp(e.localLabel(to))
+		} else if in.n == 3 {
+			from := e.curBlockOf(idx)
+			trueB := int32(m.ops[in.first + 1].aux)
+			falseB := int32(m.ops[in.first + 2].aux)
+			elseL := e.newLabel()
+			e.loadOp(m.ops[in.first], regRAX, false)
+			e.b(0xa8)
+			e.b(0x01) // test al, 1
+			e.jcc(0x84, elseL)
+			e.emitPhiCopies(from, trueB)
+			e.jmp(e.localLabel(trueB))
+			if int32(len(e.labels)) > elseL {
+				e.labels[elseL] = int32(len(e.code))
+			}
+			e.emitPhiCopies(from, falseB)
+			e.jmp(e.localLabel(falseB))
+		} else { e.bad("malformed br", in.line) }
+	case opRet:
+		if in.n > 0 {
+			o := m.ops[in.first]
+			ty := o.ty
+			// llc checks the return operand against the function's result type
+			// and so must this backend: a `ret ptr` in an i1 function is
+			// invalid IR, and emitting the pointer into RAX would return a
+			// value the caller reads as a boolean.
+			if ty >= 0 && e.tt.kind(e.fn.retTy) != tkVoid {
+				if e.tt.kind(ty) != e.tt.kind(e.fn.retTy) || e.tt.size(ty) != e.tt.size(e.fn.retTy) {
+					e.bad("return operand type does not match the function result type", in.line)
+					return
+				}
+			}
+			if e.isMemReturn(ty) {
+				retDisp := int32(0)
+				if o.kind == okLocal { retDisp = -m.vals[int32(o.val)].slot } else if o.kind == okAgg {
+					e.materializeAgg(o, -e.constTmp)
+					retDisp = -e.constTmp
+				} else if o.kind == okInt {
+					e.zeroMem(regRBP, -e.constTmp, e.tt.size(ty))
+					retDisp = -e.constTmp
+				} else {
+					e.bad("return value is not a value", in.line)
+					return
+				}
+				if e.sretSlot > 0 {
+					e.loadReg(regRDI, regRBP, -e.sretSlot, 8, false)
+				}
+				e.copyMem(regRDI, 0, regRBP, retDisp, e.tt.size(ty))
+				e.movRegReg(regRAX, regRDI, 1)
+				e.canaryCheck()
+				e.b(0xc9)
+				e.b(0xc3)
+				return
+			}
+			base := int32(0)
+			if o.kind == okLocal { base = m.vals[int32(o.val)].slot } else if e.isAgg(ty) {
+				if o.kind == okAgg { e.materializeAgg(o, -e.constTmp) } else if o.kind == okInt {
+					e.zeroMem(regRBP, -e.constTmp, e.tt.size(ty))
+				} else {
+					e.bad("return value is not a value", in.line)
+					return
+				}
+				base = e.constTmp
+			} else {
+				// A scalar literal: one leaf, in RAX or XMM0.
+				if e.leafIsSse(ty) {
+					e.movRegImm64(regRAX, o.val)
+					e.movqXmmGpr(0, regRAX)
+					e.canaryCheck()
+					e.b(0xc9)
+					e.b(0xc3)
+					return
+				}
+				e.loadOp(o, regRAX, false)
+				e.canaryCheck()
+				e.b(0xc9)
+				e.b(0xc3)
+				return
+			}
+			ls := e.leaves(ty, 0, []Leaf{:0})
+			di := int32(0)
+			dxi := int32(0)
+			for j := int32(0); j < int32(len(ls)); j++ {
+				lf := ls[j]
+				if e.leafIsSse(lf.ty) {
+					if dxi >= 4 {
+						e.bad("too many SSE return leaves", in.line)
+						return
+					}
+					if dxi < 2 {
+						e.movsXmmMem(dxi, regRBP, -base + lf.off, e.isDouble(lf.ty))
+					} else { e.fldlMem(regRBP, -base + lf.off) }
+					dxi++
+					continue
+				}
+				if di >= 3 {
+					e.bad("too many INTEGER return leaves", in.line)
+					return
+				}
+				e.loadReg(retIntReg[di], regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				di++
+			}
+		}
+		e.canaryCheck()
+		e.b(0xc9)
+		e.b(0xc3)
+	case opPhi:
+	// No code: the value is stored on the incoming edge.
+	case opUnreachable:
+		e.b(0x0f)
+		e.b(0x0b) // ud2
+	case opCall:
+		e.emitCall(&in)
+	default:
+		e.bad("instruction not implemented by the selector", in.line)
+	}
+}
+
+// curBlockOf finds the block containing instruction idx.
+func (e *Emitter) curBlockOf(idx int32) (bid int32) {
+	m := e.m
+	for b := e.fn.firstBlk; b < e.fn.firstBlk + e.fn.nBlk; b++ {
+		blk := m.blocks[b]
+		if idx >= blk.first && idx < blk.first + blk.n { return b }
+	}
+	return e.fn.firstBlk
+}
+
+// emitOpts carries the backend's debug switches. A package global may not be
+// assigned outside init(), so the switch lives behind a pointer and is mutated
+// through it, which is the sanctioned route.
+type emitOptsT struct{
+	poison bool
+	check bool
+	canary bool
+}
+
+emitOpts = &emitOptsT{}
+
+// poison fills each frame with 0xcc after the prologue, before the arguments
+// are spilled. It exists because a read of a slot the emitter never wrote is
+// otherwise invisible: the value is whatever the previous call left there, so
+// the symptom moves from run to run and from function to function (0x11256f0,
+// 0x200 and 0xccccccccccccc3c9 have all been seen). With the frame poisoned the
+// fault address is the poison and the frame is named.
+//
+// The pattern register and the counter are saved around the fill because at
+// this point they still hold the caller's arguments.
+func (e *Emitter) prologue() {
+	e.b(0x55) // push rbp
+	e.b(0x48)
+	e.b(0x89)
+	e.b(0xe5) // mov rbp, rsp
+	if e.frame > 0 {
+		e.b(0x48)
+		e.b(0x81)
+		e.b(0xec) // sub rsp, imm32
+		e.i32(e.frame)
+	}
+	if emitOpts.poison && e.frame > 0 {
+		e.b(0x50) // push rax
+		e.b(0x51) // push rcx
+		e.b(0x57) // push rdi
+		e.leaRegDisp(regRDI, regRBP, -e.frame)
+		e.b(0xb9) // mov ecx, imm32
+		e.i32(e.frame >> 3)
+		e.movRegImm64(regRAX, -0x3333333333333334) // 0xcccccccccccccccc
+		e.b(0xf3)
+		e.b(0x48)
+		e.b(0xab) // rep stosq
+		e.b(0x5f) // pop rdi
+		e.b(0x59) // pop rcx
+		e.b(0x58) // pop rax
+	}
+	fn := e.fn
+	m := e.m
+	mem := false
+	if e.tt.kind(fn.retTy) != tkVoid { mem = e.isMemReturn(fn.retTy) }
+	intN := int32(0)
+	if mem {
+		intN = 1 // the hidden pointer is in RDI
+		if e.sretSlot > 0 { e.storeReg(regRBP, -e.sretSlot, regRDI, 8) }
+	}
+	sseN := int32(0)
+	stackK := int32(0)
+	for i := fn.firstVal; i < fn.firstVal + fn.nVal; i++ {
+		v := m.vals[i]
+		if v.isArg == 0 { continue }
+		ls := e.leaves(v.ty, 0, []Leaf{:0})
+		for j := int32(0); j < int32(len(ls)); j++ {
+			lf := ls[j]
+			if e.leafIsSse(lf.ty) {
+				dbl := e.isDouble(lf.ty)
+				if sseN < 8 {
+					e.movsMemXmm(regRBP, -v.slot + lf.off, sseN, dbl)
+					sseN++
+				} else {
+					e.movsXmmMem(0, regRBP, 16 + 8 * stackK, dbl)
+					e.movsMemXmm(regRBP, -v.slot + lf.off, 0, dbl)
+					stackK++
+				}
+				continue
+			}
+			size := e.valSize(lf.ty)
+			if intN < 6 {
+				e.storeReg(regRBP, -v.slot + lf.off, intArgReg[intN], size)
+				intN++
+			} else {
+				e.loadReg(regRAX, regRBP, 16 + 8 * stackK, size, false)
+				e.storeReg(regRBP, -v.slot + lf.off, regRAX, size)
+				stackK++
+			}
+		}
+	}
+	e.canarySave()
+}
+
+func (e *Emitter) patch() (ok bool) {
+	for i := int32(0); i < int32(len(e.fix)); i++ {
+		f := e.fix[i]
+		if f.label < 0 || f.label >= int32(len(e.labels)) || e.labels[f.label] < 0 {
+			e.bad("unresolved branch target", 0)
+			return false
+		}
+		rel := e.labels[f.label] - (f.at + 4)
+		at := f.at
+		e.code[at] = byte(uint32(rel))
+		e.code[at + 1] = byte(uint32(rel) >> 8)
+		e.code[at + 2] = byte(uint32(rel) >> 16)
+		e.code[at + 3] = byte(uint32(rel) >> 24)
+	}
+	return true
+}
+
+func emitFunc(m *Mod, tt *TypeTab, src []byte, fi int32) (r EmitResult) {
+	fn := m.funcs[fi]
+	e := Emitter{src: src, m: m, tt: tt, fn: &fn, ok: true, nBlk: fn.nBlk}
+	e.labels = []int32{:fn.nBlk}
+	for i := int32(0); i < int32(len(e.labels)); i++ { e.labels[i] = -1 }
+	e.layoutFrame()
+	if !e.ok {
+		r.ok = false
+		r.err = e.err
+		r.line = e.line
+		return
+	}
+	e.prologue()
+	if !e.ok {
+		r.ok = false
+		r.err = e.err
+		r.line = e.line
+		return
+	}
+	for b := fn.firstBlk; b < fn.firstBlk + fn.nBlk; b++ {
+		blk := m.blocks[b]
+		li := e.localLabel(b)
+		if li >= 0 && li < int32(len(e.labels)) {
+			e.labels[li] = int32(len(e.code))
+		}
+		for i := blk.first; i < blk.first + blk.n && e.ok; i++ {
+			e.emitInstr(i)
+		}
+		if !e.ok { break }
+	}
+	if !e.ok {
+		r.ok = false
+		r.err = e.err
+		r.line = e.line
+		return
+	}
+	if !e.patch() {
+		r.ok = false
+		r.err = e.err
+		r.line = e.line
+		return
+	}
+	r.code = e.code
+	r.relocs = e.rel
+	r.ok = true
+	return
+}

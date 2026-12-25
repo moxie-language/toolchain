@@ -1,0 +1,39 @@
+// Copyright 2022 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+//:build unix
+package syscall
+
+// rlimitState holds the original soft RLIMIT_NOFILE across calls. It is a
+// self-mutating type so that Setrlimit and prlimit clear the cache through its
+// methods rather than storing into a package global after init.
+type rlimitState struct{
+	origNofile *Rlimit
+	inited bool
+}
+
+// origNofile, if non-nil, is the original soft RLIMIT_NOFILE.
+rlimitHolder *rlimitState
+
+func (rs *rlimitState) ensure() {
+	if rs.inited { return }
+	rs.inited = true
+	var lim Rlimit
+	if err := Getrlimit(RLIMIT_NOFILE, &lim); err == nil && lim.Max > 0 && lim.Cur < lim.Max - 1 {
+		rs.origNofile = &lim
+		nlim := lim
+		nlim.Cur = nlim.Max - 1
+		adjustFileLimit(&nlim)
+		setrlimit(RLIMIT_NOFILE, &nlim)
+	}
+}
+
+func (rs *rlimitState) clear() { rs.origNofile = nil }
+
+func ensureRlimit() { rlimitHolder.ensure() }
+
+func Setrlimit(resource int32, rlim *Rlimit) (rerr error) {
+	if resource == RLIMIT_NOFILE { rlimitHolder.clear() }
+	return setrlimit(resource, rlim)
+}

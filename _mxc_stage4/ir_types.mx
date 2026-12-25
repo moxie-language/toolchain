@@ -4,7 +4,6 @@ import (
 	"unsafe"
 	"runtime"
 
-
 	"moxielang.dev/pkg/mxutil"
 	"moxielang.dev/pkg/types"
 )
@@ -19,12 +18,8 @@ import (
 // The declaration object is shared and complete by the time any body is built,
 // so it is the authority for the parameters.
 func namedTParams(n *types.Named) (tparams []*types.TypeParam) {
-	if n == nil {
-		return nil
-	}
-	if len(n.TParams) > 0 {
-		return n.TParams
-	}
+	if n == nil { return nil }
+	if len(n.TParams) > 0 { return n.TParams }
 	if n.Obj != nil {
 		if base := types.AsNamed(n.Obj.Typ); base != nil && (base != nil && base != n && len(base.TParams) > 0) {
 			return base.TParams
@@ -51,61 +46,39 @@ func (e *irEmitter) dataLayout() (s string) {
 
 func (e *irEmitter) resolvedType(v SSAValue, fallback string) (s string) {
 	if (*SSAIndexAddr)(asSSAIndexAddr(v)) == nil {
-		if at, ok := e.allocTypes.get(v); ok {
-			return at
-		}
+		if at, ok := e.allocTypes.get(v); ok { return at }
 	}
 	if n, ok := e.valName.get(v); ok {
-		if rt, ok2 := e.regTypes.get2(n); ok2 {
-			return rt
-		}
+		if rt, ok2 := e.regTypes.get2(n); ok2 { return rt }
 	}
 	op := e.operandNoSideEffect(v)
 	if len(op) > 0 && op[0] == '%' {
-		if rt, ok := e.regTypes.get2(op); ok {
-			return rt
-		}
+		if rt, ok := e.regTypes.get2(op); ok { return rt }
 	}
 	// Fall back to computing LLVM type from SSA type
 	if !ssaIsNil(v) && (v).SSAType() != nil {
 		lt := e.llvmType((v).SSAType())
-		if lt != "" && lt != "void" {
-			return lt
-		}
+		if lt != "" && lt != "void" { return lt }
 	}
 	return fallback
 }
 
 func errNameState() (out string) {
-	if types.Universe == nil {
-		return "no-universe"
-	}
+	if types.Universe == nil { return "no-universe" }
 	_, o := types.Universe.LookupParent("error")
-	if o == nil {
-		return "absent"
-	}
+	if o == nil { return "absent" }
 	tn := types.AsTypeName(o)
-	if tn == nil {
-		return "not-a-typename"
-	}
-	if tn.Typ == nil {
-		return "typename-with-nil-type"
-	}
+	if tn == nil { return "not-a-typename" }
+	if tn.Typ == nil { return "typename-with-nil-type" }
 	return types.TypeString(tn.Typ)
 }
 
 func emitTail(e *irEmitter) (out string) {
-	if e == nil || len(e.segs) == 0 {
-		return ", tail=<empty>"
-	}
+	if e == nil || len(e.segs) == 0 { return ", tail=<empty>" }
 	from := int32(len(e.segs)) - 6
-	if from < 0 {
-		from = 0
-	}
+	if from < 0 { from = 0 }
 	out = ", tail=["
-	for i := from; i < int32(len(e.segs)); i++ {
-		out = out | e.segs[i]
-	}
+	for i := from; i < int32(len(e.segs)); i++ { out = out | e.segs[i] }
 	return out | "]"
 }
 
@@ -118,12 +91,8 @@ func sigState(e *irEmitter) (out string) {
 	if sg.Params != nil {
 		for i := int32(0); i < int32(sg.Params.Len()); i++ {
 			v := sg.Params.At(i)
-			if i > 0 {
-				out = out | ","
-			}
-			if v == nil || v.Typ == nil {
-				out = out | "<nil>"
-			} else {
+			if i > 0 { out = out | "," }
+			if v == nil || v.Typ == nil { out = out | "<nil>" } else {
 				out = out | types.TypeString(v.Typ)
 			}
 		}
@@ -132,12 +101,8 @@ func sigState(e *irEmitter) (out string) {
 	if sg.Results != nil {
 		for i := int32(0); i < int32(sg.Results.Len()); i++ {
 			v := sg.Results.At(i)
-			if i > 0 {
-				out = out | ","
-			}
-			if v == nil || v.Typ == nil {
-				out = out | "<nil>"
-			} else {
+			if i > 0 { out = out | "," }
+			if v == nil || v.Typ == nil { out = out | "<nil>" } else {
 				out = out | types.TypeString(v.Typ)
 			}
 		}
@@ -147,16 +112,16 @@ func sigState(e *irEmitter) (out string) {
 
 func (e *irEmitter) llvmType(t types.Type) (s string) {
 	if t == nil {
-		// A void result IS a nil type: a call to a function that returns nothing
-		// carries no result type, and "void" is the correct rendering of that.
+		// A void result IS a nil type: a call to a function that returns
+		// nothing carries no result type, and "void" is the correct rendering
+		// of that.
 		// This was made a fatal diagnostic by mistake, which turned every
 		// legitimate void call into a reported "lost type" and sent a dozen
-		// rounds of investigation after a defect that was the diagnostic itself.
+		// rounds of investigation after a defect that was the diagnostic
+		// itself.
 		return "void"
 	}
-	if cached, ok := e.typeCache.get(t); ok {
-		return cached
-	}
+	if cached, ok := e.typeCache.get(t); ok { return cached }
 	r := e.llvmTypeInner(t)
 	e.typeCache.set(t, r)
 	return r
@@ -164,22 +129,18 @@ func (e *irEmitter) llvmType(t types.Type) (s string) {
 
 func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 	// An instantiated generic lays out as its body with the arguments bound.
-	// The body itself keeps the parameters (Named.Under is never rewritten -
-	// a substituted struct hung off Under gave the descriptor pass a type
-	// nothing had declared), so the binding is applied here, where only a
-	// layout string comes out of it. Without this, mapping[string,int64]'s map
-	// slot was `alloca i8` and the entry layout {i8, i8}: llvmType has no case
-	// for a TypeParam and its fallback is "i8".
+	// The body itself keeps the parameters (Named.Under is never rewritten - a
+	// substituted struct hung off Under gave the descriptor pass a type nothing
+	// had declared), so the binding is applied here, where only a layout string
+	// comes out of it. Without this, mapping[string,int64]'s map slot was
+	// `alloca i8` and the entry layout {i8, i8}: llvmType has no case for a
+	// TypeParam and its fallback is "i8".
 	if n := types.AsNamed(t); n != nil && (len(namedTParams(n)) > 0 && len(n.TArgs) > 0) {
 		tparams := namedTParams(n)
 		m := len(tparams)
-		if len(n.TArgs) < m {
-			m = len(n.TArgs)
-		}
+		if len(n.TArgs) < m { m = len(n.TArgs) }
 		bindCap := int32(8)
-		for bindCap < int32(m)*2 {
-			bindCap = bindCap * 2
-		}
+		for bindCap < int32(m) * 2 { bindCap = bindCap * 2 }
 		bind := newTypeStrTab(runtime.CurrentArena(), bindCap)
 		for i := int32(0); i < int32(m); i++ {
 			bind.set(tparams[i].String(), n.TArgs[i])
@@ -190,66 +151,34 @@ func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 	}
 	u := types.SafeUnderlying(t)
 	if u == nil {
-		if types.AsSlice(t) != nil {
-			return e.sliceType()
-		}
-		if n := types.AsNamed(t); n != nil {
-			return e.llvmNamedFallback(n)
-		}
+		if types.AsSlice(t) != nil { return e.sliceType() }
+		if n := types.AsNamed(t); n != nil { return e.llvmNamedFallback(n) }
 		return "ptr"
 	}
 	t = u
-	if tt := types.AsBasic(t); tt != nil {
-		return e.llvmBasicType(tt)
-	}
-	if tt := types.AsPointer(t); tt != nil {
-		return "ptr"
-	}
-	if tt := types.AsSlice(t); tt != nil {
-		return e.sliceType()
-	}
+	if tt := types.AsBasic(t); tt != nil { return e.llvmBasicType(tt) }
+	if tt := types.AsPointer(t); tt != nil { return "ptr" }
+	if tt := types.AsSlice(t); tt != nil { return e.sliceType() }
 	if tt := types.AsArray(t); tt != nil {
 		n := tt.Len
-		if n < 0 {
-			return e.sliceType()
-		}
+		if n < 0 { return e.sliceType() }
 		elem := e.llvmType(tt.Elem)
 		return "[" | irItoa(int32(n)) | " x " | elem | "]"
 	}
-	if tt := types.AsTCStruct(t); tt != nil {
-		return e.llvmStructType(tt)
-	}
-	if tt := types.AsSignature(t); tt != nil {
-		return "{ptr, ptr}"
-	}
-	if tt := types.AsTCMap(t); tt != nil {
-		return "ptr"
-	}
-	if tt := types.AsTCChan(t); tt != nil {
-		return "ptr"
-	}
-	if tt := types.AsTCInterface(t); tt != nil {
-		return e.ifaceType()
-	}
-	if tt := types.AsNamed(t); tt != nil {
-		return e.llvmNamedType(tt)
-	}
+	if tt := types.AsTCStruct(t); tt != nil { return e.llvmStructType(tt) }
+	if tt := types.AsSignature(t); tt != nil { return "{ptr, ptr}" }
+	if tt := types.AsTCMap(t); tt != nil { return "ptr" }
+	if tt := types.AsTCChan(t); tt != nil { return "ptr" }
+	if tt := types.AsTCInterface(t); tt != nil { return e.ifaceType() }
+	if tt := types.AsNamed(t); tt != nil { return e.llvmNamedType(tt) }
 	if tt := types.AsTuple(t); tt != nil {
-		if tt == nil || tt.Len() == 0 {
-			return "void"
-		}
-		if tt.Len() == 1 {
-			return e.llvmType(tt.At(0).Typ)
-		}
+		if tt == nil || tt.Len() == 0 { return "void" }
+		if tt.Len() == 1 { return e.llvmType(tt.At(0).Typ) }
 		sv := "{"
 		for i := 0; i < tt.Len(); i++ {
-			if i > 0 {
-				sv = sv | ", "
-			}
+			if i > 0 { sv = sv | ", " }
 			ft := e.llvmType(tt.At(i).Typ)
-			if ft == "void" {
-				ft = "ptr"
-			}
+			if ft == "void" { ft = "ptr" }
 			sv = sv | ft
 		}
 		return sv | "}"
@@ -258,9 +187,7 @@ func (e *irEmitter) llvmTypeInner(t types.Type) (s string) {
 }
 
 func (e *irEmitter) llvmNamedFallback(n *types.Named) (s string) {
-	if n.Under != nil {
-		return e.llvmType(n.Under)
-	}
+	if n.Under != nil { return e.llvmType(n.Under) }
 	if n.Obj != nil && n.Obj.Pkg != nil {
 		pkgPath := n.Obj.Pkg.Path
 		nm := n.Obj.Name
@@ -281,13 +208,9 @@ func (e *irEmitter) llvmNamedFallback(n *types.Named) (s string) {
 }
 
 func (e *irEmitter) llvmNamedType(tt *types.Named) (s string) {
-	if tt.Obj != nil && tt.Obj.Name == "error" {
-		return e.ifaceType()
-	}
+	if tt.Obj != nil && tt.Obj.Name == "error" { return e.ifaceType() }
 	if tt.Under != nil {
-		if types.AsTCInterface(tt.Under) != nil {
-			return e.ifaceType()
-		}
+		if types.AsTCInterface(tt.Under) != nil { return e.ifaceType() }
 		return e.llvmType(tt.Under)
 	}
 	if tt.Obj != nil && tt.Obj.Pkg != nil {
@@ -301,15 +224,11 @@ func (e *irEmitter) llvmNamedType(tt *types.Named) (s string) {
 			obj := pkg.Scope.Lookup(nm)
 			if obj != nil {
 				ot := types.ObjectType(obj)
-				if ot != nil && ot != tt.Type() {
-					return e.llvmType(ot)
-				}
+				if ot != nil && ot != tt.Type() { return e.llvmType(ot) }
 			}
 		}
 	}
-	if tt.NumMethods() > 0 {
-		return e.ifaceType()
-	}
+	if tt.NumMethods() > 0 { return e.ifaceType() }
 	return "ptr"
 }
 
@@ -345,26 +264,32 @@ func (e *irEmitter) llvmBasicType(t *types.Basic) (s string) {
 	return "i32"
 }
 
-func (e *irEmitter) ptrType() (s string) {
-	return "ptr"
-}
+func (e *irEmitter) ptrType() (s string) { return "ptr" }
 
 func (e *irEmitter) intptrType() (s string) {
-	if e.ptrBits == 32 {
-		return "i32"
-	}
+	if e.ptrBits == 32 { return "i32" }
 	return "i64"
 }
 
-// truncToI32 emits a trunc from intptr to i32, or returns val unchanged
-// if intptr is already i32 (wasm32 target).
-func (e *irEmitter) truncToI32(dst, val string) {
+// truncToI32 emits a trunc from intptr to i32, or returns val unchanged if
+// intptr is already i32 (wasm32 target).
+func (e *irEmitter) truncToI32(dst string, val string) {
 	ipt := e.intptrType()
 	if ipt == "i32" {
-		e.w("  ") ; e.w(dst) ; e.w(" = add i32 ") ; e.w(val) ; e.w(", 0\n")
+		e.w("  ")
+		e.w(dst)
+		e.w(" = add i32 ")
+		e.w(val)
+		e.w(", 0\n")
 		return
 	}
-	e.w("  ") ; e.w(dst) ; e.w(" = trunc ") ; e.w(ipt) ; e.w(" ") ; e.w(val) ; e.w(" to i32\n")
+	e.w("  ")
+	e.w(dst)
+	e.w(" = trunc ")
+	e.w(ipt)
+	e.w(" ")
+	e.w(val)
+	e.w(" to i32\n")
 }
 
 func (e *irEmitter) sliceType() (s string) {
@@ -379,32 +304,23 @@ func (e *irEmitter) ifaceType() (s string) {
 func (e *irEmitter) llvmStructType(t *types.TCStruct) (s string) {
 	if t == nil {
 		fn := ""
-		if e.curFunc != nil {
-			fn = e.curFunc.name
-		}
+		if e.curFunc != nil { fn = e.curFunc.name }
 		mxutil.WriteStr(2, "BUG: llvmStructType nil in " | fn | "\n")
 		return "{}"
 	}
 	s := "{"
 	for i := 0; i < t.NumFields(); i++ {
-		if i > 0 {
-			s = s | ", "
-		}
+		if i > 0 { s = s | ", " }
 		ft := e.llvmType(t.Field(i).Typ)
-		if ft == "void" {
-			ft = "ptr"
-		}
+		if ft == "void" { ft = "ptr" }
 		s = s | ft
 	}
 	return s | "}"
 }
 
-
 func (e *irEmitter) resolveGlobalDeclType(g *SSAGlobal) (s string) {
 	name := e.globalName(g)
-	if dt, ok := e.globalDeclTypes.get2(name); ok {
-		return dt
-	}
+	if dt, ok := e.globalDeclTypes.get2(name); ok { return dt }
 	for _, p := range e.pendGlobalDeclTypes {
 		if p.k == name { return p.v }
 	}
@@ -416,29 +332,25 @@ func (e *irEmitter) resolveGlobalDeclType(g *SSAGlobal) (s string) {
 		if pElem == nil {
 			elemNil = true
 			typ = e.ifaceType()
-		} else {
-			typ = e.llvmType(pElem)
-		}
+		} else { typ = e.llvmType(pElem) }
 	}
 	if !elemNil && (typ == "ptr" || typ == "i8") {
 		if gt, ok := e.globalTypes.get2(name); ok && gt != "ptr" && gt != "void" && gt != "" {
 			typ = gt
 		}
 	}
-	if typ == "void" {
-		typ = "i1"
-	}
+	if typ == "void" { typ = "i1" }
 	growEmitKVs(&e.pendGlobalDeclTypes, emitKV{name, typ})
 	return typ
 }
 
 func (e *irEmitter) tlsPrefix() (s string) {
 	// thread_local(initialexec): every package var is per-thread. The
-	// compiler's pthread workers each get their own copy of bst/cctx and
-	// the runtime's domainRoot (the "one TLS slot per domain" model), so
-	// the TLS probe passes and parallel compilation engages. initialexec
-	// works in the static musl executables moxie links (TP-relative, no
-	// dynamic loader). Constants (descriptors, embed data) stay shared.
+	// compiler's pthread workers each get their own copy of bst/cctx and the
+	// runtime's domainRoot (the "one TLS slot per domain" model), so the TLS
+	// probe passes and parallel compilation engages. initialexec works in the
+	// static musl executables moxie links (TP-relative, no dynamic loader).
+	// Constants (descriptors, embed data) stay shared.
 	return "thread_local(initialexec) global "
 }
 
@@ -452,18 +364,12 @@ func (e *irEmitter) resolveResultType(t types.Type) (s string) {
 	if t == nil { return "ptr" }
 	u := types.SafeUnderlying(t)
 	if u == nil { return "ptr" }
-	if types.AsTCInterface(u) != nil {
-		return e.ifaceType()
-	}
-	if types.AsSignature(u) != nil {
-		return "{ptr, ptr}"
-	}
+	if types.AsTCInterface(u) != nil { return e.ifaceType() }
+	if types.AsSignature(u) != nil { return "{ptr, ptr}" }
 	if types.AsTCStruct(u) != nil {
 		return e.llvmStructType(types.AsTCStruct(u))
 	}
-	if types.AsSlice(u) != nil {
-		return e.sliceType()
-	}
+	if types.AsSlice(u) != nil { return e.sliceType() }
 	return "ptr"
 }
 
@@ -476,44 +382,58 @@ func (e *irEmitter) funcRetType(f *SSAFunction) (s string) {
 	}
 	s := "{"
 	for i := 0; i < f.Signature.Results.Len(); i++ {
-		if i > 0 {
-			s = s | ", "
-		}
+		if i > 0 { s = s | ", " }
 		s = s | e.resolveResultType(f.Signature.Results.At(i).Typ)
 	}
 	return s | "}"
 }
 
 func (e *irEmitter) coerceInt(valReg string, fromType string, toType string, unsigned bool) (s string) {
-	if fromType == toType {
-		return valReg
-	}
+	if fromType == toType { return valReg }
 	fromBits := e.intBits(fromType)
 	toBits := e.intBits(toType)
-	if fromBits == 0 || toBits == 0 {
-		return valReg
-	}
-	if isNumericLiteral(valReg) {
-		return valReg
-	}
+	if fromBits == 0 || toBits == 0 { return valReg }
+	if isNumericLiteral(valReg) { return valReg }
 	e.nextReg++
 	r := "%rc" | irItoa(e.nextReg)
 	if fromBits > toBits {
-		e.w("  ") ; e.w(r) ; e.w(" = trunc ") ; e.w(fromType) ; e.w(" ") ; e.w(valReg) ; e.w(" to ") ; e.w(toType) ; e.w("\n")
+		e.w("  ")
+		e.w(r)
+		e.w(" = trunc ")
+		e.w(fromType)
+		e.w(" ")
+		e.w(valReg)
+		e.w(" to ")
+		e.w(toType)
+		e.w("\n")
 	} else if unsigned {
-		e.w("  ") ; e.w(r) ; e.w(" = zext ") ; e.w(fromType) ; e.w(" ") ; e.w(valReg) ; e.w(" to ") ; e.w(toType) ; e.w("\n")
+		e.w("  ")
+		e.w(r)
+		e.w(" = zext ")
+		e.w(fromType)
+		e.w(" ")
+		e.w(valReg)
+		e.w(" to ")
+		e.w(toType)
+		e.w("\n")
 	} else {
-		e.w("  ") ; e.w(r) ; e.w(" = sext ") ; e.w(fromType) ; e.w(" ") ; e.w(valReg) ; e.w(" to ") ; e.w(toType) ; e.w("\n")
+		e.w("  ")
+		e.w(r)
+		e.w(" = sext ")
+		e.w(fromType)
+		e.w(" ")
+		e.w(valReg)
+		e.w(" to ")
+		e.w(toType)
+		e.w("\n")
 	}
 	return r
 }
 
 func (e *irEmitter) isUnsignedType(t types.Type) (r0 bool) {
-	if t == nil {
-		return false
-	}
+	if t == nil { return false }
 	if b := types.AsBasic(types.SafeUnderlying(t)); b != nil {
-		return b.Info&types.IsUnsigned != 0
+		return b.Info & types.IsUnsigned != 0
 	}
 	return false
 }
@@ -534,17 +454,13 @@ func (e *irEmitter) intBits(ty string) (n int32) {
 	return 0
 }
 
-// constIntUnsigned reports whether v is an integer constant whose exact value is
-// non-negative but does not fit the signed 64-bit slot, so its low bits look
+// constIntUnsigned reports whether v is an integer constant whose exact value
+// is non-negative but does not fit the signed 64-bit slot, so its low bits look
 // negative. The marker lives on the value, not on the type (see emitConvert).
 func constIntUnsigned(v SSAValue) (ok bool) {
 	c := ssaExtractConst(v)
-	if c == nil || c.val == nil {
-		return false
-	}
-	if ci := types.AsConstInt(c.val); ci != nil {
-		return ci.Unsigned
-	}
+	if c == nil || c.val == nil { return false }
+	if ci := types.AsConstInt(c.val); ci != nil { return ci.Unsigned }
 	return false
 }
 
@@ -554,22 +470,40 @@ func (e *irEmitter) intToFloat(valReg string, fromType string, toType string) (s
 	}
 	e.nextReg++
 	r := "%itf" | irItoa(e.nextReg)
-	e.w("  ") ; e.w(r) ; e.w(" = sitofp ") ; e.w(fromType) ; e.w(" ") ; e.w(valReg) ; e.w(" to ") ; e.w(toType) ; e.w("\n")
+	e.w("  ")
+	e.w(r)
+	e.w(" = sitofp ")
+	e.w(fromType)
+	e.w(" ")
+	e.w(valReg)
+	e.w(" to ")
+	e.w(toType)
+	e.w("\n")
 	return r
 }
 
 func (e *irEmitter) floatBinOp(op SSAOp) (s string) {
 	switch op {
-	case OpAdd: return "fadd"
-	case OpSub: return "fsub"
-	case OpMul: return "fmul"
-	case OpQuo: return "fdiv"
-	case OpEql: return "fcmp oeq"
-	case OpNeq: return "fcmp une"
-	case OpLss: return "fcmp olt"
-	case OpGtr: return "fcmp ogt"
-	case OpLeq: return "fcmp ole"
-	case OpGeq: return "fcmp oge"
+	case OpAdd:
+		return "fadd"
+	case OpSub:
+		return "fsub"
+	case OpMul:
+		return "fmul"
+	case OpQuo:
+		return "fdiv"
+	case OpEql:
+		return "fcmp oeq"
+	case OpNeq:
+		return "fcmp une"
+	case OpLss:
+		return "fcmp olt"
+	case OpGtr:
+		return "fcmp ogt"
+	case OpLeq:
+		return "fcmp ole"
+	case OpGeq:
+		return "fcmp oge"
 	}
 	return "fadd"
 }
@@ -578,28 +512,23 @@ func (e *irEmitter) arrayElemType(arrType string) (s string) {
 	// "[6 x double]" -> "double"
 	xPos := -1
 	for i := 0; i < len(arrType); i++ {
-		if arrType[i] == 'x' && i > 0 && arrType[i-1] == ' ' {
+		if arrType[i] == 'x' && i > 0 && arrType[i - 1] == ' ' {
 			xPos = i
 			break
 		}
 	}
-	if xPos < 0 || xPos+2 >= len(arrType) {
-		return arrType
-	}
+	if xPos < 0 || xPos + 2 >= len(arrType) { return arrType }
 	end := len(arrType)
-	if arrType[end-1] == ']' {
-		end = end - 1
-	}
-	return arrType[xPos+2 : end]
+	if arrType[end - 1] == ']' { end = end - 1 }
+	return arrType[xPos + 2:end]
 }
 
 func (e *irEmitter) namedResultType(nr *SSAAlloc) (s string) {
 	e.site = "namedResultType"
 	if nr == nil {
-		// A nil slot in NamedResults is a different defect from a slot without a
-		// type: the list has a hole, which is filled where it is built.
-		fatal("namedResultType(nil): NamedResults has a nil entry in " | e.curFunc.name |
-			" (pkg " | cctx.curPkgPath | ", n=" | simpleItoa(int32(len(e.curFunc.NamedResults))) | ")")
+		// A nil slot in NamedResults is a different defect from a slot without
+		// a type: the list has a hole, which is filled where it is built.
+		fatal("namedResultType(nil): NamedResults has a nil entry in " | e.curFunc.name | " (pkg " | cctx.curPkgPath | ", n=" | simpleItoa(int32(len(e.curFunc.NamedResults))) | ")")
 	}
 	if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(nr))).SSAType())); p != nil && (p.Base != nil) {
 		return e.llvmType(p.Base)
@@ -607,75 +536,49 @@ func (e *irEmitter) namedResultType(nr *SSAAlloc) (s string) {
 	return e.llvmType((ssaMake(unsafe.Pointer(nr))).SSAType())
 }
 
-func (e *irEmitter) conversionOp(from, to types.Type) (s string) {
+func (e *irEmitter) conversionOp(from types.Type, to types.Type) (s string) {
 	fromBits := e.typeBits(from)
 	toBits := e.typeBits(to)
-
 	fromFloat := false
 	toFloat := false
 	fromSigned := true
 	if b := types.AsBasic(types.SafeUnderlying(from)); b != nil {
-		fromFloat = b.Info&types.IsFloat != 0
-		if b.Info&types.IsUnsigned != 0 {
-			fromSigned = false
-		}
+		fromFloat = b.Info & types.IsFloat != 0
+		if b.Info & types.IsUnsigned != 0 { fromSigned = false }
 	}
 	if b := types.AsBasic(types.SafeUnderlying(to)); b != nil {
-		toFloat = b.Info&types.IsFloat != 0
+		toFloat = b.Info & types.IsFloat != 0
 	}
-
 	if fromFloat && toFloat {
-		if fromBits < toBits {
-			return "fpext"
-		}
+		if fromBits < toBits { return "fpext" }
 		return "fptrunc"
 	}
 	if fromFloat && !toFloat {
-		if fromSigned {
-			return "fptosi"
-		}
+		if fromSigned { return "fptosi" }
 		return "fptoui"
 	}
 	if !fromFloat && toFloat {
-		if fromSigned {
-			return "sitofp"
-		}
+		if fromSigned { return "sitofp" }
 		return "uitofp"
 	}
-
 	fromPtr := types.AsPointer(types.SafeUnderlying(from)) != nil
 	toPtr := types.AsPointer(types.SafeUnderlying(to)) != nil
-	if !fromPtr && e.llvmType(from) == "ptr" {
-		fromPtr = true
-	}
-	if !toPtr && e.llvmType(to) == "ptr" {
-		toPtr = true
-	}
-	if fromPtr && !toPtr {
-		return "ptrtoint"
-	}
-	if !fromPtr && toPtr {
-		return "inttoptr"
-	}
-
+	if !fromPtr && e.llvmType(from) == "ptr" { fromPtr = true }
+	if !toPtr && e.llvmType(to) == "ptr" { toPtr = true }
+	if fromPtr && !toPtr { return "ptrtoint" }
+	if !fromPtr && toPtr { return "inttoptr" }
 	if fromBits < toBits {
 		// Go semantics: the SOURCE signedness decides the extension.
 		// int32(-1) -> uint64 must sign-extend to 0xFFFFFFFFFFFFFFFF.
-		if fromSigned {
-			return "sext"
-		}
+		if fromSigned { return "sext" }
 		return "zext"
 	}
-	if fromBits > toBits {
-		return "trunc"
-	}
+	if fromBits > toBits { return "trunc" }
 	return "bitcast"
 }
 
 func (e *irEmitter) typeBits(t types.Type) (n int32) {
-	if t == nil {
-		return 0
-	}
+	if t == nil { return 0 }
 	if tt := types.AsBasic(types.SafeUnderlying(t)); tt != nil {
 		switch tt.Kind {
 		case types.Bool:
@@ -711,9 +614,7 @@ func (e *irEmitter) isScalarType(t string) (ok bool) {
 }
 
 func (e *irEmitter) structField0Type(t string) (s string) {
-	if len(t) < 2 || t[0] != '{' {
-		return t
-	}
+	if len(t) < 2 || t[0] != '{' { return t }
 	depth := 0
 	start := -1
 	for i := 0; i < len(t); i++ {
@@ -721,20 +622,14 @@ func (e *irEmitter) structField0Type(t string) (s string) {
 			depth++
 			if depth == 1 {
 				start = i + 1
-				for start < len(t) && t[start] == ' ' {
-					start++
-				}
+				for start < len(t) && t[start] == ' ' { start++ }
 			}
 		} else if t[i] == '}' {
 			depth--
-			if depth == 0 {
-				break
-			}
+			if depth == 0 { break }
 		} else if t[i] == ',' && depth == 1 {
 			end := i
-			for end > start && t[end-1] == ' ' {
-				end--
-			}
+			for end > start && t[end - 1] == ' ' { end-- }
 			return t[start:end]
 		}
 	}
@@ -746,18 +641,14 @@ func (e *irEmitter) structField0Type(t string) (s string) {
 // instantiation is written; when the declaration's body had not been resolved
 // yet (a field naming a generic declared later in the same file) the
 // placeholder's body is still nil at copy time, so the copy carries Under nil
-// forever. The declaration object is shared and complete by the time any body is
-// built, so it is the authority for the body exactly as namedTParams is for the
-// parameters. Reading the copy's nil Under directly lowered the substituted
+// forever. The declaration object is shared and complete by the time any body
+// is built, so it is the authority for the body exactly as namedTParams is for
+// the parameters. Reading the copy's nil Under directly lowered the substituted
 // struct to its generic body: `push(t.children.s, entry[string,*node]{...})`
 // stored a {string,*node} value into an {i8,i8} element.
 func namedUnder(n *types.Named) (u types.Type) {
-	if n == nil {
-		return nil
-	}
-	if n.Under != nil {
-		return n.Under
-	}
+	if n == nil { return nil }
+	if n.Under != nil { return n.Under }
 	if n.Obj != nil {
 		if base := types.AsNamed(n.Obj.Typ); base != nil && (base != nil && base != n) {
 			return base.Under

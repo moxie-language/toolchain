@@ -1,0 +1,88 @@
+package syntax
+
+import (
+	"unsafe"
+	"io"
+	"os"
+	"runtime"
+	"moxielang.dev/pkg/token"
+)
+
+type Mode uint32
+
+enum (
+	CheckBranches Mode = 1 << iota
+	// KeepComments collects every comment on the returned File. It is off by
+	// default because the compiler parses every file on every build and has no
+	// use for them; a formatter turns it on.
+	KeepComments
+)
+
+type Error struct{
+	Pos token.Pos
+	Msg string
+}
+
+func (err *Error) Error() (s string) {
+	return err.Pos.String() | ": " | err.Msg
+}
+
+func (err *Error) String() (s string) { return err.Error() }
+
+type ErrorHandler func(err error)
+
+type Pragma unsafe.Pointer
+
+type PragmaHandler func(pos token.Pos, blank bool, text string, current Pragma) (Pragma)
+
+func Parse(base *token.PosBase, src io.Reader, errh ErrorHandler, pragh PragmaHandler, mode Mode) (_ *File, first error) {
+	var p Parser
+	p.init(base, src, errh, pragh, mode)
+	p.Next()
+	return p.fileOrNil(), p.First
+}
+
+func ParseBytes(base *token.PosBase, src []byte, errh ErrorHandler, pragh PragmaHandler, mode Mode) (_ *File, first error) {
+	return ParseBytesArena(base, src, errh, pragh, mode, nil)
+}
+
+// ParseBytesArena parses src, with every allocation the parse makes - node
+// structs, the slices that hold them and the token text - landing in arena.
+//
+// The arena is made CURRENT for the parse, not merely handed to the node
+// allocator: p.Arena only covers node structs, while the declaration and
+// statement lists are built with push() and the identifier text with ordinary
+// slice copies, and both of those land in whatever arena is current. Without
+// the scoping they land in this function's own frame, which is released on
+// return, and a caller that prints or type-checks the tree afterwards reads
+// freed memory. A nil arena keeps the old frame-scoped behaviour, which is only
+// valid when the tree is consumed before this call returns.
+func ParseBytesArena(base *token.PosBase, src []byte, errh ErrorHandler, pragh PragmaHandler, mode Mode, arena *runtime.Arena) (_ *File, first error) {
+	var p Parser
+	p.Arena = arena
+	p.initBytes(base, src, errh, pragh, mode)
+	if arena == nil { return parseTop(&p) }
+	saved := runtime.CurrentArena()
+	runtime.SetCurrentArena(arena)
+	f, e := parseTop(&p)
+	runtime.SetCurrentArena(saved)
+	return f, e
+}
+
+// parseTop runs the parser. It used to be parseWithRecover; with no recover in
+// the language a parser panic is a bug that kills the process, not a parse
+// error, and the ordinary error path is p.First.
+func parseTop(p *Parser) (_ *File, first error) {
+	p.Next()
+	return p.fileOrNil(), p.First
+}
+
+func ParseFile(filename string, errh ErrorHandler, pragh PragmaHandler, mode Mode) (_ *File, err error) {
+	f, err := os.Open(filename)
+	if err != nil {
+		if errh != nil { errh(err) }
+		return nil, err
+	}
+	defer f.Close()
+	return Parse(token.NewFileBase(filename), f, errh, pragh, mode)
+}

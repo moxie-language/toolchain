@@ -1,0 +1,68 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package fips140
+
+import (
+	"bytes"
+	"errors"
+)
+
+//:linkname fatal crypto/internal/fips140.fatal
+func fatal([]byte)
+
+// checkSelfTestName rejects a self-test name with reserved characters.
+func checkSelfTestName(name []byte) {
+	if bytes.ContainsAny(name, ",#=:") {
+		var msg []byte
+		msg = push(msg, "fips: invalid self-test name: "...)
+		msg = push(msg, name...)
+		panic(string(msg))
+	}
+}
+
+// failSelfTest aborts the program after a failed self-test.
+func failSelfTest(name []byte, err error) {
+	var msg2 []byte
+	msg2 = push(msg2, "FIPS 140-3 self-test failed: "...)
+	msg2 = push(msg2, name...)
+	msg2 = push(msg2, ": "...)
+	msg2 = push(msg2, err.String()...)
+	fatal(msg2)
+	panic("unreachable")
+}
+
+// CAST reports the result of the named Cryptographic Algorithm Self-Test. The
+// caller runs the test, guarded by Enabled, and passes its error here: a Moxie
+// closure captures nothing, so the test cannot be a callback closing over its
+// inputs.
+//
+// CASTs are mandatory self-checks that must be performed by FIPS 140-3 modules
+// before the algorithm is used. See Implementation Guidance 10.3.A.
+//
+// The name must not contain commas, colons, hashes, or equal signs.
+func CAST(name []byte, err error) {
+	checkSelfTestName(name)
+	if !Enabled { return }
+	rerr := err
+	if false { rerr = errors.New("simulated CAST failure") }
+	if rerr != nil { failSelfTest(name, rerr) }
+	if debug { println("FIPS 140-3 self-test passed:", string(name)) }
+}
+
+// PCT reports the result of the named Pairwise Consistency Test. Like CAST, the
+// caller runs the test and passes its error here.
+//
+// PCTs are mandatory for every generated (but not imported) key pair, including
+// ephemeral keys (which effectively doubles the cost of key establishment). See
+// Implementation Guidance 10.3.A Additional Comment 1.
+//
+// The name must not contain commas, colons, hashes, or equal signs.
+func PCT(name []byte, err error) {
+	checkSelfTestName(name)
+	if !Enabled { return }
+	rerr := err
+	if false { rerr = errors.New("simulated PCT failure") }
+	if rerr != nil { failSelfTest(name, rerr) }
+	if debug { println("FIPS 140-3 PCT passed:", string(name)) }
+}

@@ -1,0 +1,560 @@
+// Copyright 2023 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package mlkem implements the quantum-resistant key encapsulation method
+// ML-KEM (formerly known as Kyber), as specified in [NIST FIPS 203].
+//
+// [NIST FIPS 203]: https://doi.org/10.6028/NIST.FIPS.203
+package mlkem
+
+// This package targets security, correctness, simplicity, readability, and
+// reviewability as its primary goals. All critical operations are performed in
+// constant time.
+//
+// Variable and function names, as well as code layout, are selected to
+// facilitate reviewing the implementation against the NIST FIPS 203 document.
+//
+// Reviewers unfamiliar with polynomials or linear algebra might find the
+// background at https://words.filippo.io/kyber-math/ useful.
+//
+// This file implements the recommended parameter set ML-KEM-768. The
+// ML-KEM-1024 parameter set implementation is auto-generated from this file.
+//
+import (
+	"moxielang.dev/pkg/mxutil"
+	"bytes"
+	"crypto/internal/fips140"
+	"crypto/internal/fips140/drbg"
+	"crypto/internal/fips140/sha3"
+	"crypto/internal/fips140/subtle"
+	"errors"
+)
+
+//:generate go run generate1024.go -input mlkem768.go -output mlkem1024.go
+
+// ML-KEM global constants.
+n = 256
+
+q uint16 = 3329
+
+// encodingSizeX is the byte size of a ringElement or nttElement encoded by
+// ByteEncode_X (FIPS 203, Algorithm 5).
+encodingSize12 = n * 12 / 8
+
+encodingSize11 = n * 11 / 8
+
+encodingSize10 = n * 10 / 8
+
+encodingSize5 = n * 5 / 8
+
+encodingSize4 = n * 4 / 8
+
+encodingSize1 = n * 1 / 8
+
+messageSize = encodingSize1
+
+SharedKeySize = 32
+
+SeedSize = 32 + 32
+
+// ML-KEM-768 parameters.
+k = 3
+
+CiphertextSize768 = k * encodingSize10 + encodingSize4
+
+EncapsulationKeySize768 = k * encodingSize12 + 32
+
+decapsulationKeySize768 = k * encodingSize12 + EncapsulationKeySize768 + 32 + 32
+
+// ML-KEM-1024 parameters.
+k1024 = 4
+
+CiphertextSize1024 = k1024 * encodingSize11 + encodingSize5
+
+EncapsulationKeySize1024 = k1024 * encodingSize12 + 32
+
+decapsulationKeySize1024 = k1024 * encodingSize12 + EncapsulationKeySize1024 + 32 + 32
+
+// A DecapsulationKey768 is the secret key used to decapsulate a shared key from
+// a ciphertext. It includes various precomputed values.
+type DecapsulationKey768 struct{
+	d []byte
+	z []byte
+	rho []byte
+	h []byte
+	encryptionKey
+	decryptionKey
+}
+
+// decapsulation key seed implicit rejection sampling seed
+
+// sampleNTT seed for A, stored for the encapsulation key H(ek), stored for
+// ML-KEM.Decaps_internal
+func (dk *DecapsulationKey768) initStorage() {
+	dk.t = newNTTList(k)
+	dk.a = newNTTList(k * k)
+	dk.s = newNTTList(k)
+	dk.d = []byte{:32}
+	dk.z = []byte{:32}
+	dk.rho = []byte{:32}
+	dk.h = []byte{:32}
+}
+
+// Bytes returns the decapsulation key as a 64-byte seed in the "d || z" form.
+//
+// The decapsulation key must be kept secret.
+func (dk *DecapsulationKey768) Bytes() (ret0 []byte) {
+	b := []byte{:SeedSize}
+	copy(b, dk.d)
+	mxutil.CopyAt(b, 32, dk.z)
+	return b
+}
+
+// TestingOnlyExpandedBytes768 returns the decapsulation key as a byte slice
+// using the full expanded NIST encoding.
+//
+// This should only be used for ACVP testing. For all other purposes prefer the
+// Bytes method that returns the (much smaller) seed.
+func TestingOnlyExpandedBytes768(dk *DecapsulationKey768) (ret0 []byte) {
+	b := []byte{:0:decapsulationKeySize768}
+	// ByteEncode₁₂(s)
+	for i := range dk.s { b = polyByteEncode(b, dk.s[i]) }
+	// ByteEncode₁₂(t) || rho
+	for i := range dk.t { b = polyByteEncode(b, dk.t[i]) }
+	b = push(b, dk.rho...)
+	// H(ek) || z
+	b = push(b, dk.h...)
+	b = push(b, dk.z...)
+	return b
+}
+
+// EncapsulationKey returns the public encapsulation key necessary to produce
+// ciphertexts.
+func (dk *DecapsulationKey768) EncapsulationKey() (ret0 *EncapsulationKey768) {
+	// The key gets its own storage and copies into it: a slice stored through a
+	// pointer is not relocated into the receiver's arena, so aliasing dk's
+	// bytes here would leave the new key pointing at a frame that is about to
+	// end.
+	ek := &EncapsulationKey768{}
+	ek.initStorage()
+	copy(ek.rho, dk.rho)
+	copy(ek.h, dk.h)
+	copyNTTList(ek.t, dk.t)
+	copyNTTList(ek.a, dk.a)
+	return ek
+}
+
+// An EncapsulationKey768 is the public key used to produce ciphertexts to be
+// decapsulated by the corresponding [DecapsulationKey768].
+type EncapsulationKey768 struct{
+	rho []byte
+	h []byte
+	encryptionKey
+}
+
+// sampleNTT seed for A H(ek)
+func (ek *EncapsulationKey768) initStorage() {
+	ek.t = newNTTList(k)
+	ek.a = newNTTList(k * k)
+	ek.rho = []byte{:32}
+	ek.h = []byte{:32}
+}
+
+// Bytes returns the encapsulation key as a byte slice.
+func (ek *EncapsulationKey768) Bytes() (ret0 []byte) {
+	// The actual logic is in a separate function to outline this allocation.
+	b := []byte{:0:EncapsulationKeySize768}
+	return ek.bytes(b)
+}
+
+func (ek *EncapsulationKey768) bytes(b []byte) (ret0 []byte) {
+	for i := range ek.t { b = polyByteEncode(b, ek.t[i]) }
+	b = push(b, ek.rho...)
+	return b
+}
+
+// encryptionKey is the parsed and expanded form of a PKE encryption key.
+type encryptionKey struct{
+	t []nttElement
+	a []nttElement
+}
+
+// ByteDecode₁₂(ek[:384k]) sampleNTT(A[i*k+j], rho, j, i)
+
+// decryptionKey is the parsed and expanded form of a PKE decryption key.
+type decryptionKey struct{
+	s []nttElement
+}
+
+// ByteDecode₁₂(dk[:decryptionKeySize])
+
+// GenerateKey768 generates a new decapsulation key, drawing random bytes from a
+// DRBG. The decapsulation key must be kept secret.
+func GenerateKey768() (ret0 *DecapsulationKey768, ret1 error) {
+	// The actual logic is in a separate function to outline this allocation.
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
+	return generateKey(dk)
+}
+
+// GenerateKey768FromSeed builds a decapsulation key from the two FIPS 203
+// seeds.
+// The production path draws the same bytes from the DRBG; this entry exists for
+// known-answer tests, where the seed is the vector's input.
+func GenerateKey768FromSeed(d []byte, z []byte) (ret0 *DecapsulationKey768, ret1 error) {
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
+	kemKeyGen(dk, d, z)
+	return dk, nil
+}
+
+func generateKey(dk *DecapsulationKey768) (ret0 *DecapsulationKey768, ret1 error) {
+	d := []byte{:32}
+	drbg.Read(d)
+	z := []byte{:32}
+	drbg.Read(z)
+	kemKeyGen(dk, d, z)
+	var pctErr error
+	if fips140.Enabled { pctErr = kemPCT(dk) }
+	fips140.PCT("ML-KEM PCT", pctErr)
+	fips140.RecordApproved()
+	return dk, nil
+}
+
+// GenerateKeyInternal768 is a derandomized version of GenerateKey768,
+// exclusively for use in tests.
+func GenerateKeyInternal768(d []byte, z []byte) (ret0 *DecapsulationKey768) {
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
+	kemKeyGen(dk, d, z)
+	return dk
+}
+
+// NewDecapsulationKey768 parses a decapsulation key from a 64-byte seed in the
+// "d || z" form. The seed must be uniformly random.
+func NewDecapsulationKey768(seed []byte) (ret0 *DecapsulationKey768, ret1 error) {
+	// The actual logic is in a separate function to outline this allocation.
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
+	return newKeyFromSeed(dk, seed)
+}
+
+func newKeyFromSeed(dk *DecapsulationKey768, seed []byte) (ret0 *DecapsulationKey768, ret1 error) {
+	if len(seed) != SeedSize {
+		return nil, errors.New("mlkem: invalid seed length")
+	}
+	kemKeyGen(dk, seed[:32], seed[32:])
+	fips140.RecordApproved()
+	return dk, nil
+}
+
+// TestingOnlyNewDecapsulationKey768 parses a decapsulation key from its
+// expanded NIST format.
+//
+// Bytes() must not be called on the returned key, as it will not produce the
+// original seed.
+//
+// This function should only be used for ACVP testing. Prefer
+// NewDecapsulationKey768 for all other purposes.
+func TestingOnlyNewDecapsulationKey768(b []byte) (ret0 *DecapsulationKey768, ret1 error) {
+	if len(b) != decapsulationKeySize768 {
+		return nil, errors.New("mlkem: invalid NIST decapsulation key length")
+	}
+	dk := &DecapsulationKey768{}
+	dk.initStorage()
+	off := int32(0)
+	for i := range dk.s {
+		var decErr error
+		decErr = polyByteDecode(dk.s[i], b, off)
+		if decErr != nil {
+			return nil, errors.New("mlkem: invalid secret key encoding")
+		}
+		off += encodingSize12
+	}
+	ek, err := NewEncapsulationKey768(b[off:])
+	if err != nil { return nil, err }
+	copy(dk.rho, ek.rho)
+	copy(dk.h, ek.h)
+	copyNTTList(dk.t, ek.t)
+	copyNTTList(dk.a, ek.a)
+	b = b[EncapsulationKeySize768:]
+	if !bytes.Equal(dk.h, b[:32]) {
+		return nil, errors.New("mlkem: inconsistent H(ek) in encoded bytes")
+	}
+	b = b[32:]
+	copy(dk.z, b)
+	// Generate a random d value for use in Bytes(). This is a safety mechanism
+	// that avoids returning a broken key vs a random key if this function is
+	// called in contravention of the TestingOnlyNewDecapsulationKey768 function
+	// comment advising against it.
+	drbg.Read(dk.d)
+	return dk, nil
+}
+
+// kemKeyGen generates a decapsulation key.
+//
+// It implements ML-KEM.KeyGen_internal according to FIPS 203, Algorithm 16, and
+// K-PKE.KeyGen according to FIPS 203, Algorithm 13. The two are merged to save
+// copies and allocations.
+func kemKeyGen(dk *DecapsulationKey768, d []byte, z []byte) {
+	tmpRing := newRing()
+	prodNTT := newNTT()
+	copy(dk.d, d)
+	copy(dk.z, z)
+	g := sha3.New512()
+	g.Write(d)
+	g.Write([]byte{byte(k)}) // Module dimension as a domain separator.
+	G := g.Sum([]byte{:0:64})
+	rho, sigma := G[:32], G[32:]
+	// Copy into the key's own storage rather than storing the local slice:
+	// a store through the receiver pointer does not relocate the backing, so
+	// `dk.rho = rho` left the key pointing into this function's frame.
+	copy(dk.rho, rho)
+	A := dk.a
+	for i := byte(0); i < byte(k); i++ {
+		for j := byte(0); j < byte(k); j++ {
+			sampleNTT(A[i * byte(k) + j], rho, j, i)
+		}
+	}
+	var N byte
+	s := dk.s
+	for i := range s {
+		samplePolyCBD(tmpRing, sigma, N)
+		ntt(s[i], tmpRing)
+		N++
+	}
+	e := newNTTList(k)
+	for i := range e {
+		samplePolyCBD(tmpRing, sigma, N)
+		ntt(e[i], tmpRing)
+		N++
+	}
+	t := dk.t
+	for i := range t {
+		// t = A ◦ s + e
+		t[i] = e[i]
+		for j := range s {
+			nttMul(prodNTT, A[i * k + j], s[j])
+			polyAdd(t[i], t[i], prodNTT)
+		}
+	}
+	H := sha3.New256()
+	ek := dk.EncapsulationKey().Bytes()
+	H.Write(ek)
+	// Sum writes the digest into dk.h's storage; copying it explicitly keeps
+	// this correct whether a sub-slice aliases its parent or copies it.
+	hSum := H.Sum(resize(dk.h, 0))
+	copy(dk.h, hSum)
+}
+
+// kemPCT performs a Pairwise Consistency Test per FIPS 140-3 IG 10.3.A
+// Additional Comment 1: "For key pairs generated for use with approved KEMs in
+// FIPS 203, the PCT shall consist of applying the encapsulation key ek to
+// encapsulate a shared secret K leading to ciphertext c, and then applying
+// decapsulation key dk to retrieve the same shared secret K. The PCT passes if
+// the two shared secret K values are equal. The PCT shall be performed either
+// when keys are generated/imported, prior to the first exportation, or prior to
+// the first operational use (if not exported before the first use)."
+func kemPCT(dk *DecapsulationKey768) (ret0 error) {
+	ek := dk.EncapsulationKey()
+	K, c := ek.Encapsulate()
+	K1, err := dk.Decapsulate(c)
+	if err != nil { return err }
+	if subtle.ConstantTimeCompare(K, K1) != 1 {
+		return errors.New("mlkem: PCT failed")
+	}
+	return nil
+}
+
+// Encapsulate generates a shared key and an associated ciphertext from an
+// encapsulation key, drawing random bytes from a DRBG.
+//
+// The shared key must be kept secret.
+func (ek *EncapsulationKey768) Encapsulate() (sharedKey []byte, ciphertext []byte) {
+	// The actual logic is in a separate function to outline this allocation.
+	cc := []byte{:CiphertextSize768}
+	return ek.encapsulate(cc)
+}
+
+func (ek *EncapsulationKey768) encapsulate(cc []byte) (sharedKey []byte, ciphertext []byte) {
+	m := []byte{:messageSize}
+	drbg.Read(m)
+	// Note that the modulus check (step 2 of the encapsulation key check from
+	// FIPS 203, Section 7.2) is performed by polyByteDecode in parseEK.
+	fips140.RecordApproved()
+	return kemEncaps(cc, ek, m)
+}
+
+// EncapsulateInternal is a derandomized version of Encapsulate, exclusively for
+// use in tests.
+func (ek *EncapsulationKey768) EncapsulateInternal(m []byte) (sharedKey []byte, ciphertext []byte) {
+	cc := []byte{:CiphertextSize768}
+	return kemEncaps(cc, ek, m)
+}
+
+// kemEncaps generates a shared key and an associated ciphertext.
+//
+// It implements ML-KEM.Encaps_internal according to FIPS 203, Algorithm 17.
+func kemEncaps(cc []byte, ek *EncapsulationKey768, m []byte) (K []byte, c []byte) {
+	g := sha3.New512()
+	g.Write(m)
+	g.Write(ek.h)
+	G := g.Sum(nil)
+	K, r := G[:SharedKeySize], G[SharedKeySize:]
+	c = pkeEncrypt(cc, &ek.encryptionKey, m, r)
+	return K, c
+}
+
+// NewEncapsulationKey768 parses an encapsulation key from its encoded form.
+// If the encapsulation key is not valid, NewEncapsulationKey768 returns an
+// error.
+func NewEncapsulationKey768(encapsulationKey []byte) (ret0 *EncapsulationKey768, ret1 error) {
+	// The actual logic is in a separate function to outline this allocation.
+	ek := &EncapsulationKey768{}
+	ek.initStorage()
+	return parseEK(ek, encapsulationKey)
+}
+
+// parseEK parses an encryption key from its encoded form.
+//
+// It implements the initial stages of K-PKE.Encrypt according to FIPS 203,
+// Algorithm 14.
+func parseEK(ek *EncapsulationKey768, ekPKE []byte) (ret0 *EncapsulationKey768, ret1 error) {
+	if len(ekPKE) != EncapsulationKeySize768 {
+		return nil, errors.New("mlkem: invalid encapsulation key length")
+	}
+	h := sha3.New256()
+	h.Write(ekPKE)
+	hSum := h.Sum(resize(ek.h, 0))
+	copy(ek.h, hSum)
+	off := int32(0)
+	for i := range ek.t {
+		var err error
+		err = polyByteDecode(ek.t[i], ekPKE, off)
+		if err != nil { return nil, err }
+		off += encodingSize12
+	}
+	for i := range ek.rho { ek.rho[i] = ekPKE[off + int32(i)] }
+	for i := byte(0); i < byte(k); i++ {
+		for j := byte(0); j < byte(k); j++ {
+			sampleNTT(ek.a[i * byte(k) + j], ek.rho, j, i)
+		}
+	}
+	return ek, nil
+}
+
+// pkeEncrypt encrypt a plaintext message.
+//
+// It implements K-PKE.Encrypt according to FIPS 203, Algorithm 14, although the
+// computation of t and AT is done in parseEK.
+func pkeEncrypt(cc []byte, ex *encryptionKey, m []byte, rnd []byte) (ret0 []byte) {
+	tmpRing := newRing()
+	prodNTT := newNTT()
+	prodRing := newRing()
+	var N byte
+	r, e1 := newNTTList(k), newRingList(k)
+	for i := range r {
+		samplePolyCBD(tmpRing, rnd, N)
+		ntt(r[i], tmpRing)
+		N++
+	}
+	for i := range e1 {
+		samplePolyCBD(e1[i], rnd, N)
+		N++
+	}
+	e2 := newRing()
+	samplePolyCBD(e2, rnd, N)
+	u := newRingList(k) // NTT⁻¹(AT ◦ r) + e1
+	for i := range u {
+		u[i] = e1[i]
+		for j := range r {
+			// Note that i and j are inverted, as we need the transposed of A.
+			nttMul(prodNTT, ex.a[j * k + i], r[j])
+			inverseNTT(prodRing, prodNTT)
+			polyAdd(u[i], u[i], prodRing)
+		}
+	}
+	μ := newRing()
+	ringDecodeAndDecompress1(μ, m)
+	vNTT := newNTT() // t⊺ ◦ r
+	for i := range ex.t {
+		nttMul(prodNTT, ex.t[i], r[i])
+		polyAdd(vNTT, vNTT, prodNTT)
+	}
+	invNTT := newRing()
+	inverseNTT(invNTT, vNTT)
+	sum1 := newRing()
+	polyAdd(sum1, invNTT, e2)
+	v := newRing()
+	polyAdd(v, sum1, μ)
+	c := resize(cc, 0)
+	for _, f := range u { c = ringCompressAndEncode10(c, f) }
+	c = ringCompressAndEncode4(c, v)
+	return c
+}
+
+// Decapsulate generates a shared key from a ciphertext and a decapsulation key.
+// If the ciphertext is not valid, Decapsulate returns an error.
+//
+// The shared key must be kept secret.
+func (dk *DecapsulationKey768) Decapsulate(ciphertext []byte) (sharedKey []byte, err error) {
+	if len(ciphertext) != CiphertextSize768 {
+		return nil, errors.New("mlkem: invalid ciphertext length")
+	}
+	c := ciphertext
+	// Note that the hash check (step 3 of the decapsulation input check from
+	// FIPS 203, Section 7.3) is foregone as a DecapsulationKey is always
+	// validly generated by ML-KEM.KeyGen_internal.
+	return kemDecaps(dk, c), nil
+}
+
+// kemDecaps produces a shared key from a ciphertext.
+//
+// It implements ML-KEM.Decaps_internal according to FIPS 203, Algorithm 18.
+func kemDecaps(dk *DecapsulationKey768, c []byte) (K []byte) {
+	fips140.RecordApproved()
+	m := pkeDecrypt(&dk.decryptionKey, c)
+	g := sha3.New512()
+	g.Write(m)
+	g.Write(dk.h)
+	G := g.Sum([]byte{:0:64})
+	Kprime, r := G[:SharedKeySize], G[SharedKeySize:]
+	J := sha3.NewShake256()
+	J.Write(dk.z)
+	J.Write(c)
+	Kout := []byte{:SharedKeySize}
+	J.Read(Kout)
+	cc := []byte{:CiphertextSize768}
+	c1 := pkeEncrypt(cc, &dk.encryptionKey, m, r)
+	subtle.ConstantTimeCopy(subtle.ConstantTimeCompare(c, c1), Kout, Kprime)
+	return Kout
+}
+
+// pkeDecrypt decrypts a ciphertext.
+//
+// It implements K-PKE.Decrypt according to FIPS 203, Algorithm 15, although s
+// is retained from kemKeyGen.
+func pkeDecrypt(dx *decryptionKey, c []byte) (ret0 []byte) {
+	prodNTT := newNTT()
+	prodNTT2 := newNTT()
+	u := newRingList(k)
+	for i := range u {
+		bv := c[encodingSize10 * i:encodingSize10 * (i + 1)]
+		ringDecodeAndDecompress10(u[i], bv)
+	}
+	b := c[encodingSize10 * k:]
+	v := newRing()
+	ringDecodeAndDecompress4(v, b)
+	mask := newNTT() // s⊺ ◦ NTT(u)
+	for i := range dx.s {
+		ntt(prodNTT2, u[i])
+		nttMul(prodNTT, dx.s[i], prodNTT2)
+		polyAdd(mask, mask, prodNTT)
+	}
+	invMask := newRing()
+	inverseNTT(invMask, mask)
+	w := newRing()
+	polySub(w, v, invMask)
+	return ringCompressAndEncode1(nil, w)
+}

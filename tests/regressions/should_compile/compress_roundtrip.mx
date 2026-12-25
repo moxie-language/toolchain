@@ -2,21 +2,21 @@
 //
 // Both had to be repaired for this to pass:
 //
-//   - gzip created its flate.Writer lazily inside Write, i.e. allocated it in
-//     that frame and stored the pointer through the receiver. Close then
-//     flushed a released object: the file was a 10-byte header and an 8-byte
-//     trailer with NO deflate payload (18 bytes), and the runtime printed its
-//     "pointer into a transient frame arena" note. The compressor is created in
-//     the constructor now.
-//   - both readers handed the raw source to inflate unless it was already a
-//     flate.Reader, and Moxie's inflate reads in bulk: it drained the trailer
-//     (CRC32+size for gzip, Adler-32 for zlib) and the trailer read that
-//     followed started from the wrong bytes. A *bytes.Buffer source therefore
-//     decoded the data correctly and then failed with "invalid checksum".
-//     Both readers always wrap the source in a bufio.Reader now, which keeps
-//     the trailer owed to the reader.
+// - gzip created its flate.Writer lazily inside Write, i.e. allocated it in
+// that frame and stored the pointer through the receiver. Close then flushed a
+// released object: the file was a 10-byte header and an 8-byte trailer with NO
+// deflate payload (18 bytes), and the runtime printed its "pointer into a
+// transient frame arena" note. The compressor is created in the constructor
+// now.
+// - both readers handed the raw source to inflate unless it was already a
+// flate.Reader, and Moxie's inflate reads in bulk: it drained the trailer
+// (CRC32+size for gzip, Adler-32 for zlib) and the trailer read that followed
+// started from the wrong bytes. A *bytes.Buffer source therefore decoded the
+// data correctly and then failed with "invalid checksum".
+// Both readers always wrap the source in a bufio.Reader now, which keeps the
+// trailer owed to the reader.
 //
-// usage: compress_roundtrip    exit 0 when every shape round trips
+// usage: compress_roundtrip exit 0 when every shape round trips
 package main
 
 import (
@@ -53,10 +53,8 @@ func main() {
 		return
 	default:
 	}
-
 	base := []byte("hello compression, this is a round trip across a buffer boundary\n")
 	fail := int32(0)
-
 	// gzip: write, then read back from a fresh bytes.Reader, a second buffer,
 	// and the same buffer the writer used (the shape that exposed the trailer).
 	var b1 bytes.Buffer
@@ -74,15 +72,10 @@ func main() {
 		println("gzip: no deflate payload")
 		fail++
 	}
-	if !gzipCheck([]byte("fresh"), b1.Bytes(), base) {
-		fail++
-	}
+	if !gzipCheck([]byte("fresh"), b1.Bytes(), base) { fail++ }
 	var b2 bytes.Buffer
 	b2.Write(b1.Bytes())
-	if !gzipCheck([]byte("buffer"), b2.Bytes(), base) {
-		fail++
-	}
-
+	if !gzipCheck([]byte("buffer"), b2.Bytes(), base) { fail++ }
 	// zlib: same trailer discipline, Adler-32 instead of CRC32+size.
 	var z1 bytes.Buffer
 	zw := zlib.NewWriter(&z1)
@@ -103,11 +96,8 @@ func main() {
 		} else if !bytes.Equal(zgot, base) {
 			println("zlib payload mismatch")
 			fail++
-		} else {
-			println("zlib bytes", int32(z1.Len()).String())
-		}
+		} else { println("zlib bytes", int32(z1.Len()).String()) }
 	}
-
 	if fail != 0 {
 		println("compress_roundtrip:", fail.String(), "case(s) failed")
 		os.Exit(1)

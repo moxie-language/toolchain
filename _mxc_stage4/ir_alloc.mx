@@ -7,16 +7,14 @@ import (
 
 // allocBlockTypeDesc returns the quoted type descriptor for the type of the
 // block a heap allocation produces, and registers it for emission. The arena
-// records it alongside the block so a sovereign compaction can walk the
-// block's interior. With a nil descriptor the mark pass stops at the block
-// itself, every block nested inside it is reclaimed, and the receiver is left
-// pointing at freed memory. The legacy compiler passes the same layout here
+// records it alongside the block so a sovereign compaction can walk the block's
+// interior. With a nil descriptor the mark pass stops at the block itself,
+// every block nested inside it is reclaimed, and the receiver is left pointing
+// at freed memory. The legacy compiler passes the same layout here
 // (createObjectLayout), so this is the stage4 side catching up.
 func (e *irEmitter) allocBlockTypeDesc(a *SSAAlloc) (td string) {
 	t := (ssaMake(unsafe.Pointer(a))).SSAType()
-	if t == nil {
-		return "null"
-	}
+	if t == nil { return "null" }
 	if p := types.AsPointer(types.SafeUnderlying(t)); p != nil && (p.Base != nil) {
 		t = p.Base
 	}
@@ -34,27 +32,41 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			ipt := e.intptrType()
 			e.nextReg++
 			sz := "%ha" | irItoa(e.nextReg)
-			e.w("  ") ; e.w(sz)
-			e.w(" = ptrtoint ptr getelementptr (") ; e.w(at)
-			e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
-			e.w("  ") ; e.w(reg)
-			e.w(" = call ptr @runtime.alloc(") ; e.w(ipt)
-			e.w(" ") ; e.w(sz) ; e.w(", ptr null, ptr ") ; e.w(e.allocBlockTypeDesc(a)) ; e.w(", ptr null)\n")
+			e.w("  ")
+			e.w(sz)
+			e.w(" = ptrtoint ptr getelementptr (")
+			e.w(at)
+			e.w(", ptr null, i32 1) to ")
+			e.w(ipt)
+			e.w("\n")
+			e.w("  ")
+			e.w(reg)
+			e.w(" = call ptr @runtime.alloc(")
+			e.w(ipt)
+			e.w(" ")
+			e.w(sz)
+			e.w(", ptr null, ptr ")
+			e.w(e.allocBlockTypeDesc(a))
+			e.w(", ptr null)\n")
 			e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
 			e.emitLogAlloc(sz)
 		} else {
-			e.w("  ") ; e.w(reg) ; e.w(" = alloca ") ; e.w(at) ; e.w("\n")
-			if !a.NoZero {
-				e.emitZeroInit(reg, at)
-			}
+			e.w("  ")
+			e.w(reg)
+			e.w(" = alloca ")
+			e.w(at)
+			e.w("\n")
+			if !a.NoZero { e.emitZeroInit(reg, at) }
 		}
 		return
 	}
 	if at, ok := e.allocTypes.get(ssaMake(unsafe.Pointer(a))); ok && !a.Heap && len(at) > 0 && at[0] == '{' {
-		e.w("  ") ; e.w(reg) ; e.w(" = alloca ") ; e.w(at) ; e.w("\n")
-		if !a.NoZero {
-			e.emitZeroInit(reg, at)
-		}
+		e.w("  ")
+		e.w(reg)
+		e.w(" = alloca ")
+		e.w(at)
+		e.w("\n")
+		if !a.NoZero { e.emitZeroInit(reg, at) }
 		return
 	}
 	elemType := e.llvmType((ssaMake(unsafe.Pointer(a))).SSAType())
@@ -65,9 +77,7 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			if b := types.AsBasic(types.SafeUnderlying(p.Base)); b != nil && ((b.Kind == types.Invalid || b.Kind == types.UntypedNil)) {
 				elemType = "ptr"
 			}
-		} else {
-			nilElem = true
-		}
+		} else { nilElem = true }
 	}
 	isDoublePtr := false
 	if p := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(a))).SSAType())); p != nil && (p.Base != nil) {
@@ -103,14 +113,14 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			}
 		}
 	}
-	// If SSAType indicates an aggregate but inference says scalar,
-	// use SSAType to avoid type mismatch cascades.
+	// If SSAType indicates an aggregate but inference says scalar, use SSAType
+	// to avoid type mismatch cascades.
 	sst := e.llvmType((ssaMake(unsafe.Pointer(a))).SSAType())
 	if (sst != "void" && sst != "ptr" && len(sst) > 0 && sst[0] == '{') || sst == "ptr" {
 		ei := elemType
 		if sst == "ptr" {
-			// SSAType is pointer: prefer an aggregate call-arg type
-			// over a scalar type from zero-init stores.
+			// SSAType is pointer: prefer an aggregate call-arg type over a
+			// scalar type from zero-init stores.
 			inf := e.inferAllocTypeFromCallArgs(a)
 			ei2 := ei == "i1" || ei == "i8" || ei == "i16" || ei == "i32" || ei == "i64" || ei == "float" || ei == "double"
 			if inf != "" && inf[0] == '{' && ei2 {
@@ -128,20 +138,16 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 			retType := e.inferAllocTypeFromReturn(a)
 			callType := e.inferAllocTypeFromCallArgs(a)
 			best := faType
-			if retType != "" && len(retType) > len(best) {
-				best = retType
-			}
-			if callType != "" && len(callType) > len(best) {
-				best = callType
-			}
+			if retType != "" && len(retType) > len(best) { best = retType }
+			if callType != "" && len(callType) > len(best) { best = callType }
 			if elemType != best {
 				elemType = best
 				e.allocTypes.set(ssaMake(unsafe.Pointer(a)), elemType)
 			}
 		}
 	}
-	// Final: if SSAType is aggregate but inference produced scalar,
-	// SSAType wins to prevent cascading type mismatches.
+	// Final: if SSAType is aggregate but inference produced scalar, SSAType
+	// wins to prevent cascading type mismatches.
 	sst2 := e.llvmType((ssaMake(unsafe.Pointer(a))).SSAType())
 	if sst2 != "void" && sst2 != "ptr" && len(sst2) > 0 && sst2[0] == '{' {
 		ei2 := elemType
@@ -154,12 +160,22 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		ipt := e.intptrType()
 		e.nextReg++
 		sz := "%ha" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(sz)
-		e.w(" = ptrtoint ptr getelementptr (") ; e.w(elemType)
-		e.w(", ptr null, i32 1) to ") ; e.w(ipt) ; e.w("\n")
-		e.w("  ") ; e.w(reg)
-		e.w(" = call ptr @runtime.alloc(") ; e.w(ipt)
-		e.w(" ") ; e.w(sz) ; e.w(", ptr null, ptr ") ; e.w(e.allocBlockTypeDesc(a)) ; e.w(", ptr null)\n")
+		e.w("  ")
+		e.w(sz)
+		e.w(" = ptrtoint ptr getelementptr (")
+		e.w(elemType)
+		e.w(", ptr null, i32 1) to ")
+		e.w(ipt)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = call ptr @runtime.alloc(")
+		e.w(ipt)
+		e.w(" ")
+		e.w(sz)
+		e.w(", ptr null, ptr ")
+		e.w(e.allocBlockTypeDesc(a))
+		e.w(", ptr null)\n")
 		e.declareRuntime("runtime.alloc", "ptr", ipt | ", ptr, ptr")
 		e.emitLogAlloc(sz)
 	} else {
@@ -173,16 +189,20 @@ func (e *irEmitter) emitAlloc(a *SSAAlloc) {
 		} else if len(elemType) > 0 && (elemType[0] == '[' || elemType[0] == '{') {
 			e.emitZeroInit(reg, elemType)
 		} else {
-			e.w("  store ") ; e.w(elemType) ; e.w(" zeroinitializer, ptr ") ; e.w(reg) ; e.w("\n")
+			e.w("  store ")
+			e.w(elemType)
+			e.w(" zeroinitializer, ptr ")
+			e.w(reg)
+			e.w("\n")
 		}
 	}
 }
 
 func (e *irEmitter) inferAllocTypeFromStores(a *SSAAlloc) (s string) {
-	// The stores to this address were indexed once for this member in the
-	// emit pass (devByAddr). This used to walk every block and instruction of
-	// the member per call site - O(instructions) each time, on the compiler's
-	// own emitBinOp (736 blocks) that was ~30 ms per instruction.
+	// The stores to this address were indexed once for this member in the emit
+	// pass (devByAddr). This used to walk every block and instruction of the
+	// member per call site - O(instructions) each time, on the compiler's own
+	// emitBinOp (736 blocks) that was ~30 ms per instruction.
 	var stores []unsafe.Pointer
 	if si := e.devByAddr.slotOf((ssaMake(unsafe.Pointer(a))).SSAName()); si >= 0 {
 		stores = e.devByAddr.vals[si]
@@ -193,87 +213,65 @@ func (e *irEmitter) inferAllocTypeFromStores(a *SSAAlloc) (s string) {
 			return at
 		}
 		vt := e.llvmType((sv.Val).SSAType())
-		if vt != "void" && vt != "" {
-			return vt
-		}
+		if vt != "void" && vt != "" { return vt }
 		if call := (*SSACall)(asSSACall(sv.Val)); call != nil {
-			if b2 := (*SSABuiltin)(asSSABuiltin(call.Call.Value)); b2 != nil && (ssaMake(unsafe.Pointer(b2))).SSAName() == "push"  {
+			if b2 := (*SSABuiltin)(asSSABuiltin(call.Call.Value)); b2 != nil && (ssaMake(unsafe.Pointer(b2))).SSAName() == "push" {
 				return e.sliceType()
 			}
 		}
-		if (*SSASlice)(asSSASlice(sv.Val)) != nil {
-			return e.sliceType()
-		}
+		if (*SSASlice)(asSSASlice(sv.Val)) != nil { return e.sliceType() }
 		if (*SSAMakeSlice)(asSSAMakeSlice(sv.Val)) != nil {
 			return e.sliceType()
 		}
 	}
 	return "ptr"
 }
+
 func (e *irEmitter) inferAllocTypeFromReturn(a *SSAAlloc) (s string) {
 	// retLoadIdx records the first return slot that loads each alloc, in the
 	// same block order the scan below used. The first matching slot decides:
 	// if its type is unusable the answer is "", not the next return's type.
 	ri, found := e.retLoadIdx.Get((ssaMake(unsafe.Pointer(a))).SSAName())
-	if !found {
-		return ""
-	}
+	if !found { return "" }
 	sig := e.curFunc.Signature
 	if sig != nil && sig.Results != nil && ri < sig.Results.Len() {
 		rt := e.llvmType(sig.Results.At(ri).Typ)
-		if rt != "void" && rt != "ptr" && rt != "" {
-			return rt
-		}
+		if rt != "void" && rt != "ptr" && rt != "" { return rt }
 	}
 	return ""
 }
+
 func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
-	// Both halves of this scan are indexed per member: mulByBase holds the
-	// load names whose operand is this alloc, and calls is every call in the
-	// member in block order. The first half used to be one full scan and the
-	// second another, per call site.
+	// Both halves of this scan are indexed per member: mulByBase holds the load
+	// names whose operand is this alloc, and calls is every call in the member
+	// in block order. The first half used to be one full scan and the second
+	// another, per call site.
 	loadNames := strlist{}
 	var loads []string
 	if li := e.mulByBase.slotOf((ssaMake(unsafe.Pointer(a))).SSAName()); li >= 0 {
 		loads = e.mulByBase.vals[li]
 	}
 	for _, ln := range loads {
-		if !hasString(loadNames, ln) {
-			loadNames.add(ln)
-		}
+		if !hasString(loadNames, ln) { loadNames.add(ln) }
 	}
-	if len(loadNames) == 0 {
-		return ""
-	}
+	if len(loadNames) == 0 { return "" }
 	for _, call := range e.calls {
 		callee := call.Call.Value
-		if ssaIsNil(callee) {
-			continue
-		}
+		if ssaIsNil(callee) { continue }
 		var sig *types.Signature
 		if cfn := (*SSAFunction)(asSSAFunction(callee)); cfn != nil && (cfn != nil && cfn.Signature != nil) {
 			sig = cfn.Signature
 		} else {
 			sig = types.AsSignature(types.SafeUnderlying((callee).SSAType()))
 		}
-		if sig == nil || sig.Params == nil {
-			continue
-		}
+		if sig == nil || sig.Params == nil { continue }
 		recvOff := int32(0)
-		if sig.Recv != nil {
-			recvOff = 1
-		}
+		if sig.Recv != nil { recvOff = 1 }
 		for i, arg := range call.Call.Args {
-			if ssaIsNil(arg) {
-				continue
-			}
-			if !hasString(loadNames, (arg).SSAName()) {
-				continue
-			}
+			if ssaIsNil(arg) { continue }
+			if !hasString(loadNames, (arg).SSAName()) { continue }
 			sigIdx := i - recvOff
-			if sigIdx < 0 || sigIdx >= sig.Params.Len() {
-				continue
-			}
+			if sigIdx < 0 || sigIdx >= sig.Params.Len() { continue }
 			pt := e.llvmType(sig.Params.At(sigIdx).Typ)
 			if pt != "void" && pt != "ptr" && pt != "" && len(pt) > 0 && pt[0] == '{' {
 				return pt
@@ -282,6 +280,7 @@ func (e *irEmitter) inferAllocTypeFromCallArgs(a *SSAAlloc) (s string) {
 	}
 	return ""
 }
+
 func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (s string) {
 	allocName := (ssaMake(unsafe.Pointer(a))).SSAName()
 	// The indexes are per function and built once, in emitFunctionOf. Walking
@@ -296,19 +295,13 @@ func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (
 	}
 	bases := []string{:1 + int32(len(muls))}
 	bases[0] = allocName
-	for i, mn := range muls {
-		bases[i+1] = mn
-	}
+	for i, mn := range muls { bases[i + 1] = mn }
 	for _, base := range bases {
 		var fas []unsafe.Pointer
-		if fi := e.faByBase.slotOf(base); fi >= 0 {
-			fas = e.faByBase.vals[fi]
-		}
+		if fi := e.faByBase.slotOf(base); fi >= 0 { fas = e.faByBase.vals[fi] }
 		for _, fap := range fas {
 			fa := (*SSAFieldAddr)(fap)
-			if fa.Field > maxField {
-				maxField = fa.Field
-			}
+			if fa.Field > maxField { maxField = fa.Field }
 			faName := (ssaMake(unsafe.Pointer(fa))).SSAName()
 			var stores []unsafe.Pointer
 			if si := e.devByAddr.slotOf(faName); si >= 0 {
@@ -317,9 +310,7 @@ func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (
 			for _, svp := range stores {
 				sv := (*SSAStore)(svp)
 				ft := e.llvmType((sv.Val).SSAType())
-				if ft != "void" && ft != "" {
-					fieldTypes.set(fa.Field, ft)
-				}
+				if ft != "void" && ft != "" { fieldTypes.set(fa.Field, ft) }
 			}
 			var lds []unsafe.Pointer
 			if li := e.ldByName.slotOf(faName); li >= 0 {
@@ -327,9 +318,7 @@ func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (
 			}
 			for _, ldp := range lds {
 				ld := (*SSAUnOp)(ldp)
-				if ld.Op != OpMul || ssaIsNil(ld.X) {
-					continue
-				}
+				if ld.Op != OpMul || ssaIsNil(ld.X) { continue }
 				ft := e.llvmType((ssaMake(unsafe.Pointer(ld))).SSAType())
 				if ft != "void" && ft != "" && ft != "ptr" {
 					if _, exists := fieldTypes.get(fa.Field); !exists {
@@ -351,57 +340,68 @@ func (e *irEmitter) inferAllocTypeFromFieldAddrs(a *SSAAlloc, baseType string) (
 			}
 		}
 	}
-	if maxField < 0 {
-		return ""
-	}
+	if maxField < 0 { return "" }
 	baseFields := parseStructFields(baseType)
 	top := maxField
-	if len(baseFields)-1 > top {
-		top = len(baseFields) - 1
-	}
+	if len(baseFields) - 1 > top { top = len(baseFields) - 1 }
 	s := "{"
 	for i := 0; i <= top; i++ {
-		if i > 0 {
-			s = s | ", "
-		}
+		if i > 0 { s = s | ", " }
 		ft, ok := fieldTypes.get(i)
 		if !ok {
-			if i < len(baseFields) && baseFields[i] != "" {
-				ft = baseFields[i]
-			} else {
+			if i < len(baseFields) && baseFields[i] != "" { ft = baseFields[i] } else {
 				ft = "ptr"
 			}
 		} else if i < len(baseFields) && baseFields[i] != "" {
 			bw := irParseIntWidth(baseFields[i])
 			fw := irParseIntWidth(ft)
-			if bw > 0 && fw > 0 && bw > fw {
-				ft = baseFields[i]
-			}
+			if bw > 0 && fw > 0 && bw > fw { ft = baseFields[i] }
 		}
 		s = s | ft
 	}
 	return s | "}"
 }
 
-
 func (e *irEmitter) emitZeroReg(reg string, typ types.Type) {
 	rt := e.llvmType(typ)
-	if rt == "void" || rt == "" {
-		rt = "i32"
-	}
+	if rt == "void" || rt == "" { rt = "i32" }
 	if rt == "ptr" {
-		e.w("  ") ; e.w(reg) ; e.w(" = inttoptr " | e.intptrType() | " 0 to ptr\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = inttoptr " | e.intptrType() | " 0 to ptr\n")
 	} else if rt == "i1" {
-		e.w("  ") ; e.w(reg) ; e.w(" = add i1 false, false\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = add i1 false, false\n")
 	} else if e.intBits(rt) > 0 {
-		e.w("  ") ; e.w(reg) ; e.w(" = add ") ; e.w(rt) ; e.w(" 0, 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = add ")
+		e.w(rt)
+		e.w(" 0, 0\n")
 	} else if len(rt) > 0 && (rt[0] == '{' || rt[0] == '[') {
 		e.nextReg++
 		tmp := "%zr" | irItoa(e.nextReg)
-		e.w("  ") ; e.w(tmp) ; e.w(" = alloca ") ; e.w(rt) ; e.w("\n")
-		e.w("  store ") ; e.w(rt) ; e.w(" zeroinitializer, ptr ") ; e.w(tmp) ; e.w("\n")
-		e.w("  ") ; e.w(reg) ; e.w(" = load ") ; e.w(rt) ; e.w(", ptr ") ; e.w(tmp) ; e.w("\n")
+		e.w("  ")
+		e.w(tmp)
+		e.w(" = alloca ")
+		e.w(rt)
+		e.w("\n")
+		e.w("  store ")
+		e.w(rt)
+		e.w(" zeroinitializer, ptr ")
+		e.w(tmp)
+		e.w("\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = load ")
+		e.w(rt)
+		e.w(", ptr ")
+		e.w(tmp)
+		e.w("\n")
 	} else {
-		e.w("  ") ; e.w(reg) ; e.w(" = add i32 0, 0\n")
+		e.w("  ")
+		e.w(reg)
+		e.w(" = add i32 0, 0\n")
 	}
 }

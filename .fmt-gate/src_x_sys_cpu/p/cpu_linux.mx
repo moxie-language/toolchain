@@ -1,0 +1,60 @@
+// Copyright 2018 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+//:build !amd64 && !arm64
+package cpu
+
+// init reads the hardware capability words and then derives the feature flags.
+// The auxv read is inlined rather than kept in a helper: Moxie refuses a write
+// to a package variable outside init(), and every package variable here is a
+// per-domain copy fixed when the domain starts.
+func init() {
+	ok := false
+	// The Go runtime can hand the auxv over directly.
+	if a := getAuxv(); len(a) > 0 {
+		for len(a) >= 2 {
+			tag, val := a[0], uint32(a[1])
+			a = a[2:]
+			// auxv tags are small; the array they come from is []uintptr and
+			// the file-backed path below reads them as uint32.
+			switch uint32(tag) {
+			case _AT_HWCAP:
+				hwCap = val
+			case _AT_HWCAP2:
+				hwCap2 = val
+			}
+		}
+		ok = true
+	} else {
+		buf, err := os.ReadFile(procAuxv)
+		if err == nil {
+			bo := hostByteOrder()
+			for len(buf) >= 2 * (uintSize / 8) {
+				var tag, val uint32
+				switch uintSize {
+				case 32:
+					tag = uint32(bo.Uint32(buf[0:]))
+					val = uint32(bo.Uint32(buf[4:]))
+					buf = buf[8:]
+				case 64:
+					tag = uint32(bo.Uint64(buf[0:]))
+					val = uint32(bo.Uint64(buf[8:]))
+					buf = buf[16:]
+				}
+				switch tag {
+				case _AT_HWCAP:
+					hwCap = val
+				case _AT_HWCAP2:
+					hwCap2 = val
+				}
+			}
+			ok = true
+		}
+		// On android /proc/self/auxv is not readable; leave the flags unset and
+		// let doinit fall back, as the Go original does.
+	}
+	if !ok { return }
+	doinit()
+	Initialized = true
+}

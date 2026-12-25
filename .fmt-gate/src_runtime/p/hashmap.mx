@@ -1,0 +1,768 @@
+package runtime
+
+// This is a hashmap implementation for the map[T]T type.
+// It is very roughly based on the implementation of the Go hashmap:
+//
+// https://golang.org/src/runtime/map.go
+import (
+	"moxie"
+	"unsafe"
+)
+
+// The underlying hashmap structure for Go.
+type hashmap struct{
+	buckets unsafe.Pointer
+	seed uintptr
+	count uintptr
+	keySize uintptr
+	valueSize uintptr
+	bucketBits uint8
+	keyEqual func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (bool)
+	keyHash func(key unsafe.Pointer, size uintptr, seed uintptr) (uint32)
+	keyLess func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (bool)
+	bufs [][]byte
+}
+
+// pointer to array of buckets
+
+// bufs holds every block this map allocated - bucket arrays and key copies - so
+// the map owns its storage. A bucket is reached through a raw pointer, so the
+// buffer behind it has to be kept somewhere the map itself holds.
+
+// hashmapAlloc returns size bytes owned by the map.
+func hashmapAlloc(m *hashmap, size uintptr) (unsafe.Pointer) {
+	if size == 0 { return nil }
+	b := []byte{:int32(size)}
+	m.bufs = push(m.bufs, b)
+	return unsafe.Pointer(&b[0])
+}
+
+// A hashmap bucket. A bucket is a container of 8 key/value pairs: first the
+// following two entries, then the 8 keys, then the 8 values. This somewhat odd
+// ordering is to make sure the keys and values are well aligned when one of
+// them is smaller than the system word size.
+type hashmapBucket struct{
+	top0 uint8
+	top1 uint8
+	top2 uint8
+	top3 uint8
+	top4 uint8
+	top5 uint8
+	top6 uint8
+	top7 uint8
+	next *hashmapBucket
+}
+
+// The eight top-hash bytes are NAMED fields, not an extent: they are contiguous
+// from offset 0 by construction and reached through bucketTopHash, the accessor
+// for the layout the bucket relies on.
+
+// next bucket (if there are more than 8 in a chain) Followed by the actual
+// keys, and then the actual values. These are allocated but as they're of
+// variable size they can't be shown here.
+type hashmapIterator struct{
+	sortedKeys unsafe.Pointer
+	count uintptr
+	index uintptr
+	keySize uintptr
+	valueSize uintptr
+}
+
+// allocated buffer of sorted keys total number of keys current position in
+// sorted keys size of each key (copied from hashmap) size of each value (copied
+// from hashmap)
+
+// bucketTopHash is the accessor for slot i's top-hash byte: the bytes are the
+// first eight of the bucket, so the slot IS the offset.
+func bucketTopHash(b *hashmapBucket, i int32) (p *uint8) {
+	return (*uint8)(unsafe.Add(unsafe.Pointer(b), uintptr(i)))
+}
+
+func hashmapNewIterator() (out unsafe.Pointer) {
+	return unsafe.Pointer(&hashmapIterator{})
+}
+
+// Get the topmost 8 bits of the hash, without using a special value (like 0).
+func hashmapTopHash(hash uint32) (out uint8) {
+	tophash := uint8(hash >> 24)
+	if tophash < 1 {
+		// 0 means empty slot, so make it bigger.
+		tophash += 1
+	}
+	return tophash
+}
+
+// Create a new hashmap with the given keySize and valueSize.
+func hashmapMake(keySize uintptr, valueSize uintptr, sizeHint uintptr, alg uint8) (out *hashmap) {
+	bucketBits := uint8(0)
+	for hashmapHasSpaceToGrow(bucketBits) && hashmapOverLoadFactor(sizeHint, bucketBits) {
+		bucketBits++
+	}
+	bucketBufSize := unsafe.Sizeof(hashmapBucket{}) + keySize * 8 + valueSize * 8
+	buckets := alloc(bucketBufSize * (1 << bucketBits), nil, nil)
+	keyHash := hashmapKeyHashAlg(moxie.HashmapAlgorithm(alg))
+	keyEqual := hashmapKeyEqualAlg(moxie.HashmapAlgorithm(alg))
+	keyLess := hashmapKeyLessAlg(moxie.HashmapAlgorithm(alg))
+	return &hashmap{buckets: buckets, seed: uintptr(fastrand()), keySize: keySize, valueSize: valueSize, bucketBits: bucketBits, keyEqual: keyEqual, keyHash: keyHash, keyLess: keyLess}
+}
+
+// Remove all entries from the map, without actually deallocating the space for
+// it. This is used for the clear builtin, and can be used to reuse a map (to
+// avoid extra heap allocations).
+func hashmapClear(m *hashmap) {
+	if m == nil {
+		// Nothing to do. According to the spec:
+		// > If the map or slice is nil, clear is a no-op.
+		return
+	}
+	m.count = 0
+	numBuckets := uintptr(1) << m.bucketBits
+	bucketSize := hashmapBucketSize(m)
+	for i := uintptr(0); i < numBuckets; i++ {
+		bucket := hashmapBucketAddr(m, m.buckets, i)
+		for bucket != nil {
+			// Clear the tophash, to mark these keys/values as removed.
+			memzero(unsafe.Pointer(bucket), 8)
+			// Clear the keys and values in the bucket.
+			memzero(unsafe.Add(unsafe.Pointer(bucket), unsafe.Sizeof(hashmapBucket{})), bucketSize - unsafe.Sizeof(hashmapBucket{}))
+			// Move on to the next bucket in the chain.
+			bucket = bucket.next
+		}
+	}
+}
+
+func hashmapKeyEqualAlg(alg moxie.HashmapAlgorithm) (func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool)) {
+	switch alg {
+	case moxie.HashmapAlgorithmBinary:
+		return memequal
+	case moxie.HashmapAlgorithmContent:
+		return hashmapContentEqual
+	case moxie.HashmapAlgorithmInterface:
+		return hashmapInterfaceEqual
+	default:
+		// compiler bug :(
+		return nil
+	}
+}
+
+func hashmapKeyHashAlg(alg moxie.HashmapAlgorithm) (func(key unsafe.Pointer, n uintptr, seed uintptr) (out uint32)) {
+	switch alg {
+	case moxie.HashmapAlgorithmBinary:
+		return hash32
+	case moxie.HashmapAlgorithmContent:
+		return hashmapContentPtrHash
+	case moxie.HashmapAlgorithmInterface:
+		return hashmapInterfacePtrHash
+	default:
+		// compiler bug :(
+		return nil
+	}
+}
+
+func hashmapKeyLessAlg(alg moxie.HashmapAlgorithm) (func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool)) {
+	switch alg {
+	case moxie.HashmapAlgorithmBinary:
+		return memless
+	case moxie.HashmapAlgorithmContent:
+		return hashmapContentLess
+	case moxie.HashmapAlgorithmInterface:
+		return memless
+	default:
+		return memless
+	}
+}
+
+func memless(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
+	for i := uintptr(0); i < n; i++ {
+		cx := *(*uint8)(unsafe.Add(x, i))
+		cy := *(*uint8)(unsafe.Add(y, i))
+		if cx < cy { return true }
+		if cx > cy { return false }
+	}
+	return false
+}
+
+func hashmapContentLess(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
+	sx := *(*_string)(x)
+	sy := *(*_string)(y)
+	lx := uintptr(sx.length)
+	ly := uintptr(sy.length)
+	minLen := lx
+	if ly < minLen { minLen = ly }
+	for i := uintptr(0); i < minLen; i++ {
+		cx := *(*uint8)(unsafe.Add(unsafe.Pointer(sx.ptr), i))
+		cy := *(*uint8)(unsafe.Add(unsafe.Pointer(sy.ptr), i))
+		if cx < cy { return true }
+		if cx > cy { return false }
+	}
+	return lx < ly
+}
+
+func hashmapHasSpaceToGrow(bucketBits uint8) (out bool) {
+	// Over this limit, we're likely to overflow uintptrs during calculations or
+	// numbers of hash elements. Don't allow any more growth.
+	// With 29 bits, this is 2^32 elements anyway.
+	return bucketBits <= uint8((unsafe.Sizeof(uintptr(0)) * 8) - 3)
+}
+
+func hashmapOverLoadFactor(n uintptr, bucketBits uint8) (out bool) {
+	// "maximum" number of elements is 0.75 * buckets * elements per bucket to
+	// avoid overflow, this is calculated as maxN = 3 * (1/4 * buckets *
+	// elements per bucket) = 3 * (buckets * (elements per bucket)/4) = 3 *
+	// (buckets * (8/4) = 3 * (buckets * 2) = 6 * buckets
+	maxN := (uintptr(6) << bucketBits)
+	return n > maxN
+}
+
+// Return the number of entries in this hashmap, called from the len builtin.
+// A nil hashmap is defined as having length 0.
+//
+//:inline
+func hashmapLen(m *hashmap) (out int32) {
+	if m == nil { return 0 }
+	return int32(m.count)
+}
+
+//:inline
+func hashmapBucketSize(m *hashmap) (out uintptr) {
+	return unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * 8
+}
+
+//:inline
+func hashmapBucketAddr(m *hashmap, buckets unsafe.Pointer, n uintptr) (out *hashmapBucket) {
+	bucketSize := hashmapBucketSize(m)
+	bucket := (*hashmapBucket)(unsafe.Add(buckets, bucketSize * n))
+	return bucket
+}
+
+//:inline
+func hashmapBucketAddrForHash(m *hashmap, hash uint32) (out *hashmapBucket) {
+	numBuckets := uintptr(1) << m.bucketBits
+	bucketNumber := (uintptr(hash) & (numBuckets - 1))
+	return hashmapBucketAddr(m, m.buckets, bucketNumber)
+}
+
+//:inline
+func hashmapSlotKey(m *hashmap, bucket *hashmapBucket, slot uint8) (out unsafe.Pointer) {
+	slotKeyOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * uintptr(slot)
+	slotKey := unsafe.Add(unsafe.Pointer(bucket), slotKeyOffset)
+	return slotKey
+}
+
+//:inline
+func hashmapSlotValue(m *hashmap, bucket *hashmapBucket, slot uint8) (out unsafe.Pointer) {
+	slotValueOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * uintptr(slot)
+	slotValue := unsafe.Add(unsafe.Pointer(bucket), slotValueOffset)
+	return slotValue
+}
+
+// hashmapKeyType returns the key type descriptor from a map type descriptor.
+// Map descriptors have layout: RawType, numMethod, ptrTo, elem(value type), key
+// type.
+// The key type is at offset sizeof(rtElemType) from the underlying type
+// pointer.
+func hashmapKeyType(t *RawType) (kt *RawType) {
+	u := t.Underlying()
+	p := *(*unsafe.Pointer)(unsafe.Add(unsafe.Pointer(u), unsafe.Sizeof(rtElemType{})))
+	kt = (*RawType)(p)
+	return
+}
+
+// Set a specified key to a given value. Grow the map if necessary.
+//
+//:nobounds
+func hashmapSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, hash uint32) {
+	// A write to a nil map has nowhere to go. Reading one is defined (the zero
+	// value), and delete and clear are defined no-ops, so this is the one
+	// operation with no answer: it used to dereference the null header and die
+	// in the kernel with SIGSEGV, which names neither the map nor the line.
+	if m == nil {
+		runtimePanicAt(returnAddress(0), "assignment to entry in nil map")
+	}
+	if hashmapHasSpaceToGrow(m.bucketBits) && hashmapOverLoadFactor(m.count, m.bucketBits) {
+		hashmapGrow(m)
+		// seed changed when we grew; rehash key with new seed
+		hash = m.keyHash(key, m.keySize, m.seed)
+	}
+	tophash := hashmapTopHash(hash)
+	bucket := hashmapBucketAddrForHash(m, hash)
+	var lastBucket *hashmapBucket
+	// See whether the key already exists somewhere.
+	var emptySlotKey unsafe.Pointer
+	var emptySlotValue unsafe.Pointer
+	var emptySlotTophash *byte
+	for bucket != nil {
+		for i := uint8(0); i < 8; i++ {
+			slotKey := hashmapSlotKey(m, bucket, i)
+			slotValue := hashmapSlotValue(m, bucket, i)
+			if *bucketTopHash(bucket, int32(i)) == 0 && emptySlotKey == nil {
+				// Found an empty slot, store it for if we couldn't find an
+				// existing slot.
+				emptySlotKey = slotKey
+				emptySlotValue = slotValue
+				emptySlotTophash = bucketTopHash(bucket, int32(i))
+			}
+			if *bucketTopHash(bucket, int32(i)) == tophash {
+				// Could be an existing key that's the same.
+				if m.keyEqual(key, slotKey, m.keySize) {
+					// found same key, replace it
+					memcpy(slotValue, value, m.valueSize)
+					return
+				}
+			}
+		}
+		lastBucket = bucket
+		bucket = bucket.next
+	}
+	if emptySlotKey == nil {
+		// Add a new bucket to the bucket chain.
+		// TODO: rebalance if necessary to avoid O(n) insert and lookup time.
+		lastBucket.next = (*hashmapBucket)(hashmapInsertIntoNewBucket(m, key, value, tophash))
+		return
+	}
+	m.count++
+	memcpy(emptySlotKey, key, m.keySize)
+	memcpy(emptySlotValue, value, m.valueSize)
+	*emptySlotTophash = tophash
+}
+
+// hashmapInsertIntoNewBucket creates a new bucket, inserts the given key and
+// value into the bucket, and returns a pointer to this bucket.
+func hashmapInsertIntoNewBucket(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, tophash uint8) (out *hashmapBucket) {
+	bucketBufSize := hashmapBucketSize(m)
+	bucketBuf := hashmapAlloc(m, bucketBufSize)
+	bucket := (*hashmapBucket)(bucketBuf)
+	// Insert into the first slot, which is empty as it has just been allocated.
+	slotKey := hashmapSlotKey(m, bucket, 0)
+	slotValue := hashmapSlotValue(m, bucket, 0)
+	m.count++
+	memcpy(slotKey, key, m.keySize)
+	memcpy(slotValue, value, m.valueSize)
+	*bucketTopHash(bucket, 0) = tophash
+	return bucket
+}
+
+func hashmapGrow(m *hashmap) {
+	if m == nil { runtimePanic("hashmapGrow: m is nil") }
+	oldBuckets := m.buckets
+	oldBits := m.bucketBits
+	bucketSize := hashmapBucketSize(m)
+	m.bucketBits = oldBits + 1
+	m.count = 0
+	m.seed = uintptr(fastrand())
+	m.buckets = hashmapAlloc(m, bucketSize * (uintptr(1) << m.bucketBits))
+	// Re-insert all entries from old buckets into the new array.
+	numOldBuckets := uintptr(1) << oldBits
+	for bi := uintptr(0); bi < numOldBuckets; bi++ {
+		bucket := (*hashmapBucket)(unsafe.Add(oldBuckets, bucketSize * bi))
+		for bucket != nil {
+			for i := uint8(0); i < 8; i++ {
+				if *bucketTopHash(bucket, int32(i)) != 0 {
+					kp := hashmapSlotKey(m, bucket, i)
+					vp := hashmapSlotValue(m, bucket, i)
+					hash := m.keyHash(kp, m.keySize, m.seed)
+					hashmapSet(m, kp, vp, hash)
+				}
+			}
+			bucket = bucket.next
+		}
+	}
+}
+
+// hashmapDestroy, hashmapFreeBuckets, hashmapDeepFree removed:
+// arena-per-function model, no individual free. Arena bulk-frees at munmap.
+
+//:linkname hashmapClone maps.clone
+func hashmapClone(intf _interface) (out _interface) {
+	typ, val := decomposeInterface(intf)
+	m := (*hashmap)(val)
+	// Heap-allocate destination so the interface value doesn't point to stack.
+	dst := (*hashmap)(alloc(unsafe.Sizeof(hashmap{}), nil, nil))
+	hashmapCopyTo(m, dst, m.bucketBits)
+	return composeInterface(typ, unsafe.Pointer(dst))
+}
+
+// hashmapCopy allocates a new hashmap and copies all entries from src.
+// Used by the deep-copy-on-return codegen for map types.
+func hashmapCopy(src unsafe.Pointer) (out unsafe.Pointer) {
+	m := (*hashmap)(src)
+	if m == nil { return nil }
+	dst := (*hashmap)(alloc(unsafe.Sizeof(hashmap{}), nil, nil))
+	hashmapCopyTo(m, dst, m.bucketBits)
+	return unsafe.Pointer(dst)
+}
+
+// hashmapCopyTo copies all entries from src into dst. dst is written through a
+// pointer - no by-value struct return, no SRET aliasing. Fields are assigned
+// individually so dst.buckets never transiently shares src.buckets.
+func hashmapCopyTo(src *hashmap, dst *hashmap, sizeBits uint8) {
+	dst.keySize = src.keySize
+	dst.valueSize = src.valueSize
+	dst.keyEqual = src.keyEqual
+	dst.keyHash = src.keyHash
+	dst.keyLess = src.keyLess
+	dst.bucketBits = sizeBits
+	dst.count = 0
+	dst.seed = uintptr(fastrand())
+	numBuckets := uintptr(1) << sizeBits
+	bucketBufSize := hashmapBucketSize(src)
+	dst.buckets = hashmapAlloc(dst, bucketBufSize * numBuckets)
+	var it hashmapIterator
+	var key = alloc(src.keySize, nil, nil)
+	var value = alloc(src.valueSize, nil, nil)
+	for hashmapNext(src, &it, key, value) {
+		h := dst.keyHash(key, uintptr(dst.keySize), dst.seed)
+		hashmapSet(dst, key, value, h)
+	}
+}
+
+// Get the value of a specified key, or zero the value if not found.
+//
+//:nobounds
+func hashmapGet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, valueSize uintptr, hash uint32) (res bool) {
+	if m == nil {
+		// Getting a value out of a nil map is valid. From the spec:
+		// > if the map is nil or does not contain such an entry, a[x] is the >
+		// zero value for the element type of M
+		memzero(value, uintptr(valueSize))
+		return false
+	}
+	tophash := hashmapTopHash(hash)
+	bucket := hashmapBucketAddrForHash(m, hash)
+	// Try to find the key.
+	for bucket != nil {
+		for i := uint8(0); i < 8; i++ {
+			slotKey := hashmapSlotKey(m, bucket, i)
+			slotValue := hashmapSlotValue(m, bucket, i)
+			if *bucketTopHash(bucket, int32(i)) == tophash {
+				if m.keyEqual(key, slotKey, m.keySize) {
+					memcpy(value, slotValue, m.valueSize)
+					return true
+				}
+			}
+		}
+		bucket = bucket.next
+	}
+	// Did not find the key.
+	memzero(value, m.valueSize)
+	return false
+}
+
+// Delete a given key from the map. No-op when the key does not exist in the
+// map.
+//
+//:nobounds
+func hashmapDelete(m *hashmap, key unsafe.Pointer, hash uint32) {
+	if m == nil {
+		// The delete builtin is defined even when the map is nil. From the
+		// spec:
+		// > If the map m is nil or the element m[k] does not exist, delete is a
+		// > no-op.
+		return
+	}
+	tophash := hashmapTopHash(hash)
+	bucket := hashmapBucketAddrForHash(m, hash)
+	// Try to find the key.
+	for bucket != nil {
+		for i := uint8(0); i < 8; i++ {
+			slotKey := hashmapSlotKey(m, bucket, i)
+			if *bucketTopHash(bucket, int32(i)) == tophash {
+				// This could be the key we're looking for.
+				if m.keyEqual(key, slotKey, m.keySize) {
+					// Found the key, delete it.
+					*bucketTopHash(bucket, int32(i)) = 0
+					// Zero out the key and value.
+					memzero(slotKey, m.keySize)
+					slotValue := hashmapSlotValue(m, bucket, i)
+					memzero(slotValue, m.valueSize)
+					m.count--
+					return
+				}
+			}
+		}
+		bucket = bucket.next
+	}
+}
+
+// Iterate over a hashmap in lexicographic key order.
+//
+//:nobounds
+func hashmapNext(m *hashmap, it *hashmapIterator, key unsafe.Pointer, value unsafe.Pointer) (out bool) {
+	if m == nil { return false }
+	if it.sortedKeys == nil {
+		// First call: collect all keys, sort them.
+		n := m.count
+		if n == 0 { return false }
+		it.keySize = m.keySize
+		it.valueSize = m.valueSize
+		it.count = n
+		it.index = 0
+		buf := alloc(m.keySize * n, nil, nil)
+		it.sortedKeys = buf
+		// Walk all buckets and collect keys.
+		numBuckets := uintptr(1) << m.bucketBits
+		pos := uintptr(0)
+		for bi := uintptr(0); bi < numBuckets; bi++ {
+			bucket := hashmapBucketAddr(m, m.buckets, bi)
+			for bucket != nil {
+				for si := uint8(0); si < 8; si++ {
+					if *bucketTopHash(bucket, int32(si)) != 0 {
+						slotKey := hashmapSlotKey(m, bucket, si)
+						dst := unsafe.Add(buf, pos * m.keySize)
+						memcpy(dst, slotKey, m.keySize)
+						pos++
+					}
+				}
+				bucket = bucket.next
+			}
+		}
+		it.count = pos
+		// Heapsort by keyLess. The insertion sort this replaces was O(n^2), and
+		// the sovereign receiver map is iterated whenever an arena that tracks
+		// a group is released: a few thousand entries cost hundreds of
+		// milliseconds per iteration, on a path that runs per method call.
+		ks := m.keySize
+		tmp := alloc(ks, nil, nil)
+		hashmapSortKeys(buf, pos, ks, m.keyLess, tmp)
+	}
+	if it.index >= it.count {
+		it.sortedKeys = nil
+		return false
+	}
+	// Copy sorted key, look up current value from the live map.
+	sortedKey := unsafe.Add(it.sortedKeys, it.index * it.keySize)
+	memcpy(key, sortedKey, it.keySize)
+	hash := m.keyHash(key, m.keySize, m.seed)
+	hashmapGet(m, key, value, m.valueSize, hash)
+	it.index++
+	return true
+}
+
+// hashmapSortKeys sorts n keySize-strided keys at buf in place with a heapsort:
+// O(n log n) time, one key of auxiliary space. Keys in a map are unique, so the
+// resulting order is the total order keyLess defines.
+func hashmapSortKeys(buf unsafe.Pointer, n uintptr, ks uintptr, less func(ka unsafe.Pointer, kb unsafe.Pointer, sz uintptr) (bool), tmp unsafe.Pointer) {
+	if n < 2 { return }
+	i := n / 2
+	for i > 0 {
+		i--
+		hashmapSiftDown(buf, n, i, ks, less, tmp)
+	}
+	end := n
+	for end > 1 {
+		end--
+		memcpy(tmp, buf, ks)
+		memcpy(buf, unsafe.Add(buf, end * ks), ks)
+		memcpy(unsafe.Add(buf, end * ks), tmp, ks)
+		hashmapSiftDown(buf, end, 0, ks, less, tmp)
+	}
+}
+
+func hashmapSiftDown(buf unsafe.Pointer, n uintptr, i uintptr, ks uintptr, less func(ka unsafe.Pointer, kb unsafe.Pointer, sz uintptr) (bool), tmp unsafe.Pointer) {
+	for  {
+		l := 2 * i + 1
+		if l >= n { return }
+		big := l
+		if r := l + 1; r < n && less(unsafe.Add(buf, big * ks), unsafe.Add(buf, r * ks), ks) {
+			big = r
+		}
+		if !less(unsafe.Add(buf, i * ks), unsafe.Add(buf, big * ks), ks) {
+			return
+		}
+		memcpy(tmp, unsafe.Add(buf, i * ks), ks)
+		memcpy(unsafe.Add(buf, i * ks), unsafe.Add(buf, big * ks), ks)
+		memcpy(unsafe.Add(buf, big * ks), tmp, ks)
+		i = big
+	}
+}
+
+// Hashmap with plain binary data keys (not containing strings etc.).
+func hashmapBinarySet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer) {
+	if m == nil { nilMapPanic() }
+	hash := hash32(key, m.keySize, m.seed)
+	hashmapSet(m, key, value, hash)
+}
+
+func hashmapBinaryGet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, valueSize uintptr) (out bool) {
+	if m == nil {
+		memzero(value, uintptr(valueSize))
+		return false
+	}
+	hash := hash32(key, m.keySize, m.seed)
+	return hashmapGet(m, key, value, valueSize, hash)
+}
+
+func hashmapBinaryDelete(m *hashmap, key unsafe.Pointer) {
+	if m == nil { return }
+	hash := hash32(key, m.keySize, m.seed)
+	hashmapDelete(m, key, hash)
+}
+
+// Hashmap with string keys (a common case).
+func hashmapContentEqual(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
+	sx := *(*_string)(x)
+	sy := *(*_string)(y)
+	if sx.length != sy.length { return false }
+	return memequal(unsafe.Pointer(sx.ptr), unsafe.Pointer(sy.ptr), uintptr(sx.length))
+}
+
+func hashmapContentHash(s string, seed uintptr) (out uint32) {
+	_s := (*_string)(unsafe.Pointer(&s))
+	return hash32(unsafe.Pointer(_s.ptr), uintptr(_s.length), seed)
+}
+
+func hashmapContentPtrHash(sptr unsafe.Pointer, size uintptr, seed uintptr) (out uint32) {
+	_s := *(*_string)(sptr)
+	return hash32(unsafe.Pointer(_s.ptr), uintptr(_s.length), seed)
+}
+
+func hashmapContentSet(m *hashmap, key string, value unsafe.Pointer) {
+	if m == nil { nilMapPanic() }
+	hash := hashmapContentHash(key, m.seed)
+	// Deep-copy the key bytes into storage the map owns: the key is a borrowed
+	// view and may die with its frame. Always copy (cheap for short strings) to
+	// avoid a nil-value-pointer issue with the existence-check path.
+	var st _string
+	_s := (*_string)(unsafe.Pointer(&key))
+	if _s.length > 0 {
+		kb := hashmapAlloc(m, uintptr(_s.length))
+		memcpy(kb, unsafe.Pointer(_s.ptr), uintptr(_s.length))
+		st.ptr = (*uint8)(kb)
+		st.length = _s.length
+	}
+	hashmapSet(m, unsafe.Pointer(&st), value, hash)
+}
+
+func hashmapContentGet(m *hashmap, key string, value unsafe.Pointer, valueSize uintptr) (out bool) {
+	if m == nil {
+		memzero(value, uintptr(valueSize))
+		return false
+	}
+	hash := hashmapContentHash(key, m.seed)
+	return hashmapGet(m, unsafe.Pointer(&key), value, valueSize, hash)
+}
+
+func hashmapContentDelete(m *hashmap, key string) {
+	if m == nil { return }
+	hash := hashmapContentHash(key, m.seed)
+	hashmapDelete(m, unsafe.Pointer(&key), hash)
+}
+
+// Hashmap with interface keys (for everything else).
+
+// This is a method that is intentionally unexported in the reflect package. It
+// is identical to the Interface() method call, except it doesn't check whether
+// a field is exported and thus allows circumventing the type system.
+// The hash function needs it as it also needs to hash unexported struct fields.
+//
+func hashmapFloat32Hash(ptr unsafe.Pointer, seed uintptr) (out uint32) {
+	f := *(*uint32)(ptr)
+	if f == 0x80000000 {
+		// convert -0 to 0 for hashing
+		f = 0
+	}
+	return hash32(unsafe.Pointer(&f), 4, seed)
+}
+
+func hashmapFloat64Hash(ptr unsafe.Pointer, seed uintptr) (out uint32) {
+	f := *(*uint64)(ptr)
+	if f == 0x8000000000000000 {
+		// convert -0 to 0 for hashing
+		f = 0
+	}
+	return hash32(unsafe.Pointer(&f), 8, seed)
+}
+
+func hashmapInterfaceHash(itf _interface, seed uintptr) (out uint32) {
+	iface := (*_interface)(unsafe.Pointer(&itf))
+	if iface.typecode == nil {
+		return 0 // nil interface
+	}
+	t := (*RawType)(iface.typecode)
+	value := iface.value
+	// Convert interface value to direct data pointer.
+	ptr := value
+	if t.Size() <= unsafe.Sizeof(uintptr(0)) { ptr = unsafe.Pointer(&value) }
+	return hashmapPtrHash(t, ptr, seed)
+}
+
+// hashmapPtrHash hashes the value at ptr. ptr always points directly to the
+// value data - no interface packing. Used for recursive struct/array hashing.
+func hashmapPtrHash(t *RawType, ptr unsafe.Pointer, seed uintptr) (out uint32) {
+	k := t.Kind()
+	switch k {
+	case Int, Int8, Int16, Int32, Int64:
+		return hash32(ptr, t.Size(), seed)
+	case Bool, Uint, Uint8, Uint16, Uint32, Uint64, Uintptr:
+		return hash32(ptr, t.Size(), seed)
+	case Float32:
+		return hashmapFloat32Hash(ptr, seed)
+	case Float64:
+		return hashmapFloat64Hash(ptr, seed)
+	case Complex64:
+		rptr, iptr := ptr, unsafe.Add(ptr, 4)
+		return hashmapFloat32Hash(rptr, seed) ^ hashmapFloat32Hash(iptr, seed)
+	case Complex128:
+		rptr, iptr := ptr, unsafe.Add(ptr, 8)
+		return hashmapFloat64Hash(rptr, seed) ^ hashmapFloat64Hash(iptr, seed)
+	case KindBytes:
+		return hashmapContentHash(*(*string)(ptr), seed)
+	case KindChan, KindPointer, KindUnsafePointer:
+		return hash32(ptr, t.Size(), seed)
+	case KindArray:
+		elemType := t.Elem()
+		elemSize := elemType.Size()
+		length := t.ArrayLen()
+		var hash uint32
+		for i := 0; i < length; i++ {
+			ep := unsafe.Add(ptr, uintptr(i) * elemSize)
+			hash ^= hashmapPtrHash(elemType, ep, seed)
+		}
+		return hash
+	case KindStruct:
+		nf := t.NumField()
+		var hash uint32
+		for i := 0; i < nf; i++ {
+			ft := t.StructFieldType(i)
+			off := t.StructFieldOffset(i)
+			fp := unsafe.Add(ptr, off)
+			hash ^= hashmapPtrHash(ft, fp, seed)
+		}
+		return hash
+	case KindInterface:
+		return hashmapInterfaceHash(*(*_interface)(ptr), seed)
+	default:
+		runtimePanic("comparing un-comparable type")
+		return 0
+	}
+}
+
+func hashmapInterfacePtrHash(iptr unsafe.Pointer, size uintptr, seed uintptr) (out uint32) {
+	_i := *(*_interface)(iptr)
+	return hashmapInterfaceHash(_i, seed)
+}
+
+func hashmapInterfaceEqual(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool) {
+	return interfaceEqual(*(*_interface)(x), *(*_interface)(y))
+}
+
+func hashmapInterfaceSet(m *hashmap, key _interface, value unsafe.Pointer) {
+	if m == nil { nilMapPanic() }
+	hash := hashmapInterfaceHash(key, m.seed)
+	hashmapSet(m, unsafe.Pointer(&key), value, hash)
+}
+
+func hashmapInterfaceGet(m *hashmap, key _interface, value unsafe.Pointer, valueSize uintptr) (out bool) {
+	if m == nil {
+		memzero(value, uintptr(valueSize))
+		return false
+	}
+	hash := hashmapInterfaceHash(key, m.seed)
+	return hashmapGet(m, unsafe.Pointer(&key), value, valueSize, hash)
+}
+
+func hashmapInterfaceDelete(m *hashmap, key _interface) {
+	if m == nil { return }
+	hash := hashmapInterfaceHash(key, m.seed)
+	hashmapDelete(m, unsafe.Pointer(&key), hash)
+}

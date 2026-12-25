@@ -1,0 +1,77 @@
+// Copyright 2012 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package pbkdf2
+
+import (
+	"moxielang.dev/pkg/mxutil"
+	"crypto/internal/fips140"
+	"crypto/internal/fips140/hmac"
+	"errors"
+	"hash"
+)
+
+// divRoundUp divides x+y-1 by y, rounding up if the result is not whole.
+// This function casts x and y to int64 in order to avoid cases where x+y would
+// overflow int32 on systems where int32 is an int32. The result is an int32,
+// which is safe as (x+y-1)/y should always fit, regardless of the integer size.
+func divRoundUp(x int32, y int32) (ret0 int32) {
+	return int32((int64(x) + int64(y) - 1) / int64(y))
+}
+
+func Key[Hash hash.Hash](h func() (Hash), password []byte, salt []byte, iter int32, keyLength int32) (ret0 []byte, ret1 error) {
+	setServiceIndicator(salt, keyLength)
+	if keyLength <= 0 {
+		return nil, errors.New("pkbdf2: keyLength must be larger than 0")
+	}
+	prf := hmac.New(h, password)
+	hmac.MarkAsUsedInKDF(prf)
+	hashLen := prf.Size()
+	numBlocks := divRoundUp(keyLength, hashLen)
+	var maxBlocks = int64(1 << 32 - 1)
+	if keyLength + hashLen < keyLength || int64(numBlocks) > maxBlocks {
+		return nil, errors.New("pbkdf2: keyLength too long")
+	}
+	buf := []byte{:4}
+	dk := []byte{:0:numBlocks * hashLen}
+	U := []byte{:hashLen}
+	for block := 1; block <= numBlocks; block++ {
+		// N.B.: || means concatenation, ^ means XOR for each block T_i = U_1 ^
+		// U_2 ^ ... ^ U_iter U_1 = PRF(password, salt || uint32(i))
+		prf.Reset()
+		prf.Write(salt)
+		buf[0] = byte(block >> 24)
+		buf[1] = byte(block >> 16)
+		buf[2] = byte(block >> 8)
+		buf[3] = byte(block)
+		prf.Write(buf)
+		dk = prf.Sum(dk)
+		// T is an offset into dk, not dk[len(dk)-hashLen:]: a sub-slice is a
+		// copy, and the XOR below would land in the copy.
+		toff := int32(len(dk)) - hashLen
+		mxutil.CopyFrom(U, dk, toff)
+		// U_n = PRF(password, U_(n-1))
+		for n := 2; n <= iter; n++ {
+			prf.Reset()
+			prf.Write(U)
+			U = resize(U, 0)
+			U = prf.Sum(U)
+			for x := range U { dk[toff + x] ^= U[x] }
+		}
+	}
+	return resize(dk, keyLength), nil
+}
+
+func setServiceIndicator(salt []byte, keyLength int32) {
+	// The HMAC construction will handle the hash function considerations for
+	// the service indicator. The remaining PBKDF2 considerations outlined by SP
+	// 800-132 pertain to salt and keyLength.
+
+	// The length of the randomly-generated portion of the salt shall be at
+	// least 128 bits.
+	if len(salt) < 128 / 8 { fips140.RecordNonApproved() }
+	// Per FIPS 140-3 IG C.M, key lengths below 112 bits are only allowed for
+	// legacy use (i.e. verification only) and we don't support that.
+	if keyLength < 112 / 8 { fips140.RecordNonApproved() }
+	fips140.RecordApproved()
+}

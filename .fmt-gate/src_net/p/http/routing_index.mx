@@ -1,0 +1,115 @@
+// Copyright 2023 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package http
+
+import (
+	"math"
+)
+
+// A routingIndex optimizes conflict detection by indexing patterns.
+//
+// The basic idea is to rule out patterns that cannot conflict with a given
+// pattern because they have a different literal in a corresponding segment.
+// See the comments in [routingIndex.possiblyConflictingPatterns] for more
+// details.
+type routingIndex struct{
+	segments map[routingIndexKey][]*pattern
+	multis []*pattern
+}
+
+// map from a particular segment position and value to all registered patterns
+// with that value in that position.
+// For example, the key {1, "b"} would hold the patterns "/a/b" and "/a/b/c" but
+// not "/a", "b/a", "/a/c" or "/a/{x}".
+
+// All patterns that end in a multi wildcard (including trailing slash).
+// We do not try to be clever about indexing multi patterns, because there are
+// unlikely to be many of them.
+type routingIndexKey struct{
+	pos int32
+	s string
+}
+
+// 0-based segment position literal, or empty for wildcard
+func (idx *routingIndex) addPattern(pat *pattern) {
+	if pat.lastSegment().multi { idx.multis = push(idx.multis, pat) } else {
+		if idx.segments == nil {
+			idx.segments = map[routingIndexKey][]*pattern{}
+		}
+		key := routingIndexKey{}
+		for pos, seg := range pat.segments {
+			key = routingIndexKey{pos: pos, s: ""}
+			if !seg.wild { key.s = seg.s }
+			idx.segments[key] = push(idx.segments[key], pat)
+		}
+	}
+}
+
+// possiblyConflictingPatterns calls f on all patterns that might conflict with
+// pat. If f returns a non-nil error, possiblyConflictingPatterns returns
+// immediately with that error.
+//
+// To be correct, possiblyConflictingPatterns must include all patterns that
+// might conflict. But it may also include patterns that cannot conflict.
+// For instance, an implementation that returns all registered patterns is
+// correct.
+// We use this fact throughout, simplifying the implementation by returning more
+// patterns that we might need to.
+func (idx *routingIndex) possiblyConflictingPatterns(pat *pattern, f conflictSink) (err error) {
+	// Terminology:
+	// dollar pattern: one ending in "{$}" multi pattern: one ending in a
+	// trailing slash or "{x...}" wildcard ordinary pattern: neither of the
+	// above
+
+	// Our simple indexing scheme doesn't try to prune multi patterns; assume
+	// any of them can match the argument.
+	if er2 := applyConflicts(idx.multis, f); er2 != nil { return er2 }
+	if pat.lastSegment().s == "/" {
+		// All paths that a dollar pattern matches end in a slash; no paths that
+		// an ordinary pattern matches do. So only other dollar or multi
+		// patterns can conflict with a dollar pattern. Furthermore, conflicting
+		// dollar patterns must have the {$} in the same position.
+		return applyConflicts(idx.segments[routingIndexKey{s: "/", pos: len(pat.segments) - 1}], f)
+	}
+	// For ordinary and multi patterns, the only conflicts can be with a multi,
+	// or a pattern that has the same literal or a wildcard at some literal
+	// position.
+	// We could intersect all the possible matches at each position, but we do
+	// something simpler: we find the position with the fewest patterns.
+	var lmin, wmin []*pattern
+	minLen := math.MaxInt
+	hasLit := false
+	for i, seg := range pat.segments {
+		if seg.multi { break }
+		if !seg.wild {
+			hasLit = true
+			lpats := idx.segments[routingIndexKey{s: seg.s, pos: i}]
+			wpats := idx.segments[routingIndexKey{s: "", pos: i}]
+			if sum := len(lpats) + len(wpats); sum < minLen {
+				lmin = lpats
+				wmin = wpats
+				minLen = sum
+			}
+		}
+	}
+	if hasLit {
+		if er3 := applyConflicts(lmin, f); er3 != nil { return er3 }
+		return applyConflicts(wmin, f)
+	}
+	// This pattern is all wildcards.
+	// Check it against everything.
+	for _, pats := range idx.segments {
+		if er4 := applyConflicts(pats, f); er4 != nil { return er4 }
+	}
+	return nil
+}
+
+// applyConflicts calls f on every candidate pattern, stopping at the first
+// error.
+func applyConflicts(pats []*pattern, f conflictSink) (rerr error) {
+	for _, p := range pats {
+		if rerr = f.checkConflict(p); rerr != nil { return rerr }
+	}
+	return nil
+}

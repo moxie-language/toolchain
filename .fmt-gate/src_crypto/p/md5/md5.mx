@@ -1,0 +1,215 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+//:generate go run gen.go -output md5block.go
+
+// Package md5 implements the MD5 hash algorithm as defined in RFC 1321.
+//
+// MD5 is cryptographically broken and should not be used for secure
+// applications.
+package md5
+
+import (
+	"crypto/internal/fips140only"
+	"errors"
+	"hash"
+	"internal/byteorder"
+)
+
+// The size of an MD5 checksum in bytes.
+Size = 16
+
+// The blocksize of MD5 in bytes.
+BlockSize = 64
+
+// The maximum number of bytes that can be passed to block(). The limit exists
+// because implementations that rely on assembly routines are not preemptible.
+maxAsmIters = 1024
+
+maxAsmSize = BlockSize * maxAsmIters // 64KiB
+
+init0 uint32 = 0x67452301
+
+init1 uint32 = 0xEFCDAB89
+
+init2 uint32 = 0x98BADCFE
+
+init3 uint32 = 0x10325476
+
+// digest represents the partial evaluation of a checksum.
+type digest struct{
+	s []uint32
+	x []byte
+	nx int32
+	len uint64
+}
+
+// newDigest allocates the fixed-size state a digest always carries, so every
+// digest value is usable without a zero-value special case.
+func newDigest() (d *digest) {
+	d = &digest{s: []uint32{:4}, x: []byte{:BlockSize}}
+	d.Reset()
+	return d
+}
+
+// copyState returns an independent copy of the digest, so the original can keep
+// being written while the copy is summed.
+func (d *digest) copyState() (c *digest) {
+	c = &digest{s: []uint32{:4}, x: []byte{:BlockSize}, nx: d.nx, len: d.len}
+	for i := 0; i < len(d.s); i++ { c.s[i] = d.s[i] }
+	for i := 0; i < len(d.x); i++ { c.x[i] = d.x[i] }
+	return c
+}
+
+func (d *digest) Reset() {
+	d.s[0] = init0
+	d.s[1] = init1
+	d.s[2] = init2
+	d.s[3] = init3
+	d.nx = 0
+	d.len = 0
+}
+
+magic = "md5\x01"
+
+marshaledSize = len(magic) + 4 * 4 + BlockSize + 8
+
+func (d *digest) MarshalBinary() (out []byte, err error) {
+	return d.AppendBinary([]byte{:0:marshaledSize})
+}
+
+func (d *digest) AppendBinary(b []byte) (out []byte, err error) {
+	b = push(b, magic...)
+	b = byteorder.BEAppendUint32(b, d.s[0])
+	b = byteorder.BEAppendUint32(b, d.s[1])
+	b = byteorder.BEAppendUint32(b, d.s[2])
+	b = byteorder.BEAppendUint32(b, d.s[3])
+	b = push(b, d.x[:d.nx]...)
+	b = push(b, []byte{:len(d.x) - d.nx}...)
+	b = byteorder.BEAppendUint64(b, d.len)
+	return b, nil
+}
+
+func (d *digest) UnmarshalBinary(b []byte) (err error) {
+	if len(b) < len(magic) || b[:len(magic)] != magic {
+		return errors.New("crypto/md5: invalid hash state identifier")
+	}
+	if len(b) != marshaledSize {
+		return errors.New("crypto/md5: invalid hash state size")
+	}
+	b = b[len(magic):]
+	b, d.s[0] = consumeUint32(b)
+	b, d.s[1] = consumeUint32(b)
+	b, d.s[2] = consumeUint32(b)
+	b, d.s[3] = consumeUint32(b)
+	n := len(d.x)
+	if n > len(b) { n = len(b) }
+	for i := int32(0); i < n; i++ { d.x[i] = b[i] }
+	b = b[n:]
+	b, d.len = consumeUint64(b)
+	d.nx = int32(d.len % uint64(BlockSize))
+	return nil
+}
+
+func consumeUint64(b []byte) (rest []byte, v uint64) {
+	return b[8:], byteorder.BEUint64(b[0:8])
+}
+
+func consumeUint32(b []byte) (rest []byte, v uint32) {
+	return b[4:], byteorder.BEUint32(b[0:4])
+}
+
+func (d *digest) Clone() (c hash.Cloner, err error) {
+	return d.copyState(), nil
+}
+
+// New returns a new [hash.Hash] computing the MD5 checksum. The Hash also
+// implements [encoding.BinaryMarshaler], [encoding.BinaryAppender] and
+// [encoding.BinaryUnmarshaler] to marshal and unmarshal the internal state of
+// the hash.
+func New() (h hash.Hash) { return newDigest() }
+
+func (d *digest) Size() (n int32) { return Size }
+
+func (d *digest) BlockSize() (n int32) { return BlockSize }
+
+func (d *digest) Write(p []byte) (nn int32, err error) {
+	if fips140only.Enabled {
+		return 0, errors.New("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
+	}
+	// Note that we currently call block or blockGeneric directly (guarded using
+	// haveAsm) because this allows escape analysis to see that p and d don't
+	// escape.
+	nn = len(p)
+	d.len += uint64(nn)
+	// pos walks p: p = p[n:] / p[maxAsmSize:] would copy the whole remaining
+	// input per chunk.
+	pos := int32(0)
+	if d.nx > 0 {
+		n := len(d.x) - d.nx
+		if n > len(p) { n = len(p) }
+		for i := int32(0); i < n; i++ { d.x[d.nx + i] = p[i] }
+		d.nx += n
+		if d.nx == BlockSize {
+			if haveAsm { block(d, d.x) } else { blockGeneric(d, d.x) }
+			d.nx = 0
+		}
+		pos = n
+	}
+	if len(p) - pos >= BlockSize {
+		n := (len(p) - pos) &^ (BlockSize - 1)
+		if haveAsm {
+			for n > maxAsmSize {
+				block(d, p[pos:pos + maxAsmSize])
+				pos += maxAsmSize
+				n -= maxAsmSize
+			}
+			block(d, p[pos:pos + n])
+		} else { blockGeneric(d, p[pos:pos + n]) }
+		pos += n
+	}
+	if len(p) - pos > 0 {
+		d.nx = int32(len(p)) - pos
+		for i := int32(0); i < d.nx; i++ { d.x[i] = p[pos + i] }
+	}
+	return
+}
+
+func (d *digest) Sum(in []byte) (out []byte) {
+	// Make a copy of d so that caller can keep writing and summing.
+	d0 := d.copyState()
+	return push(in, d0.checkSum()...)
+}
+
+func (d *digest) checkSum() (sum []byte) {
+	if fips140only.Enabled {
+		panic("crypto/md5: use of MD5 is not allowed in FIPS 140-only mode")
+	}
+	// Append 0x80 to the end of the message and then append zeros until the
+	// length is a multiple of 56 bytes. Finally append 8 bytes representing the
+	// message length in bits.
+	//
+	// 1 byte end marker :: 0-63 padding bytes :: 8 byte length
+	tmp := []byte{:1 + 63 + 8}
+	tmp[0] = 0x80
+	pad := (55 - d.len) % 64 // calculate number of padding bytes
+	byteorder.LEPutUint64At(tmp, int32(1 + pad), d.len << 3) // append length in bits
+	d.Write(tmp[:1 + pad + 8])
+	// The previous write ensures that a whole number of blocks (i.e. a multiple
+	// of 64 bytes) have been hashed.
+	if d.nx != 0 { panic("d.nx != 0") }
+	sum = []byte{:Size}
+	byteorder.LEPutUint32At(sum, 0, d.s[0])
+	byteorder.LEPutUint32At(sum, 4, d.s[1])
+	byteorder.LEPutUint32At(sum, 8, d.s[2])
+	byteorder.LEPutUint32At(sum, 12, d.s[3])
+	return sum
+}
+
+// Sum returns the MD5 checksum of the data.
+func Sum(data []byte) (sum []byte) {
+	d := newDigest()
+	d.Write(data)
+	return d.checkSum()
+}

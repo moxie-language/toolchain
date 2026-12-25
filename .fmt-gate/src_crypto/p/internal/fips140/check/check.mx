@@ -1,0 +1,41 @@
+// Copyright 2024 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+// Package check implements the FIPS 140 load-time code+data verification.
+// Every FIPS package providing cryptographic functionality except hmac and
+// sha256 must import crypto/internal/fips140/check, so that the verification
+// happens before initialization of package global variables.
+// The hmac and sha256 packages are used by this package, so they cannot import
+// it.
+// Instead, those packages must be careful not to change global variables during
+// init.
+// (If necessary, we could have check call a PostCheck function in those
+// packages after the check has completed.)
+package check
+
+// Verified is set when verification succeeded. It can be expected to always be
+// true when [fips140.Enabled] is true, or init would have panicked.
+Verified = false
+
+// Linkinfo holds the go:fipsinfo blob prepared by the linker: the 16-byte
+// magic, then the 32-byte digest, then the link-time self pointer and the
+// section table. Only the two fixed byte fields are described here, as one
+// slice bound to the blob, because the tail's layout depends on the target's
+// pointer width and nothing in Moxie computes or reads a FIPS digest.
+//
+// The binding is external: //:linkdata declares the data pointer as the symbol
+// and len as the declared length, so the layout question never reaches a
+// struct. cap is -1: the blob is not ours to grow, and any push into it fails
+// loud instead of running past the symbol. The symbol is declared extern_weak -
+// Moxie's linker does not produce go:fipsinfo, so the data pointer is null
+// until something does, and fips140's Enabled() short-circuits on the const
+// Enabled before it could read this.
+//
+//:linkdata 48 go:fipsinfo
+Linkinfo []byte
+
+// "\xff"+fipsMagic is the expected linkinfo.Magic.
+// We avoid writing that explicitly so that the string does not appear elsewhere
+// in normal binaries, just as a precaution.
+fipsMagic = " Go fipsinfo \xff\x00"

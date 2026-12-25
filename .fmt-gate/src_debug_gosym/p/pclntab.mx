@@ -1,0 +1,626 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+/*
+ * Line tables
+ */
+package gosym
+
+import (
+	"internal/bytealg"
+	"encoding/binary"
+)
+
+// version of the pclntab
+type version int32
+
+enum (
+	verUnknown version = iota
+	ver11
+	ver12
+	ver116
+	ver118
+	ver120
+)
+
+// A LineTable is a data structure mapping program counters to line numbers.
+//
+// In Go 1.1 and earlier, each function (represented by a [Func]) had its own
+// LineTable, and the line number corresponded to a numbering of all source
+// lines in the program, across all files. That absolute line number would then
+// have to be converted separately to a file name and line number within the
+// file.
+//
+// In Go 1.2, the format of the data changed so that there is a single LineTable
+// for the entire program, shared by all Funcs, and there are no absolute line
+// numbers, just line numbers within specific files.
+//
+// For the most part, LineTable's methods should be treated as an internal
+// detail of the package; callers should use the methods on [Table] instead.
+type LineTable struct{
+	Data []byte
+	PC uint64
+	Line int32
+	version version
+	binary binary.ByteOrder
+	quantum uint32
+	ptrsize uint32
+	textStart uint64
+	funcnametab []byte
+	cutab []byte
+	funcdata []byte
+	functab []byte
+	nfunctab uint32
+	filetab []byte
+	pctab []byte
+	nfiletab uint32
+	funcNames map[uint32]string
+	strings map[uint32]string
+	fileMap map[string]uint32
+}
+
+// Contains the version of the pclntab section.
+
+// Go 1.2/1.16/1.18 state
+
+// address of runtime.text symbol (1.18+)
+
+// points to the pctables.
+
+// cache the function names interned substrings of Data, keyed by offset fileMap
+// varies depending on the version of the object file.
+// For ver12, it maps the name to the index in the file table.
+// For ver116, it maps the name to the offset in filetab.
+
+// NOTE(rsc): This is wrong for GOARCH=arm, which uses a quantum of 4, but we
+// have no idea whether we're using arm or not. This only matters in the old
+// (pre-Go 1.2) symbol table format, so it's not worth fixing.
+oldQuantum uint64 = 1
+
+func (t *LineTable) parse(targetPC uint64, targetLine int32) (b []byte, pc uint64, line int32) {
+	// The PC/line table can be thought of as a sequence of <pc update>* <line
+	// update> batches. Each update batch results in a (pc, line) pair, where
+	// line applies to every PC from pc up to but not including the pc of the
+	// next pair.
+	//
+	// Here we process each update individually, which simplifies the code, but
+	// makes the corner cases more confusing.
+	b, pc, line = t.Data, t.PC, t.Line
+	// pos walks b: b = b[1:] in the loop copies the rest of the pc table at
+	// every timestamp. The remainder is returned as one slice at the end.
+	pos := int32(0)
+	for pc <= targetPC && line != targetLine && len(b) - pos > 0 {
+		code := b[pos]
+		pos++
+		switch {
+		case code == 0:
+			if len(b) - pos < 4 {
+				pos = len(b)
+				break
+			}
+			val := binary.BigEndian().Uint32(b[pos:pos + 4])
+			pos += 4
+			line += int32(val)
+		case code <= 64:
+			line += int32(code)
+		case code <= 128:
+			line -= int32(code - 64)
+		default:
+			pc += oldQuantum * uint64(code - 128)
+			continue
+		}
+		pc += oldQuantum
+	}
+	return b[pos:], pc, line
+}
+
+func (t *LineTable) slice(pc uint64) (out *LineTable) {
+	data, pc, line := t.parse(pc, -1)
+	return &LineTable{Data: data, PC: pc, Line: line}
+}
+
+// PCToLine returns the line number for the given program counter.
+//
+// Deprecated: Use Table's PCToLine method instead.
+func (t *LineTable) PCToLine(pc uint64) (line int32) {
+	if t.isGo12() { return t.go12PCToLine(pc) }
+	_, _, line = t.parse(pc, -1)
+	return line
+}
+
+// LineToPC returns the program counter for the given line number, considering
+// only program counters before maxpc.
+//
+// Deprecated: Use Table's LineToPC method instead.
+func (t *LineTable) LineToPC(line int32, maxpc uint64) (out uint64) {
+	if t.isGo12() { return 0 }
+	_, pc, line1 := t.parse(maxpc, line)
+	if line1 != line { return 0 }
+	// Subtract quantum from PC to account for post-line increment
+	return pc - oldQuantum
+}
+
+// NewLineTable returns a new PC/line table corresponding to the encoded data.
+// Text must be the start address of the corresponding text segment, with the
+// exact value stored in the 'runtime.text' symbol.
+// This value may differ from the start address of the text segment if binary
+// was built with cgo enabled.
+func NewLineTable(data []byte, text uint64) (out *LineTable) {
+	return &LineTable{Data: data, PC: text, Line: 0, funcNames: map[uint32]string{}, strings: map[uint32]string{}}
+}
+
+// Go 1.2 symbol table format.
+// See golang.org/s/go12symtab.
+//
+// A general note about the methods here: the bounds checks are the runtime's,
+// and a malformed or incomplete table is a FATAL panic. This used to swallow
+// the panic and treat it as a malformed table; Moxie has no recover, so a
+// corrupt pclntab now kills the process loudly instead of parsing to nonsense.
+//
+// The methods called by symtab.go, which begin with "go12" prefixes, are the
+// ones that would have hit it.
+
+// isGo12 reports whether this is a Go 1.2 (or later) symbol table.
+func (t *LineTable) isGo12() (rok bool) {
+	t.parsePclnTab()
+	return t.version >= ver12
+}
+
+go12magic uint32 = 0xfffffffb
+
+go116magic uint32 = 0xfffffffa
+
+go118magic uint32 = 0xfffffff0
+
+go120magic uint32 = 0xfffffff1
+
+// uintptr returns the pointer-sized value encoded at b.
+// The pointer size is dictated by the table being read.
+func (t *LineTable) uintptr(b []byte) (out uint64) { return t.uintptrAt(b, 0) }
+
+// uintptrAt is uintptr at an offset into b. Every per-symbol read in this file
+// is an offset read: b[off:] is a copy of the rest of the table, and a symbol
+// table decode touches every one of them.
+func (t *LineTable) uintptrAt(b []byte, off int32) (out uint64) {
+	if t.ptrsize == 4 { return uint64(t.binary.Uint32At(b, off)) }
+	return t.binary.Uint64At(b, off)
+}
+
+// pclnOffset returns the word'th pointer-sized header word.
+func (t *LineTable) pclnOffset(word uint32) (out uint64) {
+	return t.uintptrAt(t.Data, int32(8 + word * t.ptrsize))
+}
+
+// pclnData returns the section starting at the word'th header word.
+func (t *LineTable) pclnData(word uint32) (out []byte) {
+	return t.Data[t.pclnOffset(word):]
+}
+
+// parsePclnTab parses the pclntab, setting the version.
+func (t *LineTable) parsePclnTab() {
+	if t.version != verUnknown { return }
+	// Note that during this function, setting the version is the last thing we
+	// do.
+	// If we set the version too early, and parsing failed (likely as a panic on
+	// slice lookups), we'd have a mistaken version.
+	//
+	// Error paths through this code will default the version to 1.1.
+	t.version = ver11
+	// Check header: 4-byte magic, two zeros, pc quantum, pointer size.
+	if len(t.Data) < 16 || t.Data[4] != 0 || t.Data[5] != 0 || (t.Data[6] != 1 && t.Data[6] != 2 && t.Data[6] != 4) || (t.Data[7] != 4 && t.Data[7] != 8) {
+		// pc quantum pointer size
+		return
+	}
+	var possibleVersion version
+	leMagic := binary.LittleEndian().Uint32(t.Data)
+	beMagic := binary.BigEndian().Uint32(t.Data)
+	switch {
+	case leMagic == go12magic:
+		t.binary, possibleVersion = binary.LittleEndian(), ver12
+	case beMagic == go12magic:
+		t.binary, possibleVersion = binary.BigEndian(), ver12
+	case leMagic == go116magic:
+		t.binary, possibleVersion = binary.LittleEndian(), ver116
+	case beMagic == go116magic:
+		t.binary, possibleVersion = binary.BigEndian(), ver116
+	case leMagic == go118magic:
+		t.binary, possibleVersion = binary.LittleEndian(), ver118
+	case beMagic == go118magic:
+		t.binary, possibleVersion = binary.BigEndian(), ver118
+	case leMagic == go120magic:
+		t.binary, possibleVersion = binary.LittleEndian(), ver120
+	case beMagic == go120magic:
+		t.binary, possibleVersion = binary.BigEndian(), ver120
+	default:
+		return
+	}
+	t.version = possibleVersion
+	// quantum and ptrSize are the same between 1.2, 1.16, and 1.18
+	t.quantum = uint32(t.Data[6])
+	t.ptrsize = uint32(t.Data[7])
+	switch possibleVersion {
+	case ver118, ver120:
+		t.nfunctab = uint32(t.pclnOffset(0))
+		t.nfiletab = uint32(t.pclnOffset(1))
+		t.textStart = t.PC // use the start PC instead of reading from the table, which may be unrelocated
+		t.funcnametab = t.pclnData(3)
+		t.cutab = t.pclnData(4)
+		t.filetab = t.pclnData(5)
+		t.pctab = t.pclnData(6)
+		t.funcdata = t.pclnData(7)
+		t.functab = t.pclnData(7)
+		functabsize := (int32(t.nfunctab) * 2 + 1) * t.functabFieldSize()
+		t.functab = resize(t.functab, functabsize)
+	case ver116:
+		t.nfunctab = uint32(t.pclnOffset(0))
+		t.nfiletab = uint32(t.pclnOffset(1))
+		t.funcnametab = t.pclnData(2)
+		t.cutab = t.pclnData(3)
+		t.filetab = t.pclnData(4)
+		t.pctab = t.pclnData(5)
+		t.funcdata = t.pclnData(6)
+		t.functab = t.pclnData(6)
+		functabsize := (int32(t.nfunctab) * 2 + 1) * t.functabFieldSize()
+		t.functab = resize(t.functab, functabsize)
+	case ver12:
+		t.nfunctab = uint32(t.uintptr(t.Data[8:]))
+		t.funcdata = t.Data
+		t.funcnametab = t.Data
+		t.functab = t.Data[8 + t.ptrsize:]
+		t.pctab = t.Data
+		functabsize := (int32(t.nfunctab) * 2 + 1) * t.functabFieldSize()
+		fileoff := t.binary.Uint32At(t.functab, functabsize)
+		t.functab = resize(t.functab, functabsize)
+		t.filetab = t.Data[fileoff:]
+		t.nfiletab = t.binary.Uint32(t.filetab)
+		t.filetab = resize(t.filetab, t.nfiletab * 4)
+	default:
+		panic("unreachable")
+	}
+}
+
+// go12Funcs returns a slice of Funcs derived from the Go 1.2+ pcln table.
+func (t *LineTable) go12Funcs() (out []Func) {
+	// Assume it is malformed and return nil on error.
+	ft := t.funcTab()
+	funcs := []Func{:ft.Count()}
+	syms := []Sym{:len(funcs)}
+	// Declared once, outside the loop: a declaration in a loop in a
+	// self-mutating method is rejected.
+	var f *Func
+	var info funcData
+	for i := range funcs {
+		f = &funcs[i]
+		f.Entry = ft.pc(i)
+		f.End = ft.pc(i + 1)
+		info = t.funcData(uint32(i))
+		f.LineTable = t
+		f.FrameSize = int32(info.deferreturn())
+		syms[i] = Sym{Value: f.Entry, Type: 'T', Name: t.funcName(info.nameOff()), GoType: 0, Func: f, goVersion: t.version}
+		f.Sym = &syms[i]
+	}
+	return funcs
+}
+
+// findFunc returns the funcData corresponding to the given program counter.
+func (t *LineTable) findFunc(pc uint64) (out funcData) {
+	ft := t.funcTab()
+	if pc < ft.pc(0) || pc >= ft.pc(ft.Count()) { return funcData{} }
+	// sort.Search(n, f) inlined: the predicate reads ft and pc, which a
+	// function value cannot carry without capturing them.
+	lo := int32(0)
+	hi := int32(t.nfunctab)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if ft.pc(mid) > pc { hi = mid } else { lo = mid + 1 }
+	}
+	idx := lo - 1
+	return t.funcData(uint32(idx))
+}
+
+// readvarint reads a varint from p at *pos and advances *pos past it. The
+// cursor is an offset, not a trimmed slice: p = p[1:] would copy the rest of
+// the pc table at every byte.
+func (t *LineTable) readvarint(p []byte, pos *int32) (out uint32) {
+	var v, shift uint32
+	for shift = 0; ; shift += 7 {
+		b := p[*pos]
+		*pos++
+		v |= (uint32(b) & 0x7F) << shift
+		if b & 0x80 == 0 { break }
+	}
+	return v
+}
+
+// funcName returns the name of the function found at off.
+func (t *LineTable) funcName(off uint32) (name string) {
+	if s, ok := t.funcNames[off]; ok { return s }
+	// IndexByteFrom returns an ABSOLUTE index, so the end is i, not off+i.
+	i := bytealg.IndexByteFrom(t.funcnametab, int32(off), 0)
+	name = string(t.funcnametab[off:i])
+	t.funcNames[off] = name
+	return name
+}
+
+// stringFrom returns a Go string found at off from a position.
+func (t *LineTable) stringFrom(arr []byte, off uint32) (name string) {
+	if s, ok := t.strings[off]; ok { return s }
+	// IndexByteFrom, not arr[off:]: a sub-slice would copy the rest of the file
+	// table for every name lookup.
+	i := bytealg.IndexByteFrom(arr, int32(off), 0)
+	name = string(arr[off:i])
+	t.strings[off] = name
+	return name
+}
+
+// string returns a Go string found at off.
+func (t *LineTable) string(off uint32) (out string) {
+	return t.stringFrom(t.funcdata, off)
+}
+
+// functabFieldSize returns the size in bytes of a single functab field.
+func (t *LineTable) functabFieldSize() (out int32) {
+	if t.version >= ver118 { return 4 }
+	return int32(t.ptrsize)
+}
+
+// funcTab returns t's funcTab.
+func (t *LineTable) funcTab() (out funcTab) {
+	return funcTab{LineTable: t, sz: t.functabFieldSize()}
+}
+
+// funcTab is memory corresponding to a slice of functab structs, followed by an
+// invalid PC.
+// A functab struct is a PC and a func offset.
+type funcTab struct{
+	*LineTable
+	sz int32
+}
+
+// cached result of t.functabFieldSize
+
+// Count returns the number of func entries in f.
+func (f *funcTab) Count() (out int32) { return int32(f.nfunctab) }
+
+// pc returns the PC of the i'th func in f.
+func (f *funcTab) pc(i int32) (out uint64) {
+	u := f.uint32(f.functab[2 * i * f.sz:])
+	if f.version >= ver118 { u += f.textStart }
+	return u
+}
+
+// funcOff returns the funcdata offset of the i'th func in f.
+func (f *funcTab) funcOff(i int32) (out uint64) {
+	return f.fieldAt((2 * i + 1) * f.sz)
+}
+
+// uint32 returns the uint32 stored at b.
+func (f *funcTab) uint32(b []byte) (out uint64) { return f.fieldAt0(b, 0) }
+
+// fieldAt reads one functab field at a byte offset into the table.
+func (f *funcTab) fieldAt(off int32) (out uint64) {
+	return f.fieldAt0(f.functab, off)
+}
+
+func (f *funcTab) fieldAt0(b []byte, off int32) (out uint64) {
+	if f.sz == 4 { return uint64(f.binary.Uint32At(b, off)) }
+	return f.binary.Uint64At(b, off)
+}
+
+// funcData is memory corresponding to an _func struct. It carries an offset
+// into the funcdata section rather than a window of it: the window was a copy
+// of the whole rest of the section, once per function, which is O(n^2) over a
+// symbol table.
+type funcData struct{
+	t *LineTable
+	off int32
+}
+
+// LineTable this data is a part of offset of the _func struct in t.funcdata
+
+// funcData returns the ith funcData in t.functab.
+func (t *LineTable) funcData(i uint32) (out funcData) {
+	return funcData{t: t, off: int32(t.funcTab().funcOff(int32(i)))}
+}
+
+// IsZero reports whether f is the zero value.
+func (f *funcData) IsZero() (rok bool) { return f.t == nil }
+
+// entryPC returns the func's entry PC.
+func (f *funcData) entryPC() (out uint64) {
+	// In Go 1.18, the first field of _func changed from a uintptr entry PC to a
+	// uint32 entry offset.
+	if f.t.version >= ver118 {
+		// TODO: support multiple text sections.
+		// See runtime/symtab.go:(*moduledata).textAddr.
+		return uint64(f.t.binary.Uint32At(f.t.funcdata, f.off)) + f.t.textStart
+	}
+	return f.t.uintptrAt(f.t.funcdata, f.off)
+}
+
+func (f *funcData) nameOff() (out uint32) { return f.field(1) }
+
+func (f *funcData) deferreturn() (out uint32) { return f.field(3) }
+
+func (f *funcData) pcfile() (out uint32) { return f.field(5) }
+
+func (f *funcData) pcln() (out uint32) { return f.field(6) }
+
+func (f *funcData) cuOffset() (out uint32) { return f.field(8) }
+
+// field returns the nth field of the _func struct.
+// It panics if n == 0 or n > 9; for n == 0, call f.entryPC.
+// Most callers should use a named field accessor (just above).
+func (f *funcData) field(n uint32) (out uint32) {
+	if n == 0 || n > 9 { panic("bad funcdata field") }
+	// In Go 1.18, the first field of _func changed from a uintptr entry PC to a
+	// uint32 entry offset.
+	sz0 := f.t.ptrsize
+	if f.t.version >= ver118 { sz0 = 4 }
+	off := int32(sz0) + int32(n - 1) * 4 // subsequent fields are 4 bytes each
+	return f.t.binary.Uint32At(f.t.funcdata, f.off + off)
+}
+
+// step advances to the next pc, value pair in the encoded table.
+func (t *LineTable) step(p []byte, pos *int32, pc *uint64, val *int32, first bool) (rok bool) {
+	uvdelta := t.readvarint(p, pos)
+	if uvdelta == 0 && !first { return false }
+	if uvdelta & 1 != 0 { uvdelta = ^(uvdelta >> 1) } else { uvdelta >>= 1 }
+	vdelta := int32(uvdelta)
+	pcdelta := t.readvarint(p, pos) * t.quantum
+	*pc += uint64(pcdelta)
+	*val += vdelta
+	return true
+}
+
+// pcvalue reports the value associated with the target pc.
+// off is the offset to the beginning of the pc-value table, and entry is the
+// start PC for the corresponding function.
+func (t *LineTable) pcvalue(off uint32, entry uint64, targetpc uint64) (out int32) {
+	pos := int32(off)
+	val := int32(-1)
+	pc := entry
+	for t.step(t.pctab, &pos, &pc, &val, pc == entry) {
+		if targetpc < pc { return val }
+	}
+	return -1
+}
+
+// findFileLine scans one function in the binary looking for a program counter
+// in the given file on the given line.
+// It does so by running the pc-value tables mapping program counter to file
+// number. Since most functions come from a single file, these are usually short
+// and quick to scan. If a file match is found, then the code goes to the
+// expense of looking for a simultaneous line number match.
+func (t *LineTable) findFileLine(entry uint64, filetab uint32, linetab uint32, filenum int32, line int32, cutab []byte) (out uint64) {
+	if filetab == 0 || linetab == 0 { return 0 }
+	fpos := int32(filetab)
+	lpos := int32(linetab)
+	fileVal := int32(-1)
+	filePC := entry
+	lineVal := int32(-1)
+	linePC := entry
+	fileStartPC := filePC
+	for t.step(t.pctab, &fpos, &filePC, &fileVal, filePC == entry) {
+		fileIndex := fileVal
+		if t.version == ver116 || t.version == ver118 || t.version == ver120 {
+			fileIndex = int32(t.binary.Uint32(cutab[fileVal * 4:]))
+		}
+		if fileIndex == filenum && fileStartPC < filePC {
+			// fileIndex is in effect starting at fileStartPC up to but not
+			// including filePC, and it's the file we want.
+			// Run the PC table looking for a matching line number or until we
+			// reach filePC.
+			lineStartPC := linePC
+			for linePC < filePC && t.step(t.pctab, &lpos, &linePC, &lineVal, linePC == entry) {
+				// lineVal is in effect until linePC, and lineStartPC < filePC.
+				if lineVal == line {
+					if fileStartPC <= lineStartPC { return lineStartPC }
+					if fileStartPC < linePC { return fileStartPC }
+				}
+				lineStartPC = linePC
+			}
+		}
+		fileStartPC = filePC
+	}
+	return 0
+}
+
+// go12PCToLine maps program counter to line number for the Go 1.2+ pcln table.
+func (t *LineTable) go12PCToLine(pc uint64) (line int32) {
+	f := t.findFunc(pc)
+	if f.IsZero() { return -1 }
+	entry := f.entryPC()
+	linetab := f.pcln()
+	return int32(t.pcvalue(linetab, entry, pc))
+}
+
+// go12PCToFile maps program counter to file name for the Go 1.2+ pcln table.
+func (t *LineTable) go12PCToFile(pc uint64) (file string) {
+	f := t.findFunc(pc)
+	if f.IsZero() { return "" }
+	entry := f.entryPC()
+	filetab := f.pcfile()
+	fno := t.pcvalue(filetab, entry, pc)
+	if t.version == ver12 {
+		if fno <= 0 { return "" }
+		return t.string(t.binary.Uint32At(t.filetab, 4 * fno))
+	}
+	// Go ≥ 1.16
+	if fno < 0 {
+		// 0 is valid for ≥ 1.16
+		return ""
+	}
+	cuoff := f.cuOffset()
+	if fnoff := t.binary.Uint32At(t.cutab, int32(cuoff + uint32(fno)) * 4); fnoff != ^uint32(0) {
+		return t.stringFrom(t.filetab, fnoff)
+	}
+	return ""
+}
+
+// go12LineToPC maps a (file, line) pair to a program counter for the Go 1.2+
+// pcln table.
+func (t *LineTable) go12LineToPC(file string, line int32) (pc uint64) {
+	t.initFileMap()
+	filenum, ok := t.fileMap[file]
+	if !ok { return 0 }
+	// Scan all functions.
+	// If this turns out to be a bottleneck, we could build a map[int32][]int32
+	// mapping file number to a list of functions with code from that file.
+	var cutab []byte
+	// Declared once, outside the loop: a declaration in a loop in a
+	// self-mutating method is rejected.
+	var f funcData
+	var entry uint64
+	var filetab, linetab uint32
+	var found uint64
+	for i := uint32(0); i < t.nfunctab; i++ {
+		f = t.funcData(i)
+		entry = f.entryPC()
+		filetab = f.pcfile()
+		linetab = f.pcln()
+		if t.version == ver116 || t.version == ver118 || t.version == ver120 {
+			if f.cuOffset() == ^uint32(0) {
+				// skip functions without compilation unit (not real function,
+				// or linker generated)
+				continue
+			}
+			cutab = t.cutab[f.cuOffset() * 4:]
+		}
+		found = t.findFileLine(entry, filetab, linetab, int32(filenum), int32(line), cutab)
+		if found != 0 { return found }
+	}
+	return 0
+}
+
+// initFileMap initializes the map from file name to file number.
+func (t *LineTable) initFileMap() {
+	if t.fileMap != nil { return }
+	m := map[string]uint32{}
+	// Declared once, outside the loops: a declaration in a loop in a
+	// self-mutating method is rejected.
+	var s string
+	if t.version == ver12 {
+		for i := uint32(1); i < t.nfiletab; i++ {
+			s = t.string(t.binary.Uint32At(t.filetab, int32(4 * i)))
+			m[s] = i
+		}
+	} else {
+		var pos uint32
+		for i := uint32(0); i < t.nfiletab; i++ {
+			s = t.stringFrom(t.filetab, pos)
+			m[s] = pos
+			pos += uint32(len(s) + 1)
+		}
+	}
+	t.fileMap = m
+}
+
+// go12MapFiles adds to m a key for every file in the Go 1.2 LineTable.
+// Every key maps to obj. That's not a very interesting map, but it provides a
+// way for callers to obtain the list of files in the program.
+func (t *LineTable) go12MapFiles(m map[string]*Obj, obj *Obj) {
+	t.initFileMap()
+	for file := range t.fileMap { m[file] = obj }
+}

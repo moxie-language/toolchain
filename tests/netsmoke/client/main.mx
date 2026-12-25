@@ -2,23 +2,19 @@
 //
 // Three modes, and the difference between them is the point:
 //
-//	client <url>            the single-domain client: resolve a host name, dial
-//	                        the resolved address, write the request, read the
-//	                        response. No transport threads, no channels, no
-//	                        spawn - the deterministic shape.
-//	client --loop N <url>   the same exchange N times on ONE connection, which
-//	                        is the keep-alive path and the no-accumulation
-//	                        probe: the phase compares the server's RSS before
-//	                        and after it.
-//	client --get <url>      the same exchange through http.Get, i.e. through
-//	                        net/http's Transport. That path is BLOCKED by a
-//	                        client defect of its own (the work log):
-//	                        dialConn calls readLoop and only then writeLoop, so
-//	                        it connects and waits forever for a response to a
-//	                        request that is never written. phase8 runs this form
-//	                        as an inverted canary: it must FAIL while the
-//	                        blocker is real, and it flips to a failure of its
-//	                        own the day it succeeds.
+// 	client <url> the single-domain client: resolve a host name, dial 	 the
+// resolved address, write the request, read the 	 response. No transport
+// threads, no channels, no 	 spawn - the deterministic shape.
+// 	client --loop N <url> the same exchange N times on ONE connection, which 	
+// is the keep-alive path and the no-accumulation 	 probe: the phase compares
+// the server's RSS before 	 and after it.
+// 	client --get <url> the same exchange through http.Get, i.e. through 	
+// net/http's Transport. That path is BLOCKED by a 	 client defect of its own
+// (the work log):
+// 	 dialConn calls readLoop and only then writeLoop, so 	 it connects and waits
+// forever for a response to a 	 request that is never written. phase8 runs this
+// form 	 as an inverted canary: it must FAIL while the 	 blocker is real, and
+// it flips to a failure of its 	 own the day it succeeds.
 //
 // The lookup goes through the hosts file (the static-host path, which used to
 // SIGSEGV before the root-arena fix in src/net/hosts.mx), and the request goes
@@ -38,20 +34,16 @@ import (
 
 // splitURL pulls the authority and the request path out of
 // http://host:port/path without a url round trip; the phase only passes that.
-func splitURL(u string) (authority, path string) {
+func splitURL(u string) (authority string, path string) {
 	rest := u
-	if bytes.HasPrefix(rest, "http://") {
-		rest = rest[7:]
-	}
+	if bytes.HasPrefix(rest, "http://") { rest = rest[7:] }
 	i := bytes.IndexByte(rest, '/')
-	if i < 0 {
-		return rest, "/"
-	}
+	if i < 0 { return rest, "/" }
 	return rest[:i], rest[i:]
 }
 
 // splitAuthority separates host:port.
-func splitAuthority(a string) (host, port string) {
+func splitAuthority(a string) (host string, port string) {
 	i := int32(-1)
 	for j := int32(len(a)) - 1; j >= 0; j-- {
 		if a[j] == ':' {
@@ -59,29 +51,23 @@ func splitAuthority(a string) (host, port string) {
 			break
 		}
 	}
-	if i < 0 {
-		return a, "80"
-	}
-	return a[:i], a[i+1:]
+	if i < 0 { return a, "80" }
+	return a[:i], a[i + 1:]
 }
 
 // firstIPv4 picks the first dotted address from a lookup result, so the request
 // goes to an address the resolver produced.
 func firstIPv4(addrs [][]byte) (pick string) {
 	for _, a := range addrs {
-		if bytes.IndexByte(a, '.') >= 0 {
-			return a
-		}
+		if bytes.IndexByte(a, '.') >= 0 { return a }
 	}
-	if len(addrs) > 0 {
-		return addrs[0]
-	}
+	if len(addrs) > 0 { return addrs[0] }
 	return ""
 }
 
 // resolveTarget resolves a name and returns host:port plus the path, printing
 // what the resolver said.
-func resolveTarget(url string) (target, path string) {
+func resolveTarget(url string) (target string, path string) {
 	authority, p := splitURL(url)
 	host, port := splitAuthority(authority)
 	name := host
@@ -100,9 +86,7 @@ func resolveTarget(url string) (target, path string) {
 		os.Exit(1)
 	}
 	fmt.Printf("lookup %s -> %d address(es)\n", name, len(addrs))
-	for _, a := range addrs {
-		fmt.Printf("  addr=%s\n", a)
-	}
+	for _, a := range addrs { fmt.Printf("  addr=%s\n", a) }
 	pick := firstIPv4(addrs)
 	if pick == "" {
 		fmt.Printf("no usable address\n")
@@ -114,14 +98,12 @@ func resolveTarget(url string) (target, path string) {
 // syncGet is the single-domain exchange: resolve, dial, write, read.
 func syncGet(url string) {
 	target, path := resolveTarget(url)
-
 	c, derr := net.Dial("tcp", target)
 	if derr != nil {
 		fmt.Printf("dial %s failed: %v\n", target, derr)
 		os.Exit(1)
 	}
 	defer c.Close()
-
 	req, rerr := http.NewRequest("GET", "http://" | target | path, nil)
 	if rerr != nil {
 		fmt.Printf("new request failed: %v\n", rerr)
@@ -131,7 +113,6 @@ func syncGet(url string) {
 		fmt.Printf("write request failed: %v\n", werr)
 		os.Exit(1)
 	}
-
 	resp, sperr := http.ReadResponse(bufio.NewReader(c), req)
 	if sperr != nil {
 		fmt.Printf("read response failed: %v\n", sperr)
@@ -144,7 +125,6 @@ func syncGet(url string) {
 	}
 	fmt.Printf("status=%d\n", resp.StatusCode)
 	fmt.Printf("body=%s", body)
-
 	want := "hello path=" | path | "\n"
 	if !bytes.Equal(body, want) {
 		fmt.Printf("body mismatch: wanted %s\n", want)
@@ -162,14 +142,12 @@ func syncGet(url string) {
 // it).
 func loopGet(url string, n int32) {
 	target, path := resolveTarget(url)
-
 	c, derr := net.Dial("tcp", target)
 	if derr != nil {
 		fmt.Printf("dial %s failed: %v\n", target, derr)
 		os.Exit(1)
 	}
 	defer c.Close()
-
 	req, rerr := http.NewRequest("GET", "http://" | target | path, nil)
 	if rerr != nil {
 		fmt.Printf("new request failed: %v\n", rerr)
@@ -194,14 +172,10 @@ func loopGet(url string, n int32) {
 			fmt.Printf("read body %d failed: %v\n", i, berr)
 			os.Exit(1)
 		}
-		if resp.StatusCode != 200 || !bytes.Equal(body, want) {
-			bad = bad + 1
-		}
+		if resp.StatusCode != 200 || !bytes.Equal(body, want) { bad = bad + 1 }
 	}
 	fmt.Printf("loop=%d bad=%d\n", n, bad)
-	if bad != 0 {
-		os.Exit(1)
-	}
+	if bad != 0 { os.Exit(1) }
 	fmt.Printf("loop ok\n")
 }
 
@@ -231,26 +205,19 @@ func main() {
 		return
 	default:
 	}
-
 	url := "http://127.0.0.1:39128/smoke"
 	mode := "sync"
 	loopN := int32(0)
 	var i int32 = 1
 	for i < int32(len(os.Args)) {
 		a := os.Args[i]
-		if a == "--get" {
-			mode = "get"
-		} else if a == "--loop" {
+		if a == "--get" { mode = "get" } else if a == "--loop" {
 			i = i + 1
 			if i < int32(len(os.Args)) {
 				v, aerr := strconv.Atoi(os.Args[i])
-				if aerr == nil {
-					loopN = v
-				}
+				if aerr == nil { loopN = v }
 			}
-		} else {
-			url = a
-		}
+		} else { url = a }
 		i = i + 1
 	}
 	if mode == "get" {

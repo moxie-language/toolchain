@@ -1,0 +1,100 @@
+// Copyright 2020 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package fs
+
+import (
+	"path"
+)
+
+// A GlobFS is a file system with a Glob method.
+type GlobFS interface{
+	FS
+	Glob(pattern []byte) ([][]byte, error)
+}
+
+// Glob returns the names of all files matching pattern, providing an
+// implementation of the top-level Glob function.
+
+// Glob returns the names of all files matching pattern or nil if there is no
+// matching file. The syntax of patterns is the same as in [path.Match]. The
+// pattern may describe hierarchical names such as usr/*/bin/ed.
+//
+// Glob ignores file system errors such as I/O errors reading directories.
+// The only possible returned error is [path.ErrBadPattern], reporting that the
+// pattern is malformed.
+//
+// If fs implements [GlobFS], Glob calls fs.Glob.
+// Otherwise, Glob uses [ReadDir] to traverse the directory tree and look for
+// matches for the pattern.
+func Glob(fsys FS, pattern []byte) (matches [][]byte, err error) {
+	return globWithLimit(fsys, pattern, 0)
+}
+
+func globWithLimit(fsys FS, pattern []byte, depth int32) (matches [][]byte, err error) {
+	// This limit is added to prevent stack exhaustion issues. See
+	// CVE-2022-30630.
+	var pathSeparatorsLimit = 10000
+	if depth > pathSeparatorsLimit { return nil, path.ErrBadPattern }
+	if gfs, ok := fsys.(GlobFS); ok { return gfs.Glob(pattern) }
+	// Check pattern is well-formed.
+	if _, perr := path.Match(pattern, ""); perr != nil { return nil, perr }
+	if !hasMeta(pattern) {
+		if _, err = Stat(fsys, pattern); err != nil { return nil, nil }
+		return [][]byte{pattern}, nil
+	}
+	dir, file := path.Split(pattern)
+	dir = cleanGlobPath(dir)
+	if !hasMeta(dir) { return glob(fsys, dir, file, nil) }
+	// Prevent infinite recursion. See issue 15879.
+	if dir == pattern { return nil, path.ErrBadPattern }
+	var m [][]byte
+	m, err = globWithLimit(fsys, dir, depth + 1)
+	if err != nil { return nil, err }
+	for _, d := range m {
+		matches, err = glob(fsys, d, file, matches)
+		if err != nil { return }
+	}
+	return
+}
+
+// cleanGlobPath prepares path for glob matching.
+func cleanGlobPath(p []byte) (out []byte) {
+	switch p {
+	case "":
+		return "."
+	default:
+		return p[0:len(p) - 1] // chop off trailing separator
+	}
+}
+
+// glob searches for files matching pattern in the directory dir and appends
+// them to matches, returning the updated slice.
+// If the directory cannot be opened, glob returns the existing matches.
+// New matches are added in lexicographical order.
+func glob(fs FS, dir []byte, pattern []byte, matches [][]byte) (m [][]byte, e error) {
+	m = matches
+	infos, err := ReadDir(fs, dir)
+	if err != nil {
+		return // ignore I/O error
+	}
+	for _, info := range infos {
+		n := info.Name()
+		matched, merr := path.Match(pattern, n)
+		if merr != nil { return m, merr }
+		if matched { m = push(m, path.Join(dir, n)) }
+	}
+	return
+}
+
+// hasMeta reports whether path contains any of the magic characters recognized
+// by path.Match.
+func hasMeta(p []byte) (found bool) {
+	for i := 0; i < len(p); i++ {
+		switch p[i] {
+		case '*', '?', '[', '\\':
+			return true
+		}
+	}
+	return false
+}

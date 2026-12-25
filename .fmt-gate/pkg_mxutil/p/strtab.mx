@@ -1,0 +1,198 @@
+package mxutil
+
+import "unsafe"
+
+// StrTab is a string-keyed table over slices: open addressing with linear
+// probing and FNV-1a hashing. It exists because nano has no maps, and the
+// compiler's member, name and type tables are far too large for the linear scan
+// that serves a handful of names (hasString).
+//
+// The zero value is an empty table. Values are int32, so one implementation
+// covers the two shapes the compiler uses: map[string]int32 directly, and
+// map[string]bool as a set whose values are ignored (Has/Set(k, 1)).
+//
+// LIFETIME, the same rule maps had: the table's slices are allocated in
+// whatever arena was current when they grew, and the KEY strings are the
+// caller's. A table that must outlive the function that built it has to be
+// built while the root arena (or a phase arena) is current, exactly as
+// rootStrMap does for maps.
+type StrTab struct{
+	keys []string
+	vals []int32
+	used []uint8
+	mask int32
+	count int32
+}
+
+// 0 empty, 1 used, 2 dead (a Del tombstone)
+
+// strHash is FNV-1a over the bytes of s.
+func strHash(s string) (h uint32) {
+	// GUARD, case 3: a table key whose header names a length no identifier can
+	// have is a corrupt or dangling string, and the loop below would fault on
+	// it at an address the runtime cannot attribute (R99: SIGSEGV at the FNV
+	// read, net/http's type pass). Naming the value is the diagnostic; the fix
+	// follows the producer. The pointer cannot be read here - legacy refuses
+	// `&s[0]` on a string parameter - so a dangling key with a sane length
+	// still faults, and will name itself by the table's grow log.
+	if len(s) > (1 << 24) {
+		println("strHash: corrupt string header len=", len(s))
+		panic("strHash: corrupt string header")
+	}
+	h = 2166136261
+	for i := 0; i < len(s); i++ {
+		h = h ^ uint32(s[i])
+		h = h * 16777619
+	}
+	return h
+}
+
+// grow allocates the first table, or doubles it when it is three quarters full,
+// rehashing the live entries. Dead slots are dropped here.
+func (t *StrTab) grow() {
+	if len(t.keys) == 0 {
+		t.keys = []string{:8}
+		t.vals = []int32{:8}
+		t.used = []uint8{:8}
+		t.mask = 7
+		return
+	}
+	oldKeys := t.keys
+	oldVals := t.vals
+	oldUsed := t.used
+	n := int32(len(oldKeys)) * 2
+	t.keys = []string{:n}
+	t.vals = []int32{:n}
+	t.used = []uint8{:n}
+	t.mask = n - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 { t.Set(oldKeys[i], oldVals[i]) }
+	}
+}
+
+func (t *StrTab) Set(k string, v int32) {
+	// R112: a key with a length no identifier can have is a corrupted string
+	// header. Report the TABLE (by address) and the length before strHash
+	// faults on it; the caller prints its own table addresses so the address
+	// names the owner.
+	if len(k) > (1 << 24) {
+		println("STBAD table=", uint64(uintptr(unsafe.Pointer(t))), "len=", len(k))
+	}
+	if len(t.keys) == 0 || (t.count + 1) * 4 > int32(len(t.keys)) * 3 {
+		t.grow()
+	}
+	i := int32(strHash(k) & uint32(t.mask))
+	dead := int32(-1)
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 {
+			if dead >= 0 { i = dead }
+			t.keys[i] = k
+			t.vals[i] = v
+			t.used[i] = 1
+			t.count = t.count + 1
+			return
+		}
+		if u == 2 {
+			if dead < 0 { dead = i }
+		} else if t.keys[i] == k {
+			t.vals[i] = v
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+	// Unreachable while the 3/4 load factor holds: a free slot is always within
+	// the probe window. Loud rather than a silently dropped write.
+	panic("mxutil.StrTab.Set: no free slot")
+}
+
+func (t *StrTab) Get(k string) (v int32, ok bool) {
+	if len(t.keys) == 0 { return 0, false }
+	// R114: the corrupted key reaches a LOOKUP, not an insert. Report the table
+	// by address so the caller's TBLADDR dump names it.
+	if len(k) > (1 << 24) {
+		println("STBAD get table=", uint64(uintptr(unsafe.Pointer(t))), "len=", len(k))
+	}
+	i := int32(strHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 { return 0, false }
+		if u == 1 && t.keys[i] == k { return t.vals[i], true }
+		i = (i + 1) & t.mask
+	}
+	return 0, false
+}
+
+func (t *StrTab) Has(k string) (ok bool) {
+	if len(k) > (1 << 24) {
+		println("STBAD has table=", uint64(uintptr(unsafe.Pointer(t))), "len=", len(k))
+	}
+	_, ok = t.Get(k)
+	return ok
+}
+
+// Del marks the key dead. The slot is reused by a later Set, so a table that
+// churns keys accumulates tombstones until the next grow clears them.
+func (t *StrTab) Del(k string) {
+	if len(t.keys) == 0 { return }
+	i := int32(strHash(k) & uint32(t.mask))
+	for probe := int32(0); probe <= t.mask; probe++ {
+		u := t.used[i]
+		if u == 0 { return }
+		if u == 1 && t.keys[i] == k {
+			t.used[i] = 2
+			t.count = t.count - 1
+			return
+		}
+		i = (i + 1) & t.mask
+	}
+}
+
+// Clear empties the table. The slices are dropped rather than zeroed: the next
+// Set allocates fresh ones in whatever arena is current then, which is how a
+// table reused across phases belongs to the phase that uses it.
+func (t *StrTab) Clear() {
+	t.keys = nil
+	t.vals = nil
+	t.used = nil
+	t.mask = 0
+	t.count = 0
+}
+
+// Reserve makes room for n entries in the arena that is current NOW, so a
+// caller can own the backing and hand the table to a callee that fills it.
+// Without it the growth - and so the allocation - happens in the callee's frame
+// and dies with it, which is the corruption the string table replaced maps to
+// avoid (a map allocated buckets in its OWNER arena; a StrTab grows in whatever
+// frame calls Set). The caller states a bound it can justify:
+// exceeding it grows the table in the next Set's frame, which is exactly the
+// failure this exists to prevent, so the bound is part of the contract.
+func (t *StrTab) Reserve(n int32) {
+	want := int32(8)
+	for want * 3 < n * 4 { want = want * 2 }
+	if int32(len(t.keys)) >= want { return }
+	oldKeys := t.keys
+	oldVals := t.vals
+	oldUsed := t.used
+	t.keys = []string{:want}
+	t.vals = []int32{:want}
+	t.used = []uint8{:want}
+	t.mask = want - 1
+	t.count = 0
+	for i := int32(0); i < int32(len(oldKeys)); i++ {
+		if oldUsed[i] == 1 { t.Set(oldKeys[i], oldVals[i]) }
+	}
+}
+
+func (t *StrTab) Len() (n int32) { return t.count }
+
+// Slots is the table's slot count. Iteration walks the slots and keeps the keys
+// KeyAt reports: `for i := int32(0); i < t.Slots(); i++ { if k, ok :=
+// t.KeyAt(i); ok { ... } }`.
+func (t *StrTab) Slots() (n int32) { return int32(len(t.keys)) }
+
+func (t *StrTab) KeyAt(i int32) (k string, ok bool) {
+	if i < 0 || i >= int32(len(t.keys)) || t.used[i] != 1 { return "", false }
+	return t.keys[i], true
+}

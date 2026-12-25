@@ -21,7 +21,6 @@ table's own LENGTH, not the file count - a table with two files is three words
 (length, offset, offset) and file number N is read at 4*N. Written as "2" the
 second file is unreachable and the Uint32 read runs off the end.
 
-
 debug/gosym parses a Go 1.2 pclntab and answers function and line lookups.
 
 The package compiled but nothing exercised it: no test in the tree called
@@ -60,42 +59,29 @@ import (
 )
 
 // table is the pclntab under construction. The writes go through a receiver
-// because appending can move the backing array: the new HEADER has to be
-// stored where the slice is owned.
-type table struct {
-	d []byte
-}
+// because appending can move the backing array: the new HEADER has to be stored
+// where the slice is owned.
+type table struct{ d []byte }
 
-func (b *table) put8(off int32, v byte) {
-	b.d[off] = v
-}
+func (b *table) put8(off int32, v byte) { b.d[off] = v }
 
 func (b *table) put32(off int32, v uint32) {
-	for i := int32(0); i < 4; i++ {
-		b.d[off+i] = byte(v >> (8 * uint32(i)))
-	}
+	for i := int32(0); i < 4; i++ { b.d[off + i] = byte(v >> (8 * uint32(i))) }
 }
 
 func (b *table) put64(off int32, v uint64) {
-	for i := int32(0); i < 8; i++ {
-		b.d[off+i] = byte(v >> (8 * uint32(i)))
-	}
+	for i := int32(0); i < 8; i++ { b.d[off + i] = byte(v >> (8 * uint32(i))) }
 }
 
 func (b *table) putStr(off int32, s string) {
-	for i := int32(0); i < int32(len(s)); i++ {
-		b.d[off+i] = s[i]
-	}
-	b.d[off+int32(len(s))] = 0
+	for i := int32(0); i < int32(len(s)); i++ { b.d[off + i] = s[i] }
+	b.d[off + int32(len(s))] = 0
 }
 
 func build() (d []byte) {
 	d = []byte{:512}
-	for i := int32(0); i < 512; i++ {
-		d[i] = 0
-	}
+	for i := int32(0); i < 512; i++ { d[i] = 0 }
 	b := table{d: d}
-
 	// Header: magic, two zeros, quantum, pointer size.
 	b.put8(0, 0xfb)
 	b.put8(1, 0xff)
@@ -104,7 +90,6 @@ func build() (d []byte) {
 	b.put8(6, 1)
 	b.put8(7, 8)
 	b.put64(8, 2) // nfunctab
-
 	// functab: pc/funcoff pairs then the sentinel PC.
 	b.put64(0x010, 0x1000)
 	b.put64(0x018, 0x080)
@@ -112,20 +97,18 @@ func build() (d []byte) {
 	b.put64(0x028, 0x0C0)
 	b.put64(0x030, 0x1040)
 	b.put32(0x038, 0x100) // fileoff
-
-	// _func main.alpha at 0x080: entry, nameoff, args, deferreturn, pcfile, pcln.
+	// _func main.alpha at 0x080: entry, nameoff, args, deferreturn, pcfile,
+	// pcln.
 	b.put64(0x080, 0x1000)
 	b.put32(0x088, 0x180)
 	b.put32(0x090, 8)
 	b.put32(0x098, 0x1C0)
 	b.put32(0x09C, 0x1C2)
-
 	// _func main.beta at 0x0C0.
 	b.put64(0x0C0, 0x1020)
 	b.put32(0x0C8, 0x190)
 	b.put32(0x0D8, 0x1C4)
 	b.put32(0x0DC, 0x1C6)
-
 	// File table: the first word is the table's own LENGTH (a table with two
 	// files is three words: length, offset, offset) and a file number N is read
 	// at 4*N, so the pc-value programs below use 1 and 2. Getting this wrong is
@@ -134,12 +117,10 @@ func build() (d []byte) {
 	b.put32(0x100, 3)
 	b.put32(0x104, 0x1A0)
 	b.put32(0x108, 0x1B0)
-
 	b.putStr(0x180, "main.alpha")
 	b.putStr(0x190, "main.beta")
 	b.putStr(0x1A0, "alpha.mx")
 	b.putStr(0x1B0, "beta.mx")
-
 	// pc-value programs.
 	b.put8(0x1C0, 0x04)
 	b.put8(0x1C1, 0x20)
@@ -149,7 +130,6 @@ func build() (d []byte) {
 	b.put8(0x1C5, 0x20)
 	b.put8(0x1C6, 0x14)
 	b.put8(0x1C7, 0x20)
-
 	return b.d
 }
 
@@ -161,37 +141,26 @@ func main() {
 		return
 	default:
 	}
-
 	lt := gosym.NewLineTable(build(), 0x1000)
 	tbl, err := gosym.NewTable(nil, lt)
-	if err != nil {
-		panic("NewTable: " | err.Error())
-	}
+	if err != nil { panic("NewTable: " | err.Error()) }
 	if len(tbl.Funcs) != 2 {
 		panic("func count " | int32(len(tbl.Funcs)).String())
 	}
-
 	a := tbl.LookupFunc("main.alpha")
-	if a == nil {
-		panic("main.alpha not found")
-	}
+	if a == nil { panic("main.alpha not found") }
 	if a.Entry != 0x1000 || a.End != 0x1020 {
 		panic("alpha bounds " | a.Entry.String() | "-" | a.End.String())
 	}
-	if a.FrameSize != 8 {
-		panic("alpha frame size " | a.FrameSize.String())
-	}
+	if a.FrameSize != 8 { panic("alpha frame size " | a.FrameSize.String()) }
 	b := tbl.LookupFunc("main.beta")
-	if b == nil {
-		panic("main.beta not found")
-	}
+	if b == nil { panic("main.beta not found") }
 	if b.Entry != 0x1020 || b.End != 0x1040 {
 		panic("beta bounds " | b.Entry.String() | "-" | b.End.String())
 	}
 	if tbl.LookupFunc("main.nope") != nil {
 		panic("a function that is not in the table was found")
 	}
-
 	if f := tbl.PCToFunc(0x1010); f == nil || f.Sym.Name != "main.alpha" {
 		panic("PCToFunc 0x1010 did not resolve to main.alpha")
 	}
@@ -204,7 +173,6 @@ func main() {
 	if tbl.PCToFunc(0x0fff) != nil {
 		panic("PCToFunc found a function below the first entry")
 	}
-
 	file, line, fn := tbl.PCToLine(0x1004)
 	if fn == nil || file != "alpha.mx" || line != 4 {
 		panic("PCToLine 0x1004 = " | file | ":" | line.String())
@@ -214,15 +182,11 @@ func main() {
 		panic("PCToLine 0x1030 = " | file | ":" | line.String())
 	}
 	_, _, fn = tbl.PCToLine(0x2000)
-	if fn != nil {
-		panic("PCToLine resolved a pc outside the table")
-	}
-
+	if fn != nil { panic("PCToLine resolved a pc outside the table") }
 	// PCToLine on the LineTable itself is the deprecated path into the same
 	// decoder, and it must agree with the Table.
 	if lt.PCToLine(0x1004) != 4 || lt.PCToLine(0x1030) != 9 {
 		panic("LineTable.PCToLine disagrees with Table.PCToLine")
 	}
-
 	println("gosym ok")
 }

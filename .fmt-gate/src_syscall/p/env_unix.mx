@@ -1,0 +1,127 @@
+// Copyright 2010 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+
+//:build unix
+
+// Unix environment variables.
+package syscall
+
+// envStore holds the mutable environment table. It is a self-mutating type so
+// that Setenv/Unsetenv/Clearenv write through its methods instead of storing
+// into package globals after init.
+type envStore struct{
+	env map[string]int32
+	envs []string
+}
+
+envsHolder *envStore
+
+func runtime_envs() (rss []string)
+
+// in package runtime
+
+// writeEnvs and writeEnvMap allocate the table's storage INSIDE a method on the
+// self-mutating envStore, which is the only place it survives: a mutating
+// method borrows the receiver's sovereign arena, so `runtime_envs()`'s result
+// (relocated into this method's arena at return) and the map's buckets land in
+// the arena that lives as long as the process. Written in a free function they
+// land in that function's frame, which is released on return, and Getenv then
+// read a table whose memory had been given back - a dangling read that
+// segfaulted in a ten-line program (`syscall.Getenv` was unusable).
+func (e *envStore) writeEnvs() { e.envs = runtime_envs() }
+
+func (e *envStore) writeEnvMap() { e.env = map[string]int32{} }
+
+envsLoaded bool
+
+func initEnvs() {
+	if !envsLoaded {
+		envsLoaded = true
+		envsHolder.writeEnvs()
+	}
+}
+
+copyenvDone bool
+
+func initCopyenv() {
+	if copyenvDone { return }
+	copyenvDone = true
+	initEnvs()
+	envsHolder.writeEnvMap()
+	for i, s := range envsHolder.envs {
+		for j := 0; j < len(s); j++ {
+			if s[j] == '=' {
+				key := s[:j]
+				if _, ok := envsHolder.env[key]; !ok {
+					envsHolder.env[key] = i // first mention of key
+				} else {
+					// Clear duplicate keys. This permits Unsetenv to safely
+					// delete only the first item without worrying about
+					// unshadowing a later one, which might be a security
+					// problem.
+					envsHolder.envs[i] = ""
+				}
+				break
+			}
+		}
+	}
+}
+
+func Unsetenv(key string) (rerr error) {
+	initCopyenv()
+	if i, ok := envsHolder.env[key]; ok {
+		envsHolder.envs[i] = ""
+		delete(envsHolder.env, key)
+	}
+	runtimeUnsetenv(key)
+	return nil
+}
+
+func Getenv(key string) (value string, found bool) {
+	initCopyenv()
+	if len(key) == 0 { return "", false }
+	i, ok := envsHolder.env[key]
+	if !ok { return "", false }
+	s := envsHolder.envs[i]
+	for j := 0; j < len(s); j++ {
+		if s[j] == '=' { return s[j + 1:], true }
+	}
+	return "", false
+}
+
+func Setenv(key string, value string) (rerr error) {
+	initCopyenv()
+	if len(key) == 0 { return EINVAL }
+	for ki := 0; ki < len(key); ki++ {
+		if key[ki] == '=' || key[ki] == 0 { return EINVAL }
+	}
+	for vi := 0; vi < len(value); vi++ {
+		if value[vi] == 0 { return EINVAL }
+	}
+	i, ok := envsHolder.env[key]
+	kv := key | "=" | value
+	if ok { envsHolder.envs[i] = kv } else {
+		i = len(envsHolder.envs)
+		envsHolder.envs = push(envsHolder.envs, kv)
+	}
+	envsHolder.env[key] = i
+	runtimeSetenv(key, value)
+	return nil
+}
+
+func Clearenv() {
+	initCopyenv()
+	for k := range envsHolder.env { runtimeUnsetenv(k) }
+	envsHolder.env = map[string]int32{}
+	envsHolder.envs = []string{}
+}
+
+func Environ() (rss []string) {
+	initCopyenv()
+	a := []string{:0:len(envsHolder.envs)}
+	for _, e := range envsHolder.envs {
+		if e != "" { a = push(a, e) }
+	}
+	return a
+}

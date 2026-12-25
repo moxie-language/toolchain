@@ -1,0 +1,177 @@
+//:build wasm
+package runtime
+
+import "unsafe"
+
+// Arena memory for wasm32 comes from linear memory growth, not mmap.
+//
+// The platform files otherwise assume mmap/munmap and the Linux MAP_*/PROT_*
+// constants; wasm has neither. What the allocator actually needs from a region
+// is that it is contiguous, zeroed, page-aligned, and stable for the lifetime
+// of the domain - all of which `memory.grow` provides, because the new pages
+// are appended past everything already in use (data segments, stack, and
+// previously handed-out regions) and WebAssembly guarantees fresh pages are
+// zero-filled.
+//
+// Growth is never given back to the host, but it IS recycled here. The arena
+// model releases a function arena with sysUnmap and expects the address space
+// back; on native munmap provides that, on wasm the returned region was simply
+// lost, so every chained overflow region was mapped once and abandoned. The
+// NIST curve inits chained a 64MB region per overflowing frame, and memory.grow
+// failed at 64529 of 65536 pages (4 GiB) inside nistec.buildP521GeneratorTable
+// before the program had produced a byte.
+
+// arenaRootSegCap is the capacity of one ROOT segment (D17).
+//
+// Linear memory is the opposite of a native address space: memory.grow COMMITS
+// the pages, and sysUnmap can only return them to the pool, never to the host.
+// A 1 MiB root segment would therefore be 1 MiB permanently committed per
+// segment even after cleaning, so the wasm granule is one 64 KiB page.
+// codeAddrLimit is the upper bound of a plausible TEXT address on this target:
+// wasm32 addresses are one word wide, so the 64-bit literal alloc.mx used to
+// carry was an overflow and stopped this target from building.
+func codeAddrLimit() (n uintptr) { return 0xffffffff }
+
+func arenaRootSegCap() (n uintptr) { return uintptr(wasmPageSize) }
+
+// arenaDomainSegCap is the DOMAIN segment on wasm: the carved tables are ~60
+// KiB (the root region table alone is 40 KiB), so the domain root needs four
+// pages before any root data is useful.
+func arenaDomainSegCap() (n uintptr) {
+	return uintptr(4) * uintptr(wasmPageSize)
+}
+
+// arenaPhaseChainCap is the wasm overflow class of a phase scope or sovereign
+// data arena. Linear memory is committed by memory.grow and only recycled, so
+// the chain is the same 4 MiB granule the arena system already used there.
+func arenaPhaseChainCap() (n uintptr) { return uintptr(4) * 1024 * 1024 }
+
+// sysMemBump is the next free offset in linear memory. Zero means "not yet
+// initialised"; the first call seeds it from the current memory size, since all
+// memory below that is already spoken for.
+sysMemBump uintptr
+
+// sysFreeHead is the list of released regions, linked through the regions
+// themselves: a free region holds its successor at +0 and its own size at +4.
+// It is intrusive because the arena that would hold a normal list is the caller
+// - this is the layer below the allocator.
+//
+// sysFreeHdr is the size of that header. wasm32 words are four bytes, and the
+// smallest region ever mapped is one 64KiB page, so a header always fits; the
+// check is there because a smaller region could not be tracked and is leaked
+// rather than corrupted.
+sysFreeHdr = uintptr(8)
+
+sysFreeHead uintptr
+
+func sysFreeNext(base uintptr) (p *uintptr) {
+	p = (*uintptr)(unsafe.Pointer(base))
+	return p
+}
+
+func sysFreeSize(base uintptr) (p *uintptr) {
+	p = (*uintptr)(unsafe.Pointer(base + sysFreeHdr / 2))
+	return p
+}
+
+// sysFreePut pushes a released region onto the free list.
+func sysFreePut(base uintptr, size uintptr) {
+	if base == 0 || size < sysFreeHdr { return }
+	*sysFreeNext(base) = sysFreeHead
+	*sysFreeSize(base) = size
+	sysFreeHead = base
+}
+
+// sysFreeTake unlinks and returns the first free region of at least size bytes,
+// splitting the tail back out so a live small arena does not pin a whole 64MB
+// chain region. Returns 0 if no region fits.
+func sysFreeTake(size uintptr) (out uintptr) {
+	prev := uintptr(0)
+	cur := sysFreeHead
+	for cur != 0 {
+		next := *sysFreeNext(cur)
+		avail := *sysFreeSize(cur)
+		if avail >= size {
+			if prev == 0 { sysFreeHead = next } else {
+				*sysFreeNext(prev) = next
+			}
+			if avail - size >= sysFreeHdr {
+				sysFreePut(cur + size, avail - size)
+			}
+			return cur
+		}
+		prev = cur
+		cur = next
+	}
+	return 0
+}
+
+// sysMap returns a zeroed, 64 KiB-aligned region of size bytes, or nil if
+// linear memory could not be grown.
+func sysMap(size uintptr) (res unsafe.Pointer) {
+	if size == 0 { return nil }
+	size = (size + uintptr(wasmPageSize) - 1) &^ (uintptr(wasmPageSize) - 1)
+	reused := sysFreeTake(size)
+	if reused != 0 {
+		// The region held a free-list header and whatever the released arena
+		// last contained. A region from memory.grow is zero, so a recycled one
+		// must be made to look the same.
+		memzero(unsafe.Pointer(reused), size)
+		return unsafe.Pointer(reused)
+	}
+	pages := int32(size / uintptr(wasmPageSize))
+	if sysMemBump == 0 {
+		sysMemBump = uintptr(wasm_memory_size(0)) * uintptr(wasmPageSize)
+	}
+	prev := wasm_memory_grow(0, pages)
+	if prev < 0 { return nil }
+	base := sysMemBump
+	sysMemBump = base + size
+	// memory.grow returns the previous page count, so the pages this call added
+	// start exactly at prev*wasmPageSize. A bump cursor that does not agree
+	// means the cursor was seeded after something else already grew memory,
+	// which would hand out overlapping regions - fail loud rather than corrupt
+	// the heap.
+	if uintptr(prev) * uintptr(wasmPageSize) != base {
+		runtimePanic("wasm: memory.grow overtook the region cursor")
+	}
+	return unsafe.Pointer(base)
+}
+
+// sysMapShared is sysMap: there is no second address space to share with.
+// A wasm domain has no fork, so "shared" memory is just memory.
+func sysMapShared(size uintptr) (out unsafe.Pointer) { return sysMap(size) }
+
+// sysUnmap releases a region for reuse. Linear memory cannot be returned to the
+// host, so release means the pages go back on the free list for the next sysMap
+// instead of disappearing from it.
+//
+// The size is rounded up to a page because that is what sysMap actually took
+// from linear memory: an ArenaNew region is 4KiB-aligned but sysMap grows whole
+// 64KiB pages for it, and the round-up recovers the tail that the arena's own
+// capacity does not count.
+func sysUnmap(p unsafe.Pointer, size uintptr) {
+	size = (size + uintptr(wasmPageSize) - 1) &^ (uintptr(wasmPageSize) - 1)
+	sysFreePut(uintptr(p), size)
+}
+
+// InitCShared initializes the runtime for c-shared mode, where main() never
+// runs and the first exported function must bring the domain up. The unix
+// implementation lives in runtime_unix.mx and also sets up epoll and the
+// secure-allocator lockdown fd, neither of which exists on wasm; the domain
+// root and package inits are what the exported entry points actually need.
+csharedInitDone bool
+
+func InitCShared() {
+	if csharedInitDone { return }
+	csharedInitDone = true
+	ensureDomainVars()
+	allocateHeap()
+	initRand()
+	initAll()
+}
+// MoxieWrite lives in runtime_wasm.mx, next to fd_write: on wasm the
+// descriptors are WASI's, so a diagnostic written to fd 2 does reach the host.
+
+// MoxieRead lives in runtime_wasm.mx, next to fd_read: wasm descriptors are
+// WASI's, so fd 0 is real stdin.

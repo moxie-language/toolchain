@@ -82,7 +82,9 @@ methods, and method fields within struct/interface definitions.
 
 ## 6. Blank Lines
 
-- One blank line between top-level declarations
+- One blank line between top-level declarations, except a run of package-scope
+  bindings: those stay contiguous unless the source separates them with a blank
+  line, so a table of constants reads as a table and hand grouping survives
 - No blank line after opening `{` or before closing `}`
 - Optional single blank line within a function body to separate logical sections
 
@@ -140,7 +142,10 @@ resets alignment.
 
 ## 9. Line Width
 
-80 columns is the hard threshold for the single-line rule. Lines in multi-line
+80 columns is the hard threshold for the single-line rule, and the rule covers
+every brace construct: an if or for body, a func body, a struct, an interface. A
+struct or interface whose fields or methods fit prints as
+`type point struct{ x int32; y int32 }`, one line. Lines in multi-line
 form should also target 80 columns but this is not enforced mechanically - the
 formatter only uses 80 as the single-line/multi-line decision boundary.
 

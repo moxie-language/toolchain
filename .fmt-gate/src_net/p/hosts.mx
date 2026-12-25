@@ -1,0 +1,142 @@
+// Copyright 2009 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be found
+// in the LICENSE file.
+package net
+
+import (
+	"errors"
+	"internal/bytealg"
+	"io/fs"
+	"net/netip"
+	"time"
+)
+
+cacheMaxAge = 5 * time.Second
+
+func parseLiteralIP(addr string) (rs string) {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil { return "" }
+	return ip.String()
+}
+
+type byName struct{
+	addrs [][]byte
+	canonicalName string
+}
+
+// hostsCache is the parsed /etc/hosts cache. It is reached through a pointer so
+// the cache is filled by mutating the object, never by rebinding the package
+// variable: a package variable is immutable outside init.
+type hostsCache struct{
+	byName map[string]byName
+	byAddr map[string][][]byte
+	expire time.Time
+	path string
+	mtime time.Time
+	size int64
+}
+
+// Key for the list of literal IP addresses must be a host name. It would be
+// part of DNS labels, a FQDN or an absolute FQDN.
+// For now the key is converted to lower case for convenience.
+
+// Key for the list of host names must be a literal IP address including IPv6
+// address with zone identifier.
+// We don't support old-classful IP address notation.
+
+// hosts is the cache the lookup path fills on first use.
+hosts *hostsCache = &hostsCache{}
+
+// readHosts refreshes the package-level hosts cache. The cache outlives this
+// call, so the maps and every key, value and address slice they hold are built
+// once and lives for the process: it is initialised from the startup path, so
+// its maps are part of the program's own state and nothing it holds outlives
+// the value.
+func readHosts() {
+	now := time.Now()
+	hp := hostsFilePath()
+	if now.Before(hosts.expire) && hosts.path == hp && len(hosts.byName) > 0 {
+		return
+	}
+	mtime, size, err := stat(hp)
+	if err == nil && hosts.path == hp && hosts.mtime.Equal(mtime) && hosts.size == size {
+		hosts.expire = now.Add(cacheMaxAge)
+		return
+	}
+	hs := map[string]byName{}
+	is := map[string][][]byte{}
+	file1, err := open(hp)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, fs.ErrPermission) {
+			return
+		}
+	}
+	if file1 != nil {
+		defer file1.close()
+		for line, ok2 := file1.readLine(); ok2; line, ok2 = file1.readLine() {
+			if i := bytealg.IndexByteString(line, '#'); i >= 0 {
+				// Discard comments.
+				line = line[0:i]
+			}
+			f := getFields(line)
+			if len(f) < 2 { continue }
+			addr := parseLiteralIP(f[0])
+			if addr == "" { continue }
+			var canonical string
+			for i := 1; i < len(f); i++ {
+				name := absDomainName(f[i])
+				h := []byte(f[i])
+				lowerASCIIBytes(h)
+				key := absDomainName(string(h))
+				if i == 1 { canonical = key }
+				is[addr] = push(is[addr], name)
+				if v, ok1 := hs[key]; ok1 {
+					hs[key] = byName{addrs: push(v.addrs, addr), canonicalName: v.canonicalName}
+					continue
+				}
+				hs[key] = byName{addrs: [][]byte{addr}, canonicalName: canonical}
+			}
+		}
+	}
+	// Update the data cache.
+	hosts.expire = now.Add(cacheMaxAge)
+	hosts.path = hp
+	hosts.byName = hs
+	hosts.byAddr = is
+	hosts.mtime = mtime
+	hosts.size = size
+}
+
+// lookupStaticHost looks up the addresses and the canonical name for the given
+// host from /etc/hosts.
+func lookupStaticHost(host string) (rbyte [][]byte, rs string) {
+	readHosts()
+	if len(hosts.byName) != 0 {
+		if hasUpperCase(host) {
+			lowerHost := []byte(host)
+			lowerASCIIBytes(lowerHost)
+			host = string(lowerHost)
+		}
+		if byName1, ok := hosts.byName[absDomainName(host)]; ok {
+			ipsCp := [][]byte{:len(byName1.addrs)}
+			copy(ipsCp, byName1.addrs)
+			return ipsCp, byName1.canonicalName
+		}
+	}
+	return nil, ""
+}
+
+// lookupStaticAddr looks up the hosts for the given address from /etc/hosts.
+func lookupStaticAddr(addr string) (rbyte [][]byte) {
+	readHosts()
+	addr = parseLiteralIP(addr)
+	if addr == "" { return nil }
+	if len(hosts.byAddr) != 0 {
+		if hosts1, ok := hosts.byAddr[addr]; ok {
+			hostsCp := [][]byte{:len(hosts1)}
+			copy(hostsCp, hosts1)
+			return hostsCp
+		}
+	}
+	return nil
+}

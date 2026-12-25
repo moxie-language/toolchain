@@ -1,0 +1,472 @@
+// mxcore is the nano-Moxie core checker.
+//
+// It scans Moxie source as a token stream and counts the four constructs the
+// nano core removes: type parameters, interface types, map types and fixed
+// array types. It is a lexical census, not an AST walk: comments and string
+// literals are skipped, and the rules are the ones below. It has no dependency
+// on the compiler's packages, so it builds and runs under the bootstrap at the
+// fixpoint commit.
+//
+// Usage:
+//
+// 	mxcore [-gate] [-md] [path ...]
+//
+// A path is a .mx file or a directory searched recursively for .mx files
+// (dot-directories and "tmp" are skipped). With no path the default is
+// _mxc_stage4, the compiler's own source. -gate exits 1 when the total is not
+// zero; that is the M1-M5 gate. -md prints the table as markdown, which is how
+// docs/core-census.md is regenerated.
+//
+// Columns and rules:
+//
+// 	tparam a type or func declaration carrying a type-parameter list. It is 	
+// recognised at brace depth zero on a line start: `type Name[` and 	 `func
+// [receiver] Name[`. One site per declaration, not per 	 parameter; a generic
+// *use* (List[T]) is not a site.
+// 	iface the interface keyword. It is reserved, so every occurrence is an 	
+// interface type literal or declaration.
+// 	map a map type: the map keyword followed by its key bracket.
+// 	unsafe a qualified reference to unsafe (`unsafe.Pointer`, `unsafe.Sizeof`).
+// 	runtime a qualified reference to runtime (`runtime.ArenaAlloc`). Together 	
+// these are the trusted base: the static layout machine and the 	 dynamic
+// execution machine, the two layers below the language. They 	 are counted, not
+// removed, and total() does not include them - a 	 rise is a design event, so
+// the number must stay flat or fall.
+// 	array a fixed-length array type [N]T: a bracket whose content is non-empty 	
+// and whose closing bracket is followed on the same line by a token 	 that
+// starts a type (identifier or `*`). A following `[` counts only 	 when the
+// closed bracket held a numeric length, so `a[i][j]` is not 	 an array and
+// `[3][4]int` is. The key bracket of a map type and the 	 bracket of a
+// type-parameter list are excluded; `[]T` is a slice and 	 is not counted.
+package main
+
+import (
+	"os"
+)
+
+enum (
+	kEOF int32 = iota
+	kIdent
+	kNumber
+	kString
+	kPunct
+)
+
+type tally struct{
+	tparam int32
+	iface int32
+	maps int32
+	array int32
+	unsafeSites int32
+	runtimeSites int32
+}
+
+// The trusted base: qualified references to the two layers below the language.
+// Not part of total() - nothing here is removed - but counted because a RISE is
+// a design event, not a refactor.
+type row struct{
+	path string
+	n tally
+}
+
+func (t *tally) total() (n int32) {
+	return t.tparam + t.iface + t.maps + t.array
+}
+
+func add(dst *tally, s tally) {
+	dst.tparam += s.tparam
+	dst.iface += s.iface
+	dst.maps += s.maps
+	dst.array += s.array
+	dst.unsafeSites += s.unsafeSites
+	dst.runtimeSites += s.runtimeSites
+}
+
+func fail(msg string) {
+	os.Stderr.WriteString("mxcore: " | msg | "\n")
+	os.Exit(2)
+}
+
+func out(s string) { os.Stdout.WriteString(s | "\n") }
+
+// itoa is local so the census does not depend on the stringer build tag.
+func itoa(n int32) (s string) {
+	if n == 0 { return "0" }
+	neg := false
+	u := n
+	if u < 0 {
+		neg = true
+		u = -u
+	}
+	b := []byte{:12}
+	i := int32(12)
+	for u > 0 {
+		i--
+		b[i] = byte(u % 10 + 48)
+		u = u / 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return b[i:]
+}
+
+func spaces(n int32) (s string) {
+	if n <= 0 { return "" }
+	b := []byte{:n}
+	for i := int32(0); i < n; i++ { b[i] = ' ' }
+	return b
+}
+
+func padRight(s string, w int32) (r string) {
+	return s | spaces(w - int32(len(s)))
+}
+
+func padLeft(s string, w int32) (r string) {
+	return spaces(w - int32(len(s))) | s
+}
+
+func endsWith(s string, suf string) (ok bool) {
+	if int32(len(suf)) > int32(len(s)) { return false }
+	off := int32(len(s)) - int32(len(suf))
+	for i := int32(0); i < int32(len(suf)); i++ {
+		if s[off + i] != suf[i] { return false }
+	}
+	return true
+}
+
+func isIdentStart(c byte) (ok bool) {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isIdentChar(c byte) (ok bool) {
+	return isIdentStart(c) || (c >= '0' && c <= '9')
+}
+
+func isNumberChar(c byte) (ok bool) {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '.'
+}
+
+// identIs compares a token's bytes to word without copying them.
+func identIs(src []byte, t tok, word string) (ok bool) {
+	if t.end - t.start != int32(len(word)) { return false }
+	for i := int32(0); i < int32(len(word)); i++ {
+		if src[t.start + i] != word[i] { return false }
+	}
+	return true
+}
+
+type lexer struct{
+	src []byte
+	n int32
+	pos int32
+	atLineStart bool
+}
+
+type tok struct{
+	kind int32
+	ch byte
+	start int32
+	end int32
+	bol bool
+}
+
+// next returns the next token. Comments and whitespace are skipped; a token
+// after a newline carries bol, which is how a top-level declaration is told
+// from a type or func literal on the same line.
+func next(lx *lexer) (t tok) {
+	src := lx.src
+	n := lx.n
+	for lx.pos < n {
+		cc := src[lx.pos]
+		if cc == ' ' || cc == '\t' || cc == '\r' {
+			lx.pos++
+			continue
+		}
+		if cc == '\n' {
+			lx.pos++
+			lx.atLineStart = true
+			continue
+		}
+		if cc == '/' && lx.pos + 1 < n {
+			d := src[lx.pos + 1]
+			if d == '/' {
+				lx.pos += 2
+				for lx.pos < n && src[lx.pos] != '\n' { lx.pos++ }
+				continue
+			}
+			if d == '*' {
+				lx.pos += 2
+				for lx.pos + 1 < n && !(src[lx.pos] == '*' && src[lx.pos + 1] == '/') {
+					if src[lx.pos] == '\n' { lx.atLineStart = true }
+					lx.pos++
+				}
+				if lx.pos + 1 < n { lx.pos += 2 } else { lx.pos = n }
+				continue
+			}
+		}
+		break
+	}
+	t.bol = lx.atLineStart
+	t.start = lx.pos
+	t.end = lx.pos
+	if lx.pos >= n {
+		t.kind = kEOF
+		return
+	}
+	lx.atLineStart = false
+	c := src[lx.pos]
+	if isIdentStart(c) {
+		lx.pos++
+		for lx.pos < n && isIdentChar(src[lx.pos]) { lx.pos++ }
+		t.kind = kIdent
+		t.end = lx.pos
+		return
+	}
+	if c >= '0' && c <= '9' {
+		lx.pos++
+		for lx.pos < n && isNumberChar(src[lx.pos]) { lx.pos++ }
+		t.kind = kNumber
+		t.end = lx.pos
+		return
+	}
+	if c == '"' || c == '\'' {
+		q := c
+		lx.pos++
+		for lx.pos < n {
+			d := src[lx.pos]
+			if d == '\\' && lx.pos + 1 < n {
+				lx.pos += 2
+				continue
+			}
+			if d == q {
+				lx.pos++
+				break
+			}
+			if d == '\n' { break }
+			lx.pos++
+		}
+		t.kind = kString
+		t.end = lx.pos
+		return
+	}
+	if c == '`' {
+		lx.pos++
+		for lx.pos < n && src[lx.pos] != '`' { lx.pos++ }
+		if lx.pos < n { lx.pos++ }
+		t.kind = kString
+		t.end = lx.pos
+		return
+	}
+	lx.pos++
+	t.kind = kPunct
+	t.ch = c
+	t.end = lx.pos
+	return
+}
+
+// scanFile counts one file. The lexer state, the bracket stack and the small
+// declaration state machine all live in this frame; no token text is retained.
+func scanFile(path string, t *tally) {
+	data, err := os.ReadFile(path)
+	if err != nil { fail(path | ": " | err.Error()) }
+	lx := lexer{src: data, n: int32(len(data))}
+	// Bracket kinds: 0 normal, 1 type-parameter list, 2 map key.
+	// A normal bracket is an array candidate when it closes unless it was
+	// empty; the next token decides whether its close was followed by a type.
+	var brackets []int32
+	prevCh := byte(0)
+	prevDot := false
+	// pendingTrust: 0 none, 1 after `unsafe`, 2 after `runtime`. The next token
+	// decides - a `.` is a qualified reference.
+	pendingTrust := int32(0)
+	prevWasMap := false
+	arrayCandidate := false
+	candidateLen := false
+	justOpened := false
+	nextBracket := int32(0)
+	brace := int32(0)
+	// tp: 0 idle, 1 after type, 2 after func, 3 expect '[', 4 in receiver, 5
+	// after receiver.
+	tp := int32(0)
+	recv := int32(0)
+	for  {
+		tk := next(&lx)
+		if tk.kind == kEOF { break }
+		if pendingTrust != 0 {
+			if tk.kind == kPunct && tk.ch == '.' {
+				if pendingTrust == 1 { t.unsafeSites++ } else {
+					t.runtimeSites++
+				}
+			}
+			pendingTrust = 0
+		}
+		if arrayCandidate {
+			arrayCandidate = false
+			// A type follows on the same line. A token that starts a new line
+			// is a new statement (Moxie inserts the semicolon), so an index at
+			// the end of a line is not an array type. A following '[' is an
+			// array only when the closed bracket held a numeric length: in
+			// `a[i][j]` it is a second index, in `[3][4]int` it is an array of
+			// arrays.
+			ok := tk.kind == kIdent || (tk.kind == kPunct && tk.ch == '*')
+			if !ok && tk.kind == kPunct && tk.ch == '[' && candidateLen {
+				ok = true
+			}
+			if !tk.bol && ok { t.array++ }
+		}
+		if justOpened {
+			justOpened = false
+			// A bracket whose first token is a number holds a length, so a
+			// following bracket is an element type; `a[i][j]` keeps flag 0.
+			if tk.kind == kNumber && len(brackets) > 0 && brackets[len(brackets) - 1] == 0 {
+				brackets[len(brackets) - 1] = 5
+			}
+		}
+		if prevWasMap && tk.kind == kPunct && tk.ch == '[' {
+			t.maps++
+			nextBracket = 2
+		}
+		prevWasMap = tk.kind == kIdent && identIs(data, tk, "map")
+		if tk.kind == kIdent && identIs(data, tk, "interface") { t.iface++ }
+		// A SELECTOR named unsafe or runtime (x.unsafe) is not a reference to
+		// the layer, so a preceding dot excludes it.
+		if tk.kind == kIdent && !prevDot {
+			if identIs(data, tk, "unsafe") { pendingTrust = 1 } else if identIs(data, tk, "runtime") {
+				pendingTrust = 2
+			}
+		}
+		if tp == 0 {
+			if tk.kind == kIdent && tk.bol && brace == 0 {
+				if identIs(data, tk, "type") { tp = 1 } else if identIs(data, tk, "func") {
+					tp = 2
+				}
+			}
+		} else if tp == 1 {
+			if tk.kind == kIdent { tp = 3 } else { tp = 0 }
+		} else if tp == 2 {
+			if tk.kind == kPunct && tk.ch == '(' {
+				tp = 4
+				recv = 1
+			} else if tk.kind == kIdent { tp = 3 } else { tp = 0 }
+		} else if tp == 4 {
+			if tk.kind == kPunct && tk.ch == '(' { recv++ } else if tk.kind == kPunct && tk.ch == ')' {
+				recv--
+				if recv == 0 { tp = 5 }
+			}
+		} else if tp == 5 {
+			if tk.kind == kIdent { tp = 3 } else { tp = 0 }
+		} else if tp == 3 {
+			if tk.kind == kPunct && tk.ch == '[' {
+				t.tparam++
+				nextBracket = 1
+			}
+			tp = 0
+		}
+		if tk.kind == kPunct {
+			if tk.ch == '[' {
+				brackets = push(brackets, nextBracket)
+				justOpened = true
+				nextBracket = 0
+			} else if tk.ch == ']' {
+				flag := int32(0)
+				if len(brackets) > 0 {
+					flag = brackets[len(brackets) - 1]
+					brackets = brackets[:len(brackets) - 1]
+				}
+				if (flag == 0 || flag == 5) && prevCh != '[' {
+					arrayCandidate = true
+					candidateLen = flag == 5
+				}
+			} else if tk.ch == '{' { brace++ } else if tk.ch == '}' {
+				if brace > 0 { brace-- }
+			}
+		}
+		prevCh = 0
+		prevDot = false
+		if tk.kind == kPunct {
+			prevCh = tk.ch
+			prevDot = tk.ch == '.'
+		}
+	}
+}
+
+// collect appends every .mx file under path to out. os.ReadDir sorts by name,
+// so the table order is stable across runs.
+func collect(path string, outv *[]string) {
+	info, err := os.Stat(path)
+	if err != nil { fail(path | ": " | err.Error()) }
+	if !info.IsDir() {
+		if endsWith(path, ".mx") { *outv = push(*outv, path) }
+		return
+	}
+	ents, err := os.ReadDir(path)
+	if err != nil { fail(path | ": " | err.Error()) }
+	for i := int32(0); i < int32(len(ents)); i++ {
+		name := ents[i].Name()
+		if name == "" || name == "tmp" || name[0] == '.' { continue }
+		p := path | "/" | name
+		if ents[i].IsDir() { collect(p, outv) } else if endsWith(name, ".mx") {
+			*outv = push(*outv, p)
+		}
+	}
+}
+
+func printTable(rows []row, total tally, md bool) {
+	width := int32(44)
+	if md {
+		out("| file | tparam | iface | map | array | unsafe | runtime | total |")
+		out("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+	} else {
+		out("core census: " | itoa(int32(len(rows))) | " files")
+		out(padRight("file", width) | padLeft("tparam", 7) | padLeft("iface", 7) | padLeft("map", 7) | padLeft("array", 7) | padLeft("unsafe", 7) | padLeft("runtime", 8) | padLeft("total", 7))
+	}
+	for i := int32(0); i < int32(len(rows)); i++ {
+		r := rows[i]
+		if md {
+			out("| " | r.path | " | " | itoa(r.n.tparam) | " | " | itoa(r.n.iface) | " | " | itoa(r.n.maps) | " | " | itoa(r.n.array) | " | " | itoa(r.n.unsafeSites) | " | " | itoa(r.n.runtimeSites) | " | " | itoa(r.n.total()) | " |")
+		} else {
+			out(padRight(r.path, width) | padLeft(itoa(r.n.tparam), 7) | padLeft(itoa(r.n.iface), 7) | padLeft(itoa(r.n.maps), 7) | padLeft(itoa(r.n.array), 7) | padLeft(itoa(r.n.unsafeSites), 7) | padLeft(itoa(r.n.runtimeSites), 8) | padLeft(itoa(r.n.total()), 7))
+		}
+	}
+	if md {
+		out("| **TOTAL** | " | itoa(total.tparam) | " | " | itoa(total.iface) | " | " | itoa(total.maps) | " | " | itoa(total.array) | " | " | itoa(total.unsafeSites) | " | " | itoa(total.runtimeSites) | " | " | itoa(total.total()) | " |")
+	} else {
+		out(padRight("TOTAL", width) | padLeft(itoa(total.tparam), 7) | padLeft(itoa(total.iface), 7) | padLeft(itoa(total.maps), 7) | padLeft(itoa(total.array), 7) | padLeft(itoa(total.unsafeSites), 7) | padLeft(itoa(total.runtimeSites), 8) | padLeft(itoa(total.total()), 7))
+	}
+}
+
+func main() {
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
+	var paths []string
+	gate := false
+	md := false
+	got := false
+	args := os.Args
+	for i := int32(1); i < int32(len(args)); i++ {
+		a := args[i]
+		if a == "-gate" { gate = true } else if a == "-md" { md = true } else if len(a) > 0 && a[0] == '-' {
+			fail("unknown flag " | a)
+		} else {
+			collect(a, &paths)
+			got = true
+		}
+	}
+	if !got { collect("_mxc_stage4", &paths) }
+	if len(paths) == 0 { fail("no .mx files found") }
+	var rows []row
+	var total tally
+	for i := int32(0); i < int32(len(paths)); i++ {
+		var t tally
+		scanFile(paths[i], &t)
+		rows = push(rows, row{paths[i], t})
+		add(&total, t)
+	}
+	printTable(rows, total, md)
+	if gate && total.total() > 0 { os.Exit(1) }
+}

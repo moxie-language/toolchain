@@ -1,35 +1,28 @@
 // A slice of POINTERS across a channel, which is the shape R53 did not cover:
-// that fix gave a local channel a channel-owned arena so a MAP crossed as a copy,
-// and the same question applies to every pointer the codec walks. Four things are
-// pinned here, because a codec can get any of them wrong independently:
+// that fix gave a local channel a channel-owned arena so a MAP crossed as a
+// copy, and the same question applies to every pointer the codec walks. Four
+// things are pinned here, because a codec can get any of them wrong
+// independently:
 //
-//   1. the receiver gets its own copies (mutating them does not reach the sender)
-//   2. a pointer INSIDE a struct element is copied with it
-//   3. a slice nested in a struct is copied with the struct
-//   4. POINTER IDENTITY survives: two elements that shared one object still share
-//      one object on the far side, and two distinct objects stay distinct
+// 1. the receiver gets its own copies (mutating them does not reach the sender)
+// 2. a pointer INSIDE a struct element is copied with it 3. a slice nested in a
+// struct is copied with the struct 4. POINTER IDENTITY survives: two elements
+// that shared one object still share one object on the far side, and two
+// distinct objects stay distinct
 //
 // and the same holds across a spawn boundary, which is a different code path
 // (the shared ring, not the local queue).
 //:feature combo
 package main
 
-type Leaf struct {
-	N int32
-}
+type Leaf struct{ N int32 }
 
-type Holder struct {
-	P *Leaf
-	V int32
-}
+type Holder struct{ P *Leaf; V int32 }
 
-type Box struct {
-	Items []*Leaf
-	Name  []byte
-}
+type Box struct{ Items []*Leaf; Name []byte }
 
 func worker(in chan []*Leaf, out chan int32) (closed chan struct{}) {
-	for {
+	for  {
 		select {
 		case <-closed:
 			return closed
@@ -46,7 +39,6 @@ func main() {
 		return
 	default:
 	}
-
 	// 1. a slice of pointers, local channel
 	a := &Leaf{N: 1}
 	b := &Leaf{N: 2}
@@ -56,7 +48,6 @@ func main() {
 	got[0].N = 99
 	got[1].N = 88
 	println("slice-of-ptr", a.N, b.N, got[0].N, got[1].N)
-
 	// 2. a slice of structs, each holding a pointer
 	hs := []Holder{{P: &Leaf{N: 3}, V: 30}, {P: &Leaf{N: 4}, V: 40}}
 	chh := chan []Holder{}
@@ -65,7 +56,6 @@ func main() {
 	gh[0].P.N = 77
 	gh[1].V = 66
 	println("slice-of-struct-with-ptr", hs[0].P.N, hs[1].V, gh[0].P.N, gh[1].V)
-
 	// 3. a struct holding a slice of pointers and its own text
 	box := Box{Items: []*Leaf{{N: 5}, {N: 6}}, Name: []byte("box")}
 	chb := chan Box{}
@@ -74,7 +64,6 @@ func main() {
 	gb.Items[0].N = 55
 	gb.Name[0] = 'X'
 	println("struct-with-slice", box.Items[0].N, string(box.Name), gb.Items[0].N, string(gb.Name))
-
 	// 4. pointer identity: one object shared by two elements, then two distinct
 	shared := &Leaf{N: 7}
 	chi := chan []*Leaf{}
@@ -86,7 +75,6 @@ func main() {
 	chd <- []*Leaf{{N: 8}, {N: 9}}
 	gd := <-chd
 	println("identity-distinct", gd[0] != gd[1], gd[0].N, gd[1].N)
-
 	// 4b. the same containers the other way round: a map of slices of pointers,
 	// and a slice of maps. The codec walks both; neither had a fixture.
 	leaf := &Leaf{N: 11}
@@ -104,7 +92,6 @@ func main() {
 	gs := <-chs
 	gs[0][1] = 77
 	println("slice-of-map", inner[1], gs[0][1])
-
 	// 5. the same across a spawn boundary
 	sa := &Leaf{N: 10}
 	in := chan []*Leaf{}
