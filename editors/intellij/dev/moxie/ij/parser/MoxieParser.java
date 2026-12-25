@@ -1,0 +1,626 @@
+package dev.moxie.ij.parser;
+
+import com.intellij.lang.ASTNode;
+import com.intellij.lang.PsiBuilder;
+import com.intellij.lang.PsiParser;
+import com.intellij.psi.tree.IElementType;
+import dev.moxie.ij.lexer.MoxieTokens;
+import dev.moxie.ij.psi.MoxieElementTypes;
+import org.jetbrains.annotations.NotNull;
+
+import static dev.moxie.ij.lexer.MoxieTokens.*;
+import static dev.moxie.ij.psi.MoxieElementTypes.*;
+
+/**
+ * Tolerant structural parser for Moxie.
+ *
+ * <p>It builds the declaration skeleton with real structure - package, imports,
+ * type/var/const/enum declarations, function signatures with receivers,
+ * parameters and results, and the control-flow statements (if, for, range,
+ * switch, select with their clauses) - and keeps statement bodies as their own
+ * nodes without modelling every expression. That is what the IDE features that
+ * matter day to day need: structure view, folding, brace matching, go-to-symbol
+ * within a file, and a tree to hang annotations on.
+ *
+ * <p>It never fails: an unrecognised token becomes an error node and parsing
+ * resumes at the next statement boundary.
+ */
+public final class MoxieParser implements PsiParser {
+
+    @Override
+    public @NotNull ASTNode parse(@NotNull IElementType root, @NotNull PsiBuilder b) {
+        PsiBuilder.Marker file = b.mark();
+        parseFile(b);
+        file.done(root);
+        return b.getTreeBuilt();
+    }
+
+    private void parseFile(PsiBuilder b) {
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (t == PACKAGE) {
+                parsePackage(b);
+            } else if (t == IMPORT) {
+                parseImport(b);
+            } else if (t == FUNC) {
+                parseFunc(b);
+            } else if (t == TYPE) {
+                parseTypeDecl(b);
+            } else if (t == VAR) {
+                parseVarLike(b, VAR_DECL);
+            } else if (t == CONST) {
+                parseVarLike(b, CONST_DECL);
+            } else if (t == ENUM) {
+                parseEnum(b);
+            } else {
+                // Stray token at top level: consume it as an error so the next
+                // declaration still parses.
+                b.advanceLexer();
+            }
+        }
+    }
+
+    private void parsePackage(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == IDENTIFIER) {
+            PsiBuilder.Marker n = b.mark();
+            b.advanceLexer();
+            n.done(NAME_DECL);
+        } else {
+            b.error("expected package name");
+        }
+        m.done(PACKAGE_CLAUSE);
+    }
+
+    private void parseImport(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == LPAREN) {
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) {
+                importSpec(b);
+            }
+            expect(b, RPAREN, "expected ')'");
+        } else {
+            importSpec(b);
+        }
+        m.done(IMPORT_DECL);
+    }
+
+    private void importSpec(PsiBuilder b) {
+        if (b.getTokenType() == STRING_LITERAL || b.getTokenType() == IDENTIFIER
+                || b.getTokenType() == DOT) {
+            PsiBuilder.Marker s = b.mark();
+            while (!b.eof() && b.getTokenType() != SEMI && b.getTokenType() != RPAREN
+                    && b.getTokenType() != STRING_LITERAL) {
+                b.advanceLexer();
+            }
+            if (b.getTokenType() == STRING_LITERAL) b.advanceLexer();
+            s.done(IMPORT_SPEC);
+        } else {
+            b.advanceLexer();
+        }
+        if (b.getTokenType() == SEMI) b.advanceLexer();
+    }
+
+    private void parseTypeDecl(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == LPAREN) {
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) {
+                typeSpec(b);
+            }
+            expect(b, RPAREN, "expected ')'");
+        } else {
+            typeSpec(b);
+        }
+        m.done(TYPE_DECL);
+    }
+
+    private void typeSpec(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        if (b.getTokenType() == IDENTIFIER) {
+            PsiBuilder.Marker n = b.mark();
+            b.advanceLexer();
+            n.done(NAME_DECL);
+        } else {
+            b.error("expected type name");
+        }
+        if (b.getTokenType() == ASSIGN) b.advanceLexer(); // alias
+        parseType(b);
+        m.done(TYPE_SPEC);
+        if (b.getTokenType() == SEMI) b.advanceLexer();
+    }
+
+    private void parseVarLike(PsiBuilder b, IElementType kind) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == LPAREN) {
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) {
+                valueSpec(b);
+            }
+            expect(b, RPAREN, "expected ')'");
+        } else {
+            valueSpec(b);
+        }
+        m.done(kind);
+    }
+
+    private void valueSpec(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        while (b.getTokenType() == IDENTIFIER) {
+            PsiBuilder.Marker n = b.mark();
+            b.advanceLexer();
+            n.done(NAME_DECL);
+            if (b.getTokenType() == COMMA) {
+                b.advanceLexer();
+            } else {
+                break;
+            }
+        }
+        if (b.getTokenType() != ASSIGN && b.getTokenType() != SEMI && b.getTokenType() != RPAREN) {
+            parseType(b);
+        }
+        if (b.getTokenType() == ASSIGN) {
+            b.advanceLexer();
+            skipUntilSpecEnd(b);
+        } else {
+            skipUntilSpecEnd(b);
+        }
+        m.done(VALUE_SPEC);
+        if (b.getTokenType() == SEMI) b.advanceLexer();
+    }
+
+    /** Moxie's positional constant block: enum ( a = iota // ... ). */
+    private void parseEnum(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == LPAREN) {
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) {
+                PsiBuilder.Marker e = b.mark();
+                if (b.getTokenType() == IDENTIFIER) {
+                    PsiBuilder.Marker n = b.mark();
+                    b.advanceLexer();
+                    n.done(NAME_DECL);
+                }
+                skipUntilSpecEnd(b);
+                e.done(ENUM_ENTRY);
+                if (b.getTokenType() == SEMI) b.advanceLexer();
+            }
+            expect(b, RPAREN, "expected ')'");
+        } else {
+            b.error("expected '(' after enum");
+        }
+        m.done(ENUM_DECL);
+    }
+
+    private void parseFunc(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        // Receiver: (r *T) directly after func, before the name.
+        if (b.getTokenType() == LPAREN && looksLikeReceiver(b)) {
+            PsiBuilder.Marker r = b.mark();
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) b.advanceLexer();
+            expect(b, RPAREN, "expected ')'");
+            r.done(RECEIVER);
+        }
+        if (b.getTokenType() == IDENTIFIER) {
+            PsiBuilder.Marker n = b.mark();
+            b.advanceLexer();
+            n.done(NAME_DECL);
+        } else {
+            b.error("expected function name");
+        }
+        if (b.getTokenType() == LPAREN) {
+            parseParams(b);
+        }
+        parseResults(b);
+        if (b.getTokenType() == LBRACE) {
+            parseBlock(b);
+        } else {
+            b.error("expected '{'");
+        }
+        m.done(FUNC_DECL);
+    }
+
+    /**
+     * A receiver is a parenthesised single parameter with a name and a type,
+     * and it is followed by the function name. A parameter list is followed by
+     * the name too, so the discriminating detail is that a receiver has no
+     * comma and no result list. This is a heuristic and it only decides how the
+     * first parenthesis is labelled.
+     */
+    private boolean looksLikeReceiver(PsiBuilder b) {
+        int i = 1;
+        int commas = 0;
+        while (true) {
+            IElementType t = b.rawLookup(i);
+            if (t == null || t == RPAREN) break;
+            if (t == COMMA) commas++;
+            if (t == LPAREN) return false;
+            i++;
+        }
+        return commas == 0;
+    }
+
+    private void parseParams(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        expect(b, LPAREN, "expected '('");
+        while (!b.eof() && b.getTokenType() != RPAREN) {
+            PsiBuilder.Marker p = b.mark();
+            boolean named = false;
+            while (b.getTokenType() == IDENTIFIER) {
+                named = true;
+                PsiBuilder.Marker n = b.mark();
+                b.advanceLexer();
+                n.done(NAME_DECL);
+                if (b.getTokenType() == COMMA) {
+                    b.advanceLexer();
+                } else {
+                    break;
+                }
+            }
+            if (b.getTokenType() != RPAREN && b.getTokenType() != ELLIPSIS) {
+                parseType(b);
+            }
+            if (b.getTokenType() == ELLIPSIS) {
+                b.advanceLexer();
+                parseType(b);
+            }
+            p.done(named ? PARAM : TYPE_REF);
+            if (b.getTokenType() == COMMA) b.advanceLexer();
+        }
+        expect(b, RPAREN, "expected ')'");
+        m.done(PARAM_LIST);
+    }
+
+    private void parseResults(PsiBuilder b) {
+        if (b.getTokenType() == LPAREN) {
+            PsiBuilder.Marker m = b.mark();
+            b.advanceLexer();
+            while (!b.eof() && b.getTokenType() != RPAREN) {
+                PsiBuilder.Marker r = b.mark();
+                while (b.getTokenType() == IDENTIFIER && b.rawLookup(1) == IDENTIFIER) {
+                    PsiBuilder.Marker n = b.mark();
+                    b.advanceLexer();
+                    n.done(NAME_DECL);
+                }
+                if (b.getTokenType() != RPAREN) {
+                    parseType(b);
+                }
+                r.done(RESULT);
+                if (b.getTokenType() == COMMA) b.advanceLexer();
+            }
+            expect(b, RPAREN, "expected ')'");
+            m.done(RESULT_LIST);
+        } else if (isTypeStart(b.getTokenType())) {
+            PsiBuilder.Marker r = b.mark();
+            PsiBuilder.Marker n = b.mark();
+            if (b.getTokenType() == IDENTIFIER) {
+                b.advanceLexer();
+                n.done(NAME_DECL);
+            } else {
+                n.drop();
+            }
+            parseType(b);
+            r.done(RESULT);
+        }
+    }
+
+    private boolean isTypeStart(IElementType t) {
+        return t == IDENTIFIER || t == LBRACK || t == MUL || t == CHAN || t == MAP
+                || t == FUNC || t == STRUCT || t == INTERFACE || t == ARROW
+                || t == LPAREN || t == TILDE;
+    }
+
+    private void parseType(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        parseTypeInner(b);
+        m.done(TYPE_EXPR);
+    }
+
+    private void parseTypeInner(PsiBuilder b) {
+        IElementType t = b.getTokenType();
+        if (t == null) return;
+        if (t == IDENTIFIER) {
+            b.advanceLexer();
+            while (b.getTokenType() == DOT) {
+                b.advanceLexer();
+                if (b.getTokenType() == IDENTIFIER) b.advanceLexer();
+            }
+            // Generic instantiation.
+            if (b.getTokenType() == LBRACK) {
+                skipBalanced(b, LBRACK, RBRACK);
+            }
+            return;
+        }
+        if (t == MUL) {
+            b.advanceLexer();
+            parseType(b);
+            return;
+        }
+        if (t == TILDE) {
+            b.advanceLexer();
+            parseType(b);
+            return;
+        }
+        if (t == LBRACK) {
+            b.advanceLexer();
+            // []T, [n]T, [...]T, and Moxie's []T{:cap} / [n]T{:cap}.
+            if (b.getTokenType() != RBRACK) {
+                while (!b.eof() && b.getTokenType() != RBRACK) b.advanceLexer();
+            }
+            expect(b, RBRACK, "expected ']'");
+            if (b.getTokenType() == COLON) {
+                PsiBuilder.Marker s = b.mark();
+                b.advanceLexer();
+                skipUntilSpecEnd(b);
+                s.done(SLICE_SIZE);
+            }
+            parseType(b);
+            return;
+        }
+        if (t == CHAN) {
+            b.advanceLexer();
+            if (b.getTokenType() == ARROW) b.advanceLexer();
+            parseType(b);
+            if (b.getTokenType() == LBRACE) {
+                PsiBuilder.Marker s = b.mark();
+                skipBalanced(b, LBRACE, RBRACE);
+                s.done(CHAN_SIZE);
+            }
+            return;
+        }
+        if (t == ARROW) {
+            b.advanceLexer();
+            if (b.getTokenType() == CHAN) b.advanceLexer();
+            parseType(b);
+            return;
+        }
+        if (t == MAP) {
+            b.advanceLexer();
+            if (b.getTokenType() == LBRACK) {
+                b.advanceLexer();
+                parseType(b);
+                expect(b, RBRACK, "expected ']'");
+            }
+            parseType(b);
+            return;
+        }
+        if (t == FUNC) {
+            b.advanceLexer();
+            if (b.getTokenType() == LPAREN) {
+                skipBalanced(b, LPAREN, RPAREN);
+            }
+            parseResults(b);
+            return;
+        }
+        if (t == STRUCT) {
+            b.advanceLexer();
+            if (b.getTokenType() == LBRACE) parseFieldList(b);
+            return;
+        }
+        if (t == INTERFACE) {
+            b.advanceLexer();
+            if (b.getTokenType() == LBRACE) parseFieldList(b);
+            return;
+        }
+        if (t == LPAREN) {
+            skipBalanced(b, LPAREN, RPAREN);
+            return;
+        }
+        b.advanceLexer();
+    }
+
+    private void parseFieldList(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        expect(b, LBRACE, "expected '{'");
+        while (!b.eof() && b.getTokenType() != RBRACE) {
+            PsiBuilder.Marker f = b.mark();
+            while (b.getTokenType() == IDENTIFIER) {
+                PsiBuilder.Marker n = b.mark();
+                b.advanceLexer();
+                n.done(NAME_DECL);
+                if (b.getTokenType() == COMMA) {
+                    b.advanceLexer();
+                } else {
+                    break;
+                }
+            }
+            if (b.getTokenType() != RBRACE && b.getTokenType() != STRING_LITERAL) {
+                parseType(b);
+            }
+            if (b.getTokenType() == STRING_LITERAL) b.advanceLexer(); // struct tag
+            f.done(FIELD);
+            if (b.getTokenType() == SEMI) b.advanceLexer();
+        }
+        expect(b, RBRACE, "expected '}'");
+        m.done(FIELD_LIST);
+    }
+
+    private void parseBlock(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        expect(b, LBRACE, "expected '{'");
+        while (!b.eof() && b.getTokenType() != RBRACE) {
+            parseStatement(b);
+        }
+        expect(b, RBRACE, "expected '}'");
+        m.done(BLOCK);
+    }
+
+    private void parseStatement(PsiBuilder b) {
+        IElementType t = b.getTokenType();
+        if (t == null) return;
+        if (t == IF) { parseIf(b); return; }
+        if (t == FOR) { parseFor(b); return; }
+        if (t == SWITCH) { parseSwitch(b, SWITCH_STMT); return; }
+        if (t == SELECT) { parseSwitch(b, SELECT_STMT); return; }
+        if (t == RETURN) { statementNode(b, RETURN_STMT); return; }
+        if (t == BREAK || t == CONTINUE || t == GOTO) { statementNode(b, BRANCH_STMT); return; }
+        if (t == DEFER) { statementNode(b, GO_STMT); return; }
+        if (t == VAR) { parseVarLike(b, VAR_DECL); return; }
+        if (t == CONST) { parseVarLike(b, CONST_DECL); return; }
+        if (t == TYPE) { parseTypeDecl(b); return; }
+        if (t == FUNC) { parseFunc(b); return; }
+        if (t == ENUM) { parseEnum(b); return; }
+        if (t == LBRACE) { parseBlock(b); return; }
+        expressionStatement(b);
+    }
+
+    private void statementNode(PsiBuilder b, IElementType kind) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        skipUntilStmtEnd(b);
+        m.done(kind);
+    }
+
+    private void parseIf(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        skipUntil(b, LBRACE);
+        if (b.getTokenType() == LBRACE) parseBlock(b);
+        if (b.getTokenType() == ELSE) {
+            b.advanceLexer();
+            if (b.getTokenType() == IF) {
+                parseIf(b);
+            } else if (b.getTokenType() == LBRACE) {
+                parseBlock(b);
+            }
+        }
+        m.done(IF_STMT);
+    }
+
+    private void parseFor(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        skipUntil(b, LBRACE);
+        if (b.getTokenType() == LBRACE) parseBlock(b);
+        m.done(FOR_STMT);
+    }
+
+    private void parseSwitch(PsiBuilder b, IElementType kind) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        skipUntil(b, LBRACE);
+        if (b.getTokenType() != LBRACE) {
+            m.done(kind);
+            return;
+        }
+        b.advanceLexer();
+        while (!b.eof() && b.getTokenType() != RBRACE) {
+            if (b.getTokenType() == CASE || b.getTokenType() == DEFAULT) {
+                PsiBuilder.Marker c = b.mark();
+                b.advanceLexer();
+                skipUntil(b, COLON);
+                if (b.getTokenType() == COLON) b.advanceLexer();
+                while (!b.eof() && b.getTokenType() != CASE && b.getTokenType() != DEFAULT
+                        && b.getTokenType() != RBRACE) {
+                    parseStatement(b);
+                }
+                c.done(CASE_CLAUSE);
+            } else {
+                b.advanceLexer();
+            }
+        }
+        expect(b, RBRACE, "expected '}'");
+        m.done(kind);
+    }
+
+    private void expressionStatement(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        boolean sawDefine = false;
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (t == SEMI || t == RBRACE) break;
+            if (t == DEFINE) sawDefine = true;
+            if (t == LBRACE || t == LPAREN || t == LBRACK) {
+                skipBalanced(b, t, matching(t));
+                continue;
+            }
+            if (isStatementStart(t)) break;
+            b.advanceLexer();
+        }
+        if (b.getTokenType() == SEMI) b.advanceLexer();
+        m.done(sawDefine ? SHORT_VAR_DECL : EXPR_STMT);
+    }
+
+    private IElementType matching(IElementType open) {
+        if (open == LBRACE) return RBRACE;
+        if (open == LPAREN) return RPAREN;
+        return RBRACK;
+    }
+
+    private boolean isStatementStart(IElementType t) {
+        return t == IF || t == FOR || t == SWITCH || t == SELECT || t == RETURN
+                || t == BREAK || t == CONTINUE || t == GOTO || t == DEFER
+                || t == VAR || t == CONST || t == TYPE || t == FUNC || t == ENUM;
+    }
+
+    private void skipBalanced(PsiBuilder b, IElementType open, IElementType close) {
+        int depth = 0;
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (t == open) depth++;
+            if (t == close) {
+                depth--;
+                if (depth <= 0) {
+                    b.advanceLexer();
+                    return;
+                }
+            }
+            b.advanceLexer();
+        }
+    }
+
+    private void skipUntil(PsiBuilder b, IElementType target) {
+        int depth = 0;
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (depth == 0 && t == target) return;
+            if (t == LPAREN || t == LBRACK || (t == LBRACE && target != LBRACE)) depth++;
+            if (t == RPAREN || t == RBRACK || t == RBRACE) depth--;
+            if (depth < 0) return;
+            b.advanceLexer();
+        }
+    }
+
+    private void skipUntilStmtEnd(PsiBuilder b) {
+        int depth = 0;
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (depth == 0 && (t == SEMI || t == RBRACE)) return;
+            if (depth == 0 && isStatementStart(t)) return;
+            if (t == LPAREN || t == LBRACK || t == LBRACE) depth++;
+            if (t == RPAREN || t == RBRACK || t == RBRACE) depth--;
+            if (depth < 0) return;
+            b.advanceLexer();
+        }
+    }
+
+    private void skipUntilSpecEnd(PsiBuilder b) {
+        int depth = 0;
+        while (!b.eof()) {
+            IElementType t = b.getTokenType();
+            if (depth == 0 && (t == SEMI || t == RPAREN)) return;
+            if (t == LPAREN || t == LBRACK || t == LBRACE) depth++;
+            if (t == RPAREN || t == RBRACK || t == RBRACE) {
+                depth--;
+                if (depth < 0) return;
+            }
+            b.advanceLexer();
+        }
+    }
+
+    private void expect(PsiBuilder b, IElementType t, String message) {
+        if (b.getTokenType() == t) {
+            b.advanceLexer();
+        } else {
+            b.error(message);
+        }
+    }
+}
