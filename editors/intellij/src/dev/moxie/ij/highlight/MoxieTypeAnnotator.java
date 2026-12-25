@@ -55,12 +55,45 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
-        if (inTypePosition(element) || declaredName(element) || qualifiedLiteralType(element, file)
-                || localLiteralType(element, file, text)) {
+        boolean type = inTypePosition(element) || declaredName(element)
+                || qualifiedLiteralType(element, file) || localLiteralType(element, file, text);
+        Diagnostic.note(file, text, type,
+                element.getParent() == null || element.getParent().getNode() == null
+                        ? "?" : String.valueOf(element.getParent().getNode().getElementType()));
+        if (type) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
                     .textAttributes(TYPE_NAME)
                     .create();
+        }
+    }
+
+    /**
+     * Writes one line per identifier, for the first few files opened in a
+     * session, so a colouring report can be answered with what the annotator
+     * actually decided instead of what it was supposed to decide. Bounded on
+     * purpose: it is a diagnostic, not a log.
+     */
+    private static final class Diagnostic {
+        private static final java.util.Set<String> DONE = new java.util.HashSet<>();
+        private static final java.util.Map<String, Integer> COUNT = new java.util.HashMap<>();
+
+        static void note(PsiFile file, String text, boolean type, String parent) {
+            String name = file.getName();
+            synchronized (DONE) {
+                int n = COUNT.getOrDefault(name, 0);
+                if (n > 400) return;
+                COUNT.put(name, n + 1);
+                if (n == 0) {
+                    DONE.add(name);
+                }
+                try (java.io.FileWriter w = new java.io.FileWriter(
+                        System.getProperty("java.io.tmpdir") + "/moxie-annotate.log", true)) {
+                    w.write(name + "\t" + text + "\t" + (type ? "TYPE" : "plain") + "\t" + parent + "\n");
+                } catch (java.io.IOException ignored) {
+                    // A diagnostic that fails must not disturb the editor.
+                }
+            }
         }
     }
 
