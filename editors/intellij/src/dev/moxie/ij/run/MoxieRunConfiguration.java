@@ -20,6 +20,8 @@ import com.intellij.openapi.util.NlsContexts;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.FormBuilder;
+import com.intellij.util.xmlb.XmlSerializer;
+import org.jdom.Element;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -60,6 +62,23 @@ public final class MoxieRunConfiguration extends RunConfigurationBase<RunConfigu
         return new Editor();
     }
 
+    // RunConfigurationBase persists its OPTIONS object, and the fields a user
+    // types into this configuration live in `state`, which is not part of it.
+    // Without these two overrides the program directory, the target and the port
+    // were gone the moment the IDE restarted, and the configuration then failed
+    // checkConfiguration with "Set the Moxie program directory".
+    @Override
+    public void writeExternal(@NotNull Element element) {
+        super.writeExternal(element);
+        XmlSerializer.serializeInto(state, element);
+    }
+
+    @Override
+    public void readExternal(@NotNull Element element) {
+        super.readExternal(element);
+        XmlSerializer.deserializeInto(state, element);
+    }
+
     @Override
     public void checkConfiguration() throws RuntimeConfigurationError {
         if (state.programDir == null || state.programDir.isBlank()) {
@@ -86,8 +105,14 @@ public final class MoxieRunConfiguration extends RunConfigurationBase<RunConfigu
         b.append("set -e\n");
         b.append("export MOXIEROOT=").append(q(s.moxieRoot())).append('\n');
         b.append("export MOXIEPATH=$MOXIEROOT/tests/mxtogo/moxiepath\n");
+        // The Go bin directory goes on PATH for TINYGO ONLY. mxtogo embeds the
+        // go/types of the toolchain that built it and reads the version of the
+        // `go` on PATH; a newer one makes it refuse every package with "requires
+        // newer Go version". TinyGo 0.45 needs 1.26 while mxtogo is built with
+        // the 1.25.3 the go/types patch targets, so the two cannot share PATH.
+        String tinygoCmd = q(s.tinygo());
         if (!s.goBinDir().isBlank()) {
-            b.append("export PATH=").append(q(s.goBinDir())).append(":$PATH\n");
+            tinygoCmd = "PATH=" + q(s.goBinDir()) + ":$PATH " + tinygoCmd;
         }
         b.append("cd ").append(q(state.programDir)).append('\n');
         b.append(q(s.mxtogo())).append(" emit -o ").append(q(out)).append(" .\n");
@@ -96,13 +121,13 @@ public final class MoxieRunConfiguration extends RunConfigurationBase<RunConfigu
             b.append("go build -o ./prog .\n");
             b.append("./prog\n");
         } else {
-            b.append(q(s.tinygo()))
+            b.append(tinygoCmd)
                     // wasm has no threads scheduler; TinyGo rejects the flag on
                     // this target, so it is native-only.
                     .append(" build -target=wasm -o ./app.wasm .\n");
             b.append("cp ").append(q(s.wasmShim())).append(" ./moxie.js\n");
             // wasm_exec.js ships with TinyGo; take the one matching the toolchain.
-            b.append("exec_path=$(").append(q(s.tinygo())).append(" env TINYGOROOT 2>/dev/null || true)\n");
+            b.append("exec_path=$(").append(tinygoCmd).append(" env TINYGOROOT 2>/dev/null || true)\n");
             b.append("if [ -n \"$exec_path\" ] && [ -f \"$exec_path/targets/wasm_exec.js\" ]; then\n");
             b.append("  cp \"$exec_path/targets/wasm_exec.js\" ./wasm_exec.js\n");
             b.append("fi\n");
