@@ -48,7 +48,13 @@ func structPtrFieldIdx(t string) (idx int32, ftype string) {
 // every digit tripped the range check. A constant count is folded here; a
 // dynamic count gets an explicit overshift select, with the signed-right case
 // capping the count at width-1 (ashr by width-1 is the required sign fill).
-func (e *irEmitter) emitShift(b *SSABinOp, reg string, resT string, lv string, rv string) {
+func (e *irEmitter) emitShift(
+	b *SSABinOp,
+	reg string,
+	resT string,
+	lv string,
+	rv string,
+) {
 	width := e.intBits(resT)
 	// Signedness for a right shift comes from the SHIFT's type, not from the
 	// left operand's, when the left operand is an untyped constant: Go converts
@@ -59,7 +65,8 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg string, resT string, lv string, r
 	// of i8 0xff is -1, i.e. 255 - measured as a PSS bitMask of 0xff instead of
 	// 0x7f, so every PSS signature failed.
 	shiftTyp := (b.X).SSAType()
-	if isUntypedBasicType(shiftTyp) && (ssaMake(unsafe.Pointer(b))).SSAType() != nil {
+	if isUntypedBasicType(shiftTyp) &&
+		(ssaMake(unsafe.Pointer(b))).SSAType() != nil {
 		shiftTyp = (ssaMake(unsafe.Pointer(b))).SSAType()
 	}
 	op := e.llvmBinOp(b.Op, shiftTyp)
@@ -186,9 +193,9 @@ func (e *irEmitter) emitShift(b *SSABinOp, reg string, resT string, lv string, r
 // ConstInt.String prints the exact unsigned decimal for those.
 func intConstToFloat(v SSAValue, text string) (s string) {
 	if k := (*SSAConst)(asSSAConst(v)); k != nil {
-		if ci := types.AsConstInt(k.val); ci != nil && (ci != nil && ci.Unsigned) {
-			return ensureFloatLit(ci.String())
-		}
+		if ci := types.AsConstInt(k.val);
+			ci != nil &&
+			(ci != nil && ci.Unsigned) { return ensureFloatLit(ci.String()) }
 	}
 	return ensureFloatLit(text)
 }
@@ -196,14 +203,12 @@ func intConstToFloat(v SSAValue, text string) (s string) {
 func (e *irEmitter) widerIntType(b *SSABinOp, def string) (w string) {
 	w = def
 	if !ssaIsNil(b.X) && (b.X).SSAType() != nil {
-		if at := e.resolvedType(b.X, e.llvmType((b.X).SSAType())); e.intBits(at) > e.intBits(w) {
-			w = at
-		}
+		if at := e.resolvedType(b.X, e.llvmType((b.X).SSAType()));
+			e.intBits(at) > e.intBits(w) { w = at }
 	}
 	if !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
-		if at := e.resolvedType(b.Y, e.llvmType((b.Y).SSAType())); e.intBits(at) > e.intBits(w) {
-			w = at
-		}
+		if at := e.resolvedType(b.Y, e.llvmType((b.Y).SSAType()));
+			e.intBits(at) > e.intBits(w) { w = at }
 	}
 	return w
 }
@@ -218,7 +223,9 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			for _, blk := range e.curFunc.Blocks {
 				for i, inst := range blk.Instrs {
 					if (*SSABinOp)(asBinOp(inst)) == b && i > 0 {
-						if prev := (*SSAUnOp)(asUnOp(blk.Instrs[i - 1])); prev != nil && prev.Op == OpMul {
+						if prev := (*SSAUnOp)(asUnOp(blk.Instrs[i - 1]));
+							prev != nil &&
+							prev.Op == OpMul {
 							b.X = ssaMake(unsafe.Pointer(prev))
 							recov = true
 						}
@@ -307,7 +314,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	lt := e.llvmType((b.X).SSAType())
 	if lt == "void" && !ssaIsNil(b.Y) { lt = e.llvmType((b.Y).SSAType()) }
 	if (*SSAIndexAddr)(asSSAIndexAddr(b.X)) == nil {
-		if at, ok := e.allocTypes.get(b.X); ok && at != "ptr" && at != "void" && at != lt {
+		if at, ok := e.allocTypes.get(b.X);
+			ok &&
+			at != "ptr" &&
+			at != "void" &&
+			at != lt {
 			isScalarToAgg := len(lt) > 0 && (lt[0] == 'i' || lt == "double" || lt == "float") && len(at) > 0 && at[0] == '{'
 			isAggToScalar := len(lt) > 0 && lt[0] == '{' && len(at) > 0 && (at[0] == 'i' || at == "double" || at == "float")
 			if !isScalarToAgg && !isAggToScalar { lt = at }
@@ -320,8 +331,12 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// not in the parser because `|` is also integer bitwise OR - only the type
 	// tells the two apart. OpAdd is not in the test: '+' on text is a type
 	// error before an SSA binop is built.
-	if b.Op == OpOr && !ssaIsNil(b.X) && !ssaIsNil(b.Y) && (b.X).SSAType() != nil {
-		if sl := types.AsSlice(types.SafeUnderlying((b.X).SSAType())); sl != nil {
+	if b.Op == OpOr &&
+		!ssaIsNil(b.X) &&
+		!ssaIsNil(b.Y) &&
+		(b.X).SSAType() != nil {
+		if sl := types.AsSlice(types.SafeUnderlying((b.X).SSAType()));
+			sl != nil {
 			e.emitConcatStmt(reg, sl, b)
 			return
 		}
@@ -341,7 +356,11 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// false: syscall.Errno against a non-blocking connect's EINPROGRESS). Box
 	// the concrete side into the interface representation and delegate to the
 	// runtime's kind-aware comparison.
-	if (b.Op == OpEql || b.Op == OpNeq) && !ssaIsNil(b.X) && (b.X).SSAType() != nil && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
+	if (b.Op == OpEql || b.Op == OpNeq) &&
+		!ssaIsNil(b.X) &&
+		(b.X).SSAType() != nil &&
+		!ssaIsNil(b.Y) &&
+		(b.Y).SSAType() != nil {
 		xIfaceCmp := false
 		yIfaceCmp := false
 		xIfaceCmp = types.AsTCInterface(types.SafeUnderlying((b.X).SSAType())) != nil
@@ -366,10 +385,14 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				cmpConcT = e.llvmType((b.X).SSAType())
 				cmpConcV = lv
 			}
-			if at, ok := e.allocTypes.get(cmpConc); ok && at != "" && at != "void" {
-				cmpConcT = at
-			}
-			if cmpIfaceLLVM == e.ifaceType() && cmpConcT != "" && cmpConcT != e.ifaceType() && cmpConcT != "{ptr, ptr}" {
+			if at, ok := e.allocTypes.get(cmpConc);
+				ok &&
+				at != "" &&
+				at != "void" { cmpConcT = at }
+			if cmpIfaceLLVM == e.ifaceType() &&
+				cmpConcT != "" &&
+				cmpConcT != e.ifaceType() &&
+				cmpConcT != "{ptr, ptr}" {
 				var cmpIfaceSSA types.Type
 				if xIfaceCmp { cmpIfaceSSA = (b.X).SSAType() } else {
 					cmpIfaceSSA = (b.Y).SSAType()
@@ -408,7 +431,9 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			}
 		}
 	}
-	if (b.X).SSAType() != nil && e.isStringLike((b.X).SSAType()) && (lt == e.sliceType() || lt == "ptr" || lt == "void") {
+	if (b.X).SSAType() != nil &&
+		e.isStringLike((b.X).SSAType()) &&
+		(lt == e.sliceType() || lt == "ptr" || lt == "void") {
 		isActuallyIface := false
 		if at, ok := e.allocTypes.get(b.X); ok && at == e.ifaceType() {
 			isActuallyIface = true
@@ -417,7 +442,9 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		if !ssaIsNil(b.Y) {
 			rvType := e.llvmType((b.Y).SSAType())
 			rvResolved := e.resolvedType(b.Y, rvType)
-			if load := (*SSAUnOp)(asSSAUnOp(b.Y)); load != nil && (load != nil && load.Op == OpMul) {
+			if load := (*SSAUnOp)(asSSAUnOp(b.Y));
+				load != nil &&
+				(load != nil && load.Op == OpMul) {
 				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil {
 					if gt, ok3 := e.globalTypes.get2(e.globalName(g)); ok3 {
 						rvResolved = gt
@@ -499,11 +526,13 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	if isStringOp {
 		rvOK2 := true
 		if !ssaIsNil(b.Y) {
-			if load := (*SSAUnOp)(asSSAUnOp(b.Y)); load != nil && (load != nil && load.Op == OpMul) {
+			if load := (*SSAUnOp)(asSSAUnOp(b.Y));
+				load != nil &&
+				(load != nil && load.Op == OpMul) {
 				if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil {
-					if gt, ok3 := e.globalTypes.get2(e.globalName(g)); ok3 && e.intBits(gt) > 0 {
-						rvOK2 = false
-					}
+					if gt, ok3 := e.globalTypes.get2(e.globalName(g));
+						ok3 &&
+						e.intBits(gt) > 0 { rvOK2 = false }
 				}
 			}
 		}
@@ -513,7 +542,12 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		}
 	}
 	isNullCmp := (b.Op == OpEql || b.Op == OpNeq) && (rv == "null" || rv == "zeroinitializer" || lv == "null" || lv == "zeroinitializer")
-	if isNullCmp && len(lt) > 0 && lt[0] == '{' && lt != "{ptr, ptr}" && lt != e.sliceType() && lt != e.ifaceType() {
+	if isNullCmp &&
+		len(lt) > 0 &&
+		lt[0] == '{' &&
+		lt != "{ptr, ptr}" &&
+		lt != e.sliceType() &&
+		lt != e.ifaceType() {
 		aggVal := lv
 		if lv == "null" || lv == "zeroinitializer" { aggVal = rv }
 		curType := lt
@@ -552,13 +586,18 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		isSig := types.AsSignature(u) != nil
 		isPtr := types.AsPointer(u) != nil
 		if !isPtr {
-			if b2 := types.AsBasic(u); b2 != nil && (b2.Kind == types.UnsafePointer) {
-				isPtr = true
-			}
+			if b2 := types.AsBasic(u);
+				b2 != nil &&
+				(b2.Kind == types.UnsafePointer) { isPtr = true }
 		}
 		isMap := types.AsTCMap(u) != nil
 		isChan := types.AsTCChan(u) != nil
-		if !isIface && !isSlice && !isSig && !isPtr && u == nil && (lt == "{ptr, ptr}" || lt == e.ifaceType() || lt == "{ptr, " | e.intptrType() | "}") {
+		if !isIface &&
+			!isSlice &&
+			!isSig &&
+			!isPtr &&
+			u == nil &&
+			(lt == "{ptr, ptr}" || lt == e.ifaceType() || lt == "{ptr, " | e.intptrType() | "}") {
 			isIface = true
 		}
 		if isSig {
@@ -585,7 +624,10 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			return
 		}
 		if (isMap || isChan) && lt == "ptr" { isPtr = true }
-		if isIface || isSlice || ((isMap || isChan) && lt != "ptr") || e.isStringLike((b.X).SSAType()) {
+		if isIface ||
+			isSlice ||
+			((isMap || isChan) && lt != "ptr") ||
+			e.isStringLike((b.X).SSAType()) {
 			e.nextReg++
 			extReg := "%ne" | irItoa(e.nextReg)
 			aggVal := lv
@@ -634,18 +676,24 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		}
 	}
 	if (b.Op == OpEql || b.Op == OpNeq) && (b.X).SSAType() != nil {
-		if st := types.AsTCStruct(types.SafeUnderlying((b.X).SSAType())); st != nil && (len(lt) > 0 && lt[0] == '{') {
+		if st := types.AsTCStruct(types.SafeUnderlying((b.X).SSAType()));
+			st != nil &&
+			(len(lt) > 0 && lt[0] == '{') {
 			slt := e.llvmStructType(st)
 			e.emitStructCompare(reg, b.Op, st, slt, lv, rv)
 			return
 		}
-		if ar := types.AsArray(types.SafeUnderlying((b.X).SSAType())); ar != nil && (len(lt) > 0 && lt[0] == '[') {
+		if ar := types.AsArray(types.SafeUnderlying((b.X).SSAType()));
+			ar != nil &&
+			(len(lt) > 0 && lt[0] == '[') {
 			e.emitArrayCompare(reg, b.Op, ar, lt, lv, rv)
 			return
 		}
 		// A slice of anything but text is still a slice: element-wise, via the
 		// runtime. Text is the same shape and has already been handled above.
-		if sl := types.AsSlice(types.SafeUnderlying((b.X).SSAType())); sl != nil && (!textSlice((b.X).SSAType())) {
+		if sl := types.AsSlice(types.SafeUnderlying((b.X).SSAType()));
+			sl != nil &&
+			(!textSlice((b.X).SSAType())) {
 			if lt != e.sliceType() {
 				e.w("  ; unsupported slice compare\n")
 				return
@@ -656,15 +704,20 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 		u2 := types.SafeUnderlying((b.X).SSAType())
 		isSig2 := types.AsSignature(u2) != nil
 		isIfce2 := types.AsTCInterface(u2) != nil
-		if !isSig2 && !isIfce2 && u2 == nil && (lt == "{ptr, ptr}" || lt == e.ifaceType()) {
-			isIfce2 = true
-		}
+		if !isSig2 &&
+			!isIfce2 &&
+			u2 == nil &&
+			(lt == "{ptr, ptr}" || lt == e.ifaceType()) { isIfce2 = true }
 		if !isSig2 && !isIfce2 && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
 			u2y := types.SafeUnderlying((b.Y).SSAType())
 			isIfce2y := types.AsTCInterface(u2y) != nil
 			if isIfce2y { isIfce2 = true }
 		}
-		if !isSig2 && !isIfce2 && lt == "ptr" && !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
+		if !isSig2 &&
+			!isIfce2 &&
+			lt == "ptr" &&
+			!ssaIsNil(b.Y) &&
+			(b.Y).SSAType() != nil {
 			rt2c := e.llvmType((b.Y).SSAType())
 			if rt2c == "{ptr, ptr}" || rt2c == e.ifaceType() { isIfce2 = true }
 		}
@@ -807,7 +860,10 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 				}
 				return
 			}
-			if (lt == "{ptr, ptr}" || lt == e.ifaceType()) && rt2 != "{ptr, ptr}" && rt2 != e.ifaceType() && rt2 != "ptr" {
+			if (lt == "{ptr, ptr}" || lt == e.ifaceType()) &&
+				rt2 != "{ptr, ptr}" &&
+				rt2 != e.ifaceType() &&
+				rt2 != "ptr" {
 				sty := e.sliceType()
 				e.nextReg++
 				dp := "%fc" | irItoa(e.nextReg)
@@ -1024,11 +1080,15 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 			resT = e.widerIntType(b, resT)
 		}
 		if e.intBits(resT) > 0 {
-			if xt := e.resolvedType(b.X, e.llvmType((b.X).SSAType())); xt != resT && e.intBits(xt) > 0 {
+			if xt := e.resolvedType(b.X, e.llvmType((b.X).SSAType()));
+				xt != resT &&
+				e.intBits(xt) > 0 {
 				lv = e.coerceInt(lv, xt, resT, e.isUnsignedType((b.X).SSAType()))
 			}
 			if !ssaIsNil(b.Y) && (b.Y).SSAType() != nil {
-				if yt := e.llvmType((b.Y).SSAType()); yt != resT && e.intBits(yt) > 0 {
+				if yt := e.llvmType((b.Y).SSAType());
+					yt != resT &&
+					e.intBits(yt) > 0 {
 					rv = e.coerceInt(rv, yt, resT, e.isUnsignedType((b.Y).SSAType()))
 				}
 			}
@@ -1234,7 +1294,8 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 	// other operand's uint64, so the division is unsigned. Reading it from the
 	// untyped constant chose sdiv and turned maxUint64 into -1.
 	opSignedness := (b.X).SSAType()
-	if isUntypedBasicType(opSignedness) && (ssaMake(unsafe.Pointer(b))).SSAType() != nil {
+	if isUntypedBasicType(opSignedness) &&
+		(ssaMake(unsafe.Pointer(b))).SSAType() != nil {
 		opSignedness = (ssaMake(unsafe.Pointer(b))).SSAType()
 	}
 	op := e.llvmBinOp(b.Op, opSignedness)
@@ -1323,8 +1384,15 @@ func (e *irEmitter) emitBinOp(b *SSABinOp) {
 // result. Only absorbed nodes are descended into: a concatenation that some
 // other instruction can see keeps its own lowering, and appears here as one
 // operand.
-func (e *irEmitter) concatSegments(v SSAValue, segs []SSAValue) (out []SSAValue) {
-	if bo := (*SSABinOp)(asSSABinOp(v)); bo != nil && (bo != nil && bo.absorbed) {
+func (e *irEmitter) concatSegments(
+	v SSAValue,
+	segs []SSAValue,
+) (
+	out []SSAValue,
+) {
+	if bo := (*SSABinOp)(asSSABinOp(v));
+		bo != nil &&
+		(bo != nil && bo.absorbed) {
 		out = e.concatSegments(bo.X, segs)
 		return e.concatSegments(bo.Y, out)
 	}
@@ -1351,7 +1419,11 @@ func (e *irEmitter) emitConcatStmt(reg string, sl *types.Slice, b *SSABinOp) {
 // then a memcpy per segment. Pairwise lowering allocated a buffer for the first
 // two segments and abandoned it as soon as the third was added, which is how a
 // single statement came to cost one arena block per `|`.
-func (e *irEmitter) emitSliceConcatN(reg string, sl *types.Slice, segs []SSAValue) {
+func (e *irEmitter) emitSliceConcatN(
+	reg string,
+	sl *types.Slice,
+	segs []SSAValue,
+) {
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	elemType := e.llvmType(sl.Elem)
@@ -1546,7 +1618,12 @@ func (e *irEmitter) emitSliceConcatN(reg string, sl *types.Slice, segs []SSAValu
 	e.w(", 2\n")
 }
 
-func (e *irEmitter) emitSliceConcat(reg string, sl *types.Slice, lv string, rv string) {
+func (e *irEmitter) emitSliceConcat(
+	reg string,
+	sl *types.Slice,
+	lv string,
+	rv string,
+) {
 	ipt := e.intptrType()
 	sty := e.sliceType()
 	if isBareLiteral(lv) { lv = "zeroinitializer" }
@@ -1685,7 +1762,12 @@ func (e *irEmitter) emitSliceConcat(reg string, sl *types.Slice, lv string, rv s
 	e.declareRuntime("runtime.sliceConcat", retTy, "ptr, ptr, " | ipt | ", " | ipt | ", " | ipt | ", " | ipt)
 }
 
-func (e *irEmitter) emitStringCompare(reg string, op SSAOp, lv string, rv string) {
+func (e *irEmitter) emitStringCompare(
+	reg string,
+	op SSAOp,
+	lv string,
+	rv string,
+) {
 	ipt := e.intptrType()
 	sty := "{ptr, " | ipt | ", " | ipt | "}"
 	if lv == "null" { lv = "zeroinitializer" }
@@ -1884,7 +1966,15 @@ func (e *irEmitter) ifacePtrPair(src string) (out string) {
 // for a field that cannot hold its own nil (a string, a struct, an array) zero
 // means every field is zero, and only at the last scalar does the comparison
 // collapse to one against 0.
-func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt string, lv string, rv string, nullOK bool) {
+func (e *irEmitter) emitValueCompare(
+	reg string,
+	op SSAOp,
+	t types.Type,
+	vt string,
+	lv string,
+	rv string,
+	nullOK bool,
+) {
 	cmpOp := "icmp eq"
 	combOp := "and"
 	if op == OpNeq {
@@ -2229,7 +2319,14 @@ func (e *irEmitter) emitValueCompare(reg string, op SSAOp, t types.Type, vt stri
 	e.w("\n")
 }
 
-func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, lt string, lv string, rv string) {
+func (e *irEmitter) emitStructCompare(
+	reg string,
+	op SSAOp,
+	st *types.TCStruct,
+	lt string,
+	lv string,
+	rv string,
+) {
 	if st == nil {
 		mxutil.WriteStr(2, "BUG: emitStructCompare called with nil TCStruct\n")
 		if op == OpEql {
@@ -2309,7 +2406,14 @@ func (e *irEmitter) emitStructCompare(reg string, op SSAOp, st *types.TCStruct, 
 	}
 }
 
-func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt string, lv string, rv string) {
+func (e *irEmitter) emitArrayCompare(
+	reg string,
+	op SSAOp,
+	ar *types.Array,
+	lt string,
+	lv string,
+	rv string,
+) {
 	n := int32(ar.Len)
 	if n == 0 {
 		if op == OpEql {
@@ -2386,7 +2490,13 @@ func (e *irEmitter) emitArrayCompare(reg string, op SSAOp, ar *types.Array, lt s
 	}
 }
 
-func (e *irEmitter) emitArrayCompareByLLVM(reg string, op SSAOp, lt string, lv string, rv string) {
+func (e *irEmitter) emitArrayCompareByLLVM(
+	reg string,
+	op SSAOp,
+	lt string,
+	lv string,
+	rv string,
+) {
 	n, et := parseArrayType(lt)
 	if n == 0 {
 		e.w("  ")
@@ -2496,7 +2606,15 @@ func (e *irEmitter) moxieTypeForLLVM(vt string) (t types.Type) {
 // emitAggregateElemsCompare compares two arrays whose element type is itself an
 // aggregate, by extracting each element and recursing. The caller has already
 // established that neither operand is a zero literal.
-func (e *irEmitter) emitAggregateElemsCompare(reg string, op SSAOp, n int32, et string, lt string, lv string, rv string) {
+func (e *irEmitter) emitAggregateElemsCompare(
+	reg string,
+	op SSAOp,
+	n int32,
+	et string,
+	lt string,
+	lv string,
+	rv string,
+) {
 	elemT := e.moxieTypeForLLVM(et)
 	var lastCmp string
 	for i := 0; i < n; i++ {
@@ -2552,7 +2670,14 @@ func (e *irEmitter) emitAggregateElemsCompare(reg string, op SSAOp, n int32, et 
 // emitZeroAggregateCompare compares an array against the zero literal when the
 // element type is a bare integer: every element against 0, which is what the
 // element walk below does one element at a time.
-func (e *irEmitter) emitZeroAggregateCompare(reg string, op SSAOp, n int32, et string, lv string, rv string) {
+func (e *irEmitter) emitZeroAggregateCompare(
+	reg string,
+	op SSAOp,
+	n int32,
+	et string,
+	lv string,
+	rv string,
+) {
 	if len(et) > 0 && (et[0] == '{' || et[0] == '[') {
 		e.w("  ")
 		e.w(reg)
@@ -2614,71 +2739,37 @@ func (e *irEmitter) llvmBinOp(op SSAOp, typ types.Type) (s string) {
 	}
 	if isFloat {
 		switch op {
-		case OpAdd:
-			return "fadd"
-		case OpSub:
-			return "fsub"
-		case OpMul:
-			return "fmul"
-		case OpQuo:
-			return "fdiv"
-		case OpEql:
-			return "fcmp oeq"
-		case OpNeq:
-			return "fcmp une"
-		case OpLss:
-			return "fcmp olt"
-		case OpLeq:
-			return "fcmp ole"
-		case OpGtr:
-			return "fcmp ogt"
-		case OpGeq:
-			return "fcmp oge"
+		case OpAdd: return "fadd"
+		case OpSub: return "fsub"
+		case OpMul: return "fmul"
+		case OpQuo: return "fdiv"
+		case OpEql: return "fcmp oeq"
+		case OpNeq: return "fcmp une"
+		case OpLss: return "fcmp olt"
+		case OpLeq: return "fcmp ole"
+		case OpGtr: return "fcmp ogt"
+		case OpGeq: return "fcmp oge"
 		}
 		return ""
 	}
 	switch op {
-	case OpAdd:
-		return "add"
-	case OpSub:
-		return "sub"
-	case OpMul:
-		return "mul"
-	case OpQuo:
-		if isSigned { return "sdiv" }
-		return "udiv"
-	case OpRem:
-		if isSigned { return "srem" }
-		return "urem"
-	case OpAnd, OpLand:
-		return "and"
-	case OpOr, OpLor:
-		return "or"
-	case OpXor:
-		return "xor"
-	case OpShl:
-		return "shl"
-	case OpShr:
-		if isSigned { return "ashr" }
-		return "lshr"
-	case OpAndNot:
-		return ""
-	case OpEql:
-		return "icmp eq"
-	case OpNeq:
-		return "icmp ne"
-	case OpLss:
-		if isSigned { return "icmp slt" }
-		return "icmp ult"
-	case OpLeq:
-		if isSigned { return "icmp sle" }
-		return "icmp ule"
-	case OpGtr:
-		if isSigned { return "icmp sgt" }
-		return "icmp ugt"
-	case OpGeq:
-		if isSigned { return "icmp sge" }
-		return "icmp uge"
+	case OpAdd: return "add"
+	case OpSub: return "sub"
+	case OpMul: return "mul"
+	case OpQuo: if isSigned { return "sdiv" }; return "udiv"
+	case OpRem: if isSigned { return "srem" }; return "urem"
+	case OpAnd, OpLand: return "and"
+	case OpOr, OpLor: return "or"
+	case OpXor: return "xor"
+	case OpShl: return "shl"
+	case OpShr: if isSigned { return "ashr" }; return "lshr"
+	case OpAndNot: return ""
+	case OpEql: return "icmp eq"
+	case OpNeq: return "icmp ne"
+	case OpLss: if isSigned { return "icmp slt" }; return "icmp ult"
+	case OpLeq: if isSigned { return "icmp sle" }; return "icmp ule"
+	case OpGtr: if isSigned { return "icmp sgt" }; return "icmp ugt"
+	case OpGeq: if isSigned { return "icmp sge" }; return "icmp uge"
 	}
 	return ""
 }

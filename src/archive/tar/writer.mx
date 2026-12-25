@@ -36,9 +36,10 @@ type Writer struct{
 // that this error is sticky.
 
 // NewWriter creates a new Writer writing to w.
-func NewWriter(w io.Writer) (out *Writer) {
-	return &Writer{w: w, curr: &regFileWriter{w, 0}, blk: block{:blockSize}}
-}
+func NewWriter(w io.Writer) (out *Writer) { return &Writer{w: w, curr: &regFileWriter{
+	w,
+	0,
+}, blk: block{:blockSize}} }
 
 type fileWriter interface{
 	io.Writer
@@ -101,9 +102,9 @@ func (tw *Writer) WriteHeader(hdr *Header) (werr error) {
 	case allowedFormats.has(FormatGNU):
 		tw.err = tw.writeGNUHeader(&tw.hdr)
 		return tw.err
-	default:
-		return err // Non-fatal error
+	default: return err
 	}
+	// Non-fatal error
 }
 
 func (tw *Writer) writeUSTARHeader(hdr *Header) (werr error) {
@@ -123,7 +124,12 @@ func (tw *Writer) writeUSTARHeader(hdr *Header) (werr error) {
 	return tw.writeRawHeader(blk, hdr.Size, hdr.Typeflag)
 }
 
-func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr error) {
+func (tw *Writer) writePAXHeader(
+	hdr *Header,
+	paxHdrs map[string][]byte,
+) (
+	werr error,
+) {
 	realName, realSize := hdr.Name, hdr.Size
 	// TODO(dsnet): Re-enable this when adding sparse support.
 	// See https://golang.org/issue/22735
@@ -188,7 +194,9 @@ func (tw *Writer) writePAXHeader(hdr *Header, paxHdrs map[string][]byte) (werr e
 		}
 		data := buf.String()
 		if len(data) > maxSpecialFileSize { return ErrFieldTooLong }
-		if err := tw.writeRawFile(name, data, flag, FormatPAX); err != nil || isGlobal {
+		if err := tw.writeRawFile(name, data, flag, FormatPAX);
+			err != nil ||
+			isGlobal {
 			return err // Global headers return here
 		}
 	}
@@ -219,15 +227,13 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 	var longName = "././@LongLink"
 	if len(hdr.Name) > nameSize {
 		data := hdr.Name | "\x00"
-		if err := tw.writeRawFile(longName, data, TypeGNULongName, FormatGNU); err != nil {
-			return err
-		}
+		if err := tw.writeRawFile(longName, data, TypeGNULongName, FormatGNU);
+			err != nil { return err }
 	}
 	if len(hdr.Linkname) > nameSize {
 		data := hdr.Linkname | "\x00"
-		if err := tw.writeRawFile(longName, data, TypeGNULongLink, FormatGNU); err != nil {
-			return err
-		}
+		if err := tw.writeRawFile(longName, data, TypeGNULongLink, FormatGNU);
+			err != nil { return err }
 	}
 	// Pack the main header.
 	var f formatter // Ignore errors since they are expected
@@ -306,7 +312,14 @@ type (
 // selects formatNumeric over formatOctal (GNU headers). The flags replace the
 // function values the Go original passed, which in Moxie would be method values
 // capturing the formatter receiver.
-func (tw *Writer) templateV7Plus(hdr *Header, f *formatter, ascii bool, numeric bool) (out *block) {
+func (tw *Writer) templateV7Plus(
+	hdr *Header,
+	f *formatter,
+	ascii bool,
+	numeric bool,
+) (
+	out *block,
+) {
 	tw.blk.reset()
 	modTime := hdr.ModTime
 	if modTime.IsZero() { modTime = time.Unix(0, 0) }
@@ -353,7 +366,14 @@ func (tw *Writer) templateV7Plus(hdr *Header, f *formatter, ascii bool, numeric 
 // writeRawFile writes a minimal file with the given name and flag type.
 // It uses format to encode the header format and will write data as the body.
 // It uses default values for all of the other fields (as BSD and GNU tar does).
-func (tw *Writer) writeRawFile(name []byte, data []byte, flag byte, format Format) (werr error) {
+func (tw *Writer) writeRawFile(
+	name []byte,
+	data []byte,
+	flag byte,
+	format Format,
+) (
+	werr error,
+) {
 	tw.blk.reset()
 	// Best effort for the filename.
 	name = toASCII(name)
@@ -383,7 +403,13 @@ func (tw *Writer) writeRawFile(name []byte, data []byte, flag byte, format Forma
 // writeRawHeader writes the value of blk, regardless of its value.
 // It sets up the Writer such that it can accept a file of the given size.
 // If the flag is a special header-only flag, then the size is treated as zero.
-func (tw *Writer) writeRawHeader(blk *block, size int64, flag byte) (werr error) {
+func (tw *Writer) writeRawHeader(
+	blk *block,
+	size int64,
+	flag byte,
+) (
+	werr error,
+) {
 	if err := tw.Flush(); err != nil { return err }
 	if _, err := tw.w.Write(unsafe.Slice(&(*blk)[0], blockSize)); err != nil {
 		return err
@@ -523,12 +549,9 @@ func (fw *regFileWriter) Write(b []byte) (n int32, err error) {
 		fw.nb -= int64(n)
 	}
 	switch {
-	case err != nil:
-		return n, err
-	case overwrite:
-		return n, ErrWriteTooLong
-	default:
-		return n, nil
+	case err != nil: return n, err
+	case overwrite: return n, ErrWriteTooLong
+	default: return n, nil
 	}
 }
 
@@ -583,16 +606,13 @@ func (sw *sparseFileWriter) Write(b []byte) (n int32, err error) {
 	}
 	n = bo
 	switch {
-	case err == ErrWriteTooLong:
-		return n, errMissData // Not possible; implies bug in validation logic
-	case err != nil:
-		return n, err
+	case err == ErrWriteTooLong: return n, errMissData
+	// Not possible; implies bug in validation logic
+	case err != nil: return n, err
 	case sw.logicalRemaining() == 0 && sw.physicalRemaining() > 0:
 		return n, errUnrefData // Not possible; implies bug in validation logic
-	case overwrite:
-		return n, ErrWriteTooLong
-	default:
-		return n, nil
+	case overwrite: return n, ErrWriteTooLong
+	default: return n, nil
 	}
 }
 
@@ -638,16 +658,13 @@ func (sw *sparseFileWriter) ReadFrom(r io.Reader) (n int64, err error) {
 	}
 	n = sw.pos - pos0
 	switch {
-	case err == io.EOF:
-		return n, io.ErrUnexpectedEOF
-	case err == ErrWriteTooLong:
-		return n, errMissData // Not possible; implies bug in validation logic
-	case err != nil:
-		return n, err
+	case err == io.EOF: return n, io.ErrUnexpectedEOF
+	case err == ErrWriteTooLong: return n, errMissData
+	// Not possible; implies bug in validation logic
+	case err != nil: return n, err
 	case sw.logicalRemaining() == 0 && sw.physicalRemaining() > 0:
 		return n, errUnrefData // Not possible; implies bug in validation logic
-	default:
-		return n, ensureEOF(rs)
+	default: return n, ensureEOF(rs)
 	}
 }
 
@@ -674,11 +691,8 @@ func (zw *zeroWriter) Write(b []byte) (n int32, werr error) {
 func ensureEOF(r io.Reader) (werr error) {
 	n, err := tryReadFull(r, []byte{0})
 	switch {
-	case n > 0:
-		return ErrWriteTooLong
-	case err == io.EOF:
-		return nil
-	default:
-		return err
+	case n > 0: return ErrWriteTooLong
+	case err == io.EOF: return nil
+	default: return err
 	}
 }

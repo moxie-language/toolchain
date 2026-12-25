@@ -56,11 +56,13 @@ func (s *Sym) PackageName() (out string) {
 	// symbol, they do not belong to any package.
 	//
 	// See cmd/compile/internal/base/link.go:ReservedImports variable.
-	if s.goVersion >= ver120 && (bytes.HasPrefix(name, "go:") || bytes.HasPrefix(name, "type:")) {
+	if s.goVersion >= ver120 &&
+		(bytes.HasPrefix(name, "go:") || bytes.HasPrefix(name, "type:")) {
 		return ""
 	}
 	// For go1.18 and below, the prefix are "type." and "go." instead.
-	if s.goVersion <= ver118 && (bytes.HasPrefix(name, "go.") || bytes.HasPrefix(name, "type.")) {
+	if s.goVersion <= ver118 &&
+		(bytes.HasPrefix(name, "go.") || bytes.HasPrefix(name, "type.")) {
 		return ""
 	}
 	pathend := bytes.LastIndex(name, "/")
@@ -205,8 +207,7 @@ func readSymtab(data []byte) (out []sym, err error) {
 		// Should not be widespread, but easy to support.
 		pos = 6
 		order = binary.LittleEndian()
-	case bytes.HasPrefix(data, bigEndianSymtab()):
-		newTable = true
+	case bytes.HasPrefix(data, bigEndianSymtab()): newTable = true
 	case bytes.HasPrefix(data, littleEndianSymtab()):
 		newTable = true
 		order = binary.LittleEndian()
@@ -281,7 +282,11 @@ func readSymtab(data []byte) (out []sym, err error) {
 			}
 			typ = data[pos + 4]
 			if typ & 0x80 == 0 {
-				return nil, &DecodingError{len(data) - pos + 4, "bad symbol type", typ}
+				return nil, &DecodingError{
+					len(data) - pos + 4,
+					"bad symbol type",
+					typ,
+				}
 			}
 			typ &^= 0x80
 			s.typ = typ
@@ -377,10 +382,8 @@ func NewTable(symtab []byte, pcln *LineTable) (out *Table, err error) {
 			}
 		}
 		switch s.typ {
-		case 'T', 't', 'L', 'l':
-			nf++
-		case 'f':
-			fname[uint16(s.value)] = ts.Name
+		case 'T', 't', 'L', 'l': nf++
+		case 'f': fname[uint16(s.value)] = ts.Name
 		}
 		lasttyp = s.typ
 	}
@@ -438,12 +441,9 @@ func NewTable(symtab []byte, pcln *LineTable) (out *Table, err error) {
 			var end int32
 			countloop: for end = i + 1; end < len(t.Syms); end++ {
 				switch t.Syms[end].Type {
-				case 'T', 't', 'L', 'l', 'Z', 'z':
-					break countloop
-				case 'p':
-					np++
-				case 'a':
-					na++
+				case 'T', 't', 'L', 'l', 'Z', 'z': break countloop
+				case 'p': np++
+				case 'a': na++
 				}
 			}
 			// Fill in the function symbol
@@ -467,8 +467,7 @@ func NewTable(symtab []byte, pcln *LineTable) (out *Table, err error) {
 			for j := i; j < end; j++ {
 				s := &t.Syms[j]
 				switch s.Type {
-				case 'm':
-					fn.FrameSize = int32(s.Value)
+				case 'm': fn.FrameSize = int32(s.Value)
 				case 'p':
 					pn := len(fn.Params)
 					fn.Params = fn.Params[0:pn + 1]
@@ -495,12 +494,9 @@ func (t *Table) PCToFunc(pc uint64) (out *Func) {
 		m := len(funcs) / 2
 		fn := &funcs[m]
 		switch {
-		case pc < fn.Entry:
-			funcs = funcs[0:m]
-		case fn.Entry <= pc && pc < fn.End:
-			return fn
-		default:
-			funcs = funcs[m + 1:]
+		case pc < fn.Entry: funcs = funcs[0:m]
+		case fn.Entry <= pc && pc < fn.End: return fn
+		default: funcs = funcs[m + 1:]
 		}
 	}
 	return nil
@@ -520,7 +516,14 @@ func (t *Table) PCToLine(pc uint64) (file string, line int32, fn *Func) {
 // LineToPC looks up the first program counter on the given line in the named
 // file. It returns [UnknownFileError] or [UnknownLineError] if there is an
 // error looking up this line.
-func (t *Table) LineToPC(file string, line int32) (pc uint64, fn *Func, err error) {
+func (t *Table) LineToPC(
+	file string,
+	line int32,
+) (
+	pc uint64,
+	fn *Func,
+	err error,
+) {
 	obj, ok := t.Files[file]
 	if !ok { return 0, nil, UnknownFileError(file) }
 	if t.go12line != nil {
@@ -596,20 +599,18 @@ func (o *Obj) lineFromAline(aline int32) (path string, line int32) {
 	pathloop: for _, s := range o.Paths {
 		val := int32(s.Value)
 		switch {
-		case val > aline:
-			break pathloop
-		case val == 1:
-			// Start a new stack
-			tos = &stackEnt{s.Name, val, 0, noPath}
+		case val > aline: break pathloop
+		case val == 1: tos = &stackEnt{s.Name, val, 0, noPath}
+		// Start a new stack
 		case s.Name == "":
+
 			// Pop
 			if tos == noPath { return "<malformed symbol table>", 0 }
 			tos.prev.offset += val - tos.start
 			tos = tos.prev
-		default:
-			// Push
-			tos = &stackEnt{s.Name, val, 0, tos}
+		default: tos = &stackEnt{s.Name, val, 0, tos}
 		}
+		// Push
 	}
 	if tos == noPath { return "", 0 }
 	return tos.path, aline - tos.start - tos.offset + 1
@@ -627,16 +628,13 @@ func (o *Obj) alineFromLine(path string, line int32) (aline int32, err error) {
 		pathloop: for _, p := range o.Paths[i:] {
 			val := int32(p.Value)
 			switch {
-			case depth == 1 && val >= line:
-				return line - 1, nil
+			case depth == 1 && val >= line: return line - 1, nil
 			case p.Name == "":
 				depth--
 				if depth == 0 { break pathloop } else if depth == 1 {
 					line += val - incstart
 				}
-			default:
-				if depth == 1 { incstart = val }
-				depth++
+			default: if depth == 1 { incstart = val }; depth++
 			}
 		}
 		return 0, &UnknownLineError{path, line}

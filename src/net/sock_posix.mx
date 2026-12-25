@@ -13,7 +13,20 @@ import (
 
 // socket returns a network file descriptor that is ready for asynchronous I/O
 // using the network poller.
-func socket(ctx context.Context, net []byte, family int32, sotype int32, proto int32, ipv6only bool, laddr sockaddr, raddr sockaddr, ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error)) (fd *netFD, err error) {
+func socket(
+	ctx context.Context,
+	net []byte,
+	family int32,
+	sotype int32,
+	proto int32,
+	ipv6only bool,
+	laddr sockaddr,
+	raddr sockaddr,
+	ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error),
+) (
+	fd *netFD,
+	err error,
+) {
 	s, err4 := sysSocket(family, sotype, proto)
 	if err4 != nil { return nil, err4 }
 	if err4 = setDefaultSockopts(s, family, sotype, ipv6only); err4 != nil {
@@ -46,7 +59,8 @@ func socket(ctx context.Context, net []byte, family int32, sotype int32, proto i
 	if laddr != nil && raddr == nil {
 		switch sotype {
 		case syscall.SOCK_STREAM, syscall.SOCK_SEQPACKET:
-			if err2 := fd.listenStream(ctx, laddr, listenerBacklog(), ctrlCtxFn); err2 != nil {
+			if err2 := fd.listenStream(ctx, laddr, listenerBacklog(), ctrlCtxFn);
+				err2 != nil {
 				fd.Close()
 				return nil, err2
 			}
@@ -68,18 +82,23 @@ func socket(ctx context.Context, net []byte, family int32, sotype int32, proto i
 
 func (fd *netFD) ctrlNetwork() (rb []byte) {
 	switch fd.net {
-	case "unix", "unixgram", "unixpacket":
-		return fd.net
+	case "unix", "unixgram", "unixpacket": return fd.net
 	}
 	switch fd.net[len(fd.net) - 1] {
-	case '4', '6':
-		return fd.net
+	case '4', '6': return fd.net
 	}
 	if fd.family == syscall.AF_INET { return fd.net | "4" }
 	return fd.net | "6"
 }
 
-func (fd *netFD) dial(ctx context.Context, laddr sockaddr, raddr sockaddr, ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error)) (rerr error) {
+func (fd *netFD) dial(
+	ctx context.Context,
+	laddr sockaddr,
+	raddr sockaddr,
+	ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error),
+) (
+	rerr error,
+) {
 	var c *rawConn
 	if ctrlCtxFn != nil {
 		c = newRawConn(fd)
@@ -115,13 +134,21 @@ func (fd *netFD) dial(ctx context.Context, laddr sockaddr, raddr sockaddr, ctrlC
 	// any; or 2) the one from Getpeername, if it succeeds; or 3) the one passed
 	// to us as the raddr parameter.
 	lsa, _ = syscall.Getsockname(fd.pfd.Sysfd)
-	if crsa != nil { fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(crsa)) } else if rsa, _ = syscall.Getpeername(fd.pfd.Sysfd); rsa != nil {
-		fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(rsa))
-	} else { fd.setAddr(fd.addrFunc()(lsa), raddr) }
+	if crsa != nil { fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(crsa)) } else if rsa, _ = syscall.Getpeername(fd.pfd.Sysfd);
+		rsa != nil { fd.setAddr(fd.addrFunc()(lsa), fd.addrFunc()(rsa)) } else {
+		fd.setAddr(fd.addrFunc()(lsa), raddr)
+	}
 	return nil
 }
 
-func (fd *netFD) listenStream(ctx context.Context, laddr sockaddr, backlog int32, ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error)) (rerr error) {
+func (fd *netFD) listenStream(
+	ctx context.Context,
+	laddr sockaddr,
+	backlog int32,
+	ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error),
+) (
+	rerr error,
+) {
 	var err2 error
 	if err2 = setDefaultListenerSockopts(fd.pfd.Sysfd); err2 != nil {
 		return err2
@@ -130,9 +157,8 @@ func (fd *netFD) listenStream(ctx context.Context, laddr sockaddr, backlog int32
 	if lsa, err2 = laddr.sockaddr(fd.family); err2 != nil { return err2 }
 	if ctrlCtxFn != nil {
 		c := newRawConn(fd)
-		if err1 := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c); err1 != nil {
-			return err1
-		}
+		if err1 := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c);
+			err1 != nil { return err1 }
 	}
 	if err2 = syscall.Bind(fd.pfd.Sysfd, lsa); err2 != nil {
 		return os.NewSyscallError("bind", err2)
@@ -146,7 +172,13 @@ func (fd *netFD) listenStream(ctx context.Context, laddr sockaddr, backlog int32
 	return nil
 }
 
-func (fd *netFD) listenDatagram(ctx context.Context, laddr sockaddr, ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error)) (rerr error) {
+func (fd *netFD) listenDatagram(
+	ctx context.Context,
+	laddr sockaddr,
+	ctrlCtxFn func(context.Context, []byte, []byte, syscall.RawConn) (error),
+) (
+	rerr error,
+) {
 	switch addr := laddr.(type) {
 	case *UDPAddr:
 		// We provide a socket that listens to a wildcard address with reusable
@@ -161,10 +193,8 @@ func (fd *netFD) listenDatagram(ctx context.Context, laddr sockaddr, ctrlCtxFn f
 			}
 			a := *addr
 			switch fd.family {
-			case syscall.AF_INET:
-				a.IP = IPv4zero()
-			case syscall.AF_INET6:
-				a.IP = IPv6unspecified()
+			case syscall.AF_INET: a.IP = IPv4zero()
+			case syscall.AF_INET6: a.IP = IPv6unspecified()
 			}
 			laddr = &a
 		}
@@ -174,9 +204,8 @@ func (fd *netFD) listenDatagram(ctx context.Context, laddr sockaddr, ctrlCtxFn f
 	if lsa, err3 = laddr.sockaddr(fd.family); err3 != nil { return err3 }
 	if ctrlCtxFn != nil {
 		c := newRawConn(fd)
-		if err2 := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c); err2 != nil {
-			return err2
-		}
+		if err2 := ctrlCtxFn(ctx, fd.ctrlNetwork(), laddr.String(), c);
+			err2 != nil { return err2 }
 	}
 	if err3 = syscall.Bind(fd.pfd.Sysfd, lsa); err3 != nil {
 		return os.NewSyscallError("bind", err3)

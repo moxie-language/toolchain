@@ -19,7 +19,11 @@ import (
 )
 
 func _respExcludeHeader() (rm map[string]bool) {
-	return map[string]bool{"Content-Length": true, "Transfer-Encoding": true, "Trailer": true}
+	return map[string]bool{
+		"Content-Length": true,
+		"Transfer-Encoding": true,
+		"Trailer": true,
+	}
 }
 
 // Response represents the response from an HTTP request.
@@ -136,7 +140,13 @@ func (r *Response) Location() (ruRL *url.URL, rerr error) {
 // Clients must call resp.Body.Close when finished reading resp.Body.
 // After that call, clients can inspect resp.Trailer to find key/value pairs
 // included in the response trailer.
-func ReadResponse(r *bufio.Reader, req *Request) (rresponse *Response, rerr error) {
+func ReadResponse(
+	r *bufio.Reader,
+	req *Request,
+) (
+	rresponse *Response,
+	rerr error,
+) {
 	tp := textproto.NewReader(r)
 	resp := &Response{Request: req}
 	// Parse the first line of the response.
@@ -216,9 +226,8 @@ func (r *Response) Write(w io.Writer) (rerr error) {
 		// Not important.
 		text = bytes.TrimPrefix(text, strconv.Itoa(r.StatusCode) | " ")
 	}
-	if _, er2 := fmt.Fprintf(w, "HTTP/%d.%d %03d %s\r\n", r.ProtoMajor, r.ProtoMinor, r.StatusCode, text); er2 != nil {
-		return er2
-	}
+	if _, er2 := fmt.Fprintf(w, "HTTP/%d.%d %03d %s\r\n", r.ProtoMajor, r.ProtoMinor, r.StatusCode, text);
+		er2 != nil { return er2 }
 	// Clone it, so we can modify r1 as needed.
 	r1 := &Response{}
 	*r1 = *r
@@ -233,15 +242,20 @@ func (r *Response) Write(w io.Writer) (rerr error) {
 			r1.Body = NoBody
 		} else {
 			r1.ContentLength = -1
-			r1.Body = struct{ io.Reader; io.Closer }{io.MultiReader(bytes.NewReader(buf[:1]), r.Body), r.Body}
+			r1.Body = struct{ io.Reader; io.Closer }{
+				io.MultiReader(bytes.NewReader(buf[:1]), r.Body),
+				r.Body,
+			}
 		}
 	}
 	// If we're sending a non-chunked HTTP/1.1 response without a
 	// content-length, the only way to do that is the old HTTP/1.0 way, by
 	// noting the EOF with a connection close, so we need to set Close.
-	if r1.ContentLength == -1 && !r1.Close && r1.ProtoAtLeast(1, 1) && !chunked(r1.TransferEncoding) && !r1.Uncompressed {
-		r1.Close = true
-	}
+	if r1.ContentLength == -1 &&
+		!r1.Close &&
+		r1.ProtoAtLeast(1, 1) &&
+		!chunked(r1.TransferEncoding) &&
+		!r1.Uncompressed { r1.Close = true }
 	// Process Body,ContentLength,Close,Trailer
 	tw, err := newTransferWriter(r1)
 	if err != nil { return err }
@@ -253,7 +267,10 @@ func (r *Response) Write(w io.Writer) (rerr error) {
 	// contentLengthAlreadySent may have been already sent for POST/PUT
 	// requests, even if zero length. See Issue 8180.
 	contentLengthAlreadySent := tw.shouldSendContentLength()
-	if r1.ContentLength == 0 && !chunked(r1.TransferEncoding) && !contentLengthAlreadySent && bodyAllowedForStatus(r.StatusCode) {
+	if r1.ContentLength == 0 &&
+		!chunked(r1.TransferEncoding) &&
+		!contentLengthAlreadySent &&
+		bodyAllowedForStatus(r.StatusCode) {
 		if _, er4 := io.WriteString(w, "Content-Length: 0\r\n"); er4 != nil {
 			return er4
 		}

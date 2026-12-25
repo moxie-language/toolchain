@@ -40,9 +40,14 @@ type printer struct{
 	comments []*syntax.Comment
 	next int32
 	cmtLine uint32
+	lines int32
 	sub *printer
 	subIn bool
 }
+
+// lines counts the newlines this printer has emitted. An inline trial may not
+// emit one: a statement that itself wraps is not a one-line block, and
+// measuring only the final column cannot see the difference.
 
 // sub is the scratch printer inline trials render into. It is reused because
 // the runtime has no collector: a fresh printer and buffer for every candidate
@@ -66,6 +71,7 @@ func newSub(p *printer) (q *printer) {
 		q.col = p.col
 		q.comments = p.comments
 		q.next = p.next
+		q.lines = p.lines
 		return q
 	}
 	q = p.sub
@@ -75,6 +81,7 @@ func newSub(p *printer) (q *printer) {
 	q.comments = p.comments
 	q.next = p.next
 	q.cmtLine = p.cmtLine
+	q.lines = p.lines
 	p.subIn = true
 	return q
 }
@@ -123,6 +130,7 @@ func (p *printer) out(s []byte) {
 func (p *printer) outTab() { p.out([]byte{'\t'}) }
 
 func (p *printer) newline() {
+	p.lines++
 	p.out([]byte{'\n'})
 	p.col = 0
 }
@@ -204,9 +212,10 @@ func (p *printer) emitCommentRun(indent int32, limit token.Pos) {
 		// A comment past the limit belongs to a construct that starts later, so
 		// it is not part of this paragraph however close it is: joining it
 		// would print it here and nowhere near the code it describes.
-		if later(cc.Slash, limit) || cc.Slash.Line() != last + 1 || len(body) == 0 || !joinable {
-			break
-		}
+		if later(cc.Slash, limit) ||
+			cc.Slash.Line() != last + 1 ||
+			len(body) == 0 ||
+			!joinable { break }
 		if len(para) > 0 { para = push(para, ' ') }
 		for i := int32(0); i < int32(len(body)); i++ {
 			para = push(para, body[i])
@@ -367,9 +376,9 @@ func normalise(out []byte) (dst []byte) {
 		}
 		blank = false
 		last := line[len(line) - 1]
-		if (last == '{' || last == '(') && i + 1 < int32(len(out)) && out[i + 1] == '\n' {
-			continue
-		}
+		if (last == '{' || last == '(') &&
+			i + 1 < int32(len(out)) &&
+			out[i + 1] == '\n' { continue }
 		dst[n] = out[i]
 		n++
 	}
@@ -387,34 +396,23 @@ func isSpaceOnly(line []byte) (yes bool) {
 // ---- declarations ---------------------------------------------------------
 func groupOf(d syntax.Decl) (g *syntax.Group) {
 	switch d.KindOf() {
-	case syntax.DeclImport:
-		v, _ := syntax.AsImportDecl(d)
-		return v.Group
-	case syntax.DeclConst:
-		v, _ := syntax.AsConstDecl(d)
-		return v.Group
-	case syntax.DeclVar:
-		v, _ := syntax.AsVarDecl(d)
-		return v.Group
-	case syntax.DeclType:
-		v, _ := syntax.AsTypeDecl(d)
-		return v.Group
+	case syntax.DeclImport: v, _ := syntax.AsImportDecl(d); return v.Group
+	case syntax.DeclConst: v, _ := syntax.AsConstDecl(d); return v.Group
+	case syntax.DeclVar: v, _ := syntax.AsVarDecl(d); return v.Group
+	case syntax.DeclType: v, _ := syntax.AsTypeDecl(d); return v.Group
 	}
 	return nil
 }
 
 func keyword(d syntax.Decl) (kw []byte) {
 	switch d.KindOf() {
-	case syntax.DeclImport:
-		return []byte("import")
+	case syntax.DeclImport: return []byte("import")
 	case syntax.DeclConst:
 		v, _ := syntax.AsConstDecl(d)
 		if v.Enum { return []byte("enum") }
 		return []byte("const")
-	case syntax.DeclVar:
-		return []byte("var")
-	case syntax.DeclType:
-		return []byte("type")
+	case syntax.DeclVar: return []byte("var")
+	case syntax.DeclType: return []byte("type")
 	}
 	return []byte("")
 }
@@ -434,7 +432,10 @@ func (p *printer) decls(list []syntax.Decl) {
 		// every one of them turns a table of constants into a wall of single
 		// lines. The blank is kept when the author put one in the source, so
 		// grouping by hand survives, and non-bindings always get theirs.
-		contiguous := binding && prevBinding && line <= prevLine + 1
+		// A comment above a binding is its own heading; two blank lines are a
+		// deliberate break. A single blank line is not, so a clump stays
+		// clumped.
+		contiguous := binding && prevBinding && line <= prevLine + 2 && !p.hasNextComment(d.Pos())
 		if !contiguous { p.newline() }
 		g := groupOf(d)
 		if g == nil {
@@ -462,9 +463,9 @@ func (p *printer) declGroup(list []syntax.Decl) {
 		// An import block keeps its blank lines: they separate the standard
 		// library from the module's own packages, which is the only structure
 		// the list has.
-		if i > 0 && list[0].KindOf() == syntax.DeclImport && list[i].Pos().Line() > list[i - 1].Pos().Line() + 1 {
-			p.newline()
-		}
+		if i > 0 &&
+			list[0].KindOf() == syntax.DeclImport &&
+			list[i].Pos().Line() > list[i - 1].Pos().Line() + 1 { p.newline() }
 		p.indentTo(p.indent)
 		p.spec(list[i])
 		p.trailingComment(list[i].Pos().Line())
@@ -479,10 +480,7 @@ func (p *printer) declGroup(list []syntax.Decl) {
 func (p *printer) decl(d syntax.Decl) {
 	p.before(d.Pos())
 	switch d.KindOf() {
-	case syntax.DeclImport:
-		p.out([]byte("import "))
-		p.spec(d)
-		p.newline()
+	case syntax.DeclImport: p.out([]byte("import ")); p.spec(d); p.newline()
 	case syntax.DeclConst, syntax.DeclVar:
 		// At package scope a binding is written without a keyword: `var` and a
 		// one-value `const` are both refused there. Inside a function the
@@ -495,11 +493,8 @@ func (p *printer) decl(d syntax.Decl) {
 		p.spec(d)
 		p.trailingComment(d.Pos().Line())
 		p.newline()
-	case syntax.DeclFunc:
-		v, _ := syntax.AsFuncDecl(d)
-		p.funcDecl(v)
-	default:
-		panic("moxiefmt: unsupported declaration kind")
+	case syntax.DeclFunc: v, _ := syntax.AsFuncDecl(d); p.funcDecl(v)
+	default: panic("moxiefmt: unsupported declaration kind")
 	}
 }
 
@@ -544,12 +539,11 @@ func (p *printer) spec(d syntax.Decl) {
 		}
 		if v.Alias { p.out([]byte(" = ")) } else { p.out([]byte{' '}) }
 		p.expr(v.Type)
-	default:
-		panic("moxiefmt: unsupported declaration spec")
+	default: panic("moxiefmt: unsupported declaration spec")
 	}
 }
 
-func (p *printer) funcDecl(d *syntax.FuncDecl) {
+func (p *printer) funcHead(d *syntax.FuncDecl) {
 	p.out([]byte("func "))
 	if d.Recv != nil {
 		p.out([]byte{'('})
@@ -563,11 +557,71 @@ func (p *printer) funcDecl(d *syntax.FuncDecl) {
 		p.out([]byte{']'})
 	}
 	if d.Type != nil { p.funcTypeTail(d.Type) }
+}
+
+func (p *printer) funcDecl(d *syntax.FuncDecl) {
+	h := newSub(p)
+	h.funcHead(d)
+	fits := h.col + 2 <= maxWidth && h.next == p.next
+	h.releaseSub(h)
+	if fits {
+		p.funcHead(d)
+		if d.Body != nil {
+			p.out([]byte{' '})
+			p.block(d.Body, false)
+		}
+		p.newline()
+		return
+	}
+	// A header whose `{` would sit past the margin puts one item per line,
+	// indented, with the bracket closing the last item's line.
+	p.out([]byte("func "))
+	if d.Recv != nil {
+		p.out([]byte{'('})
+		p.field(d.Recv)
+		p.out([]byte(") "))
+	}
+	p.name(d.Name)
+	if d.TParamList != nil {
+		p.out([]byte{'['})
+		p.fields(d.TParamList)
+		p.out([]byte{']'})
+	}
+	if d.Type != nil {
+		p.fieldListTail(d.Type.ParamList, "(", ")")
+		p.fieldListTail(d.Type.ResultList, " (", ")")
+	}
 	if d.Body != nil {
 		p.out([]byte{' '})
 		p.block(d.Body, false)
 	}
 	p.newline()
+}
+
+// fieldListTail prints a parameter or result list across lines: the opening
+// bracket stays on the head, every item on its own indented line with a
+// trailing comma, and the closing bracket on the head's line again.
+func (p *printer) fieldListTail(
+	list []*syntax.Field,
+	open string,
+	close string,
+) {
+	if int32(len(list)) == 0 {
+		if open == "(" { p.out([]byte("()")) }
+		return
+	}
+	p.out([]byte(open))
+	p.newline()
+	p.indent++
+	for i := int32(0); i < int32(len(list)); i++ {
+		p.indentTo(p.indent)
+		p.field(list[i])
+		p.out([]byte{','})
+		p.newline()
+	}
+	p.indent--
+	p.indentTo(p.indent)
+	p.out([]byte(close))
 }
 
 func (p *printer) names(list []*syntax.Name) {
@@ -590,9 +644,7 @@ func (p *printer) name(n *syntax.Name) {
 func (p *printer) expr(e syntax.Expr) {
 	if e.IsNil() { return }
 	switch e.KindOf() {
-	case syntax.ExprName:
-		v, _ := syntax.AsName(e)
-		p.out([]byte(v.Value))
+	case syntax.ExprName: v, _ := syntax.AsName(e); p.out([]byte(v.Value))
 	case syntax.ExprBasicLit:
 		v, _ := syntax.AsBasicLit(e)
 		p.out([]byte(v.Value))
@@ -628,8 +680,11 @@ func (p *printer) expr(e syntax.Expr) {
 		v, _ := syntax.AsCallExpr(e)
 		if v.Alloc && int32(len(v.ArgList)) >= 2 {
 			// The programmer wrote a size literal, not this call.
-			if int32(len(v.ArgList)) == 2 && v.ArgList[0].KindOf() == syntax.ExprChanType {
-				if lit, ok := syntax.AsBasicLit(v.ArgList[1]); ok && lit.Value == "1" {
+			if int32(len(v.ArgList)) == 2 &&
+				v.ArgList[0].KindOf() == syntax.ExprChanType {
+				if lit, ok := syntax.AsBasicLit(v.ArgList[1]);
+					ok &&
+					lit.Value == "1" {
 					// A one-slot channel is written with empty braces.
 					p.expr(v.ArgList[0])
 					p.out([]byte("{}"))
@@ -668,12 +723,39 @@ func (p *printer) expr(e syntax.Expr) {
 		p.expr(v.Y)
 	case syntax.ExprCompositeLit:
 		v, _ := syntax.AsCompositeLit(e)
+		if int32(len(v.ElemList)) > 0 {
+			// Same rule as a brace block: one line when the whole literal fits.
+			q := newSub(p)
+			q.expr(v.Type)
+			q.out([]byte{'{'})
+			for i := int32(0); i < int32(len(v.ElemList)); i++ {
+				if i > 0 { q.out([]byte(", ")) }
+				q.expr(v.ElemList[i])
+			}
+			q.out([]byte{'}'})
+			if q.col <= maxWidth && q.next == p.next {
+				p.out(q.buf.Bytes())
+				p.releaseSub(q)
+				return
+			}
+			p.releaseSub(q)
+			p.expr(v.Type)
+			p.out([]byte{'{'})
+			p.newline()
+			p.indent++
+			for i := int32(0); i < int32(len(v.ElemList)); i++ {
+				p.indentTo(p.indent)
+				p.expr(v.ElemList[i])
+				p.out([]byte{','})
+				p.newline()
+			}
+			p.indent--
+			p.indentTo(p.indent)
+			p.out([]byte{'}'})
+			return
+		}
 		p.expr(v.Type)
 		p.out([]byte{'{'})
-		for i := int32(0); i < int32(len(v.ElemList)); i++ {
-			if i > 0 { p.out([]byte(", ")) }
-			p.expr(v.ElemList[i])
-		}
 		p.out([]byte{'}'})
 	case syntax.ExprKeyValue:
 		v, _ := syntax.AsKeyValueExpr(e)
@@ -742,8 +824,7 @@ func (p *printer) expr(e syntax.Expr) {
 		p.out([]byte(".("))
 		p.expr(v.Type)
 		p.out([]byte{')'})
-	default:
-		panic("moxiefmt: unsupported expression kind")
+	default: panic("moxiefmt: unsupported expression kind")
 	}
 }
 
@@ -751,7 +832,11 @@ func (p *printer) expr(e syntax.Expr) {
 // body fits in 80 columns and holds no comment - the same rule a brace block
 // follows. Fields are separated by "; " in the inline form, which is the style
 // doc's one-line separator.
-func (p *printer) structBody(list []*syntax.Field, tags []*syntax.BasicLit, iface bool) {
+func (p *printer) structBody(
+	list []*syntax.Field,
+	tags []*syntax.BasicLit,
+	iface bool,
+) {
 	keyword := "struct"
 	if iface { keyword = "interface" }
 	if int32(len(list)) > 0 {
@@ -829,7 +914,11 @@ func (p *printer) ifaceField(f *syntax.Field) {
 	p.expr(f.Type)
 }
 
-func (p *printer) fieldList(list []*syntax.Field, tags []*syntax.BasicLit, iface bool) {
+func (p *printer) fieldList(
+	list []*syntax.Field,
+	tags []*syntax.BasicLit,
+	iface bool,
+) {
 	if int32(len(list)) == 0 { return }
 	p.newline()
 	p.indent++

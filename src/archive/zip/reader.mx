@@ -111,14 +111,14 @@ func (r *Reader) init(rdr io.ReaderAt, size int64) (ierr error) {
 	// up to 1 << 128 - 1 files. Since each file has a header which will be _at
 	// least_ 30 bytes we can safely preallocate if (data size / 30) >=
 	// end.directoryRecords.
-	if end.directorySize < uint64(size) && (uint64(size) - end.directorySize) / 30 >= end.directoryRecords {
+	if end.directorySize < uint64(size) &&
+		(uint64(size) - end.directorySize) / 30 >= end.directoryRecords {
 		r.File = []*File{:0:end.directoryRecords}
 	}
 	r.Comment = end.comment
 	rs := io.NewSectionReader(rdr, 0, size)
-	if _, err = rs.Seek(r.baseOffset + int64(end.directoryOffset), io.SeekStart); err != nil {
-		return err
-	}
+	if _, err = rs.Seek(r.baseOffset + int64(end.directoryOffset), io.SeekStart);
+		err != nil { return err }
 	buf := bufio.NewReader(rs)
 	// The count of files inside a zip is truncated to fit in a uint16.
 	// Gloss over this by reading headers until we encounter a bad one, and then
@@ -341,19 +341,17 @@ func readDirectoryHeader(f *File, r io.Reader) (oerr error) {
 	utf8Valid1, utf8Require1 := detectUTF8(f.Name)
 	utf8Valid2, utf8Require2 := detectUTF8(f.Comment)
 	switch {
-	case !utf8Valid1 || !utf8Valid2:
-		// Name and Comment definitely not UTF-8.
-		f.NonUTF8 = true
-	case !utf8Require1 && !utf8Require2:
-		// Name and Comment use only single-byte runes that overlap with UTF-8.
-		f.NonUTF8 = false
-	default:
-		// Might be UTF-8, might be some other encoding; preserve existing flag.
-		// Some ZIP writers use UTF-8 encoding without setting the UTF-8 flag.
-		// Since it is impossible to always distinguish valid UTF-8 from some
-		// other encoding (e.g., GBK or Shift-JIS), we trust the flag.
-		f.NonUTF8 = f.Flags & 0x800 == 0
+	case !utf8Valid1 || !utf8Valid2: f.NonUTF8 = true
+	// Name and Comment definitely not UTF-8.
+	case !utf8Require1 && !utf8Require2: f.NonUTF8 = false
+
+	// Name and Comment use only single-byte runes that overlap with UTF-8.
+	default: f.NonUTF8 = f.Flags & 0x800 == 0
 	}
+	// Might be UTF-8, might be some other encoding; preserve existing flag.
+	// Some ZIP writers use UTF-8 encoding without setting the UTF-8 flag.
+	// Since it is impossible to always distinguish valid UTF-8 from some other
+	// encoding (e.g., GBK or Shift-JIS), we trust the flag.
 	needUSize := f.UncompressedSize == ^uint32(0)
 	needCSize := f.CompressedSize == ^uint32(0)
 	needHeaderOffset := f.headerOffset == int64(^uint32(0))
@@ -498,7 +496,14 @@ func readDataDescriptor(r io.Reader, f *File) (oerr error) {
 	return nil
 }
 
-func readDirectoryEnd(r io.ReaderAt, size int64) (dir *directoryEnd, baseOffset int64, err error) {
+func readDirectoryEnd(
+	r io.ReaderAt,
+	size int64,
+) (
+	dir *directoryEnd,
+	baseOffset int64,
+	err error,
+) {
 	// look for directoryEndSignature in the last 1k, then in the last 65k
 	var buf []byte
 	var directoryEndOffset int64
@@ -527,12 +532,22 @@ func readDirectoryEnd(r io.ReaderAt, size int64) (dir *directoryEnd, baseOffset 
 	b, du32b = readBufUint32(b)
 	var dcmLen uint16
 	b, dcmLen = readBufUint16(b)
-	d := &directoryEnd{diskNbr: uint32(du16a), dirDiskNbr: uint32(du16b), dirRecordsThisDisk: uint64(du16c), directoryRecords: uint64(du16d), directorySize: uint64(du32a), directoryOffset: uint64(du32b), commentLen: dcmLen}
+	d := &directoryEnd{
+		diskNbr: uint32(du16a),
+		dirDiskNbr: uint32(du16b),
+		dirRecordsThisDisk: uint64(du16c),
+		directoryRecords: uint64(du16d),
+		directorySize: uint64(du32a),
+		directoryOffset: uint64(du32b),
+		commentLen: dcmLen,
+	}
 	l := int32(d.commentLen)
 	if l > len(b) { return nil, 0, errors.New("zip: invalid comment length") }
 	d.comment = string(b[:l])
 	// These values mean that the file can be a zip64 file
-	if d.directoryRecords == 0xffff || d.directorySize == 0xffff || d.directoryOffset == 0xffffffff {
+	if d.directoryRecords == 0xffff ||
+		d.directorySize == 0xffff ||
+		d.directoryOffset == 0xffffffff {
 		p64, zerr := findDirectory64End(r, directoryEndOffset)
 		if zerr == nil && p64 >= 0 {
 			directoryEndOffset = p64
@@ -564,7 +579,13 @@ func readDirectoryEnd(r io.ReaderAt, size int64) (dir *directoryEnd, baseOffset 
 
 // findDirectory64End tries to read the zip64 locator just before the directory
 // end and returns the offset of the zip64 directory end if found.
-func findDirectory64End(r io.ReaderAt, directoryEndOffset int64) (off int64, oerr error) {
+func findDirectory64End(
+	r io.ReaderAt,
+	directoryEndOffset int64,
+) (
+	off int64,
+	oerr error,
+) {
 	locOffset := directoryEndOffset - int64(directory64LocLen)
 	if locOffset < 0 {
 		return -1, nil // no need to look for a header outside the file
@@ -595,7 +616,13 @@ func findDirectory64End(r io.ReaderAt, directoryEndOffset int64) (off int64, oer
 
 // readDirectory64End reads the zip64 directory end and updates the directory
 // end with the zip64 directory end values.
-func readDirectory64End(r io.ReaderAt, offset int64, d *directoryEnd) (err error) {
+func readDirectory64End(
+	r io.ReaderAt,
+	offset int64,
+	d *directoryEnd,
+) (
+	err error,
+) {
 	buf := []byte{:directory64EndLen}
 	if _, rerr := r.ReadAt(buf, offset); rerr != nil { return rerr }
 	b := buf
@@ -615,7 +642,10 @@ func readDirectory64End(r io.ReaderAt, offset int64, d *directoryEnd) (err error
 func findSignatureInBlock(b []byte) (pos int32) {
 	for i := len(b) - directoryEndLen; i >= 0; i-- {
 		// defined from directoryEndSignature in struct.go
-		if b[i] == 'P' && b[i + 1] == 'K' && b[i + 2] == 0x05 && b[i + 3] == 0x06 {
+		if b[i] == 'P' &&
+			b[i + 1] == 'K' &&
+			b[i + 2] == 0x05 &&
+			b[i + 3] == 0x06 {
 			// n is length of comment
 			n := int32(b[i + directoryEndLen - 2]) | int32(b[i + directoryEndLen - 1]) << 8
 			if n + directoryEndLen + i > len(b) {
@@ -710,9 +740,11 @@ func toValidName(name string) (out string) {
 	// Count the leading "../" runs, then take one prefix slice: the loop form
 	// re-slices per run.
 	off := int32(0)
-	for off + 3 <= len(p) && p[off] == '.' && p[off + 1] == '.' && p[off + 2] == '/' {
-		off += 3
-	}
+	for 
+		off + 3 <= len(p) &&
+		p[off] == '.' &&
+		p[off + 1] == '.' &&
+		p[off + 2] == '/' { off += 3 }
 	if off > 0 { p = p[off:] }
 	return p
 }
@@ -828,9 +860,10 @@ func (r *Reader) openLookup(name string) (out *fileListEntry) {
 	i := lo
 	if i < len(files) {
 		fname := files[i].name
-		if fname == name || len(fname) == len(name) + 1 && fname[len(name)] == '/' && fname[:len(name)] == name {
-			return &files[i]
-		}
+		if fname == name ||
+			len(fname) == len(name) + 1 &&
+			fname[len(name)] == '/' &&
+			fname[:len(name)] == name { return &files[i] }
 	}
 	return nil
 }
@@ -859,7 +892,11 @@ func (d *openDir) Close() (err error) { return nil }
 func (d *openDir) Stat() (out fs.FileInfo, oerr error) { return d.e.stat() }
 
 func (d *openDir) Read(p []byte) (n int32, err error) {
-	return 0, &fs.PathError{Op: "read", Path: d.e.name, Err: errors.New("is a directory")}
+	return 0, &fs.PathError{
+		Op: "read",
+		Path: d.e.name,
+		Err: errors.New("is a directory"),
+	}
 }
 
 func (d *openDir) ReadDir(count int32) (out []fs.DirEntry, oerr error) {
@@ -877,8 +914,13 @@ func (d *openDir) ReadDir(count int32) (out []fs.DirEntry, oerr error) {
 	var err error
 	for i := range list {
 		s, err = d.files[d.offset + i].stat()
-		if err != nil { return nil, err } else if s.Name() == "." || !fs.ValidPath(s.Name()) {
-			return nil, &fs.PathError{Op: "readdir", Path: d.e.name, Err: fmt.Errorf("invalid file name: %v", d.files[d.offset + i].name)}
+		if err != nil { return nil, err } else if s.Name() == "." ||
+			!fs.ValidPath(s.Name()) {
+			return nil, &fs.PathError{
+				Op: "readdir",
+				Path: d.e.name,
+				Err: fmt.Errorf("invalid file name: %v", d.files[d.offset + i].name),
+			}
 		}
 		list[i] = s
 	}
@@ -887,15 +929,10 @@ func (d *openDir) ReadDir(count int32) (out []fs.DirEntry, oerr error) {
 }
 
 ErrAlgorithm error
-
 ErrChecksum error
-
 ErrFormat error
-
 ErrInsecurePath error
-
 errLongExtra error
-
 errLongName error
 
 func init() {

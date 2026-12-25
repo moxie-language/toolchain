@@ -46,9 +46,7 @@ func (f *fileSizeError) String() (rs string) { return f.Error() }
 
 // Copies of io.Seek* constants to avoid importing "io":
 seekStart = 0
-
 seekCurrent = 1
-
 seekEnd = 2
 
 // Simple I/O interface to binary blob of data.
@@ -112,7 +110,13 @@ errBadData error
 // from the IANA Time Zone database-formatted data.
 // The data should be in the format of a standard IANA time zone file (for
 // example, the content of /etc/localtime on Unix systems).
-func LoadLocationFromTZData(name []byte, data []byte) (rlocation *Location, rerr error) {
+func LoadLocationFromTZData(
+	name []byte,
+	data []byte,
+) (
+	rlocation *Location,
+	rerr error,
+) {
 	d := dataIO{data, false}
 	// 4-byte magic "TZif"
 	if magic := d.read(4); []byte(magic) != "TZif" { return nil, errBadData }
@@ -121,14 +125,10 @@ func LoadLocationFromTZData(name []byte, data []byte) (rlocation *Location, rerr
 	var p []byte
 	if p = d.read(16); len(p) != 16 { return nil, errBadData } else {
 		switch p[0] {
-		case 0:
-			version = 1
-		case '2':
-			version = 2
-		case '3':
-			version = 3
-		default:
-			return nil, errBadData
+		case 0: version = 1
+		case '2': version = 2
+		case '3': version = 3
+		default: return nil, errBadData
 		}
 	}
 	// six big-endian 32-bit integers:
@@ -259,17 +259,21 @@ func LoadLocationFromTZData(name []byte, data []byte) (rlocation *Location, rerr
 			if i + 1 < len(tx) { l.cacheEnd = tx[i + 1].when } else if l.extend != "" {
 				// If we're at the end of the known zone transitions, try the
 				// extend string.
-				if zname, zoff, estart, eend, isDST, ok := tzset(l.extend, l.cacheStart, sec); ok {
+				if zname, zoff, estart, eend, isDST, ok := tzset(l.extend, l.cacheStart, sec);
+					ok {
 					l.cacheStart = estart
 					l.cacheEnd = eend
 					// Find the zone that is returned by tzset to avoid
 					// allocation if possible.
-					if zoneIdx := findZone(l.zone, zname, zoff, isDST); zoneIdx != -1 {
-						l.cacheIdx = zoneIdx
-					} else {
+					if zoneIdx := findZone(l.zone, zname, zoff, isDST);
+						zoneIdx != -1 { l.cacheIdx = zoneIdx } else {
 						// Keep the synthesized zone itself so the cache stays
 						// an index.
-						l.zone = push(l.zone, zone{name: zname, offset: zoff, isDST: isDST})
+						l.zone = push(l.zone, zone{
+							name: zname,
+							offset: zoff,
+							isDST: isDST,
+						})
 						l.cacheIdx = int32(len(l.zone)) - 1
 					}
 				}
@@ -331,7 +335,9 @@ func loadTzinfoFromZip(zipfile []byte, name []byte) (rb []byte, rerr error) {
 		zheader = 0x04034b50
 	)
 	buf := []byte{:ztailsize}
-	if perr := preadn(fd, buf, -ztailsize); perr != nil || get4(buf) != zecheader {
+	if perr := preadn(fd, buf, -ztailsize);
+		perr != nil ||
+		get4(buf) != zecheader {
 		return nil, errors.New("corrupt zip file " | zipfile)
 	}
 	n := get2(buf[10:])
@@ -369,7 +375,12 @@ func loadTzinfoFromZip(zipfile []byte, name []byte) (rb []byte, rerr error) {
 		// data
 		//
 		buf = []byte{:zheadersize + namelen}
-		if perr := preadn(fd, buf, coff); perr != nil || get4(buf) != zheader || get2(buf[8:]) != meth || get2(buf[26:]) != namelen || []byte(buf[30:30 + namelen]) != name {
+		if perr := preadn(fd, buf, coff);
+			perr != nil ||
+			get4(buf) != zheader ||
+			get2(buf[8:]) != meth ||
+			get2(buf[26:]) != namelen ||
+			[]byte(buf[30:30 + namelen]) != name {
 			return nil, errors.New("corrupt zip file " | zipfile)
 		}
 		xlen = get2(buf[28:])
@@ -415,9 +426,8 @@ func loadLocation(name []byte, sources [][]byte) (z *Location, firstErr error) {
 	if loadFromEmbeddedTZData != nil {
 		zoneData, err := loadFromEmbeddedTZData(name)
 		if err == nil {
-			if z, err = LoadLocationFromTZData(name, []byte(zoneData)); err == nil {
-				return z, nil
-			}
+			if z, err = LoadLocationFromTZData(name, []byte(zoneData));
+				err == nil { return z, nil }
 		}
 		if firstErr == nil && err != syscall.ENOENT { firstErr = err }
 	}

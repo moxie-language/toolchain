@@ -125,8 +125,16 @@ type GoroutineExecStats struct{
 
 // Total time the goroutine spent in certain ranges; may overlap with other
 // stats.
-func (s *GoroutineExecStats) NonOverlappingStats() (out map[string]time.Duration) {
-	stats := map[string]time.Duration{"Execution time": s.ExecTime, "Sched wait time": s.SchedWaitTime, "Syscall execution time": s.SyscallTime, "Block time (syscall)": s.SyscallBlockTime, "Unknown time": s.UnknownTime()}
+func (s *GoroutineExecStats) NonOverlappingStats() (
+	out map[string]time.Duration,
+) {
+	stats := map[string]time.Duration{
+		"Execution time": s.ExecTime,
+		"Sched wait time": s.SchedWaitTime,
+		"Syscall execution time": s.SyscallTime,
+		"Block time (syscall)": s.SyscallBlockTime,
+		"Unknown time": s.UnknownTime(),
+	}
 	for reason, dt := range s.BlockTimeByReason {
 		stats["Block time (" | reason | ")"] += dt
 	}
@@ -271,7 +279,13 @@ type Summarizer struct{
 
 // NewSummarizer creates a new struct to build goroutine stats from a trace.
 func NewSummarizer() (out *Summarizer) {
-	return &Summarizer{gs: map[GoID]*GoroutineSummary{}, tasks: map[TaskID]*UserTaskSummary{}, syscallingP: map[ProcID]GoID{}, syscallingG: map[GoID]ProcID{}, rangesP: map[rangeP]GoID{}}
+	return &Summarizer{
+		gs: map[GoID]*GoroutineSummary{},
+		tasks: map[TaskID]*UserTaskSummary{},
+		syscallingP: map[ProcID]GoID{},
+		syscallingG: map[GoID]ProcID{},
+		rangesP: map[rangeP]GoID{},
+	}
 }
 
 type rangeP struct{ id ProcID; name []byte }
@@ -283,8 +297,8 @@ func (s *Summarizer) Event(ev *Event) {
 	nowTs := ev.Time()
 	switch ev.Kind() {
 	// Record sync time for the RangeActive events.
-	case EventSync:
-		s.syncTs = ev.Time()
+	case EventSync: s.syncTs = ev.Time()
+
 	// Handle state transitions.
 	case EventStateTransition:
 		st := ev.StateTransition()
@@ -301,7 +315,10 @@ func (s *Summarizer) Event(ev *Event) {
 			g := s.gs[id]
 			switch old {
 			case GoUndetermined, GoNotExist:
-				g = &GoroutineSummary{ID: id, goroutineSummary: &goroutineSummary{}}
+				g = &GoroutineSummary{
+					ID: id,
+					goroutineSummary: &goroutineSummary{},
+				}
 				// If we're coming out of GoUndetermined, then the creation time
 				// is the time of the last sync.
 				if old == GoUndetermined { g.CreationTime = s.syncTs } else {
@@ -321,10 +338,15 @@ func (s *Summarizer) Event(ev *Event) {
 				//
 				// N.B. ev.Goroutine() will always be NoGoroutine for the
 				// Undetermined case, so this is will simply not fire.
-				if creatorG := s.gs[ev.Goroutine()]; creatorG != nil && len(creatorG.activeRegions) > 0 {
+				if creatorG := s.gs[ev.Goroutine()];
+					creatorG != nil &&
+					len(creatorG.activeRegions) > 0 {
 					regions := creatorG.activeRegions
 					lastRegion := regions[len(regions) - 1]
-					g.activeRegions = []*UserRegionSummary{{TaskID: lastRegion.TaskID, Start: ev}}
+					g.activeRegions = []*UserRegionSummary{{
+						TaskID: lastRegion.TaskID,
+						Start: ev,
+					}}
 				}
 				s.gs[g.ID] = g
 			case GoRunning:
@@ -379,8 +401,7 @@ func (s *Summarizer) Event(ev *Event) {
 				// We started running. Record it.
 				g.lastStartTime = ev.Time()
 				if g.StartTime == 0 { g.StartTime = ev.Time() }
-			case GoRunnable:
-				g.lastRunnableTime = ev.Time()
+			case GoRunnable: g.lastRunnableTime = ev.Time()
 			case GoWaiting:
 				if !bytes.Equal(st.Reason, "forever") {
 					g.lastBlockTime = ev.Time()
@@ -389,8 +410,7 @@ func (s *Summarizer) Event(ev *Event) {
 				}
 				// "Forever" is like goroutine death.
 				g.finalize(ev.Time(), ev)
-			case GoNotExist:
-				g.finalize(ev.Time(), ev)
+			case GoNotExist: g.finalize(ev.Time(), ev)
 			case GoSyscall:
 				s.syscallingP[ev.Proc()] = id
 				s.syscallingG[id] = ev.Proc()
@@ -415,14 +435,14 @@ func (s *Summarizer) Event(ev *Event) {
 		r := ev.Range()
 		var g *GoroutineSummary
 		switch r.Scope.Kind {
-		case ResourceGoroutine:
-			// Simple goroutine range. We attribute the entire range regardless
-			// of goroutine stats. Lots of situations are still identifiable,
-			// e.g. a goroutine blocked often in mark assist will have both high
-			// mark assist and high block times. Those interested in a deeper
-			// view can look at the trace viewer.
-			g = s.gs[r.Scope.Goroutine()]
+		case ResourceGoroutine: g = s.gs[r.Scope.Goroutine()]
+		// Simple goroutine range. We attribute the entire range regardless of
+		// goroutine stats. Lots of situations are still identifiable, e.g. a
+		// goroutine blocked often in mark assist will have both high mark
+		// assist and high block times. Those interested in a deeper view can
+		// look at the trace viewer.
 		case ResourceProc:
+
 			// N.B. These ranges are not actually bound to the goroutine,
 			// they're bound to the P. But if we happen to be on the P the whole
 			// time, let's try to attribute it to the goroutine. (e.g. GC sweeps
@@ -443,8 +463,7 @@ func (s *Summarizer) Event(ev *Event) {
 		r := ev.Range()
 		var g *GoroutineSummary
 		switch r.Scope.Kind {
-		case ResourceGoroutine:
-			g = s.gs[r.Scope.Goroutine()]
+		case ResourceGoroutine: g = s.gs[r.Scope.Goroutine()]
 		case ResourceProc:
 			rp := rangeP{id: r.Scope.Proc(), name: r.Name}
 			if goid, ok := s.rangesP[rp]; ok {
@@ -465,7 +484,12 @@ func (s *Summarizer) Event(ev *Event) {
 	case EventRegionBegin:
 		g := s.gs[ev.Goroutine()]
 		r := ev.Region()
-		region := &UserRegionSummary{Name: r.Type, TaskID: r.Task, Start: ev, GoroutineExecStats: g.snapshotStat(ev.Time())}
+		region := &UserRegionSummary{
+			Name: r.Type,
+			TaskID: r.Task,
+			Start: ev,
+			GoroutineExecStats: g.snapshotStat(ev.Time()),
+		}
 		g.activeRegions = push(g.activeRegions, region)
 		// Associate the region and current goroutine to the task.
 		task := s.getOrAddTask(r.Task)
@@ -528,7 +552,10 @@ func (s *Summarizer) Event(ev *Event) {
 func (s *Summarizer) getOrAddTask(id TaskID) (out *UserTaskSummary) {
 	task := s.tasks[id]
 	if task == nil {
-		task = &UserTaskSummary{ID: id, Goroutines: map[GoID]*GoroutineSummary{}}
+		task = &UserTaskSummary{
+			ID: id,
+			Goroutines: map[GoID]*GoroutineSummary{},
+		}
 		s.tasks[id] = task
 	}
 	return task
@@ -574,7 +601,10 @@ func RelatedGoroutinesV2(events []Event, goid GoID) (out map[GoID]struct{}) {
 		id := st.Resource.Goroutine()
 		old, new := st.Goroutine()
 		if old == new || old != GoWaiting { continue }
-		unblockEdges = push(unblockEdges, unblockEdge{operator: ev.Goroutine(), operand: id})
+		unblockEdges = push(unblockEdges, unblockEdge{
+			operator: ev.Goroutine(),
+			operand: id,
+		})
 	}
 	// Compute the transitive closure of depth 2 of goroutines that have
 	// unblocked each other (starting from goid).

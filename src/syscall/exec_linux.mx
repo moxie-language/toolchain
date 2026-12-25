@@ -16,56 +16,32 @@ import (
 // Linux unshare/clone/clone2/clone3 flags, architecture-independent, copied
 // from linux/sched.h.
 CLONE_VM = 0x00000100 // set if VM shared between processes
-
 CLONE_FS = 0x00000200 // set if fs info shared between processes
-
 CLONE_FILES = 0x00000400 // set if open files shared between processes
-
 CLONE_SIGHAND = 0x00000800 // set if signal handlers and blocked signals shared
-
 CLONE_PIDFD = 0x00001000 // set if a pidfd should be placed in parent
-
 CLONE_PTRACE = 0x00002000 // set if we want to let tracing continue on the child too
-
 CLONE_VFORK = 0x00004000 // set if the parent wants the child to wake it up on mm_release
-
 CLONE_PARENT = 0x00008000 // set if we want to have the same parent as the cloner
-
 CLONE_THREAD = 0x00010000 // Same thread group?
-
 CLONE_NEWNS = 0x00020000 // New mount namespace group
-
 CLONE_SYSVSEM = 0x00040000 // share system V SEM_UNDO semantics
-
 CLONE_SETTLS = 0x00080000 // create a new TLS for the child
-
 CLONE_PARENT_SETTID = 0x00100000 // set the TID in the parent
-
 CLONE_CHILD_CLEARTID = 0x00200000 // clear the TID in the child
-
 CLONE_DETACHED = 0x00400000 // Unused, ignored
-
 CLONE_UNTRACED = 0x00800000 // set if the tracing process can't force CLONE_PTRACE on this clone
-
 CLONE_CHILD_SETTID = 0x01000000 // set the TID in the child
-
 CLONE_NEWCGROUP = 0x02000000 // New cgroup namespace
-
 CLONE_NEWUTS = 0x04000000 // New utsname namespace
-
 CLONE_NEWIPC = 0x08000000 // New ipc namespace
-
 CLONE_NEWUSER = 0x10000000 // New user namespace
-
 CLONE_NEWPID = 0x20000000 // New pid namespace
-
 CLONE_NEWNET = 0x40000000 // New network namespace
-
 CLONE_IO = 0x80000000 // Clone io context
 
 // Flags for the clone3() syscall.
 CLONE_CLEAR_SIGHAND = 0x100000000 // Clear any signal handler and reset to SIG_DFL.
-
 CLONE_INTO_CGROUP = 0x200000000 // Clone into a specific cgroup given the right permissions.
 
 // Cloning flags intersect with CSIGNAL so can be used with unshare and clone3
@@ -152,11 +128,8 @@ type SysProcAttr struct{
 // functionality is supported by the kernel, or -1. Note *PidFD is changed only
 // if the process starts successfully.
 none []byte
-
 slash []byte
-
 forceClone3 bool // Used by unit tests only.
-
 _execVarsReady bool
 
 func execVarsInit() {
@@ -184,7 +157,19 @@ func runtime_AfterForkInChild()
 // not grow the stack.
 //
 //:norace
-func forkAndExecInChild(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, dir *byte, attr *ProcAttr, sys *SysProcAttr, pipe int32) (pid int32, err Errno) {
+func forkAndExecInChild(
+	argv0 *byte,
+	argv []*byte,
+	envv []*byte,
+	chroot *byte,
+	dir *byte,
+	attr *ProcAttr,
+	sys *SysProcAttr,
+	pipe int32,
+) (
+	pid int32,
+	err Errno,
+) {
 	// Set up and fork. This returns immediately in the parent or if there's an
 	// error.
 	upid, pidfd, err, mapPipe, locked := forkAndExecInChild1(argv0, argv, envv, chroot, dir, attr, sys, pipe)
@@ -255,7 +240,22 @@ type cloneArgs struct{
 //:noinline
 //:norace
 //:nocheckptr
-func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, dir *byte, attr *ProcAttr, sys *SysProcAttr, pipe int32) (pid uintptr, pidfd int32, err1 Errno, mapPipe []int32, locked bool) {
+func forkAndExecInChild1(
+	argv0 *byte,
+	argv []*byte,
+	envv []*byte,
+	chroot *byte,
+	dir *byte,
+	attr *ProcAttr,
+	sys *SysProcAttr,
+	pipe int32,
+) (
+	pid uintptr,
+	pidfd int32,
+	err1 Errno,
+	mapPipe []int32,
+	locked bool,
+) {
 	mapPipe = []int32{:2}
 	// Defined in linux/prctl.h starting with Linux 4.3.
 	var (
@@ -328,7 +328,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 		}
 	}
 	flags = sys.Cloneflags
-	if sys.Cloneflags & CLONE_NEWUSER == 0 && sys.Unshareflags & CLONE_NEWUSER == 0 {
+	if sys.Cloneflags & CLONE_NEWUSER == 0 &&
+		sys.Unshareflags & CLONE_NEWUSER == 0 {
 		flags |= CLONE_VFORK | CLONE_VM
 	}
 	if sys.PidFD != nil { flags |= CLONE_PIDFD }
@@ -376,9 +377,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 	}
 	// Wait for User ID/Group ID mappings to be written.
 	if sys.UidMappings != nil || sys.GidMappings != nil {
-		if _, _, err1 = RawSyscall(SYS_CLOSE, uintptr(mapPipe[1]), 0, 0); err1 != 0 {
-			goto childerror
-		}
+		if _, _, err1 = RawSyscall(SYS_CLOSE, uintptr(mapPipe[1]), 0, 0);
+			err1 != 0 { goto childerror }
 		pid, _, err1 = RawSyscall(SYS_READ, uintptr(mapPipe[0]), uintptr(unsafe.Pointer(&err2)), unsafe.Sizeof(err2))
 		if err1 != 0 { goto childerror }
 		if pid != unsafe.Sizeof(err2) {
@@ -420,17 +420,15 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 		if err1 != 0 { goto childerror }
 		if sys.Unshareflags & CLONE_NEWUSER != 0 && sys.GidMappings != nil {
 			dirfd = int32(_AT_FDCWD)
-			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&psetgroups[0])), uintptr(O_WRONLY), 0, 0, 0); err1 != 0 {
-				goto childerror
-			}
+			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&psetgroups[0])), uintptr(O_WRONLY), 0, 0, 0);
+				err1 != 0 { goto childerror }
 			pid, _, err1 = RawSyscall(SYS_WRITE, fd1, uintptr(unsafe.Pointer(&setgroups[0])), uintptr(len(setgroups)))
 			if err1 != 0 { goto childerror }
 			if _, _, err1 = RawSyscall(SYS_CLOSE, fd1, 0, 0); err1 != 0 {
 				goto childerror
 			}
-			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&pgid[0])), uintptr(O_WRONLY), 0, 0, 0); err1 != 0 {
-				goto childerror
-			}
+			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&pgid[0])), uintptr(O_WRONLY), 0, 0, 0);
+				err1 != 0 { goto childerror }
 			pid, _, err1 = RawSyscall(SYS_WRITE, fd1, uintptr(unsafe.Pointer(&gidmap[0])), uintptr(len(gidmap)))
 			if err1 != 0 { goto childerror }
 			if _, _, err1 = RawSyscall(SYS_CLOSE, fd1, 0, 0); err1 != 0 {
@@ -439,9 +437,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 		}
 		if sys.Unshareflags & CLONE_NEWUSER != 0 && sys.UidMappings != nil {
 			dirfd = int32(_AT_FDCWD)
-			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&puid[0])), uintptr(O_WRONLY), 0, 0, 0); err1 != 0 {
-				goto childerror
-			}
+			if fd1, _, err1 = RawSyscall6(SYS_OPENAT, uintptr(dirfd), uintptr(unsafe.Pointer(&puid[0])), uintptr(O_WRONLY), 0, 0, 0);
+				err1 != 0 { goto childerror }
 			pid, _, err1 = RawSyscall(SYS_WRITE, fd1, uintptr(unsafe.Pointer(&uidmap[0])), uintptr(len(uidmap)))
 			if err1 != 0 { goto childerror }
 			if _, _, err1 = RawSyscall(SYS_CLOSE, fd1, 0, 0); err1 != 0 {
@@ -470,7 +467,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 		ngroups = uintptr(len(cred.Groups))
 		groups = uintptr(0)
 		if ngroups > 0 { groups = uintptr(unsafe.Pointer(&cred.Groups[0])) }
-		if !(sys.GidMappings != nil && !sys.GidMappingsEnableSetgroups && ngroups == 0) && !cred.NoSetGroups {
+		if !(sys.GidMappings != nil && !sys.GidMappingsEnableSetgroups && ngroups == 0) &&
+			!cred.NoSetGroups {
 			_, _, err1 = RawSyscall(SYS_SETGROUPS, ngroups, groups, 0)
 			if err1 != 0 { goto childerror }
 		}
@@ -484,9 +482,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 		// always use _LINUX_CAPABILITY_VERSION_3.
 		caps.data = []capData{:2}
 		caps.hdr.version = _LINUX_CAPABILITY_VERSION_3
-		if _, _, err1 = RawSyscall(SYS_CAPGET, uintptr(unsafe.Pointer(&caps.hdr)), uintptr(unsafe.Pointer(&caps.data[0])), 0); err1 != 0 {
-			goto childerror
-		}
+		if _, _, err1 = RawSyscall(SYS_CAPGET, uintptr(unsafe.Pointer(&caps.hdr)), uintptr(unsafe.Pointer(&caps.data[0])), 0);
+			err1 != 0 { goto childerror }
 		for _, c = range sys.AmbientCaps {
 			// Add the c capability to the permitted and inheritable capability
 			// mask, otherwise we will not be able to add it to the ambient
@@ -494,9 +491,8 @@ func forkAndExecInChild1(argv0 *byte, argv []*byte, envv []*byte, chroot *byte, 
 			caps.data[capToIndex(c)].permitted |= capToMask(c)
 			caps.data[capToIndex(c)].inheritable |= capToMask(c)
 		}
-		if _, _, err1 = RawSyscall(SYS_CAPSET, uintptr(unsafe.Pointer(&caps.hdr)), uintptr(unsafe.Pointer(&caps.data[0])), 0); err1 != 0 {
-			goto childerror
-		}
+		if _, _, err1 = RawSyscall(SYS_CAPSET, uintptr(unsafe.Pointer(&caps.hdr)), uintptr(unsafe.Pointer(&caps.data[0])), 0);
+			err1 != 0 { goto childerror }
 		for _, c = range sys.AmbientCaps {
 			_, _, err1 = RawSyscall6(SYS_PRCTL, PR_CAP_AMBIENT, uintptr(PR_CAP_AMBIENT_RAISE), c, 0, 0, 0)
 			if err1 != 0 { goto childerror }
@@ -654,9 +650,9 @@ func writeUidGidMappings(pid int32, sys *SysProcAttr) (rerr error) {
 	if sys.GidMappings != nil {
 		// If the kernel is too old to support /proc/PID/setgroups,
 		// writeSetGroups will return ENOENT; this is OK.
-		if err := writeSetgroups(pid, sys.GidMappingsEnableSetgroups); err != nil && err != ENOENT {
-			return err
-		}
+		if err := writeSetgroups(pid, sys.GidMappingsEnableSetgroups);
+			err != nil &&
+			err != ENOENT { return err }
 		gidf := "/proc/" | itoa.Itoa(pid) | "/gid_map"
 		if err := writeIDMappings(gidf, sys.GidMappings); err != nil {
 			return err

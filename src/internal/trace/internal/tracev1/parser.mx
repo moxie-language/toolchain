@@ -57,12 +57,9 @@ type Event struct{
 // Arg reads one event argument by index.
 func (e *Event) Arg(i int32) (v uint64) {
 	switch i {
-	case 1:
-		return e.Arg1
-	case 2:
-		return e.Arg2
-	case 3:
-		return e.Arg3
+	case 1: return e.Arg1
+	case 2: return e.Arg2
+	case 3: return e.Arg3
 	}
 	return e.Arg0
 }
@@ -70,14 +67,10 @@ func (e *Event) Arg(i int32) (v uint64) {
 // SetArg writes one event argument by index.
 func (e *Event) SetArg(i int32, v uint64) {
 	switch i {
-	case 1:
-		e.Arg1 = v
-	case 2:
-		e.Arg2 = v
-	case 3:
-		e.Arg3 = v
-	default:
-		e.Arg0 = v
+	case 1: e.Arg1 = v
+	case 2: e.Arg2 = v
+	case 3: e.Arg3 = v
+	default: e.Arg0 = v
 	}
 }
 
@@ -239,7 +232,14 @@ func (p *parser) parse() (tr Trace, rerr error) {
 		}
 	}
 	if derr := p.postProcessTrace(events); derr != nil { return Trace{}, derr }
-	res := Trace{Version: p.ver, Events: events, Stacks: p.stacks, Strings: p.strings, InlineStrings: p.inlineStrings, PCs: p.pcs}
+	res := Trace{
+		Version: p.ver,
+		Events: events,
+		Stacks: p.stacks,
+		Strings: p.strings,
+		InlineStrings: p.inlineStrings,
+		PCs: p.pcs,
+	}
 	return res, nil
 }
 
@@ -432,12 +432,9 @@ func (p *parser) parseEventBatches() (out Events, rerr error) {
 		g, istate, next := stateTransition(&f.ev)
 		// Get rid of "Local" events, they are intended merely for ordering.
 		switch f.ev.Type {
-		case EvGoStartLocal:
-			f.ev.Type = EvGoStart
-		case EvGoUnblockLocal:
-			f.ev.Type = EvGoUnblock
-		case EvGoSysExitLocal:
-			f.ev.Type = EvGoSysExit
+		case EvGoStartLocal: f.ev.Type = EvGoStart
+		case EvGoUnblockLocal: f.ev.Type = EvGoUnblock
+		case EvGoSysExitLocal: f.ev.Type = EvGoSysExit
 		}
 		events.append(f.ev)
 		if err := transition(gs, g, istate, next); err != nil {
@@ -462,8 +459,7 @@ func (p *parser) parseEventBatches() (out Events, rerr error) {
 	for i := 0; i < events.Len(); i++ {
 		ev := events.Ptr(i)
 		switch ev.Type {
-		case EvGoSysBlock, EvGoInSyscall:
-			lastSysBlock[ev.G] = ev.Ts
+		case EvGoSysBlock, EvGoInSyscall: lastSysBlock[ev.G] = ev.Ts
 		case EvGoSysExit:
 			ts := Timestamp(ev.Arg(2))
 			if ts == 0 { continue }
@@ -641,7 +637,12 @@ func (p *parser) readRawEvent(flags uint32, ev *rawEvent) (rerr error) {
 		if pid == math.MaxUint64 { pid32 = -1 } else { pid32 = int32(pid) }
 		v, err := p.readVal()
 		if err != nil { return err }
-		*ev = rawEvent{typ: EvBatch, args: resize(p.args, 0), batchPid: pid32, batchOffset: off}
+		*ev = rawEvent{
+			typ: EvBatch,
+			args: resize(p.args, 0),
+			batchPid: pid32,
+			batchOffset: off,
+		}
 		ev.args = push(ev.args, pid, v)
 		return nil
 	default:
@@ -713,7 +714,13 @@ func (p *parser) readRawEvent(flags uint32, ev *rawEvent) (rerr error) {
 }
 
 // loadBatch loads the next batch for pid and appends its contents to events.
-func (p *parser) loadBatch(pid int32, events []Event) (out []Event, rerr error) {
+func (p *parser) loadBatch(
+	pid int32,
+	events []Event,
+) (
+	out []Event,
+	rerr error,
+) {
 	offsets := p.batchOffsets[pid]
 	if len(offsets) == 0 { return nil, io.EOF }
 	n := offsets[0].numEvents
@@ -780,8 +787,7 @@ func (p *parser) parseEvent(raw *rawEvent, ev *Event) (rerr error) {
 			// The most likely cause for this is tick skew on different CPUs.
 			return ErrTimeOrder
 		}
-	case EvTimerGoroutine:
-		p.timerGoids[raw.args[0]] = true
+	case EvTimerGoroutine: p.timerGoids[raw.args[0]] = true
 	case EvStack:
 		if len(raw.args) < 2 {
 			return fmt.Errorf("EvStack has wrong number of arguments: want at least 2, got %d", len(raw.args))
@@ -808,7 +814,12 @@ func (p *parser) parseEvent(raw *rawEvent, ev *Event) (rerr error) {
 				line = raw.args[2 + i * 4 + 3]
 				stk[i] = pc
 				if _, ok := p.pcs[pc]; !ok {
-					p.pcs[pc] = Frame{PC: pc, Fn: fn, File: file, Line: int32(line)}
+					p.pcs[pc] = Frame{
+						PC: pc,
+						Fn: fn,
+						File: file,
+						Line: int32(line),
+					}
 				}
 			}
 			p.stacks[id] = stk
@@ -833,8 +844,7 @@ func (p *parser) parseEvent(raw *rawEvent, ev *Event) (rerr error) {
 			ev.G = p.lastG
 		case EvGoEnd, EvGoStop, EvGoSched, EvGoPreempt, EvGoSleep, EvGoBlock, EvGoBlockSend, EvGoBlockRecv, EvGoBlockSelect, EvGoBlockSync, EvGoBlockCond, EvGoBlockNet, EvGoSysBlock, EvGoBlockGC:
 			p.lastG = 0
-		case EvGoSysExit, EvGoWaiting, EvGoInSyscall:
-			ev.G = ev.Arg(0)
+		case EvGoSysExit, EvGoWaiting, EvGoInSyscall: ev.G = ev.Arg(0)
 		case EvUserTaskCreate:
 		// e.Args 0: taskID, 1:parentID, 2:nameID
 		case EvUserRegion:
@@ -1095,9 +1105,7 @@ func (p *parser) postProcessTrace(events Events) (rerr error) {
 				return fmt.Errorf("task id conflicts (id:%d), %q vs %q", taskid, ev, prevEv)
 			}
 			tasks[ev.Arg(0)] = ev
-		case EvUserTaskEnd:
-			taskid := ev.Arg(0)
-			delete(tasks, taskid)
+		case EvUserTaskEnd: taskid := ev.Arg(0); delete(tasks, taskid)
 		case EvUserRegion:
 			mode := ev.Arg(1)
 			regions := activeRegions[ev.G]
@@ -1165,8 +1173,7 @@ func (raw *rawEvent) argNum() (n int32) {
 	narg := len(desc.Args)
 	if desc.Stack { narg++ }
 	switch raw.typ {
-	case EvBatch, EvFrequency, EvTimerGoroutine:
-		return narg
+	case EvBatch, EvFrequency, EvTimerGoroutine: return narg
 	}
 	narg++ // timestamp
 	return narg
@@ -1177,105 +1184,55 @@ type EventType uint8
 // Event types in the trace.
 // Verbatim copy from src/runtime/trace.go with the "trace" prefix removed.
 EvNone EventType = 0 // unused
-
 EvBatch EventType = 1 // start of per-P batch of events [pid, timestamp]
-
 EvFrequency EventType = 2 // contains tracer timer frequency [frequency (ticks per second)]
-
 EvStack EventType = 3 // stack [stack id, number of PCs, array of {PC, func string ID, file string ID, line}]
-
 EvGomaxprocs EventType = 4 // current value of GOMAXPROCS [timestamp, GOMAXPROCS, stack id]
-
 EvProcStart EventType = 5 // start of P [timestamp, thread id]
-
 EvProcStop EventType = 6 // stop of P [timestamp]
-
 EvGCStart EventType = 7 // GC start [timestamp, seq, stack id]
-
 EvGCDone EventType = 8 // GC done [timestamp]
-
 EvSTWStart EventType = 9 // GC mark termination start [timestamp, kind]
-
 EvSTWDone EventType = 10 // GC mark termination done [timestamp]
-
 EvGCSweepStart EventType = 11 // GC sweep start [timestamp, stack id]
-
 EvGCSweepDone EventType = 12 // GC sweep done [timestamp, swept, reclaimed]
-
 EvGoCreate EventType = 13 // goroutine creation [timestamp, new goroutine id, new stack id, stack id]
-
 EvGoStart EventType = 14 // goroutine starts running [timestamp, goroutine id, seq]
-
 EvGoEnd EventType = 15 // goroutine ends [timestamp]
-
 EvGoStop EventType = 16 // goroutine stops (like in select{}) [timestamp, stack]
-
 EvGoSched EventType = 17 // goroutine calls Gosched [timestamp, stack]
-
 EvGoPreempt EventType = 18 // goroutine is preempted [timestamp, stack]
-
 EvGoSleep EventType = 19 // goroutine calls Sleep [timestamp, stack]
-
 EvGoBlock EventType = 20 // goroutine blocks [timestamp, stack]
-
 EvGoUnblock EventType = 21 // goroutine is unblocked [timestamp, goroutine id, seq, stack]
-
 EvGoBlockSend EventType = 22 // goroutine blocks on chan send [timestamp, stack]
-
 EvGoBlockRecv EventType = 23 // goroutine blocks on chan recv [timestamp, stack]
-
 EvGoBlockSelect EventType = 24 // goroutine blocks on select [timestamp, stack]
-
 EvGoBlockSync EventType = 25 // goroutine blocks on Mutex/RWMutex [timestamp, stack]
-
 EvGoBlockCond EventType = 26 // goroutine blocks on Cond [timestamp, stack]
-
 EvGoBlockNet EventType = 27 // goroutine blocks on network [timestamp, stack]
-
 EvGoSysCall EventType = 28 // syscall enter [timestamp, stack]
-
 EvGoSysExit EventType = 29 // syscall exit [timestamp, goroutine id, seq, real timestamp]
-
 EvGoSysBlock EventType = 30 // syscall blocks [timestamp]
-
 EvGoWaiting EventType = 31 // denotes that goroutine is blocked when tracing starts [timestamp, goroutine id]
-
 EvGoInSyscall EventType = 32 // denotes that goroutine is in syscall when tracing starts [timestamp, goroutine id]
-
 EvHeapAlloc EventType = 33 // gcController.heapLive change [timestamp, heap live bytes]
-
 EvHeapGoal EventType = 34 // gcController.heapGoal change [timestamp, heap goal bytes]
-
 EvTimerGoroutine EventType = 35 // denotes timer goroutine [timer goroutine id]
-
 EvFutileWakeup EventType = 36 // denotes that the previous wakeup of this goroutine was futile [timestamp]
-
 EvString EventType = 37 // string dictionary entry [ID, length, string]
-
 EvGoStartLocal EventType = 38 // goroutine starts running on the same P as the last event [timestamp, goroutine id]
-
 EvGoUnblockLocal EventType = 39 // goroutine is unblocked on the same P as the last event [timestamp, goroutine id, stack]
-
 EvGoSysExitLocal EventType = 40 // syscall exit on the same P as the last event [timestamp, goroutine id, real timestamp]
-
 EvGoStartLabel EventType = 41 // goroutine starts running with label [timestamp, goroutine id, seq, label string id]
-
 EvGoBlockGC EventType = 42 // goroutine blocks on GC assist [timestamp, stack]
-
 EvGCMarkAssistStart EventType = 43 // GC mark assist start [timestamp, stack]
-
 EvGCMarkAssistDone EventType = 44 // GC mark assist done [timestamp]
-
 EvUserTaskCreate EventType = 45 // trace.NewTask [timestamp, internal task id, internal parent id, stack, name string]
-
 EvUserTaskEnd EventType = 46 // end of task [timestamp, internal task id, stack]
-
 EvUserRegion EventType = 47 // trace.WithRegion [timestamp, internal task id, mode(0:start, 1:end), name string]
-
 EvUserLog EventType = 48 // trace.Log [timestamp, internal id, key string id, stack, value string]
-
 EvCPUSample EventType = 49 // CPU profiling sample [timestamp, stack, real timestamp, real P id (-1 when absent), goroutine id]
-
 EvCount EventType = 50
 
 func EventDescriptions() (descs []struct{
@@ -1292,7 +1249,124 @@ func EventDescriptions() (descs []struct{
 		Stack bool
 		Args [][]byte
 		SArgs [][]byte
-	}{EvNone: {"None", 5, false, [][]byte{}, nil}, EvBatch: {"Batch", 5, false, [][]byte{"p", "ticks"}, nil}, EvFrequency: {"Frequency", 5, false, [][]byte{"freq"}, nil}, EvStack: {"Stack", 5, false, [][]byte{"id", "siz"}, nil}, EvGomaxprocs: {"Gomaxprocs", 5, true, [][]byte{"procs"}, nil}, EvProcStart: {"ProcStart", 5, false, [][]byte{"thread"}, nil}, EvProcStop: {"ProcStop", 5, false, [][]byte{}, nil}, EvGCStart: {"GCStart", 5, true, [][]byte{"seq"}, nil}, EvGCDone: {"GCDone", 5, false, [][]byte{}, nil}, EvSTWStart: {"GCSTWStart", 5, false, [][]byte{"kindid"}, [][]byte{"kind"}}, EvSTWDone: {"GCSTWDone", 5, false, [][]byte{}, nil}, EvGCSweepStart: {"GCSweepStart", 5, true, [][]byte{}, nil}, EvGCSweepDone: {"GCSweepDone", 5, false, [][]byte{"swept", "reclaimed"}, nil}, EvGoCreate: {"GoCreate", 5, true, [][]byte{"g", "stack"}, nil}, EvGoStart: {"GoStart", 5, false, [][]byte{"g", "seq"}, nil}, EvGoEnd: {"GoEnd", 5, false, [][]byte{}, nil}, EvGoStop: {"GoStop", 5, true, [][]byte{}, nil}, EvGoSched: {"GoSched", 5, true, [][]byte{}, nil}, EvGoPreempt: {"GoPreempt", 5, true, [][]byte{}, nil}, EvGoSleep: {"GoSleep", 5, true, [][]byte{}, nil}, EvGoBlock: {"GoBlock", 5, true, [][]byte{}, nil}, EvGoUnblock: {"GoUnblock", 5, true, [][]byte{"g", "seq"}, nil}, EvGoBlockSend: {"GoBlockSend", 5, true, [][]byte{}, nil}, EvGoBlockRecv: {"GoBlockRecv", 5, true, [][]byte{}, nil}, EvGoBlockSelect: {"GoBlockSelect", 5, true, [][]byte{}, nil}, EvGoBlockSync: {"GoBlockSync", 5, true, [][]byte{}, nil}, EvGoBlockCond: {"GoBlockCond", 5, true, [][]byte{}, nil}, EvGoBlockNet: {"GoBlockNet", 5, true, [][]byte{}, nil}, EvGoSysCall: {"GoSysCall", 5, true, [][]byte{}, nil}, EvGoSysExit: {"GoSysExit", 5, false, [][]byte{"g", "seq", "ts"}, nil}, EvGoSysBlock: {"GoSysBlock", 5, false, [][]byte{}, nil}, EvGoWaiting: {"GoWaiting", 5, false, [][]byte{"g"}, nil}, EvGoInSyscall: {"GoInSyscall", 5, false, [][]byte{"g"}, nil}, EvHeapAlloc: {"HeapAlloc", 5, false, [][]byte{"mem"}, nil}, EvHeapGoal: {"HeapGoal", 5, false, [][]byte{"mem"}, nil}, EvTimerGoroutine: {"TimerGoroutine", 5, false, [][]byte{"g"}, nil}, EvFutileWakeup: {"FutileWakeup", 5, false, [][]byte{}, nil}, EvString: {"String", 7, false, [][]byte{}, nil}, EvGoStartLocal: {"GoStartLocal", 7, false, [][]byte{"g"}, nil}, EvGoUnblockLocal: {"GoUnblockLocal", 7, true, [][]byte{"g"}, nil}, EvGoSysExitLocal: {"GoSysExitLocal", 7, false, [][]byte{"g", "ts"}, nil}, EvGoStartLabel: {"GoStartLabel", 8, false, [][]byte{"g", "seq", "labelid"}, [][]byte{"label"}}, EvGoBlockGC: {"GoBlockGC", 8, true, [][]byte{}, nil}, EvGCMarkAssistStart: {"GCMarkAssistStart", 9, true, [][]byte{}, nil}, EvGCMarkAssistDone: {"GCMarkAssistDone", 9, false, [][]byte{}, nil}, EvUserTaskCreate: {"UserTaskCreate", 11, true, [][]byte{"taskid", "pid", "typeid"}, [][]byte{"name"}}, EvUserTaskEnd: {"UserTaskEnd", 11, true, [][]byte{"taskid"}, nil}, EvUserRegion: {"UserRegion", 11, true, [][]byte{"taskid", "mode", "typeid"}, [][]byte{"name"}}, EvUserLog: {"UserLog", 11, true, [][]byte{"id", "keyid"}, [][]byte{"category", "message"}}, EvCPUSample: {"CPUSample", 19, true, [][]byte{"ts", "p", "g"}, nil}, 255: {}}
+	}{EvNone: {"None", 5, false, [][]byte{}, nil}, EvBatch: {"Batch", 5, false, [][]byte{
+		"p",
+		"ticks",
+	}, nil}, EvFrequency: {"Frequency", 5, false, [][]byte{"freq"}, nil}, EvStack: {"Stack", 5, false, [][]byte{
+		"id",
+		"siz",
+	}, nil}, EvGomaxprocs: {"Gomaxprocs", 5, true, [][]byte{"procs"}, nil}, EvProcStart: {"ProcStart", 5, false, [][]byte{
+		"thread",
+	}, nil}, EvProcStop: {"ProcStop", 5, false, [][]byte{}, nil}, EvGCStart: {"GCStart", 5, true, [][]byte{
+		"seq",
+	}, nil}, EvGCDone: {"GCDone", 5, false, [][]byte{}, nil}, EvSTWStart: {"GCSTWStart", 5, false, [][]byte{
+		"kindid",
+	}, [][]byte{"kind"}}, EvSTWDone: {"GCSTWDone", 5, false, [][]byte{}, nil}, EvGCSweepStart: {
+		"GCSweepStart",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGCSweepDone: {
+		"GCSweepDone",
+		5,
+		false,
+		[][]byte{"swept", "reclaimed"},
+		nil,
+	}, EvGoCreate: {"GoCreate", 5, true, [][]byte{"g", "stack"}, nil}, EvGoStart: {"GoStart", 5, false, [][]byte{
+		"g",
+		"seq",
+	}, nil}, EvGoEnd: {"GoEnd", 5, false, [][]byte{}, nil}, EvGoStop: {
+		"GoStop",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoSched: {"GoSched", 5, true, [][]byte{}, nil}, EvGoPreempt: {
+		"GoPreempt",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoSleep: {"GoSleep", 5, true, [][]byte{}, nil}, EvGoBlock: {
+		"GoBlock",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoUnblock: {"GoUnblock", 5, true, [][]byte{"g", "seq"}, nil}, EvGoBlockSend: {
+		"GoBlockSend",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoBlockRecv: {"GoBlockRecv", 5, true, [][]byte{}, nil}, EvGoBlockSelect: {
+		"GoBlockSelect",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoBlockSync: {"GoBlockSync", 5, true, [][]byte{}, nil}, EvGoBlockCond: {
+		"GoBlockCond",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoBlockNet: {"GoBlockNet", 5, true, [][]byte{}, nil}, EvGoSysCall: {
+		"GoSysCall",
+		5,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGoSysExit: {"GoSysExit", 5, false, [][]byte{"g", "seq", "ts"}, nil}, EvGoSysBlock: {
+		"GoSysBlock",
+		5,
+		false,
+		[][]byte{},
+		nil,
+	}, EvGoWaiting: {"GoWaiting", 5, false, [][]byte{"g"}, nil}, EvGoInSyscall: {"GoInSyscall", 5, false, [][]byte{
+		"g",
+	}, nil}, EvHeapAlloc: {"HeapAlloc", 5, false, [][]byte{"mem"}, nil}, EvHeapGoal: {"HeapGoal", 5, false, [][]byte{
+		"mem",
+	}, nil}, EvTimerGoroutine: {"TimerGoroutine", 5, false, [][]byte{"g"}, nil}, EvFutileWakeup: {
+		"FutileWakeup",
+		5,
+		false,
+		[][]byte{},
+		nil,
+	}, EvString: {"String", 7, false, [][]byte{}, nil}, EvGoStartLocal: {"GoStartLocal", 7, false, [][]byte{
+		"g",
+	}, nil}, EvGoUnblockLocal: {"GoUnblockLocal", 7, true, [][]byte{"g"}, nil}, EvGoSysExitLocal: {"GoSysExitLocal", 7, false, [][]byte{
+		"g",
+		"ts",
+	}, nil}, EvGoStartLabel: {"GoStartLabel", 8, false, [][]byte{
+		"g",
+		"seq",
+		"labelid",
+	}, [][]byte{"label"}}, EvGoBlockGC: {"GoBlockGC", 8, true, [][]byte{}, nil}, EvGCMarkAssistStart: {
+		"GCMarkAssistStart",
+		9,
+		true,
+		[][]byte{},
+		nil,
+	}, EvGCMarkAssistDone: {"GCMarkAssistDone", 9, false, [][]byte{}, nil}, EvUserTaskCreate: {"UserTaskCreate", 11, true, [][]byte{
+		"taskid",
+		"pid",
+		"typeid",
+	}, [][]byte{"name"}}, EvUserTaskEnd: {"UserTaskEnd", 11, true, [][]byte{
+		"taskid",
+	}, nil}, EvUserRegion: {"UserRegion", 11, true, [][]byte{
+		"taskid",
+		"mode",
+		"typeid",
+	}, [][]byte{"name"}}, EvUserLog: {"UserLog", 11, true, [][]byte{
+		"id",
+		"keyid",
+	}, [][]byte{"category", "message"}}, EvCPUSample: {"CPUSample", 19, true, [][]byte{
+		"ts",
+		"p",
+		"g",
+	}, nil}, 255: {}}
 	// string arguments
 
 	// in 1.5 format it was {"p", "seq", "ticks"} in 1.5 format it was {"freq",
@@ -1342,39 +1416,22 @@ func (tr *Trace) STWReason(kindID uint64) (reason STWReason) {
 type STWReason int32
 
 STWUnknown STWReason = 0
-
 STWGCMarkTermination STWReason = 1
-
 STWGCSweepTermination STWReason = 2
-
 STWWriteHeapDump STWReason = 3
-
 STWGoroutineProfile STWReason = 4
-
 STWGoroutineProfileCleanup STWReason = 5
-
 STWAllGoroutinesStackTrace STWReason = 6
-
 STWReadMemStats STWReason = 7
-
 STWAllThreadsSyscall STWReason = 8
-
 STWGOMAXPROCS STWReason = 9
-
 STWStartTrace STWReason = 10
-
 STWStopTrace STWReason = 11
-
 STWCountPagesInUse STWReason = 12
-
 STWReadMetricsSlow STWReason = 13
-
 STWReadMemStatsSlow STWReason = 14
-
 STWPageCachePagesLeaked STWReason = 15
-
 STWResetDebugLog STWReason = 16
-
 NumSTWReasons = 17
 
 func init() {

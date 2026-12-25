@@ -32,11 +32,8 @@ func (pub *PublicKey) Bytes() (ret0 []byte) { return pub.q }
 type curveID string
 
 p224 curveID = "P-224"
-
 p256 curveID = "P-256"
-
 p384 curveID = "P-384"
-
 p521 curveID = "P-521"
 
 type Curve[P Point[P]] struct{
@@ -134,7 +131,14 @@ func P521() (ret0 *Curve[*nistec.P521Point]) {
 	return _p521Cached
 }
 
-func NewPrivateKey[P Point[P]](c *Curve[P], D []byte, Q []byte) (ret0 *PrivateKey, ret1 error) {
+func NewPrivateKey[P Point[P]](
+	c *Curve[P],
+	D []byte,
+	Q []byte,
+) (
+	ret0 *PrivateKey,
+	ret1 error,
+) {
 	fips140.RecordApproved()
 	pub, err := NewPublicKey(c, Q)
 	if err != nil { return nil, err }
@@ -144,7 +148,13 @@ func NewPrivateKey[P Point[P]](c *Curve[P], D []byte, Q []byte) (ret0 *PrivateKe
 	return priv, nil
 }
 
-func NewPublicKey[P Point[P]](c *Curve[P], Q []byte) (ret0 *PublicKey, ret1 error) {
+func NewPublicKey[P Point[P]](
+	c *Curve[P],
+	Q []byte,
+) (
+	ret0 *PublicKey,
+	ret1 error,
+) {
 	// SetBytes checks that Q is a valid point on the curve, and that its
 	// coordinates are reduced modulo p, fulfilling the requirements of SP
 	// 800-89, Section 5.3.2.
@@ -154,11 +164,20 @@ func NewPublicKey[P Point[P]](c *Curve[P], Q []byte) (ret0 *PublicKey, ret1 erro
 }
 
 // GenerateKey generates a new ECDSA private key pair for the specified curve.
-func GenerateKey[P Point[P]](c *Curve[P], rand io.Reader) (ret0 *PrivateKey, ret1 error) {
+func GenerateKey[P Point[P]](
+	c *Curve[P],
+	rand io.Reader,
+) (
+	ret0 *PrivateKey,
+	ret1 error,
+) {
 	fips140.RecordApproved()
 	k, Q, err := randomPoint(c, rand, nil)
 	if err != nil { return nil, err }
-	priv := &PrivateKey{pub: PublicKey{curve: c.curve, q: Q.Bytes()}, d: k.Bytes(c.N)}
+	priv := &PrivateKey{
+		pub: PublicKey{curve: c.curve, q: Q.Bytes()},
+		d: k.Bytes(c.N),
+	}
 	fipsPCT(c, priv)
 	return priv, nil
 }
@@ -172,12 +191,19 @@ func GenerateKey[P Point[P]](c *Curve[P], rand io.Reader) (ret0 *PrivateKey, ret
 // Moxie closures do not capture outer scope, so the randomness source is passed
 // explicitly: d != nil uses the deterministic DRBG, otherwise rand feeds
 // drbg.ReadWithReader.
-func randomPoint[P Point[P]](c *Curve[P], rand io.Reader, d nonceSource) (k *bigmod.Nat, p P, err error) {
+func randomPoint[P Point[P]](
+	c *Curve[P],
+	rand io.Reader,
+	d nonceSource,
+) (
+	k *bigmod.Nat,
+	p P,
+	err error,
+) {
 	for  {
 		b := []byte{:c.N.Size()}
-		if d != nil { d.Generate(b) } else if rerr := drbg.ReadWithReader(rand, b); rerr != nil {
-			return nil, nil, rerr
-		}
+		if d != nil { d.Generate(b) } else if rerr := drbg.ReadWithReader(rand, b);
+			rerr != nil { return nil, nil, rerr }
 		// Take only the leftmost bits of the generated random value. This is
 		// both necessary to increase the chance of the random value being in
 		// the correct range and to match the specification. It's unfortunate
@@ -200,7 +226,9 @@ func randomPoint[P Point[P]](c *Curve[P], rand io.Reader, d nonceSource) (k *big
 		// checks that k < N, and we explicitly check 0 != k. Since k can't be
 		// negative, this is strictly equivalent. None of this matters anyway
 		// because the chance of selecting zero is cryptographically negligible.
-		if nk, nerr := bigmod.NewNat().SetBytes(b, c.N); nerr == nil && nk.IsZero() == 0 {
+		if nk, nerr := bigmod.NewNat().SetBytes(b, c.N);
+			nerr == nil &&
+			nk.IsZero() == 0 {
 			np, perr := c.newPoint().ScalarBaseMult(nk.Bytes(c.N))
 			return nk, np, perr
 		}
@@ -215,7 +243,16 @@ type Signature struct{ R []byte; S []byte }
 // the hash function H) using the private key, priv. If the hash is longer than
 // the bit-length of the private key's curve order, the hash will be truncated
 // to that length.
-func Sign[P Point[P], H hash.Hash](c *Curve[P], h func() (H), priv *PrivateKey, rand io.Reader, digest []byte) (ret0 *Signature, ret1 error) {
+func Sign[P Point[P], H hash.Hash](
+	c *Curve[P],
+	h func() (H),
+	priv *PrivateKey,
+	rand io.Reader,
+	digest []byte,
+) (
+	ret0 *Signature,
+	ret1 error,
+) {
 	if priv.pub.curve != c.curve {
 		return nil, errors.New("ecdsa: private key does not match curve")
 	}
@@ -242,7 +279,15 @@ func Sign[P Point[P], H hash.Hash](c *Curve[P], h func() (H), priv *PrivateKey, 
 // longer than the bit-length of the private key's curve order, the hash will be
 // truncated to that length. This applies Deterministic ECDSA as specified in
 // FIPS 186-5 and RFC 6979.
-func SignDeterministic[P Point[P], H hash.Hash](c *Curve[P], h func() (H), priv *PrivateKey, digest []byte) (ret0 *Signature, ret1 error) {
+func SignDeterministic[P Point[P], H hash.Hash](
+	c *Curve[P],
+	h func() (H),
+	priv *PrivateKey,
+	digest []byte,
+) (
+	ret0 *Signature,
+	ret1 error,
+) {
 	if priv.pub.curve != c.curve {
 		return nil, errors.New("ecdsa: private key does not match curve")
 	}
@@ -260,7 +305,15 @@ func bits2octets[P Point[P]](c *Curve[P], digest []byte) (ret0 []byte) {
 	return e.Bytes(c.N)
 }
 
-func signGeneric[P Point[P]](c *Curve[P], priv *PrivateKey, gen nonceSource, digest []byte) (ret0 *Signature, ret1 error) {
+func signGeneric[P Point[P]](
+	c *Curve[P],
+	priv *PrivateKey,
+	gen nonceSource,
+	digest []byte,
+) (
+	ret0 *Signature,
+	ret1 error,
+) {
 	// FIPS 186-5, Section 6.4.1
 	k, R, err := randomPoint(c, nil, gen)
 	if err != nil { return nil, err }
@@ -351,7 +404,14 @@ func rightShift(b []byte, shift int32) (ret0 []byte) {
 //
 // The inputs are not considered confidential, and may leak through timing side
 // channels, or if an attacker has control of part of the inputs.
-func Verify[P Point[P]](c *Curve[P], pub *PublicKey, digest []byte, sig *Signature) (ret0 error) {
+func Verify[P Point[P]](
+	c *Curve[P],
+	pub *PublicKey,
+	digest []byte,
+	sig *Signature,
+) (
+	ret0 error,
+) {
 	if pub.curve != c.curve {
 		return errors.New("ecdsa: public key does not match curve")
 	}
@@ -360,7 +420,14 @@ func Verify[P Point[P]](c *Curve[P], pub *PublicKey, digest []byte, sig *Signatu
 	return verify(c, pub, digest, sig)
 }
 
-func verifyGeneric[P Point[P]](c *Curve[P], pub *PublicKey, digest []byte, sig *Signature) (ret0 error) {
+func verifyGeneric[P Point[P]](
+	c *Curve[P],
+	pub *PublicKey,
+	digest []byte,
+	sig *Signature,
+) (
+	ret0 error,
+) {
 	// FIPS 186-5, Section 6.4.2
 	Q, err := c.newPoint().SetBytes(pub.q)
 	if err != nil { return err }
@@ -399,18 +466,193 @@ func verifyGeneric[P Point[P]](c *Curve[P], pub *PublicKey, digest []byte, sig *
 // initializer, so the literals live in init(); callers keep the accessor and
 // pay a header load instead of a copy of the whole table.
 p224OrderTbl []byte
-
 p256OrderTbl []byte
-
 p384OrderTbl []byte
-
 p521OrderTbl []byte
 
 func init() {
-	p224OrderTbl = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x16, 0xa2, 0xe0, 0xb8, 0xf0, 0x3e, 0x13, 0xdd, 0x29, 0x45, 0x5c, 0x5c, 0x2a, 0x3d}
-	p256OrderTbl = []byte{0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51}
-	p384OrderTbl = []byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf, 0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73}
-	p521OrderTbl = []byte{0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfa, 0x51, 0x86, 0x87, 0x83, 0xbf, 0x2f, 0x96, 0x6b, 0x7f, 0xcc, 0x01, 0x48, 0xf7, 0x09, 0xa5, 0xd0, 0x3b, 0xb5, 0xc9, 0xb8, 0x89, 0x9c, 0x47, 0xae, 0xbb, 0x6f, 0xb7, 0x1e, 0x91, 0x38, 0x64, 0x09}
+	p224OrderTbl = []byte{
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0x16,
+		0xa2,
+		0xe0,
+		0xb8,
+		0xf0,
+		0x3e,
+		0x13,
+		0xdd,
+		0x29,
+		0x45,
+		0x5c,
+		0x5c,
+		0x2a,
+		0x3d,
+	}
+	p256OrderTbl = []byte{
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0x00,
+		0x00,
+		0x00,
+		0x00,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xbc,
+		0xe6,
+		0xfa,
+		0xad,
+		0xa7,
+		0x17,
+		0x9e,
+		0x84,
+		0xf3,
+		0xb9,
+		0xca,
+		0xc2,
+		0xfc,
+		0x63,
+		0x25,
+		0x51,
+	}
+	p384OrderTbl = []byte{
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xc7,
+		0x63,
+		0x4d,
+		0x81,
+		0xf4,
+		0x37,
+		0x2d,
+		0xdf,
+		0x58,
+		0x1a,
+		0x0d,
+		0xb2,
+		0x48,
+		0xb0,
+		0xa7,
+		0x7a,
+		0xec,
+		0xec,
+		0x19,
+		0x6a,
+		0xcc,
+		0xc5,
+		0x29,
+		0x73,
+	}
+	p521OrderTbl = []byte{
+		0x01,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xff,
+		0xfa,
+		0x51,
+		0x86,
+		0x87,
+		0x83,
+		0xbf,
+		0x2f,
+		0x96,
+		0x6b,
+		0x7f,
+		0xcc,
+		0x01,
+		0x48,
+		0xf7,
+		0x09,
+		0xa5,
+		0xd0,
+		0x3b,
+		0xb5,
+		0xc9,
+		0xb8,
+		0x89,
+		0x9c,
+		0x47,
+		0xae,
+		0xbb,
+		0x6f,
+		0xb7,
+		0x1e,
+		0x91,
+		0x38,
+		0x64,
+		0x09,
+	}
 }
 
 func _p224Order() (r []byte) { return p224OrderTbl }

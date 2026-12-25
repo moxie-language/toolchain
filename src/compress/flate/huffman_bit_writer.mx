@@ -18,7 +18,6 @@ lengthCodesStart = 257
 
 // The number of codegen codes.
 codegenCodeCount = 19
-
 badCode = uint8(255)
 
 // bufferFlushSize indicates the buffer size after which bytes are flushed to
@@ -62,7 +61,20 @@ func newHuffmanBitWriter(w io.Writer) (hbw *huffmanBitWriter) {
 	offFreq := []int32{:offsetCodeCount}
 	offFreq[0] = 1
 	hoff.generate(offFreq, 15)
-	return &huffmanBitWriter{writer: w, bytes: []byte{:bufferSize}, codegenFreq: []int32{:codegenCodeCount}, literalFreq: []int32{:maxNumLit}, offsetFreq: []int32{:offsetCodeCount}, codegen: []uint8{:maxNumLit + offsetCodeCount + 1}, literalEncoding: newHuffmanEncoder(maxNumLit), codegenEncoding: newHuffmanEncoder(codegenCodeCount), offsetEncoding: newHuffmanEncoder(offsetCodeCount), fixedLiteralEncoding: generateFixedLiteralEncoding(), fixedOffsetEncoding: generateFixedOffsetEncoding(), huffOffset: hoff}
+	return &huffmanBitWriter{
+		writer: w,
+		bytes: []byte{:bufferSize},
+		codegenFreq: []int32{:codegenCodeCount},
+		literalFreq: []int32{:maxNumLit},
+		offsetFreq: []int32{:offsetCodeCount},
+		codegen: []uint8{:maxNumLit + offsetCodeCount + 1},
+		literalEncoding: newHuffmanEncoder(maxNumLit),
+		codegenEncoding: newHuffmanEncoder(codegenCodeCount),
+		offsetEncoding: newHuffmanEncoder(offsetCodeCount),
+		fixedLiteralEncoding: generateFixedLiteralEncoding(),
+		fixedOffsetEncoding: generateFixedOffsetEncoding(),
+		huffOffset: hoff,
+	}
 }
 
 func (w *huffmanBitWriter) reset(writer io.Writer) {
@@ -151,7 +163,12 @@ func (w *huffmanBitWriter) writeBytes(bytes []byte) {
 // 	numLiterals The number of literals in literalEncoding 	numOffsets The number
 // of offsets in offsetEncoding 	litenc, offenc The literal and offset encoder
 // to use
-func (w *huffmanBitWriter) generateCodegen(numLiterals int32, numOffsets int32, litEnc *huffmanEncoder, offEnc *huffmanEncoder) {
+func (w *huffmanBitWriter) generateCodegen(
+	numLiterals int32,
+	numOffsets int32,
+	litEnc *huffmanEncoder,
+	offEnc *huffmanEncoder,
+) {
 	clear(w.codegenFreq)
 	// Note that we are using codegen both as a temporary variable for holding a
 	// copy of the frequencies, and as the place where we put the result.
@@ -237,7 +254,14 @@ func (w *huffmanBitWriter) generateCodegen(numLiterals int32, numOffsets int32, 
 }
 
 // dynamicSize returns the size of dynamically encoded data in bits.
-func (w *huffmanBitWriter) dynamicSize(litEnc *huffmanEncoder, offEnc *huffmanEncoder, extraBits int32) (size int32, numCodegens int32) {
+func (w *huffmanBitWriter) dynamicSize(
+	litEnc *huffmanEncoder,
+	offEnc *huffmanEncoder,
+	extraBits int32,
+) (
+	size int32,
+	numCodegens int32,
+) {
 	// The odd order in which the codegen code sizes are written.
 	numCodegens = len(w.codegenFreq)
 	for numCodegens > 4 && w.codegenFreq[codegenOrder[numCodegens - 1]] == 0 {
@@ -293,7 +317,12 @@ func (w *huffmanBitWriter) writeCode(c hcode) {
 // 	numLiterals The number of literals specified in codegen 	numOffsets The
 // number of offsets specified in codegen 	numCodegens The number of codegens
 // used in codegen
-func (w *huffmanBitWriter) writeDynamicHeader(numLiterals int32, numOffsets int32, numCodegens int32, isEof bool) {
+func (w *huffmanBitWriter) writeDynamicHeader(
+	numLiterals int32,
+	numOffsets int32,
+	numCodegens int32,
+	isEof bool,
+) {
 	if w.err != nil { return }
 	// The odd order in which the codegen code sizes are written.
 	var firstBits int32 = 4
@@ -313,15 +342,9 @@ func (w *huffmanBitWriter) writeDynamicHeader(numLiterals int32, numOffsets int3
 		if codeWord == int32(badCode) { break }
 		w.writeCode(w.codegenEncoding.codes[uint32(codeWord)])
 		switch codeWord {
-		case 16:
-			w.writeBits(int32(w.codegen[i]), 2)
-			i++
-		case 17:
-			w.writeBits(int32(w.codegen[i]), 3)
-			i++
-		case 18:
-			w.writeBits(int32(w.codegen[i]), 7)
-			i++
+		case 16: w.writeBits(int32(w.codegen[i]), 2); i++
+		case 17: w.writeBits(int32(w.codegen[i]), 3); i++
+		case 18: w.writeBits(int32(w.codegen[i]), 7); i++
 		}
 	}
 }
@@ -406,7 +429,11 @@ func (w *huffmanBitWriter) writeBlock(tokens []token, eof bool, input []byte) {
 // distribution.
 // If input is supplied and the compression savings are below 1/16th of the
 // input size the block is stored.
-func (w *huffmanBitWriter) writeBlockDynamic(tokens []token, eof bool, input []byte) {
+func (w *huffmanBitWriter) writeBlockDynamic(
+	tokens []token,
+	eof bool,
+	input []byte,
+) {
 	if w.err != nil { return }
 	tokens = push(tokens, token(endBlockMarker))
 	numLiterals, numOffsets := w.indexTokens(tokens)
@@ -416,7 +443,9 @@ func (w *huffmanBitWriter) writeBlockDynamic(tokens []token, eof bool, input []b
 	w.codegenEncoding.generate(w.codegenFreq[:], 7)
 	size, numCodegens := w.dynamicSize(w.literalEncoding, w.offsetEncoding, 0)
 	// Store bytes, if we don't get a reasonable improvement.
-	if ssize, storable := w.storedSize(input); storable && ssize < (size + size >> 4) {
+	if ssize, storable := w.storedSize(input);
+		storable &&
+		ssize < (size + size >> 4) {
 		w.writeStoredHeader(len(input), eof)
 		w.writeBytes(input)
 		return
@@ -430,7 +459,12 @@ func (w *huffmanBitWriter) writeBlockDynamic(tokens []token, eof bool, input []b
 // indexTokens indexes a slice of tokens, and updates literalFreq and
 // offsetFreq, and generates literalEncoding and offsetEncoding.
 // The number of literal and offset tokens is returned.
-func (w *huffmanBitWriter) indexTokens(tokens []token) (numLiterals int32, numOffsets int32) {
+func (w *huffmanBitWriter) indexTokens(
+	tokens []token,
+) (
+	numLiterals int32,
+	numOffsets int32,
+) {
 	clear(w.literalFreq)
 	clear(w.offsetFreq)
 	// Declared once, outside the loop: declarations in a loop in a
@@ -468,7 +502,11 @@ func (w *huffmanBitWriter) indexTokens(tokens []token) (numLiterals int32, numOf
 
 // writeTokens writes a slice of tokens to the output.
 // codes for literal and offset encoding must be supplied.
-func (w *huffmanBitWriter) writeTokens(tokens []token, leCodes []hcode, oeCodes []hcode) {
+func (w *huffmanBitWriter) writeTokens(
+	tokens []token,
+	leCodes []hcode,
+	oeCodes []hcode,
+) {
 	if w.err != nil { return }
 	// The number of extra bits needed by length code X - LENGTH_CODES_START.
 	// The length indicated by length code X - LENGTH_CODES_START.
@@ -521,7 +559,9 @@ func (w *huffmanBitWriter) writeBlockHuff(eof bool, input []byte) {
 	w.codegenEncoding.generate(w.codegenFreq[:], 7)
 	size, numCodegens := w.dynamicSize(w.literalEncoding, w.huffOffset, 0)
 	// Store bytes, if we don't get a reasonable improvement.
-	if ssize, storable := w.storedSize(input); storable && ssize < (size + size >> 4) {
+	if ssize, storable := w.storedSize(input);
+		storable &&
+		ssize < (size + size >> 4) {
 		w.writeStoredHeader(len(input), eof)
 		w.writeBytes(input)
 		return

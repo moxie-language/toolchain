@@ -40,11 +40,8 @@ import "unsafe"
 //
 // Messages: [len u32][flags u32][payload:len][pad to align 8].
 ringHeaderSize uintptr = 384
-
 ringChunkHdr uint32 = 8
-
 ringFlagFinal = uint32(1)
-
 flag_MAP_SHARED = 0x1
 
 // pipeParkTimeoutNs bounds every ring park. A crashed peer can never issue the
@@ -63,9 +60,7 @@ func ringDefaultDataSize() (out uint32) { return 128 * 1024 }
 // offsets are the codec: a struct with padding fields would spell the same
 // layout in a type the language does not have.
 ringProdOff uintptr = 0 // writeIdx, sentFrames
-
 ringConsOff uintptr = 128 // readIdx, recvFrames
-
 ringSharedOff uintptr = 256 // size, closed, recvSleeper, sendSleeper, refcount
 
 type ringBuf struct{}
@@ -110,7 +105,10 @@ func (h *ringBuf) shRefs() (p *uint32) {
 // measure any more, so this checks the constants themselves and the header size
 // the data area is carved after.
 func ringLayoutCheck() {
-	if ringProdOff != 0 || ringConsOff != 128 || ringSharedOff != 256 || ringHeaderSize != 384 {
+	if ringProdOff != 0 ||
+		ringConsOff != 128 ||
+		ringSharedOff != 256 ||
+		ringHeaderSize != 384 {
 		runtimePanic("ring: write and read indices must be on separate cache lines")
 	}
 }
@@ -247,7 +245,8 @@ func ringParkRead(ring uintptr, need uint32, slots uint32) {
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	atomicStoreU32(hdr.shSendSleeper(), 1)
 	cmp := atomicLoadU32(hdr.consRead())
-	if (ringSpace(ring) < need || ringDepth(ring) >= slots) && !ringIsClosed(ring) {
+	if (ringSpace(ring) < need || ringDepth(ring) >= slots) &&
+		!ringIsClosed(ring) {
 		moxie_futex_wait_timeout_shared(hdr.consRead(), cmp, pipeParkTimeoutNs)
 	}
 	atomicStoreU32(hdr.shSendSleeper(), 0)
@@ -325,7 +324,16 @@ func ringRead(ring uintptr, pos uint32, n uint32, dst unsafe.Pointer) {
 // a depth that has not counted it - counting after the store would let a
 // single-chunk message complete on the far side before the sender's count and
 // make depth underflow.
-func ringSendChunk(ring uintptr, payload []byte, off int32, first bool, final bool) (n int32, ok bool) {
+func ringSendChunk(
+	ring uintptr,
+	payload []byte,
+	off int32,
+	first bool,
+	final bool,
+) (
+	n int32,
+	ok bool,
+) {
 	if ring == 0 || ringIsClosed(ring) { return 0, false }
 	hdr := (*ringBuf)(unsafe.Pointer(ring))
 	maxPayload := ringChunkCap(ring)
@@ -405,5 +413,4 @@ func moxie_atomic_store_u32(p *uint32, val uint32)
 // Set before the thread starts, read by the child through the handoff. Each
 // pair: [0]=parent→child, [1]=child→parent.
 spawnRingSet [16][2]uintptr
-
 spawnRingCount int32

@@ -48,7 +48,12 @@ enum (
 //
 // If the UtilPerProc flag is not given, this always returns a single
 // utilization function. Otherwise, it returns one function per P.
-func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUtil) {
+func MutatorUtilizationV2(
+	events []Event,
+	flags UtilFlags,
+) (
+	utils [][]MutatorUtil,
+) {
 	// Set up a bunch of analysis state.
 	type perP struct{ gc int32; series int32 }
 	// gc > 0 indicates that GC is active on this P.
@@ -74,8 +79,7 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 		lastEv = ev
 		// Process the event.
 		switch ev.Kind() {
-		case EventSync:
-			nSync = ev.Sync().N
+		case EventSync: nSync = ev.Sync().N
 		case EventMetric:
 			m := ev.Metric()
 			if !bytes.Equal(m.Name, "/sched/gomaxprocs:threads") { break }
@@ -84,7 +88,10 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 				if flags & UtilPerProc != 0 {
 					// End each P's series.
 					for _, p := range ps[gomaxprocs:] {
-						out[p.series] = addUtil(out[p.series], MutatorUtil{int64(ev.Time()), 0})
+						out[p.series] = addUtil(out[p.series], MutatorUtil{
+							int64(ev.Time()),
+							0,
+						})
 					}
 				}
 				ps = resize(ps, gomaxprocs)
@@ -99,7 +106,10 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 				ps = push(ps, perP{series: series})
 			}
 			if len(procs) == 0 || gomaxprocs != procs[len(procs) - 1].n {
-				procs = push(procs, procsCount{time: int64(ev.Time()), n: gomaxprocs})
+				procs = push(procs, procsCount{
+					time: int64(ev.Time()),
+					n: gomaxprocs,
+				})
 			}
 		}
 		if len(ps) == 0 {
@@ -137,7 +147,8 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 						// now.
 						mi, pi := 0, 0
 						for mi < len(out[0]) {
-							if pi < len(procs) - 1 && procs[pi + 1].time < out[0][mi].Time {
+							if pi < len(procs) - 1 &&
+								procs[pi + 1].time < out[0][mi].Time {
 								pi++
 								continue
 							}
@@ -163,7 +174,8 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 				// periods from the beginning of the trace until now.
 				mi, pi := 0, 0
 				for mi < len(out[0]) {
-					if pi < len(procs) - 1 && procs[pi + 1].time < out[0][mi].Time {
+					if pi < len(procs) - 1 &&
+						procs[pi + 1].time < out[0][mi].Time {
 						pi++
 						continue
 					}
@@ -174,25 +186,25 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 			}
 			// After accounting for the portion we missed, this just acts like
 			// the beginning of a new range.
-			if flags & UtilSTW != 0 && isGCSTW(r) { stw++ } else if flags & UtilSweep != 0 && isGCSweep(r) {
-				ps[ev.Proc()].gc++
-			} else if flags & UtilAssist != 0 && isGCMarkAssist(r) {
+			if flags & UtilSTW != 0 && isGCSTW(r) { stw++ } else if flags & UtilSweep != 0 &&
+				isGCSweep(r) { ps[ev.Proc()].gc++ } else if flags & UtilAssist != 0 &&
+				isGCMarkAssist(r) {
 				ps[ev.Proc()].gc++
 				if g := r.Scope.Goroutine(); g != NoGoroutine { inGC[g] = true }
 			}
 		case EventRangeBegin:
 			r := ev.Range()
-			if flags & UtilSTW != 0 && isGCSTW(r) { stw++ } else if flags & UtilSweep != 0 && isGCSweep(r) {
-				ps[ev.Proc()].gc++
-			} else if flags & UtilAssist != 0 && isGCMarkAssist(r) {
+			if flags & UtilSTW != 0 && isGCSTW(r) { stw++ } else if flags & UtilSweep != 0 &&
+				isGCSweep(r) { ps[ev.Proc()].gc++ } else if flags & UtilAssist != 0 &&
+				isGCMarkAssist(r) {
 				ps[ev.Proc()].gc++
 				if g := r.Scope.Goroutine(); g != NoGoroutine { inGC[g] = true }
 			}
 		case EventRangeEnd:
 			r := ev.Range()
-			if flags & UtilSTW != 0 && isGCSTW(r) { stw-- } else if flags & UtilSweep != 0 && isGCSweep(r) {
-				ps[ev.Proc()].gc--
-			} else if flags & UtilAssist != 0 && isGCMarkAssist(r) {
+			if flags & UtilSTW != 0 && isGCSTW(r) { stw-- } else if flags & UtilSweep != 0 &&
+				isGCSweep(r) { ps[ev.Proc()].gc-- } else if flags & UtilAssist != 0 &&
+				isGCMarkAssist(r) {
 				ps[ev.Proc()].gc--
 				if g := r.Scope.Goroutine(); g != NoGoroutine {
 					delete(inGC, g)
@@ -215,7 +227,9 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 			states[g] = new
 		case EventLabel:
 			l := ev.Label()
-			if flags & UtilBackground != 0 && bytes.HasPrefix(l.Label, "GC ") && l.Label != "GC (idle)" {
+			if flags & UtilBackground != 0 &&
+				bytes.HasPrefix(l.Label, "GC ") &&
+				l.Label != "GC (idle)" {
 				// Background mark worker.
 				//
 				// If we're in per-proc mode, we don't count dedicated workers
@@ -236,7 +250,10 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 					if ps[j].gc > 0 { gcPs++ }
 				}
 			}
-			mu := MutatorUtil{int64(ev.Time()), 1 - float64(gcPs) / float64(len(ps))}
+			mu := MutatorUtil{
+				int64(ev.Time()),
+				1 - float64(gcPs) / float64(len(ps)),
+			}
 			// Record the utilization change. (Since len(ps) == len(out), we
 			// know len(out) > 0.)
 			out[0] = addUtil(out[0], mu)
@@ -246,7 +263,10 @@ func MutatorUtilizationV2(events []Event, flags UtilFlags) (utils [][]MutatorUti
 				p := &ps[j]
 				util := 1.0
 				if stw > 0 || p.gc > 0 { util = 0.0 }
-				out[p.series] = addUtil(out[p.series], MutatorUtil{int64(ev.Time()), util})
+				out[p.series] = addUtil(out[p.series], MutatorUtil{
+					int64(ev.Time()),
+					util,
+				})
 			}
 		}
 	}
@@ -505,7 +525,13 @@ func (acc *accumulator) resetTime() {
 // mu). This must be called for monotonically increasing values of time.
 //
 // It returns true if further calls to addMU would be pointless.
-func (acc *accumulator) addMU(ts int64, mu float64, window time.Duration) (done bool) {
+func (acc *accumulator) addMU(
+	ts int64,
+	mu float64,
+	window time.Duration,
+) (
+	done bool,
+) {
 	if mu < acc.mmu { acc.mmu = mu }
 	acc.bound = acc.mmu
 	if acc.nWorst == 0 {
@@ -577,7 +603,12 @@ func (c *MMUCurve) MMU(window time.Duration) (mmu float64) {
 // would be a huge number of mostly-overlapping windows at the single lowest
 // point). There are no guarantees on which set of disjoint windows this
 // returns.
-func (c *MMUCurve) Examples(window time.Duration, n int32) (worst []UtilWindow) {
+func (c *MMUCurve) Examples(
+	window time.Duration,
+	n int32,
+) (
+	worst []UtilWindow,
+) {
 	acc := accumulator{mmu: 1.0, bound: 1.0, nWorst: n}
 	c.mmu(window, &acc)
 	slices.SortFunc(acc.wHeap, utilWindowRevCmp)
@@ -593,7 +624,12 @@ func (c *MMUCurve) Examples(window time.Duration, n int32) (worst []UtilWindow) 
 // The minimum mutator utilization is the minimum (0th percentile) of this
 // distribution. (However, if only the minimum is desired, it's more efficient
 // to use the MMU method.)
-func (c *MMUCurve) MUD(window time.Duration, quantiles []float64) (qs []float64) {
+func (c *MMUCurve) MUD(
+	window time.Duration,
+	quantiles []float64,
+) (
+	qs []float64,
+) {
 	if len(quantiles) == 0 { return []float64{} }
 	// Each unrefined band contributes a known total mass to the distribution
 	// (bandDur except at the end), but in an unknown way. However, we know that
@@ -623,7 +659,9 @@ func (c *MMUCurve) MUD(window time.Duration, quantiles []float64) (qs []float64)
 	qMass := float64(duration) * maxQ
 	// Accumulate the MUD until we have precise information for everything to
 	// the left of qMass.
-	acc := accumulator{mmu: 1.0, bound: 1.0, preciseMass: qMass, mud: &mud{hist: []float64{:mudDegree}}}
+	acc := accumulator{mmu: 1.0, bound: 1.0, preciseMass: qMass, mud: &mud{
+		hist: []float64{:mudDegree},
+	}}
 	acc.mud.setTrackMass(qMass)
 	c.mmu(window, &acc)
 	// Evaluate the quantiles on the accumulated MUD.
@@ -657,9 +695,8 @@ func (c *MMUCurve) mmu(window time.Duration, acc *accumulator) {
 	windows := []time.Duration{:len(c.series)}
 	for i, s := range c.series {
 		windows[i] = window
-		if bandMax := time.Duration(s.util[len(s.util) - 1].Time - s.util[0].Time); window > bandMax {
-			windows[i] = bandMax
-		}
+		if bandMax := time.Duration(s.util[len(s.util) - 1].Time - s.util[0].Time);
+			window > bandMax { windows[i] = bandMax }
 		bandU1 := s.mkBandUtil(i, windows[i])
 		if bandU == nil { bandU = bandU1 } else {
 			bandU = push(bandU, bandU1...)
@@ -676,7 +713,12 @@ func (c *MMUCurve) mmu(window time.Duration, acc *accumulator) {
 	}
 }
 
-func (c *mmuSeries) mkBandUtil(series int32, window time.Duration) (out []bandUtil) {
+func (c *mmuSeries) mkBandUtil(
+	series int32,
+	window time.Duration,
+) (
+	out []bandUtil,
+) {
 	// For each band, compute the worst-possible total mutator utilization for
 	// all windows that start in that band.
 
@@ -705,12 +747,9 @@ func (c *mmuSeries) mkBandUtil(series int32, window time.Duration) (out []bandUt
 			util += totalUtilOf(minBand, c.bandDur)
 			midBand := 0.0
 			switch {
-			case minBand == l:
-				midBand = math.Min(r1, r2)
-			case minBand == r1:
-				midBand = math.Min(l, r2)
-			case minBand == r2:
-				midBand = math.Min(l, r1)
+			case minBand == l: midBand = math.Min(r1, r2)
+			case minBand == r1: midBand = math.Min(l, r2)
+			case minBand == r2: midBand = math.Min(l, r1)
 			}
 			util += totalUtilOf(midBand, tailDur)
 		}
@@ -726,7 +765,11 @@ func (c *mmuSeries) mkBandUtil(series int32, window time.Duration) (out []bandUt
 
 // bandMMU computes the precise minimum mutator utilization for windows with a
 // left edge in band bandIdx.
-func (c *mmuSeries) bandMMU(bandIdx int32, window time.Duration, acc *accumulator) {
+func (c *mmuSeries) bandMMU(
+	bandIdx int32,
+	window time.Duration,
+	acc *accumulator,
+) {
 	util := c.util
 	// We think of the mutator utilization over time as the box-filtered
 	// utilization function, which we call the "windowed mutator utilization
@@ -761,9 +804,8 @@ func (c *mmuSeries) bandMMU(bandIdx int32, window time.Duration, acc *accumulato
 		minTime := tcur + int64((mu - acc.bound) * float64(window))
 		// Advance the window to the next time where either the left or right
 		// edge of the window encounters a change in the utilization curve.
-		if t1, t2 := left.next(tcur), right.next(tcur + int64(window)) - int64(window); t1 < t2 {
-			tcur = t1
-		} else { tcur = t2 }
+		if t1, t2 := left.next(tcur), right.next(tcur + int64(window)) - int64(window);
+			t1 < t2 { tcur = t1 } else { tcur = t2 }
 		if tcur < minTime { tcur = minTime }
 		if tcur >= endTime {
 			// For MMUs we could stop here, but for MUDs it's important that we

@@ -25,13 +25,20 @@ type hkdfKDF struct{ hash crypto.Hash }
 // tables only register SHA-256.
 func hashNew(h crypto.Hash) (f func() (hash.Hash)) {
 	switch h {
-	case crypto.SHA256:
-		return sha256.New
+	case crypto.SHA256: return sha256.New
 	}
 	panic("hpke: unsupported hash")
 }
 
-func (kdf *hkdfKDF) LabeledExtract(sid []byte, salt []byte, label string, inputKey []byte) (out []byte, xerr error) {
+func (kdf *hkdfKDF) LabeledExtract(
+	sid []byte,
+	salt []byte,
+	label string,
+	inputKey []byte,
+) (
+	out []byte,
+	xerr error,
+) {
 	labeledIKM := []byte{:0:7 + len(sid) + len(label) + len(inputKey)}
 	labeledIKM = push(labeledIKM, []byte("HPKE-v1")...)
 	labeledIKM = push(labeledIKM, sid...)
@@ -40,7 +47,16 @@ func (kdf *hkdfKDF) LabeledExtract(sid []byte, salt []byte, label string, inputK
 	return hkdf.Extract(hashNew(kdf.hash), labeledIKM, salt)
 }
 
-func (kdf *hkdfKDF) LabeledExpand(sid []byte, randomKey []byte, label string, info []byte, length uint16) (out []byte, xerr error) {
+func (kdf *hkdfKDF) LabeledExpand(
+	sid []byte,
+	randomKey []byte,
+	label string,
+	info []byte,
+	length uint16,
+) (
+	out []byte,
+	xerr error,
+) {
 	labeledInfo := []byte{:0:2 + 7 + len(sid) + len(label) + len(info)}
 	labeledInfo = byteorder.BEAppendUint16(labeledInfo, length)
 	labeledInfo = push(labeledInfo, []byte("HPKE-v1")...)
@@ -71,16 +87,33 @@ func SupportedKEMs() (out map[uint16]struct{
 func newDHKem(kemID uint16) (k *dhKEM, xerr error) {
 	suite, ok := SupportedKEMs()[kemID]
 	if !ok { return nil, errors.New("unsupported suite ID") }
-	return &dhKEM{dh: suite.curve, kdf: hkdfKDF{suite.hash}, suiteID: byteorder.BEAppendUint16([]byte("KEM"), kemID), nSecret: suite.nSecret}, nil
+	return &dhKEM{
+		dh: suite.curve,
+		kdf: hkdfKDF{suite.hash},
+		suiteID: byteorder.BEAppendUint16([]byte("KEM"), kemID),
+		nSecret: suite.nSecret,
+	}, nil
 }
 
-func (dh *dhKEM) ExtractAndExpand(dhKey []byte, kemContext []byte) (out []byte, xerr error) {
+func (dh *dhKEM) ExtractAndExpand(
+	dhKey []byte,
+	kemContext []byte,
+) (
+	out []byte,
+	xerr error,
+) {
 	eaePRK, err := dh.kdf.LabeledExtract(dh.suiteID[:], nil, "eae_prk", dhKey)
 	if err != nil { return nil, err }
 	return dh.kdf.LabeledExpand(dh.suiteID[:], eaePRK, "shared_secret", kemContext, dh.nSecret)
 }
 
-func (dh *dhKEM) Encap(pubRecipient *ecdh.PublicKey) (sharedSecret []byte, encapPub []byte, eerr error) {
+func (dh *dhKEM) Encap(
+	pubRecipient *ecdh.PublicKey,
+) (
+	sharedSecret []byte,
+	encapPub []byte,
+	eerr error,
+) {
 	privEph, err := dh.dh.GenerateKey(rand.Reader())
 	if err != nil { return nil, nil, err }
 	dhVal, err := privEph.ECDH(pubRecipient)
@@ -93,7 +126,13 @@ func (dh *dhKEM) Encap(pubRecipient *ecdh.PublicKey) (sharedSecret []byte, encap
 	return sharedSecret, encPubEph, nil
 }
 
-func (dh *dhKEM) Decap(encPubEph []byte, secRecipient *ecdh.PrivateKey) (out []byte, derr error) {
+func (dh *dhKEM) Decap(
+	encPubEph []byte,
+	secRecipient *ecdh.PrivateKey,
+) (
+	out []byte,
+	derr error,
+) {
 	pubEph, err := dh.dh.NewPublicKey(encPubEph)
 	if err != nil { return nil, err }
 	dhVal, err := secRecipient.ECDH(pubEph)
@@ -123,9 +162,7 @@ func _aesGCMNew(key []byte) (out cipher.AEAD, aerr error) {
 }
 
 AEAD_AES_128_GCM uint16 = 0x0001
-
 AEAD_AES_256_GCM uint16 = 0x0002
-
 AEAD_ChaCha20Poly1305 uint16 = 0x0003
 
 func SupportedAEADs() (out map[uint16]struct{
@@ -137,20 +174,39 @@ func SupportedAEADs() (out map[uint16]struct{
 		keySize int32
 		nonceSize int32
 		aead func([]byte) (cipher.AEAD, error)
-	}{AEAD_AES_128_GCM: {keySize: 16, nonceSize: 12, aead: _aesGCMNew}, AEAD_AES_256_GCM: {keySize: 32, nonceSize: 12, aead: _aesGCMNew}, AEAD_ChaCha20Poly1305: {keySize: chacha20poly1305.KeySize, nonceSize: chacha20poly1305.NonceSize, aead: chacha20poly1305.New}}
+	}{AEAD_AES_128_GCM: {keySize: 16, nonceSize: 12, aead: _aesGCMNew}, AEAD_AES_256_GCM: {
+		keySize: 32,
+		nonceSize: 12,
+		aead: _aesGCMNew,
+	}, AEAD_ChaCha20Poly1305: {
+		keySize: chacha20poly1305.KeySize,
+		nonceSize: chacha20poly1305.NonceSize,
+		aead: chacha20poly1305.New,
+	}}
 	// RFC 9180, Section 7.3
 }
 
 KDF_HKDF_SHA256 uint16 = 0x0001
 
 func SupportedKDFs() (out map[uint16]func() (*hkdfKDF)) {
-	return map[uint16]func() (*hkdfKDF){KDF_HKDF_SHA256: func() (*hkdfKDF) {
-		// RFC 9180, Section 7.2
-		return &hkdfKDF{crypto.SHA256}
-	}}
+	return map[uint16]func() (*hkdfKDF){
+		KDF_HKDF_SHA256: func() (*hkdfKDF) {
+			// RFC 9180, Section 7.2
+			return &hkdfKDF{crypto.SHA256}
+		},
+	}
 }
 
-func newContext(sharedSecret []byte, kemID uint16, kdfID uint16, aeadID uint16, info []byte) (ctx *context, cerr error) {
+func newContext(
+	sharedSecret []byte,
+	kemID uint16,
+	kdfID uint16,
+	aeadID uint16,
+	info []byte,
+) (
+	ctx *context,
+	cerr error,
+) {
 	sid := suiteID(kemID, kdfID, aeadID)
 	kdfInit, ok := SupportedKDFs()[kdfID]
 	if !ok { return nil, errors.New("unsupported KDF id") }
@@ -173,10 +229,27 @@ func newContext(sharedSecret []byte, kemID uint16, kdfID uint16, aeadID uint16, 
 	if err != nil { return nil, err }
 	aead, err := aeadInfo.aead(key)
 	if err != nil { return nil, err }
-	return &context{aead: aead, sharedSecret: sharedSecret, suiteID: sid, key: key, baseNonce: baseNonce, exporterSecret: exporterSecret}, nil
+	return &context{
+		aead: aead,
+		sharedSecret: sharedSecret,
+		suiteID: sid,
+		key: key,
+		baseNonce: baseNonce,
+		exporterSecret: exporterSecret,
+	}, nil
 }
 
-func SetupSender(kemID uint16, kdfID uint16, aeadID uint16, pub *ecdh.PublicKey, info []byte) (enc []byte, s *Sender, serr error) {
+func SetupSender(
+	kemID uint16,
+	kdfID uint16,
+	aeadID uint16,
+	pub *ecdh.PublicKey,
+	info []byte,
+) (
+	enc []byte,
+	s *Sender,
+	serr error,
+) {
 	kem, err := newDHKem(kemID)
 	if err != nil { return nil, nil, err }
 	sharedSecret, encapsulatedKey, err := kem.Encap(pub)
@@ -186,7 +259,17 @@ func SetupSender(kemID uint16, kdfID uint16, aeadID uint16, pub *ecdh.PublicKey,
 	return encapsulatedKey, &Sender{ctx}, nil
 }
 
-func SetupRecipient(kemID uint16, kdfID uint16, aeadID uint16, priv *ecdh.PrivateKey, info []byte, encPubEph []byte) (r *Recipient, rerr error) {
+func SetupRecipient(
+	kemID uint16,
+	kdfID uint16,
+	aeadID uint16,
+	priv *ecdh.PrivateKey,
+	info []byte,
+	encPubEph []byte,
+) (
+	r *Recipient,
+	rerr error,
+) {
 	kem, err := newDHKem(kemID)
 	if err != nil { return nil, err }
 	sharedSecret, err := kem.Decap(encPubEph, priv)
@@ -217,7 +300,13 @@ func (s *Sender) Seal(aad []byte, plaintext []byte) (out []byte, serr error) {
 	return ciphertext, nil
 }
 
-func (r *Recipient) Open(aad []byte, ciphertext []byte) (out []byte, oerr error) {
+func (r *Recipient) Open(
+	aad []byte,
+	ciphertext []byte,
+) (
+	out []byte,
+	oerr error,
+) {
 	plaintext, err := r.aead.Open(nil, r.nextNonce(), ciphertext, aad)
 	if err != nil { return nil, err }
 	r.incrementNonce()
@@ -233,13 +322,25 @@ func suiteID(kemID uint16, kdfID uint16, aeadID uint16) (out []byte) {
 	return sid
 }
 
-func ParseHPKEPublicKey(kemID uint16, bytes []byte) (k *ecdh.PublicKey, perr error) {
+func ParseHPKEPublicKey(
+	kemID uint16,
+	bytes []byte,
+) (
+	k *ecdh.PublicKey,
+	perr error,
+) {
 	kemInfo, ok := SupportedKEMs()[kemID]
 	if !ok { return nil, errors.New("unsupported KEM id") }
 	return kemInfo.curve.NewPublicKey(bytes)
 }
 
-func ParseHPKEPrivateKey(kemID uint16, bytes []byte) (k *ecdh.PrivateKey, perr error) {
+func ParseHPKEPrivateKey(
+	kemID uint16,
+	bytes []byte,
+) (
+	k *ecdh.PrivateKey,
+	perr error,
+) {
 	kemInfo, ok := SupportedKEMs()[kemID]
 	if !ok { return nil, errors.New("unsupported KEM id") }
 	return kemInfo.curve.NewPrivateKey(bytes)

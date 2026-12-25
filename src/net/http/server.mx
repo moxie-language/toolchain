@@ -298,7 +298,6 @@ type chunkWriter struct{
 // set by the writeHeader method:
 // using chunked transfer encoding for reply body
 crlf = "\r\n"
-
 colonSpace = ": "
 
 func (cw *chunkWriter) Write(p []byte) (n int32, err error) {
@@ -753,7 +752,11 @@ func (s *Server) initialReadLimitSize() (rn int64) {
 // WriteTimeout.
 func (s *Server) tlsHandshakeTimeout() (rduration time.Duration) {
 	var ret time.Duration
-	for _, v := range [...]time.Duration{s.ReadHeaderTimeout, s.ReadTimeout, s.WriteTimeout} {
+	for _, v := range [...]time.Duration{
+		s.ReadHeaderTimeout,
+		s.ReadTimeout,
+		s.WriteTimeout,
+	} {
 		if v <= 0 { continue }
 		if ret == 0 || v < ret { ret = v }
 	}
@@ -793,7 +796,6 @@ func (ecr *expectContinueReader) Close() (rerr error) {
 //
 // For parsing this time format, see [ParseTime].
 TimeFormat = "Mon, 02 Jan 2006 15:04:05 GMT"
-
 errTooLarge error
 
 // Read next request from connection.
@@ -827,13 +829,19 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
 		return nil, err
 	}
 	if !http1ServerSupportsRequest(req) {
-		return nil, statusError{StatusHTTPVersionNotSupported, "unsupported protocol version"}
+		return nil, statusError{
+			StatusHTTPVersionNotSupported,
+			"unsupported protocol version",
+		}
 	}
 	c.lastMethod = req.Method
 	c.r.setInfiniteReadLimit()
 	hosts, haveHost := req.Header["Host"]
 	isH2Upgrade := req.isH2Upgrade()
-	if req.ProtoAtLeast(1, 1) && (!haveHost || len(hosts) == 0) && !isH2Upgrade && req.Method != "CONNECT" {
+	if req.ProtoAtLeast(1, 1) &&
+		(!haveHost || len(hosts) == 0) &&
+		!isH2Upgrade &&
+		req.Method != "CONNECT" {
 		return nil, badRequestError("missing required Host header")
 	}
 	if len(hosts) == 1 && !httpguts.ValidHostHeader(hosts[0]) {
@@ -861,7 +869,19 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
 	if !hdrDeadline.Equal(wholeReqDeadline) {
 		c.rwc.SetReadDeadline(wholeReqDeadline)
 	}
-	w = &response{conn: c, cancelCtx: cancelCtx, req: req, reqBody: req.Body, handlerHeader: Header{}, contentLength: -1, dateBuf: []byte{:0:29}, clenBuf: []byte{:0:10}, statusBuf: []byte{:3}, wants10KeepAlive: req.wantsHttp10KeepAlive(), wantsClose: req.wantsClose()}
+	w = &response{
+		conn: c,
+		cancelCtx: cancelCtx,
+		req: req,
+		reqBody: req.Body,
+		handlerHeader: Header{},
+		contentLength: -1,
+		dateBuf: []byte{:0:29},
+		clenBuf: []byte{:0:10},
+		statusBuf: []byte{:3},
+		wants10KeepAlive: req.wantsHttp10KeepAlive(),
+		wantsClose: req.wantsClose(),
+	}
 	// We populate these ahead of time so we're not reading from req.Header
 	// after their Handler starts and maybe mutates it (Issue 14940)
 	if isH2Upgrade { w.closeAfterReply = true }
@@ -876,9 +896,10 @@ func http1ServerSupportsRequest(req *Request) (rok bool) {
 	if req.ProtoMajor == 1 { return true }
 	// Accept "PRI * HTTP/2.0" upgrade requests, so Handlers can wire up their
 	// own HTTP/2 upgrades.
-	if req.ProtoMajor == 2 && req.ProtoMinor == 0 && req.Method == "PRI" && req.RequestURI == "*" {
-		return true
-	}
+	if req.ProtoMajor == 2 &&
+		req.ProtoMinor == 0 &&
+		req.Method == "PRI" &&
+		req.RequestURI == "*" { return true }
 	// Reject HTTP/0.x, and all other HTTP/2+ requests (which aren't encoded in
 	// ASCII anyway).
 	return false
@@ -994,11 +1015,14 @@ type extraHeader struct{
 
 // Sorted the same as extraHeader.Write's loop.
 func _extraHeaderKeys() (rbyte [][]byte) {
-	return [][]byte{[]byte("Content-Type"), []byte("Connection"), []byte("Transfer-Encoding")}
+	return [][]byte{
+		[]byte("Content-Type"),
+		[]byte("Connection"),
+		[]byte("Transfer-Encoding"),
+	}
 }
 
 headerContentLength = "Content-Length: "
-
 headerDate = "Date: "
 
 // Write writes the headers described in h to w.
@@ -1039,7 +1063,12 @@ func (h *extraHeader) Write(w *bufio.Writer) {
 // WriteSubset to skip when the handler owns the map. The header map, the
 // ownership flag and the exclude map belong to writeHeader's frame, so they
 // arrive as parameters.
-func delHeaderExcluded(key string, owned bool, header Header, excludeHeader *map[string]bool) {
+func delHeaderExcluded(
+	key string,
+	owned bool,
+	header Header,
+	excludeHeader *map[string]bool,
+) {
 	if owned {
 		header.Del(key)
 		return
@@ -1091,7 +1120,12 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 	// Content-Length header.
 	// Further, we don't send an automatic Content-Length if they set a
 	// Transfer-Encoding, because they're generally incompatible.
-	if w.handlerDone && !trailers && !hasTE && bodyAllowedForStatus(w.status) && !headerHas(header, "Content-Length") && (!isHEAD || len(p) > 0) {
+	if w.handlerDone &&
+		!trailers &&
+		!hasTE &&
+		bodyAllowedForStatus(w.status) &&
+		!headerHas(header, "Content-Length") &&
+		(!isHEAD || len(p) > 0) {
 		w.contentLength = int64(len(p))
 		// resize, not clenBuf[:0]: a sub-slice is a copy, so appending into one
 		// would write into the copy and leave the field empty. resize keeps the
@@ -1111,7 +1145,8 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 	}
 	// Check for an explicit (and valid) Content-Length header.
 	hasCL := w.contentLength != -1
-	if w.wants10KeepAlive && (isHEAD || hasCL || !bodyAllowedForStatus(w.status)) {
+	if w.wants10KeepAlive &&
+		(isHEAD || hasCL || !bodyAllowedForStatus(w.status)) {
 		_, connectionHeaderSet := header["Connection"]
 		if !connectionHeaderSet { setHeader.connection = "keep-alive" }
 	} else if !w.req.ProtoAtLeast(1, 1) || w.wantsClose {
@@ -1177,31 +1212,28 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 				}
 			case bdy.unreadDataSizeLocked() >= maxPostHandlerReadBytes:
 				tooBig = true
-			default:
-				discard = true
+			default: discard = true
 			}
-		default:
-			discard = true
+		default: discard = true
 		}
 		if discard {
 			_, err := io.CopyN(io.Discard(), w.reqBody, maxPostHandlerReadBytes + 1)
 			switch err {
-			case nil:
-				// There must be even more data left over.
-				tooBig = true
+			case nil: tooBig = true
+			// There must be even more data left over.
 			case ErrBodyReadAfterClose:
+
 			// Body was already consumed and closed.
 			case io.EOF:
 
 				// The remaining body was just consumed, close it.
 				err = w.reqBody.Close()
 				if err != nil { w.closeAfterReply = true }
-			default:
-				// Some other kind of error occurred, like a read timeout, or
-				// corrupt chunked encoding. In any case, whatever remains on
-				// the wire must not be parsed as another HTTP request.
-				w.closeAfterReply = true
+			default: w.closeAfterReply = true
 			}
+			// Some other kind of error occurred, like a read timeout, or
+			// corrupt chunked encoding. In any case, whatever remains on the
+			// wire must not be parsed as another HTTP request.
 		}
 		if tooBig {
 			w.requestTooLarge()
@@ -1237,7 +1269,9 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 		delHeaderExcluded("Content-Length", owned, header, &excludeHeader)
 		hasCL = false
 	}
-	if w.req.Method == "HEAD" || !bodyAllowedForStatus(code) || code == StatusNoContent {
+	if w.req.Method == "HEAD" ||
+		!bodyAllowedForStatus(code) ||
+		code == StatusNoContent {
 		// Response has no body.
 		delHeaderExcluded("Transfer-Encoding", owned, header, &excludeHeader)
 	} else if hasCL {
@@ -1373,7 +1407,14 @@ func (w *response) WriteString(data string) (n int32, err error) {
 }
 
 // either dataB or dataS is non-zero.
-func (w *response) write(lenData int32, dataB []byte, dataS string) (n int32, err error) {
+func (w *response) write(
+	lenData int32,
+	dataB []byte,
+	dataS string,
+) (
+	n int32,
+	err error,
+) {
 	if w.conn.hijacked() {
 		if lenData > 0 {
 			caller := relevantCaller()
@@ -1421,7 +1462,10 @@ func (w *response) shouldReuseConnection() (rok bool) {
 		// shouldn't reuse this connection.
 		return false
 	}
-	if w.req.Method != "HEAD" && w.contentLength != -1 && w.bodyAllowed() && w.contentLength != w.written {
+	if w.req.Method != "HEAD" &&
+		w.contentLength != -1 &&
+		w.bodyAllowed() &&
+		w.contentLength != w.written {
 		// Did not write enough. Avoid getting out of sync.
 		return false
 	}
@@ -1523,23 +1567,19 @@ func (c *conn) closeWriteAndWait() {
 // that those can't be overridden with alternate implementations.
 func validNextProto(proto string) (rok bool) {
 	switch proto {
-	case "", "http/1.1", "http/1.0":
-		return false
+	case "", "http/1.1", "http/1.0": return false
 	}
 	return true
 }
 
 runHooks = true
-
 skipHooks = false
 
 func (c *conn) setState(nc net.Conn, state ConnState, runHook bool) {
 	srv := c.server
 	switch state {
-	case StateNew:
-		srv.trackConn(c, true)
-	case StateHijacked, StateClosed:
-		srv.trackConn(c, false)
+	case StateNew: srv.trackConn(c, true)
+	case StateHijacked, StateClosed: srv.trackConn(c, false)
 	}
 	if state > 0xff || state < 0 { panic("internal error") }
 	packedState := uint64(time.Now().Unix() << 8) | uint64(state)
@@ -1632,7 +1672,10 @@ func (c *conn) serve(ctx context.Context) {
 			// assume they're speaking plaintext HTTP and write a 400 response
 			// on the TLS conn's underlying net.Conn.
 			var reason string
-			if re, o2 := err.(tls.RecordHeaderError); o2 && re.Conn != nil && tlsRecordHeaderLooksLikeHTTP(re.RecordHeader) {
+			if re, o2 := err.(tls.RecordHeaderError);
+				o2 &&
+				re.Conn != nil &&
+				tlsRecordHeaderLooksLikeHTTP(re.RecordHeader) {
 				io.WriteString(re.Conn, "HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n")
 				re.Conn.Close()
 				reason = "client sent an HTTP request to an HTTPS server"
@@ -1717,8 +1760,8 @@ func (c *conn) serveRequest(ctx context.Context) (keep bool) {
 			// attacker.
 			fmt.Fprintf(c.rwc, "HTTP/1.1 %d %s%sUnsupported transfer encoding", code, StatusText(code), errorHeaders)
 			return false
-		case isCommonNetReadError(lerr):
-			return // don't reply
+		case isCommonNetReadError(lerr): return
+		// don't reply
 		default:
 			if v, ok := lerr.(statusError); ok {
 				fmt.Fprintf(c.rwc, "HTTP/1.1 %d %s: %s%s%d %s: %s", v.code, StatusText(v.code), v.text, errorHeaders, v.code, StatusText(v.code), v.text)
@@ -1903,12 +1946,9 @@ type eofSink interface{ startBackgroundRead() }
 
 func registerOnHitEOF(rc io.ReadCloser, sink eofSink) {
 	switch v := rc.(type) {
-	case *expectContinueReader:
-		registerOnHitEOF(v.readCloser, sink)
-	case *body:
-		v.registerOnHitEOF(sink)
-	default:
-		panic("unexpected body reader type")
+	case *expectContinueReader: registerOnHitEOF(v.readCloser, sink)
+	case *body: v.registerOnHitEOF(sink)
+	default: panic("unexpected body reader type")
 	}
 }
 
@@ -1917,12 +1957,9 @@ func registerOnHitEOF(rc io.ReadCloser, sink eofSink) {
 func requestBodyRemains(rc io.ReadCloser) (rok bool) {
 	if rc == NoBody { return false }
 	switch v := rc.(type) {
-	case *expectContinueReader:
-		return requestBodyRemains(v.readCloser)
-	case *body:
-		return v.bodyRemains()
-	default:
-		panic("unexpected body reader type")
+	case *expectContinueReader: return requestBodyRemains(v.readCloser)
+	case *body: return v.bodyRemains()
+	default: panic("unexpected body reader type")
 	}
 }
 
@@ -1988,7 +2025,8 @@ type stripPrefixHandler struct{ prefix string; h Handler }
 func (x *stripPrefixHandler) ServeHTTP(w ResponseWriter, r *Request) {
 	p := bytes.TrimPrefix(r.URL.Path, x.prefix)
 	rp := bytes.TrimPrefix(r.URL.RawPath, x.prefix)
-	if len(p) < len(r.URL.Path) && (r.URL.RawPath == "" || len(rp) < len(r.URL.RawPath)) {
+	if len(p) < len(r.URL.Path) &&
+		(r.URL.RawPath == "" || len(rp) < len(r.URL.RawPath)) {
 		r2 := &Request{}
 		*r2 = *r
 		r2.URL = &url.URL{}
@@ -2239,7 +2277,6 @@ func NewServeMux() (rserveMux *ServeMux) { return &ServeMux{} }
 
 // DefaultServeMux is the default [ServeMux] used by [Serve].
 DefaultServeMux *ServeMux
-
 defaultServeMux ServeMux
 
 // cleanPath returns the canonical path for p, eliminating . and .. elements.
@@ -2297,7 +2334,14 @@ func (mux *ServeMux) Handler(r *Request) (h Handler, patter2 string) {
 // If there is a matching handler, it returns it and the pattern that matched.
 // Otherwise it returns a Redirect or NotFound handler with the path that would
 // match after the redirect.
-func (mux *ServeMux) findHandler(r *Request) (h Handler, patStr string, _ *pattern, matches [][]byte) {
+func (mux *ServeMux) findHandler(
+	r *Request,
+) (
+	h Handler,
+	patStr string,
+	_ *pattern,
+	matches [][]byte,
+) {
 	var n *routingNode
 	host := r.URL.Host
 	escapedPath := r.URL.EscapedPath()
@@ -2354,7 +2398,16 @@ func (mux *ServeMux) findHandler(r *Request) (h Handler, patStr string, _ *patte
 // redirection: when a path doesn't match exactly, the match is tried again
 // after appending "/" to the path. If that second match succeeds, the last
 // return value is the URL to redirect to.
-func (mux *ServeMux) matchOrRedirect(host string, method string, pat4 string, u *url.URL) (_ *routingNode, matches [][]byte, redirectTo *url.URL) {
+func (mux *ServeMux) matchOrRedirect(
+	host string,
+	method string,
+	pat4 string,
+	u *url.URL,
+) (
+	_ *routingNode,
+	matches [][]byte,
+	redirectTo *url.URL,
+) {
 	n, matches := mux.tree.match(host, method, pat4)
 	// If we have an exact match, or we were asked not to try trailing-slash
 	// redirection, or the URL already has a trailing slash, then we're done.
@@ -2368,7 +2421,10 @@ func (mux *ServeMux) matchOrRedirect(host string, method string, pat4 string, u 
 			// before it does the "n == nil" check where the first return value
 			// matters. We return it here only to make the pattern available to
 			// findHandler.
-			return n2, nil, &url.URL{Path: cleanPath(u.Path) | "/", RawQuery: u.RawQuery}
+			return n2, nil, &url.URL{
+				Path: cleanPath(u.Path) | "/",
+				RawQuery: u.RawQuery,
+			}
 		}
 	}
 	return n, matches, nil
@@ -2415,7 +2471,12 @@ func exactMatch(n *routingNode, pat5 string) (rok bool) {
 
 // matchingMethods return a sorted list of all methods that would match with the
 // given host and path.
-func (mux *ServeMux) matchingMethods(host string, pat6 string) (rbyte [][]byte) {
+func (mux *ServeMux) matchingMethods(
+	host string,
+	pat6 string,
+) (
+	rbyte [][]byte,
+) {
 	// Hold the read lock for the entire method so that the two matches are done
 	// on the same set of registered patterns.
 	ms := map[string]bool{}
@@ -2463,7 +2524,10 @@ func (mux *ServeMux) Handle(patter3 string, handler Handler) {
 // HandleFunc registers the handler function for the given pattern.
 // If the given pattern conflicts with one that is already registered,
 // HandleFunc panics.
-func (mux *ServeMux) HandleFunc(patter4 string, handler func(ResponseWriter, *Request)) {
+func (mux *ServeMux) HandleFunc(
+	patter4 string,
+	handler func(ResponseWriter, *Request),
+) {
 	if _use121() { mux.mux121.handleFunc(patter4, handler) } else {
 		mux.register(patter4, HandlerFunc(handler))
 	}
@@ -2524,9 +2588,9 @@ func (mux *ServeMux) registerErr(patstr string, handler Handler) (rerr error) {
 		pat.loc = fmt.Sprintf("%s:%d", file, line)
 	}
 	// Check for conflict.
-	if er5 := mux.index.possiblyConflictingPatterns(pat, &registerConflict{pat: pat}); er5 != nil {
-		return er5
-	}
+	if er5 := mux.index.possiblyConflictingPatterns(pat, &registerConflict{
+		pat: pat,
+	}); er5 != nil { return er5 }
 	mux.tree.addPattern(pat, handler)
 	mux.index.addPattern(pat)
 	return nil
@@ -2566,7 +2630,14 @@ func Serve(l net.Listener, handler Handler) (rerr error) {
 // certificate, any intermediates, and the CA's certificate.
 //
 // ServeTLS always returns a non-nil error.
-func ServeTLS(l net.Listener, handler Handler, certFile string, keyFile string) (rerr error) {
+func ServeTLS(
+	l net.Listener,
+	handler Handler,
+	certFile string,
+	keyFile string,
+) (
+	rerr error,
+) {
 	srv := &Server{Handler: handler}
 	return srv.ServeTLS(l, certFile, keyFile)
 }
@@ -2746,10 +2817,8 @@ func (s *Server) Shutdown(ctx context.Context) (rerr error) {
 	for  {
 		if s.closeIdleConns() { return lnerr }
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			timer.Reset(nextPollInterval(&pollIntervalBase))
+		case <-ctx.Done(): return ctx.Err()
+		case <-timer.C: timer.Reset(nextPollInterval(&pollIntervalBase))
 		}
 	}
 }
@@ -2773,7 +2842,11 @@ func (rc *registerConflict) checkConflict(pat2 *pattern) (rerr error) {
 // nextPollInterval returns the next shutdown poll interval: the base plus 10%
 // jitter, with the base doubled and clamped for the call after. The base is a
 // pointer because the caller's local is what advances.
-func nextPollInterval(pollIntervalBase *time.Duration) (rinterval time.Duration) {
+func nextPollInterval(
+	pollIntervalBase *time.Duration,
+) (
+	rinterval time.Duration,
+) {
 	// Add 10% jitter.
 	interval := *pollIntervalBase + time.Duration(rand.Intn(int32(*pollIntervalBase / 10)))
 	// Double and clamp for next time.
@@ -2864,7 +2937,13 @@ enum (
 )
 
 func _stateName() (rm map[ConnState]string) {
-	return map[ConnState]string{StateNew: "new", StateActive: "active", StateIdle: "idle", StateHijacked: "hijacked", StateClosed: "closed"}
+	return map[ConnState]string{
+		StateNew: "new",
+		StateActive: "active",
+		StateIdle: "idle",
+		StateHijacked: "hijacked",
+		StateClosed: "closed",
+	}
 }
 
 func (c *ConnState) String() (rs string) {
@@ -2894,9 +2973,9 @@ func (sh *serverHandler) ServeHTTP(rw ResponseWriter, req *Request) {
 	initServerOnce()
 	handler := sh.srv.Handler
 	if handler == nil { handler = DefaultServeMux }
-	if !sh.srv.DisableGeneralOptionsHandler && req.RequestURI == "*" && req.Method == "OPTIONS" {
-		handler = globalOptionsHandler{}
-	}
+	if !sh.srv.DisableGeneralOptionsHandler &&
+		req.RequestURI == "*" &&
+		req.Method == "OPTIONS" { handler = globalOptionsHandler{} }
 	handler.ServeHTTP(rw, req)
 }
 
@@ -3044,7 +3123,13 @@ func (s *Server) Serve(l net.Listener) (rerr error) {
 //
 // ServeTLS always returns a non-nil error. After [Server.Shutdown] or
 // [Server.Close], the returned error is [ErrServerClosed].
-func (s *Server) ServeTLS(l net.Listener, certFile string, keyFile string) (rerr error) {
+func (s *Server) ServeTLS(
+	l net.Listener,
+	certFile string,
+	keyFile string,
+) (
+	rerr error,
+) {
 	// Setup HTTP/2 before s.Serve, to initialize s.TLSConfig before we clone it
 	// and create the TLS Listener.
 	if err := s.setupHTTP2_ServeTLS(); err != nil { return err }
@@ -3093,12 +3178,8 @@ func adjustNextProtos(nextProtos [][]byte, protos Protocols) (rbyte [][]byte) {
 	kept := [][]byte{:0:len(nextProtos)}
 	for _, s := range nextProtos {
 		switch s {
-		case "http/1.1":
-			if !protos.HTTP1() { continue }
-			have.SetHTTP1(true)
-		case "h2":
-			if !protos.HTTP2() { continue }
-			have.SetHTTP2(true)
+		case "http/1.1": if !protos.HTTP1() { continue }; have.SetHTTP1(true)
+		case "h2": if !protos.HTTP2() { continue }; have.SetHTTP2(true)
 		}
 		kept = push(kept, s)
 	}
@@ -3196,7 +3277,14 @@ func ListenAndServe(addr string, handler Handler) (rerr error) {
 // matching private key for the server must be provided. If the certificate is
 // signed by a certificate authority, the certFile should be the concatenation
 // of the server's certificate, any intermediates, and the CA's certificate.
-func ListenAndServeTLS(addr string, certFile string, keyFile string, handler Handler) (rerr error) {
+func ListenAndServeTLS(
+	addr string,
+	certFile string,
+	keyFile string,
+	handler Handler,
+) (
+	rerr error,
+) {
 	server := &Server{Addr: addr, Handler: handler}
 	return server.ListenAndServeTLS(certFile, keyFile)
 }
@@ -3215,7 +3303,12 @@ func ListenAndServeTLS(addr string, certFile string, keyFile string, handler Han
 //
 // ListenAndServeTLS always returns a non-nil error. After [Server.Shutdown] or
 // [Server.Close], the returned error is [ErrServerClosed].
-func (s *Server) ListenAndServeTLS(certFile string, keyFile string) (rerr error) {
+func (s *Server) ListenAndServeTLS(
+	certFile string,
+	keyFile string,
+) (
+	rerr error,
+) {
 	if s.shuttingDown() { return ErrServerClosed }
 	addr := s.Addr
 	if addr == "" { addr = ":https" }
@@ -3285,9 +3378,13 @@ func (s *Server) onceSetNextProtoDefaults() {
 //
 // TimeoutHandler supports the [Pusher] interface but does not support the
 // [Hijacker] or [Flusher] interfaces.
-func TimeoutHandler(h Handler, dt time.Duration, msg string) (rhandler Handler) {
-	return &timeoutHandler{handler: h, body: msg, dt: dt}
-}
+func TimeoutHandler(
+	h Handler,
+	dt time.Duration,
+	msg string,
+) (
+	rhandler Handler,
+) { return &timeoutHandler{handler: h, body: msg, dt: dt} }
 
 // ErrHandlerTimeout is returned on [ResponseWriter] Write calls in handlers
 // which have timed out.
@@ -3309,7 +3406,12 @@ func (h *timeoutHandler) errorBody() (rs string) {
 // serveWithPanic runs the handler under the timeout wrapper. The name is kept
 // from the recover era; a panicking handler is FATAL now and the timeout path
 // never sees it.
-func serveWithPanic(handler Handler, tw *timeoutWriter, r *Request, done chan struct{}) {
+func serveWithPanic(
+	handler Handler,
+	tw *timeoutWriter,
+	r *Request,
+	done chan struct{},
+) {
 	handler.ServeHTTP(tw, r)
 	close(done)
 }
@@ -3338,9 +3440,7 @@ func (h *timeoutHandler) ServeHTTP(w ResponseWriter, r *Request) {
 			w.WriteHeader(StatusServiceUnavailable)
 			io.WriteString(w, h.errorBody())
 			tw.err = ErrHandlerTimeout
-		default:
-			w.WriteHeader(StatusServiceUnavailable)
-			tw.err = err
+		default: w.WriteHeader(StatusServiceUnavailable); tw.err = err
 		}
 	}
 }
@@ -3373,16 +3473,13 @@ func (tw *timeoutWriter) Write(p []byte) (rn int32, rerr error) {
 func (tw *timeoutWriter) writeHeaderLocked(code int32) {
 	checkWriteHeaderCode(code)
 	switch {
-	case tw.err != nil:
-		return
+	case tw.err != nil: return
 	case tw.wroteHeader:
 		if tw.req != nil {
 			caller := relevantCaller()
 			logf(tw.req, "http: superfluous response.WriteHeader call from %s (%s:%d)", caller.Function, path.Base(caller.File), caller.Line)
 		}
-	default:
-		tw.wroteHeader = true
-		tw.code = code
+	default: tw.wroteHeader = true; tw.code = code
 	}
 }
 
@@ -3468,8 +3565,7 @@ func numLeadingCRorLF(v []byte) (n int32) {
 // it might've been a misdirected plaintext HTTP request.
 func tlsRecordHeaderLooksLikeHTTP(hdr []byte) (rok bool) {
 	switch string(hdr) {
-	case "GET /", "HEAD ", "POST ", "PUT /", "OPTIO":
-		return true
+	case "GET /", "HEAD ", "POST ", "PUT /", "OPTIO": return true
 	}
 	return false
 }

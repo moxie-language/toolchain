@@ -114,9 +114,12 @@ func (t *Transport) RoundTrip(req *Request) (rresponse *Response, rerr error) {
 	// set, we should obey the contract and dial using the regular round-trip
 	// instead. Otherwise, we'll try to fall back on the Fetch API, unless it's
 	// not available.
-	if t.Dial != nil || t.DialContext != nil || t.DialTLS != nil || t.DialTLSContext != nil || jsFetchMissing() || jsFetchDisabled() {
-		return t.roundTrip(req)
-	}
+	if t.Dial != nil ||
+		t.DialContext != nil ||
+		t.DialTLS != nil ||
+		t.DialTLSContext != nil ||
+		jsFetchMissing() ||
+		jsFetchDisabled() { return t.roundTrip(req) }
 	ac := js.Global().Get("AbortController")
 	if !ac.IsUndefined() {
 		// Some browsers that support WASM don't necessarily support the
@@ -212,10 +215,9 @@ func (t *Transport) RoundTrip(req *Request) (rresponse *Response, rerr error) {
 				return js.ValueOfNull()
 			}
 			contentLength = cl
-		default:
-			// If the response length is not declared, set it to -1.
-			contentLength = -1
+		default: contentLength = -1
 		}
+		// If the response length is not declared, set it to -1.
 		b := result.Get("body")
 		var respBody io.ReadCloser
 		// The body is undefined when the browser does not support streaming
@@ -238,7 +240,15 @@ func (t *Transport) RoundTrip(req *Request) (rresponse *Response, rerr error) {
 			contentLength = -1
 			uncompressed = true
 		}
-		respCh <- &Response{Status: fmt.Sprintf("%d %s", code, StatusText(code)), StatusCode: code, Header: header, ContentLength: contentLength, Uncompressed: uncompressed, Body: respBody, Request: req}
+		respCh <- &Response{
+			Status: fmt.Sprintf("%d %s", code, StatusText(code)),
+			StatusCode: code,
+			Header: header,
+			ContentLength: contentLength,
+			Uncompressed: uncompressed,
+			Body: respBody,
+			Request: req,
+		}
 		return js.ValueOfNull()
 	})
 	failure = js.FuncOf(func(this js.Value, args []js.Value) (js.Value) {
@@ -272,16 +282,13 @@ func (t *Transport) RoundTrip(req *Request) (rresponse *Response, rerr error) {
 			// Wait for fetch promise to be rejected prior to exiting. See
 			// https://github.com/golang/go/issues/57098 for more details.
 			select {
-			case resp := <-respCh:
-				resp.Body.Close()
+			case resp := <-respCh: resp.Body.Close()
 			case <-errCh:
 			}
 		}
 		return nil, req.Context().Err()
-	case resp := <-respCh:
-		return resp, nil
-	case err := <-errCh:
-		return nil, err
+	case resp := <-respCh: return resp, nil
+	case err := <-errCh: return nil, err
 	}
 }
 
@@ -321,11 +328,8 @@ func (r *streamReader) Read(p []byte) (n int32, err error) {
 		defer js.Release(failure)
 		r.stream.Call("read").Call("then", js.ValueOfFunc(success), js.ValueOfFunc(failure))
 		select {
-		case b := <-bCh:
-			r.pending = b
-		case recvErr := <-errCh:
-			r.err = recvErr
-			return 0, recvErr
+		case b := <-bCh: r.pending = b
+		case recvErr := <-errCh: r.err = recvErr; return 0, recvErr
 		}
 	}
 	n = copy(p, r.pending)
@@ -383,10 +387,8 @@ func (r *arrayReader) Read(p []byte) (n int32, err error) {
 		defer js.Release(failure)
 		r.arrayPromise.Call("then", js.ValueOfFunc(success), js.ValueOfFunc(failure))
 		select {
-		case b := <-bCh:
-			r.pending = b
-		case recvErr2 := <-errCh:
-			return 0, recvErr2
+		case b := <-bCh: r.pending = b
+		case recvErr2 := <-errCh: return 0, recvErr2
 		}
 	}
 	if len(r.pending) == 0 { return 0, io.EOF }

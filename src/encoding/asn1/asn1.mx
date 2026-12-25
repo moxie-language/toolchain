@@ -65,12 +65,9 @@ func parseBool(der []byte) (ret bool, err error) {
 	// single contents octet shall have all eight bits set to one." Thus only 0
 	// and 255 are valid encoded values.
 	switch der[0] {
-	case 0:
-		ret = false
-	case 0xff:
-		ret = true
-	default:
-		err = &SyntaxError{"invalid boolean"}
+	case 0: ret = false
+	case 0xff: ret = true
+	default: err = &SyntaxError{"invalid boolean"}
 	}
 	return
 }
@@ -82,7 +79,8 @@ func parseBool(der []byte) (ret bool, err error) {
 func checkInteger(der []byte) (derr error) {
 	if len(der) == 0 { return &StructuralError{"empty integer"} }
 	if len(der) == 1 { return nil }
-	if (der[0] == 0 && der[1] & 0x80 == 0) || (der[0] == 0xff && der[1] & 0x80 == 0x80) {
+	if (der[0] == 0 && der[1] & 0x80 == 0) ||
+		(der[0] == 0xff && der[1] & 0x80 == 0x80) {
 		return &StructuralError{"integer not minimally-encoded"}
 	}
 	return nil
@@ -188,7 +186,10 @@ func parseBitString(der []byte) (ret BitString, err error) {
 		return
 	}
 	paddingBits := int32(der[0])
-	if paddingBits > 7 || len(der) == 1 && paddingBits > 0 || der[len(der) - 1] & ((1 << der[0]) - 1) != 0 {
+	if paddingBits > 7 ||
+		len(der) == 1 &&
+		paddingBits > 0 ||
+		der[len(der) - 1] & ((1 << der[0]) - 1) != 0 {
 		err = &SyntaxError{"invalid padding bits in BIT STRING"}
 		return
 	}
@@ -269,7 +270,14 @@ type Flag bool
 
 // parseBase128Int parses a base-128 encoded int32 from the given offset in the
 // given byte slice. It returns the value and the new offset.
-func parseBase128Int(der []byte, initOffset int32) (ret int32, offset int32, err error) {
+func parseBase128Int(
+	der []byte,
+	initOffset int32,
+) (
+	ret int32,
+	offset int32,
+	err error,
+) {
 	offset = initOffset
 	var ret64 int64
 	for shifted := 0; offset < len(der); shifted++ {
@@ -372,17 +380,20 @@ type asteriskFlag bool
 type ampersandFlag bool
 
 allowAsterisk asteriskFlag = true
-
 rejectAsterisk asteriskFlag = false
-
 allowAmpersand ampersandFlag = true
-
 rejectAmpersand ampersandFlag = false
 
 // isPrintable reports whether the given b is in the ASN.1 PrintableString set.
 // If asterisk is allowAsterisk then '*' is also allowed, reflecting existing
 // practice. If ampersand is allowAmpersand then '&' is allowed as well.
-func isPrintable(b byte, asterisk asteriskFlag, ampersand ampersandFlag) (ok bool) {
+func isPrintable(
+	b byte,
+	asterisk asteriskFlag,
+	ampersand ampersandFlag,
+) (
+	ok bool,
+) {
 	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || '0' <= b && b <= '9' || '\'' <= b && b <= ')' || '+' <= b && b <= '/' || b == ' ' || b == ':' || b == '=' || b == '?' || (bool(asterisk) && b == '*') || (bool(ampersand) && b == '&')
 	// This is technically not allowed in a PrintableString.
 	// However, x509 certificates with wildcard strings don't always use the
@@ -451,15 +462,19 @@ func parseBMPString(bmpString []byte) (out []byte, rerr error) {
 	// UTF-16 specific code points. This matches the BoringSSL behavior.
 	if len(bmpString) % 2 != 0 { return "", errors.New("invalid BMPString") }
 	// Strip terminator if present.
-	if l := len(bmpString); l >= 2 && bmpString[l - 1] == 0 && bmpString[l - 2] == 0 {
-		bmpString = resize(bmpString, l - 2)
-	}
+	if l := len(bmpString);
+		l >= 2 &&
+		bmpString[l - 1] == 0 &&
+		bmpString[l - 2] == 0 { bmpString = resize(bmpString, l - 2) }
 	s := []uint16{:0:len(bmpString) / 2}
 	for len(bmpString) > 0 {
 		point := uint16(bmpString[0]) << 8 + uint16(bmpString[1])
 		// Reject UTF-16 code points that are permanently reserved noncharacters
 		// (0xfffe, 0xffff, and 0xfdd0-0xfdef) and surrogates (0xd800-0xdfff).
-		if point == 0xfffe || point == 0xffff || (point >= 0xfdd0 && point <= 0xfdef) || (point >= 0xd800 && point <= 0xdfff) {
+		if point == 0xfffe ||
+			point == 0xffff ||
+			(point >= 0xfdd0 && point <= 0xfdef) ||
+			(point >= 0xd800 && point <= 0xdfff) {
 			return "", errors.New("invalid BMPString")
 		}
 		s = push(s, point)
@@ -500,7 +515,14 @@ type RawContent []byte
 // into a byte slice. It returns the parsed data and the new offset. SET and SET
 // OF (tag 17) are mapped to SEQUENCE and SEQUENCE OF (tag 16) since we don't
 // distinguish between ordered and unordered objects in this code.
-func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset int32, err error) {
+func parseTagAndLength(
+	der []byte,
+	initOffset int32,
+) (
+	ret tagAndLength,
+	offset int32,
+	err error,
+) {
 	offset = initOffset
 	// parseTagAndLength should not be called without at least a single byte to
 	// read. Thus this check is for robustness:
@@ -583,9 +605,7 @@ func parseTagAndLength(der []byte, initOffset int32) (ret tagAndLength, offset i
 // hand. One frame and one explicit arena `a` means the parse has no per-call
 // arena at all: everything it builds lands where the caller will read it.
 pkDone = 0
-
 pkStruct = 1
-
 pkSeq = 2
 
 type parseFrame struct{
@@ -608,7 +628,14 @@ type parseFrame struct{
 // parseSeqSetup is parseSequenceOf: it validates the element tags, counts them,
 // and allocates the destination slice in a. The elements themselves are parsed
 // by the caller's loop, one frame each.
-func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_rawType) (err error) {
+func parseSeqSetup(
+	a *runtime.Arena,
+	fr *parseFrame,
+	data []byte,
+	elemType *_rawType,
+) (
+	err error,
+) {
 	matchAny, expectedTag, compoundType, ok := getUniversalType(elemType)
 	if !ok {
 		err = &StructuralError{"unknown Go type for slice"}
@@ -627,10 +654,10 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 			if elemType.kind() == akBytes { t.tag = TagOctetString } else {
 				t.tag = TagPrintableString
 			}
-		case TagGeneralizedTime, TagUTCTime:
-			t.tag = TagUTCTime
+		case TagGeneralizedTime, TagUTCTime: t.tag = TagUTCTime
 		}
-		if !matchAny && (t.class != ClassUniversal || t.isCompound != compoundType || t.tag != expectedTag) {
+		if !matchAny &&
+			(t.class != ClassUniversal || t.isCompound != compoundType || t.tag != expectedTag) {
 			err = &StructuralError{"sequence tag mismatch"}
 			return
 		}
@@ -644,7 +671,9 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 	elemSize := uint64(elemType.size())
 	safeCap := saferio.SliceCapWithSize(elemSize, uint64(numElements))
 	if safeCap < 0 {
-		err = &SyntaxError{fmt.Sprintf("slice too big: %d elements of %d bytes", numElements, elemSize)}
+		err = &SyntaxError{
+			fmt.Sprintf("slice too big: %d elements of %d bytes", numElements, elemSize),
+		}
 		return
 	}
 	fr.slice = makeSliceOf(a, elemType, numElements, safeCap)
@@ -660,7 +689,17 @@ func parseSeqSetup(a *runtime.Arena, fr *parseFrame, data []byte, elemType *_raw
 // parseFrameInit parses one value up to the point where it is either written (a
 // leaf) or must descend into children. fr.ret is the cursor the parent's next
 // sibling starts at: exactly the value the recursive call returned.
-func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.Pointer, data []byte, initOffset int32, params fieldParameters) (err error) {
+func parseFrameInit(
+	a *runtime.Arena,
+	fr *parseFrame,
+	typ *_rawType,
+	ptr unsafe.Pointer,
+	data []byte,
+	initOffset int32,
+	params fieldParameters,
+) (
+	err error,
+) {
 	offset := initOffset
 	fr.typ = typ
 	fr.ptr = ptr
@@ -675,7 +714,9 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 	// The empty interface is absent in Moxie; interface{} (ANY) fields are not
 	// representable, so decoding into one is a compile-time-unreachable error.
 	if typ.kind() == akInterface {
-		err = &StructuralError{"asn1: interface{} fields are not supported in Moxie"}
+		err = &StructuralError{
+			"asn1: interface{} fields are not supported in Moxie",
+		}
 		return
 	}
 	var t tagAndLength
@@ -688,7 +729,9 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 			err = &StructuralError{"explicit tag has no child"}
 			return
 		}
-		if t.class == wantClass && t.tag == params.tag && (t.length == 0 || t.isCompound) {
+		if t.class == wantClass &&
+			t.tag == params.tag &&
+			(t.length == 0 || t.isCompound) {
 			if typ == _rawValueTC() {
 				// The inner element should not be parsed for RawValues.
 			} else if t.length > 0 {
@@ -696,7 +739,9 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 				if err != nil { return }
 			} else {
 				if typ != _flagTC() {
-					err = &StructuralError{"zero length explicit tag was not an asn1.Flag"}
+					err = &StructuralError{
+						"zero length explicit tag was not an asn1.Flag",
+					}
 					return
 				}
 				*(*Flag)(ptr) = true
@@ -714,7 +759,9 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 	}
 	matchAny, universalTag, compoundType, ok1 := getUniversalType(typ)
 	if !ok1 {
-		err = &StructuralError{fmt.Sprintf("unknown Go type (kind %d)", typ.kind())}
+		err = &StructuralError{
+			fmt.Sprintf("unknown Go type (kind %d)", typ.kind()),
+		}
 		return
 	}
 	// Special case for strings: akBytes is the unified string=[]byte type, so
@@ -756,10 +803,14 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 		matchAnyClassAndTag = false
 	}
 	// We have unwrapped any explicit tagging at this point.
-	if !matchAnyClassAndTag && (t.class != expectedClass || t.tag != expectedTag) || (!matchAny && t.isCompound != compoundType) {
+	if !matchAnyClassAndTag &&
+		(t.class != expectedClass || t.tag != expectedTag) ||
+		(!matchAny && t.isCompound != compoundType) {
 		ok := setDefaultValueUnsafe(typ, ptr, params)
 		if ok { offset = initOffset } else {
-			err = &StructuralError{fmt.Sprintf("tags don't match (%d vs %+v) %+v %s @%d", expectedTag, t, params, typ.typeName(), offset)}
+			err = &StructuralError{
+				fmt.Sprintf("tags don't match (%d vs %+v) %+v %s @%d", expectedTag, t, params, typ.typeName(), offset),
+			}
 		}
 		fr.ret = offset
 		return
@@ -772,7 +823,13 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 	offset += t.length
 	// Known concrete types by type code pointer comparison.
 	if typ == _rawValueTC() {
-		*(*RawValue)(ptr) = RawValue{t.class, t.tag, t.isCompound, arenaBytes(a, innerBytes), arenaBytes(a, data[initOffset:offset])}
+		*(*RawValue)(ptr) = RawValue{
+			t.class,
+			t.tag,
+			t.isCompound,
+			arenaBytes(a, innerBytes),
+			arenaBytes(a, data[initOffset:offset]),
+		}
 		fr.ret = offset
 		return
 	}
@@ -898,24 +955,18 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 	case akBytes:
 		var sv []byte
 		switch universalTag {
-		case TagOctetString:
-			sv = innerBytes
-		case TagPrintableString:
-			sv, err = parsePrintableString(innerBytes)
-		case TagNumericString:
-			sv, err = parseNumericString(innerBytes)
-		case TagIA5String:
-			sv, err = parseIA5String(innerBytes)
-		case TagT61String:
-			sv, err = parseT61String(innerBytes)
-		case TagUTF8String:
-			sv, err = parseUTF8String(innerBytes)
-		case TagGeneralString:
-			sv, err = parseT61String(innerBytes)
-		case TagBMPString:
-			sv, err = parseBMPString(innerBytes)
+		case TagOctetString: sv = innerBytes
+		case TagPrintableString: sv, err = parsePrintableString(innerBytes)
+		case TagNumericString: sv, err = parseNumericString(innerBytes)
+		case TagIA5String: sv, err = parseIA5String(innerBytes)
+		case TagT61String: sv, err = parseT61String(innerBytes)
+		case TagUTF8String: sv, err = parseUTF8String(innerBytes)
+		case TagGeneralString: sv, err = parseT61String(innerBytes)
+		case TagBMPString: sv, err = parseBMPString(innerBytes)
 		default:
-			err = &SyntaxError{fmt.Sprintf("internal error: unknown string type %d", universalTag)}
+			err = &SyntaxError{
+				fmt.Sprintf("internal error: unknown string type %d", universalTag),
+			}
 		}
 		if err == nil { *(*[]byte)(ptr) = arenaBytes(a, sv) }
 		fr.ret = offset
@@ -931,7 +982,17 @@ func parseFrameInit(a *runtime.Arena, fr *parseFrame, typ *_rawType, ptr unsafe.
 // and writes it directly through the unsafe pointer. The descent is the frame
 // stack above, so nothing here recurses: depth is bounded by the arena, not by
 // the program stack, and every allocation goes to `a`.
-func parseFieldUnsafe(a *runtime.Arena, typ *_rawType, ptr unsafe.Pointer, data []byte, initOffset int32, params fieldParameters) (offset int32, err error) {
+func parseFieldUnsafe(
+	a *runtime.Arena,
+	typ *_rawType,
+	ptr unsafe.Pointer,
+	data []byte,
+	initOffset int32,
+	params fieldParameters,
+) (
+	offset int32,
+	err error,
+) {
 	stack := []parseFrame{:8}
 	err = parseFrameInit(a, &stack[0], typ, ptr, data, initOffset, params)
 	if err != nil { return 0, err }
@@ -1032,20 +1093,22 @@ func getASN1Tag(tag []byte) (out []byte) {
 
 // setDefaultValueUnsafe installs a default value from tag parameters.
 // Returns true if the field was optional (even if no default was set).
-func setDefaultValueUnsafe(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (ok bool) {
+func setDefaultValueUnsafe(
+	typ *_rawType,
+	ptr unsafe.Pointer,
+	params fieldParameters,
+) (
+	ok bool,
+) {
 	if !params.optional { return false }
 	if !params.hasDefault { return true }
 	switch typ.kind() {
 	case akInt, akInt8, akInt16, akInt32, akInt64:
 		switch typ.size() {
-		case 1:
-			*(*int8)(ptr) = int8(params.defaultValue)
-		case 2:
-			*(*int16)(ptr) = int16(params.defaultValue)
-		case 4:
-			*(*int32)(ptr) = int32(params.defaultValue)
-		default:
-			*(*int64)(ptr) = params.defaultValue
+		case 1: *(*int8)(ptr) = int8(params.defaultValue)
+		case 2: *(*int16)(ptr) = int16(params.defaultValue)
+		case 4: *(*int32)(ptr) = int32(params.defaultValue)
+		default: *(*int64)(ptr) = params.defaultValue
 		}
 	}
 	return true
@@ -1056,9 +1119,14 @@ func setDefaultValueUnsafe(typ *_rawType, ptr unsafe.Pointer, params fieldParame
 // Unmarshal parses b into the value at data, whose static type is described by
 // typ. typ must be the descriptor (unsafe.TypeOf) of the pointed-to type, and
 // data must be a non-nil pointer to the destination.
-func Unmarshal(b []byte, typ unsafe.Pointer, data unsafe.Pointer) (rest []byte, err error) {
-	return UnmarshalWithParams(b, typ, data, "")
-}
+func Unmarshal(
+	b []byte,
+	typ unsafe.Pointer,
+	data unsafe.Pointer,
+) (
+	rest []byte,
+	err error,
+) { return UnmarshalWithParams(b, typ, data, "") }
 
 // invalidUnmarshalError describes an invalid argument passed to Unmarshal.
 type invalidUnmarshalError struct{ typeName []byte; isNil bool; isNonPtr bool }
@@ -1077,7 +1145,15 @@ func (e *invalidUnmarshalError) String() (s string) { return e.Error() }
 
 // UnmarshalWithParams allows field parameters to be specified for the top-level
 // element. The form of the params is the same as the field tags.
-func UnmarshalWithParams(b []byte, typ unsafe.Pointer, data unsafe.Pointer, params []byte) (rest []byte, err error) {
+func UnmarshalWithParams(
+	b []byte,
+	typ unsafe.Pointer,
+	data unsafe.Pointer,
+	params []byte,
+) (
+	rest []byte,
+	err error,
+) {
 	elemType := (*_rawType)(typ)
 	if data == nil {
 		name := []byte("unknown")

@@ -25,11 +25,8 @@ type Encoding struct{ encode []byte; decodeMap []byte; padChar rune }
 // mapping of symbol index to symbol byte value mapping of symbol byte value to
 // symbol index
 StdPadding rune = '=' // Standard padding character
-
 NoPadding rune = -1 // No padding
-
 decodeMapInitialize = "" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff" | "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
-
 invalidIndex byte = '\xff'
 
 // NewEncoding returns a new padded Encoding defined by the given alphabet,
@@ -108,7 +105,13 @@ func (enc *Encoding) Encode(dst []byte, src []byte) {
 // It exists so a streaming writer can encode a window of its input without
 // slicing it: a sub-slice is a copy, so Encode(out, p[off:off+nn]) would
 // allocate nn bytes per chunk.
-func (enc *Encoding) EncodeFrom(dst []byte, doff int32, src []byte, soff int32, n int32) {
+func (enc *Encoding) EncodeFrom(
+	dst []byte,
+	doff int32,
+	src []byte,
+	soff int32,
+	n int32,
+) {
 	if n == 0 { return }
 	// enc is a pointer receiver, so the use of enc.encode within the hot loop
 	// below means a nil check at every operation. Lift that nil check outside
@@ -303,7 +306,16 @@ func corruptInputError(n int32) (cerr error) {
 // whitespace ('\r' and '\n').
 // decode decodes src[0:sn] into dst at doff. sn exists so a streaming decoder
 // can name a length inside its fixed input buffer without slicing it.
-func (enc *Encoding) decode(dst []byte, doff int32, src []byte, sn int32) (n int32, end bool, err error) {
+func (enc *Encoding) decode(
+	dst []byte,
+	doff int32,
+	src []byte,
+	sn int32,
+) (
+	n int32,
+	end bool,
+	err error,
+) {
 	// Lift the nil check outside of the loop.
 	_ = enc.decodeMap
 	// si walks src. `src = src[1:]` per digit is a copy of the whole remaining
@@ -391,9 +403,7 @@ func (enc *Encoding) decode(dst []byte, doff int32, src []byte, sn int32) (n int
 			n++
 			dst[dsti + 0] = dbuf[0] << 3 | dbuf[1] >> 2
 			n++
-		case 2:
-			dst[dsti + 0] = dbuf[0] << 3 | dbuf[1] >> 2
-			n++
+		case 2: dst[dsti + 0] = dbuf[0] << 3 | dbuf[1] >> 2; n++
 		}
 		dsti += 5
 	}
@@ -412,7 +422,14 @@ func (enc *Encoding) Decode(dst []byte, src []byte) (n int32, err error) {
 
 // DecodeAt decodes src into dst at offset doff. dst must be doff+DecodedLen at
 // least long, not merely that capacity: the writes are indexed.
-func (enc *Encoding) DecodeAt(dst []byte, doff int32, src []byte) (n int32, err error) {
+func (enc *Encoding) DecodeAt(
+	dst []byte,
+	doff int32,
+	src []byte,
+) (
+	n int32,
+	err error,
+) {
 	buf := []byte{:len(src)}
 	l := stripNewlines(buf, src)
 	n, _, err = enc.decode(dst, doff, buf, l)
@@ -423,7 +440,13 @@ func (enc *Encoding) DecodeAt(dst []byte, doff int32, src []byte) (n int32, err 
 // buffer.
 // If the input is malformed, it returns the partially decoded src and an error.
 // New line characters (\r and \n) are ignored.
-func (enc *Encoding) AppendDecode(dst []byte, src []byte) (out []byte, derr error) {
+func (enc *Encoding) AppendDecode(
+	dst []byte,
+	src []byte,
+) (
+	out []byte,
+	derr error,
+) {
 	// Compute the output size without padding to avoid over allocating.
 	n := len(src)
 	for n > 0 && rune(src[n - 1]) == enc.padChar { n-- }
@@ -464,7 +487,15 @@ type decoder struct{
 // saw end of message leftover input
 
 // leftover decoded output read cursor into out
-func readEncodedData(r io.Reader, buf []byte, minLen int32, expectsPadding bool) (n int32, err error) {
+func readEncodedData(
+	r io.Reader,
+	buf []byte,
+	minLen int32,
+	expectsPadding bool,
+) (
+	n int32,
+	err error,
+) {
 	for n < minLen && err == nil {
 		var nn int32
 		nn, err = io.ReadIntoN(r, buf, n)
@@ -559,9 +590,9 @@ func (r *newlineFilteringReader) Read(p []byte) (n int32, rerr error) {
 }
 
 // NewDecoder constructs a new base32 stream decoder.
-func NewDecoder(enc *Encoding, r io.Reader) (dec io.Reader) {
-	return &decoder{enc: enc, r: &newlineFilteringReader{r}, buf: []byte{:1024}, outbuf: []byte{:640}}
-}
+func NewDecoder(enc *Encoding, r io.Reader) (dec io.Reader) { return &decoder{enc: enc, r: &newlineFilteringReader{
+	r,
+}, buf: []byte{:1024}, outbuf: []byte{:640}} }
 
 // DecodedLen returns the maximum length in bytes of the decoded data
 // corresponding to n bytes of base32-encoded data.

@@ -47,9 +47,8 @@ func (e *irEmitter) codecIface() (t *types.TCInterface) {
 		ot := types.ObjectType(obj)
 		if iface := types.AsTCInterface(ot); iface != nil { return iface }
 		if named := types.AsNamed(ot); named != nil {
-			if iface := types.AsTCInterface(types.SafeUnderlying(named.Type())); iface != nil {
-				return iface
-			}
+			if iface := types.AsTCInterface(types.SafeUnderlying(named.Type()));
+				iface != nil { return iface }
 		}
 	}
 	return e.synthCodecIface()
@@ -94,7 +93,12 @@ func (e *irEmitter) elemImplementsCodec(t types.Type) (implements bool) {
 
 // emitCodecIface builds a moxie.Codec interface value {*T typecode, &v} and
 // returns the LLVM register holding it. valPtr must already be a T* alloca.
-func (e *irEmitter) emitCodecIface(elemType types.Type, valPtr string) (reg string) {
+func (e *irEmitter) emitCodecIface(
+	elemType types.Type,
+	valPtr string,
+) (
+	reg string,
+) {
 	ity := e.ifaceType()
 	typeid := e.typeIDHash(types.NewPointer(elemType).Type())
 	e.nextReg++
@@ -645,7 +649,11 @@ func (e *irEmitter) emitCodecChanSend(s *SSASend) {
 // when it does not, and nothing at all for a self-contained element, whose
 // extent is the message. dest is the value slot the frame encodes from (send)
 // or decodes into (receive).
-func (e *irEmitter) emitSelectFrame(st *SSASelectState, dest string, gep string) {
+func (e *irEmitter) emitSelectFrame(
+	st *SSASelectState,
+	dest string,
+	gep string,
+) {
 	elemT := e.chanElemTType((st.Chan).SSAType())
 	if !elemNeedsReloc(elemT) { return }
 	if e.elemImplementsCodec((st.Chan).SSAType()) {
@@ -1117,7 +1125,13 @@ func (e *irEmitter) emitSelect(s *SSASelect) {
 }
 
 // emitRootStore stores one word of the frame root array.
-func (e *irEmitter) emitRootStore(arr string, arrType string, idx int32, ipt string, val string) {
+func (e *irEmitter) emitRootStore(
+	arr string,
+	arrType string,
+	idx int32,
+	ipt string,
+	val string,
+) {
 	e.nextReg++
 	gep := "%selrg" | irItoa(e.nextReg)
 	e.w("  ")
@@ -1139,7 +1153,14 @@ func (e *irEmitter) emitRootStore(arr string, arrType string, idx int32, ipt str
 }
 
 // emitRootLoadWord loads one word of the frame root array into a register.
-func (e *irEmitter) emitRootLoadWord(arr string, arrType string, idx int32, ipt string) (reg string) {
+func (e *irEmitter) emitRootLoadWord(
+	arr string,
+	arrType string,
+	idx int32,
+	ipt string,
+) (
+	reg string,
+) {
 	gep := e.nextReg2("selrl")
 	e.w("  ")
 	e.w(gep)
@@ -1164,9 +1185,10 @@ func (e *irEmitter) emitRootLoadWord(arr string, arrType string, idx int32, ipt 
 // emitRootLoad rebuilds a variable's value from its select root slot, after a
 // compaction may have rewritten it.
 func (e *irEmitter) emitRootLoad(r *SSARootLoad) {
-	if r.Sel == nil || r.Sel.RootArr == "" || r.Idx < 0 || r.Idx >= int32(len(r.Sel.Roots)) {
-		return
-	}
+	if r.Sel == nil ||
+		r.Sel.RootArr == "" ||
+		r.Idx < 0 ||
+		r.Idx >= int32(len(r.Sel.Roots)) { return }
 	reg := e.regName(ssaMake(unsafe.Pointer(r)))
 	t := e.llvmType((ssaMake(unsafe.Pointer(r))).SSAType())
 	ipt := e.intptrType()
@@ -1248,7 +1270,9 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 	ipt := e.intptrType()
 	elemType := "i8"
 	var elem types.Type
-	if ch := types.AsTCChan(types.SafeUnderlying((ssaMake(unsafe.Pointer(m))).SSAType())); ch != nil && (ch.Elem != nil) {
+	if ch := types.AsTCChan(types.SafeUnderlying((ssaMake(unsafe.Pointer(m))).SSAType()));
+		ch != nil &&
+		(ch.Elem != nil) {
 		et := e.llvmType(ch.Elem)
 		if et != "void" && et != "" { elemType = et }
 		elem = ch.Elem
@@ -1282,7 +1306,9 @@ func (e *irEmitter) emitMakeChan(m *SSAMakeChan) {
 		// can size the ring. A constant over the ceiling is caught here; a
 		// computed one is caught by the send's frame-budget check.
 		if c := (*SSAConst)(asSSAConst(m.Budget)); c != nil {
-			if ci := types.AsConstInt(c.val); ci != nil && (ci != nil && ci.V > 16 << 20) {
+			if ci := types.AsConstInt(c.val);
+				ci != nil &&
+				(ci != nil && ci.V > 16 << 20) {
 				reportCompileError("spawn: channel frame budget is over the 16MB maximum")
 			}
 		}
@@ -1388,7 +1414,13 @@ func opaquePointerCrossing(what string, t types.Type, w string) (msg string) {
 // an unstated dimension is one memory page. The value sizes the shared ring a
 // spawn channel carries, so a dimension that cannot be bounded at all (channel,
 // interface, function, type parameter) is an error, never a guess.
-func (e *irEmitter) frameBudget(t types.Type, dims []int64, di int32) (n int32) {
+func (e *irEmitter) frameBudget(
+	t types.Type,
+	dims []int64,
+	di int32,
+) (
+	n int32,
+) {
 	n = e.frameBudgetDepth(t, dims, di, 0)
 	// The ring must hold whichever representation the element uses: the compact
 	// structural encoding, or the offset frame (a memory image plus a 4-byte
@@ -1476,7 +1508,14 @@ func (e *irEmitter) offsetFrameMax(t types.Type, dims []int64) (n int32) {
 // frameBudgetDepth is frameBudget with a recursion bound. A type graph with a
 // cycle (a struct pointing at itself) would otherwise recurse until the stack
 // dies; past the bound the walk counts one page, which can only over-estimate.
-func (e *irEmitter) frameBudgetDepth(t types.Type, dims []int64, di int32, depth int32) (n int32) {
+func (e *irEmitter) frameBudgetDepth(
+	t types.Type,
+	dims []int64,
+	di int32,
+	depth int32,
+) (
+	n int32,
+) {
 	if depth > 48 { return 4096 }
 	if t == nil { return 4096 }
 	u := types.SafeUnderlying(t)
@@ -1555,12 +1594,9 @@ func budgetDim(dims []int64, di int32) (n int64) {
 
 func budgetBasicWidth(k types.BasicKind) (n int32) {
 	switch k {
-	case types.Bool, types.Int8, types.Uint8:
-		return 1
-	case types.Int16, types.Uint16:
-		return 2
-	case types.Int32, types.Uint32, types.Float32:
-		return 4
+	case types.Bool, types.Int8, types.Uint8: return 1
+	case types.Int16, types.Uint16: return 2
+	case types.Int32, types.Uint32, types.Float32: return 4
 	}
 	return 8
 }
@@ -1607,11 +1643,22 @@ func budgetParseCount(s []byte) (n int64) {
 // tag that sizes it, or "unstated (4096)" when no tag is present. The text is
 // carried on the channel and appears in the panic that fires when an encoding
 // overruns its budget, so it must name the declaration a programmer changes.
-func (e *irEmitter) frameNote(t types.Type, path string, tag string) (s string) {
-	return e.frameNoteDepth(t, path, tag, 0)
-}
+func (e *irEmitter) frameNote(
+	t types.Type,
+	path string,
+	tag string,
+) (
+	s string,
+) { return e.frameNoteDepth(t, path, tag, 0) }
 
-func (e *irEmitter) frameNoteDepth(t types.Type, path string, tag string, depth int32) (s string) {
+func (e *irEmitter) frameNoteDepth(
+	t types.Type,
+	path string,
+	tag string,
+	depth int32,
+) (
+	s string,
+) {
 	if depth > 48 { return "" }
 	if t == nil { return "" }
 	u := types.SafeUnderlying(t)
@@ -1620,12 +1667,10 @@ func (e *irEmitter) frameNoteDepth(t types.Type, path string, tag string, depth 
 		if ut.Info & types.IsString != 0 { return capNoteEntry(path, tag) }
 	}
 	if ut := types.AsSlice(u); ut != nil {
-		if mxsrc.LIndex(tag, []byte("cap:\"")) >= 0 || budgetElemIsByte(ut.Elem) {
-			return capNoteEntry(path, tag)
-		}
-		if sub := e.frameNoteDepth(ut.Elem, path | "[]", "", depth + 1); sub != "" {
-			return capNoteEntry(path, tag) | "; " | sub
-		}
+		if mxsrc.LIndex(tag, []byte("cap:\"")) >= 0 ||
+			budgetElemIsByte(ut.Elem) { return capNoteEntry(path, tag) }
+		if sub := e.frameNoteDepth(ut.Elem, path | "[]", "", depth + 1);
+			sub != "" { return capNoteEntry(path, tag) | "; " | sub }
 		return capNoteEntry(path, tag)
 	}
 	if ut := types.AsArray(u); ut != nil {
@@ -1675,7 +1720,9 @@ func budgetElemIsByte(t types.Type) (ok bool) {
 func (e *irEmitter) emitMakeEdge(m *SSAMakeEdge) {
 	ipt := e.intptrType()
 	var inElem, outElem types.Type
-	if st := types.AsTCStruct(types.SafeUnderlying(instantiatedUnder(m.Edges))); st != nil && (st.NumFields() == 3) {
+	if st := types.AsTCStruct(types.SafeUnderlying(instantiatedUnder(m.Edges)));
+		st != nil &&
+		(st.NumFields() == 3) {
 		inElem = ssaChanElemType(st.Field(0).Typ)
 		outElem = ssaChanElemType(st.Field(1).Typ)
 	}

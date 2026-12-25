@@ -181,7 +181,10 @@ func makeBigInt(n *big.Int) (e encoder, derr error) {
 		der := nMinus1.Bytes()
 		for i := range der { der[i] ^= 0xff }
 		if len(der) == 0 || der[0] & 0x80 == 0 {
-			return newMultiEncoder([]encoder{_byteFFEncoder(), newBytesEncoder(der)}), nil
+			return newMultiEncoder([]encoder{
+				_byteFFEncoder(),
+				newBytesEncoder(der),
+			}), nil
 		}
 		return newBytesEncoder(der), nil
 	} else if n.Sign() == 0 {
@@ -192,7 +195,10 @@ func makeBigInt(n *big.Int) (e encoder, derr error) {
 		if len(der) > 0 && der[0] & 0x80 != 0 {
 			// We'll have to pad this with 0x00 in order to stop it looking like
 			// a negative number.
-			return newMultiEncoder([]encoder{_byte00Encoder(), newBytesEncoder(der)}), nil
+			return newMultiEncoder([]encoder{
+				_byte00Encoder(),
+				newBytesEncoder(der),
+			}), nil
 		}
 		return newBytesEncoder(der), nil
 	}
@@ -297,7 +303,9 @@ func makePrintableString(s []byte) (e encoder, err error) {
 		// Ampersand is allowed in parsing due a handful of CA certificates,
 		// however when making new certificates it is rejected.
 		if !isPrintable(s[i], allowAsterisk, rejectAmpersand) {
-			return nil, &StructuralError{"PrintableString contains invalid character"}
+			return nil, &StructuralError{
+				"PrintableString contains invalid character",
+			}
 		}
 	}
 	return newStringEncoder(s), nil
@@ -315,7 +323,9 @@ func makeIA5String(s []byte) (e encoder, err error) {
 func makeNumericString(s []byte) (e encoder, err error) {
 	for i := 0; i < len(s); i++ {
 		if !isNumeric(s[i]) {
-			return nil, &StructuralError{"NumericString contains invalid character"}
+			return nil, &StructuralError{
+				"NumericString contains invalid character",
+			}
 		}
 	}
 	return newStringEncoder(s), nil
@@ -353,12 +363,9 @@ func makeGeneralizedTime(t time.Time) (e encoder, err error) {
 func appendUTCTime(dst []byte, t time.Time) (ret []byte, err error) {
 	year := t.Year()
 	switch {
-	case 1950 <= year && year < 2000:
-		dst = appendTwoDigits(dst, year - 1900)
-	case 2000 <= year && year < 2050:
-		dst = appendTwoDigits(dst, year - 2000)
-	default:
-		return nil, &StructuralError{"cannot represent time as UTCTime"}
+	case 1950 <= year && year < 2000: dst = appendTwoDigits(dst, year - 1900)
+	case 2000 <= year && year < 2050: dst = appendTwoDigits(dst, year - 2000)
+	default: return nil, &StructuralError{"cannot represent time as UTCTime"}
 	}
 	return appendTimeCommon(dst, t), nil
 }
@@ -382,12 +389,9 @@ func appendTimeCommon(dst []byte, t time.Time) (out []byte) {
 	dst = appendTwoDigits(dst, sec)
 	_, offset := t.Zone()
 	switch {
-	case offset / 60 == 0:
-		return push(dst, 'Z')
-	case offset > 0:
-		dst = push(dst, '+')
-	case offset < 0:
-		dst = push(dst, '-')
+	case offset / 60 == 0: return push(dst, 'Z')
+	case offset > 0: dst = push(dst, '+')
+	case offset < 0: dst = push(dst, '-')
 	}
 	offsetMinutes := offset / 60
 	if offsetMinutes < 0 { offsetMinutes = -offsetMinutes }
@@ -402,7 +406,14 @@ func stripTagAndLength(in []byte) (out []byte) {
 	return in[offset:]
 }
 
-func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e encoder, err error) {
+func makeBody(
+	typ *_rawType,
+	ptr unsafe.Pointer,
+	params fieldParameters,
+) (
+	e encoder,
+	err error,
+) {
 	// Known concrete types by type code pointer comparison.
 	if typ == _flagTC() { return newBytesEncoder(nil), nil }
 	if typ == _timeTC() {
@@ -427,20 +438,18 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 	case akInt, akInt8, akInt16, akInt32, akInt64:
 		var intVal int64
 		switch typ.size() {
-		case 1:
-			intVal = int64(*(*int8)(ptr))
-		case 2:
-			intVal = int64(*(*int16)(ptr))
-		case 4:
-			intVal = int64(*(*int32)(ptr))
-		default:
-			intVal = *(*int64)(ptr)
+		case 1: intVal = int64(*(*int8)(ptr))
+		case 2: intVal = int64(*(*int16)(ptr))
+		case 4: intVal = int64(*(*int32)(ptr))
+		default: intVal = *(*int64)(ptr)
 		}
 		return newInt64Encoder(intVal), nil
 	case akStruct:
 		for i := 0; i < typ.numField(); i++ {
 			if !typ.fieldExported(i) {
-				return nil, &StructuralError{"struct contains unexported fields"}
+				return nil, &StructuralError{
+					"struct contains unexported fields",
+				}
 			}
 		}
 		startingField := 0
@@ -454,8 +463,7 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 			startingField = 1
 		}
 		switch n1 := n - startingField; n1 {
-		case 0:
-			return newBytesEncoder(nil), nil
+		case 0: return newBytesEncoder(nil), nil
 		case 1:
 			ft := typ.fieldType(startingField)
 			fp := unsafe.Add(ptr, typ.fieldOffset(startingField))
@@ -482,10 +490,8 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 		elemType := typ.elem()
 		var fp fieldParameters
 		switch l {
-		case 0:
-			return newBytesEncoder(nil), nil
-		case 1:
-			return makeField(elemType, sliceIndex(ptr, elemType, 0), fp)
+		case 0: return newBytesEncoder(nil), nil
+		case 1: return makeField(elemType, sliceIndex(ptr, elemType, 0), fp)
 		default:
 			m := []encoder{:l}
 			for i := 0; i < l; i++ {
@@ -498,19 +504,14 @@ func makeBody(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enco
 	case akBytes:
 		s := *(*[]byte)(ptr)
 		switch params.stringType {
-		case TagIA5String:
-			return makeIA5String(s)
-		case TagPrintableString:
-			return makePrintableString(s)
-		case TagNumericString:
-			return makeNumericString(s)
-		case TagUTF8String:
-			return makeUTF8String(s), nil
-		default:
-			// No string parameter: the value is a byte string.
-			return newBytesEncoder(s), nil
+		case TagIA5String: return makeIA5String(s)
+		case TagPrintableString: return makePrintableString(s)
+		case TagNumericString: return makeNumericString(s)
+		case TagUTF8String: return makeUTF8String(s), nil
+		default: return newBytesEncoder(s), nil
 		}
 	}
+	// No string parameter: the value is a byte string.
 	return nil, &StructuralError{"unknown Go type"}
 }
 
@@ -523,7 +524,14 @@ func isZeroValue(typ *_rawType, ptr unsafe.Pointer) (ok bool) {
 	return true
 }
 
-func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e encoder, err error) {
+func makeField(
+	typ *_rawType,
+	ptr unsafe.Pointer,
+	params fieldParameters,
+) (
+	e encoder,
+	err error,
+) {
 	if typ == nil || ptr == nil {
 		return nil, fmt.Errorf("asn1: cannot marshal nil value")
 	}
@@ -532,22 +540,22 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 	if typ.kind() == akInterface {
 		return nil, fmt.Errorf("asn1: interface{} fields are not supported in Moxie")
 	}
-	if typ.kind() == akSlice && (*_sliceHeader)(ptr).len == 0 && params.omitEmpty {
-		return newBytesEncoder(nil), nil
-	}
+	if typ.kind() == akSlice &&
+		(*_sliceHeader)(ptr).len == 0 &&
+		params.omitEmpty { return newBytesEncoder(nil), nil }
 	if params.optional && params.hasDefault {
 		k := typ.kind()
-		if k == akInt || k == akInt8 || k == akInt16 || k == akInt32 || k == akInt64 {
+		if k == akInt ||
+			k == akInt8 ||
+			k == akInt16 ||
+			k == akInt32 ||
+			k == akInt64 {
 			var current int64
 			switch typ.size() {
-			case 1:
-				current = int64(*(*int8)(ptr))
-			case 2:
-				current = int64(*(*int16)(ptr))
-			case 4:
-				current = int64(*(*int32)(ptr))
-			default:
-				current = *(*int64)(ptr)
+			case 1: current = int64(*(*int8)(ptr))
+			case 2: current = int64(*(*int16)(ptr))
+			case 4: current = int64(*(*int32)(ptr))
+			default: current = *(*int64)(ptr)
 			}
 			if current == params.defaultValue {
 				return newBytesEncoder(nil), nil
@@ -561,16 +569,25 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 		rv := *(*RawValue)(ptr)
 		if len(rv.FullBytes) != 0 { return newBytesEncoder(rv.FullBytes), nil }
 		rt := &taggedEncoder{}
-		rt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{rv.Class, rv.Tag, len(rv.Bytes), rv.IsCompound}))
+		rt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{
+			rv.Class,
+			rv.Tag,
+			len(rv.Bytes),
+			rv.IsCompound,
+		}))
 		rt.body = newBytesEncoder(rv.Bytes)
 		return rt, nil
 	}
 	matchAny, tag, isCompound, ok := getUniversalType(typ)
 	if !ok || matchAny {
-		return nil, &StructuralError{fmt.Sprintf("unknown Go type (kind %d)", typ.kind())}
+		return nil, &StructuralError{
+			fmt.Sprintf("unknown Go type (kind %d)", typ.kind()),
+		}
 	}
 	if params.timeType != 0 && tag != TagUTCTime {
-		return nil, &StructuralError{"explicit time type given to non-time member"}
+		return nil, &StructuralError{
+			"explicit time type given to non-time member",
+		}
 	}
 	// akBytes is the unified string=[]byte type: getUniversalType makes it an
 	// OCTET STRING, and a string parameter promotes it to a character string.
@@ -581,14 +598,17 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 		tag = TagPrintableString
 	}
 	if params.stringType != 0 && tag != TagPrintableString {
-		return nil, &StructuralError{"explicit string type given to non-string member"}
+		return nil, &StructuralError{
+			"explicit string type given to non-string member",
+		}
 	}
 	switch tag {
 	case TagPrintableString:
 		if params.stringType == 0 {
 			s := *(*[]byte)(ptr)
 			for _, r := range s {
-				if r >= utf8.RuneSelf || !isPrintable(r, rejectAsterisk, rejectAmpersand) {
+				if r >= utf8.RuneSelf ||
+					!isPrintable(r, rejectAsterisk, rejectAmpersand) {
 					if !utf8.Valid(s) {
 						return nil, errors.New("asn1: string not valid UTF-8")
 					}
@@ -598,9 +618,8 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 			}
 		} else { tag = params.stringType }
 	case TagUTCTime:
-		if params.timeType == TagGeneralizedTime || outsideUTCRange(*(*time.Time)(ptr)) {
-			tag = TagGeneralizedTime
-		}
+		if params.timeType == TagGeneralizedTime ||
+			outsideUTCRange(*(*time.Time)(ptr)) { tag = TagGeneralizedTime }
 	}
 	if params.set {
 		if tag != TagSequence {
@@ -619,16 +638,31 @@ func makeField(typ *_rawType, ptr unsafe.Pointer, params fieldParameters) (e enc
 			class = ClassPrivate
 		} else { class = ClassContextSpecific }
 		if params.explicit {
-			t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{ClassUniversal, tag, bodyLen, isCompound}))
+			t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{
+				ClassUniversal,
+				tag,
+				bodyLen,
+				isCompound,
+			}))
 			tt := &taggedEncoder{}
 			tt.body = t
-			tt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{class: class, tag: params.tag, length: bodyLen + t.tag.Len(), isCompound: true}))
+			tt.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{
+				class: class,
+				tag: params.tag,
+				length: bodyLen + t.tag.Len(),
+				isCompound: true,
+			}))
 			return tt, nil
 		}
 		// implicit tag.
 		tag = params.tag
 	}
-	t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{class, tag, bodyLen, isCompound}))
+	t.tag = newBytesEncoder(appendTagAndLength(nil, tagAndLength{
+		class,
+		tag,
+		bodyLen,
+		isCompound,
+	}))
 	return t, nil
 }
 
@@ -640,7 +674,14 @@ func Marshal(typ unsafe.Pointer, data unsafe.Pointer) (out []byte, derr error) {
 
 // MarshalWithParams allows field parameters to be specified for the top-level
 // element. The form of the params is the same as the field tags.
-func MarshalWithParams(typ unsafe.Pointer, data unsafe.Pointer, params []byte) (out []byte, derr error) {
+func MarshalWithParams(
+	typ unsafe.Pointer,
+	data unsafe.Pointer,
+	params []byte,
+) (
+	out []byte,
+	derr error,
+) {
 	tc := (*_rawType)(typ)
 	if tc == nil || data == nil {
 		return nil, fmt.Errorf("asn1: cannot marshal nil value")

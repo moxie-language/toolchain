@@ -53,25 +53,25 @@ func (p *Parser) fileOrNil() (f *File) {
 			p.errorAt(p.pos(), "var is not a declaration at package scope: write Name Type, Name = Expr or Name Type = Expr")
 			p.Next()
 			f.DeclList = p.appendGroup(f.DeclList, declVar)
-		case token.NameType:
-			// A line that begins with a name is a binding. This is the only
-			// package-scope declaration form without a keyword, and it is the
-			// dominant one.
-			f.DeclList = p.bindingDecl(f.DeclList)
+		case token.NameType: f.DeclList = p.bindingDecl(f.DeclList)
+		// A line that begins with a name is a binding. This is the only
+		// package-scope declaration form without a keyword, and it is the
+		// dominant one.
 		case token.Func:
 			p.Next()
 			if d := p.funcDeclOrNil(); d != nil {
 				p.growDecls(&f.DeclList, declOf(unsafe.Pointer(d), DeclFunc))
 			}
-		case token.Semi:
-			// A stray semicolon at top level is not an error. Go's parser has
-			// this same arm ("ignore"), and the grammar allows empty
-			// declarations between them; without it a blank line or a
-			// multi-line declaration that leaves an extra separator behind is
-			// reported as "non-declaration statement outside function body".
-			p.Next()
+		case token.Semi: p.Next()
+		// A stray semicolon at top level is not an error. Go's parser has this
+		// same arm ("ignore"), and the grammar allows empty declarations
+		// between them; without it a blank line or a multi-line declaration
+		// that leaves an extra separator behind is reported as "non-declaration
+		// statement outside function body".
 		default:
-			if p.Tok == token.Lbrace && len(f.DeclList) > 0 && isEmptyFuncDecl(f.DeclList[len(f.DeclList) - 1]) {
+			if p.Tok == token.Lbrace &&
+				len(f.DeclList) > 0 &&
+				isEmptyFuncDecl(f.DeclList[len(f.DeclList) - 1]) {
 				// opening { of function declaration on next line
 				p.syntaxError("unexpected semicolon or newline before {")
 			} else {
@@ -112,8 +112,16 @@ func isEmptyFuncDecl(dcl Decl) (ok bool) {
 // are accepted. list returns the position of the closing token.
 //
 // list = [ f { sep f } [sep] ] close .
-func (p *Parser) list(context string, sep token.Token, closeTok token.Token, f func() (bool)) (pv token.Pos) {
-	if debug && (sep != token.Comma && sep != token.Semi || closeTok != token.Rparen && closeTok != token.Rbrace && closeTok != token.Rbrack) {
+func (p *Parser) list(
+	context string,
+	sep token.Token,
+	closeTok token.Token,
+	f func() (bool),
+) (
+	pv token.Pos,
+) {
+	if debug &&
+		(sep != token.Comma && sep != token.Semi || closeTok != token.Rparen && closeTok != token.Rbrace && closeTok != token.Rbrack) {
 		panic("invalid sep or close argument for list")
 	}
 	done := false
@@ -139,7 +147,14 @@ func (p *Parser) list(context string, sep token.Token, closeTok token.Token, f f
 // callback p.list takes would have to read their locals, and a Moxie closure
 // captures nothing. ok is false when the separator was missing and the parser
 // could not recover, in which case the caller must not consume the closer.
-func (p *Parser) listSep(context string, sep token.Token, closeTok token.Token) (more bool, ok bool) {
+func (p *Parser) listSep(
+	context string,
+	sep token.Token,
+	closeTok token.Token,
+) (
+	more bool,
+	ok bool,
+) {
 	// sep is optional before closeTok
 	if !p.got(sep) && p.Tok != closeTok {
 		p.syntaxError("in " | context | "; possibly missing " | tokstring(sep) | " or " | tokstring(closeTok))
@@ -167,14 +182,10 @@ enum (
 // declOfKind parses one declaration of the named kind.
 func (p *Parser) declOfKind(kind int32, g *Group) (d Decl) {
 	switch kind {
-	case declImport:
-		return p.importDecl(g)
-	case declConst:
-		return p.constDecl(g)
-	case declType:
-		return p.typeDecl(g)
-	case declVar:
-		return p.varDecl(g)
+	case declImport: return p.importDecl(g)
+	case declConst: return p.constDecl(g)
+	case declType: return p.typeDecl(g)
+	case declVar: return p.varDecl(g)
 	}
 	return Decl{}
 }
@@ -284,16 +295,12 @@ func (p *Parser) importDecl(group *Group) (ret Decl) {
 	d.Group = group
 	d.Pragma = p.takePragma()
 	switch p.Tok {
-	case token.NameType:
-		n := p.name()
-		// A blank import is legal. The stdlib needs it: a package that
-		// //:linknames into the runtime is rewritten to //go:linkname by the
-		// legacy loader, and that is only enabled when the file imports
-		// "unsafe" (legacy/compiler/symbol.go), exactly as in Go.
-		d.LocalPkgName = n
-	case token.Dot:
-		d.LocalPkgName = p.NewName(p.pos(), ".")
-		p.Next()
+	case token.NameType: n := p.name(); d.LocalPkgName = n
+	// A blank import is legal. The stdlib needs it: a package that //:linknames
+	// into the runtime is rewritten to //go:linkname by the legacy loader, and
+	// that is only enabled when the file imports "unsafe"
+	// (legacy/compiler/symbol.go), exactly as in Go.
+	case token.Dot: d.LocalPkgName = p.NewName(p.pos(), "."); p.Next()
 	}
 	d.Path = p.oliteral()
 	if d.Path == nil {
@@ -371,7 +378,9 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 			// declaration; a type parameter type that could also be an ordinary
 			// expression but which is followed by a comma tilts the decision
 			// towards a type parameter list.
-			if pname, ptype := extractName(x, p.Tok == token.Comma); pname != nil && (ptype.p != nil || p.Tok != token.Rbrack) {
+			if pname, ptype := extractName(x, p.Tok == token.Comma);
+				pname != nil &&
+				(ptype.p != nil || p.Tok != token.Rbrack) {
 				// d.Name "[" pname ...
 				// d.Name "[" pname ptype ...
 				// d.Name "[" pname ptype "," ...
@@ -383,14 +392,11 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 				// d.Name "[" x ...
 				d.Type = p.arrayType(pos, x)
 			}
-		case token.Rbrack:
-			// d.Name "[" "]" ...
-			p.Next()
-			d.Type = p.sliceType(pos)
-		default:
-			// d.Name "[" ...
-			d.Type = p.arrayType(pos, Expr{})
+		case token.Rbrack: p.Next(); d.Type = p.sliceType(pos)
+		// d.Name "[" "]" ...
+		default: d.Type = p.arrayType(pos, Expr{})
 		}
+		// d.Name "[" ...
 	} else {
 		d.Alias = p.gotAssign()
 		d.Type = p.typeOrNil()
@@ -410,9 +416,7 @@ func (p *Parser) typeDecl(group *Group) (ret Decl) {
 // result is (name, expr). Otherwise the result is (nil, x).
 func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 	switch x.KindOf() {
-	case ExprName:
-		xn, _ := AsName(x)
-		return xn, Expr{}
+	case ExprName: xn, _ := AsName(x); return xn, Expr{}
 	case ExprOperation:
 		xn, _ := AsOperation(x)
 		if xn.Y.IsNil() {
@@ -420,14 +424,18 @@ func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 		}
 		switch xn.Op {
 		case token.Mul:
-			if name, _ := AsName(xn.X); name != nil && (force || isTypeElem(xn.Y)) {
+			if name, _ := AsName(xn.X);
+				name != nil &&
+				(force || isTypeElem(xn.Y)) {
 				// xn = name *xn.Y
 				op := *xn
 				op.X, op.Y = op.Y, Expr{} // change op into unary *op.Y
 				return name, exprOf(unsafe.Pointer(&op), ExprOperation)
 			}
 		case token.Or:
-			if name, lhs := extractName(xn.X, force || isTypeElem(xn.Y)); name != nil && !lhs.IsNil() {
+			if name, lhs := extractName(xn.X, force || isTypeElem(xn.Y));
+				name != nil &&
+				!lhs.IsNil() {
 				// xn = name lhs|xn.Y
 				op := *xn
 				op.X = lhs
@@ -437,7 +445,9 @@ func extractName(x Expr, force bool) (nm *Name, ex Expr) {
 	case ExprCall:
 		xn, _ := AsCallExpr(x)
 		if name, _ := AsName(xn.Fun); name != nil {
-			if len(xn.ArgList) == 1 && !xn.HasDots && (force || isTypeElem(xn.ArgList[0])) {
+			if len(xn.ArgList) == 1 &&
+				!xn.HasDots &&
+				(force || isTypeElem(xn.ArgList[0])) {
 				// The parser doesn't keep unnecessary parentheses.
 				// Set the flag below to keep them, for testing (see
 				// go.dev/issues/69206).
@@ -469,9 +479,7 @@ func isTypeElem(x Expr) (ok bool) {
 	case ExprOperation:
 		xn, _ := AsOperation(x)
 		return isTypeElem(xn.X) || (!xn.Y.IsNil() && isTypeElem(xn.Y)) || xn.Op == token.Tilde
-	case ExprParen:
-		xn, _ := AsParenExpr(x)
-		return isTypeElem(xn.X)
+	case ExprParen: xn, _ := AsParenExpr(x); return isTypeElem(xn.X)
 	}
 	return false
 }
@@ -507,13 +515,9 @@ func (p *Parser) funcDeclOrNil() (f *FuncDecl) {
 		context = "method"
 		rcvr := p.paramList(nil, Expr{}, token.Rparen, false, false)
 		switch len(rcvr) {
-		case 0:
-			p.error("method has no receiver")
-		default:
-			p.error("method has multiple receivers")
-			f.Recv = rcvr[0]
-		case 1:
-			f.Recv = rcvr[0]
+		case 0: p.error("method has no receiver")
+		default: p.error("method has multiple receivers"); f.Recv = rcvr[0]
+		case 1: f.Recv = rcvr[0]
 		}
 	}
 	if p.Tok == token.NameType {

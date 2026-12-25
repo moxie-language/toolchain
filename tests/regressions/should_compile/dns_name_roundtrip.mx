@@ -28,8 +28,15 @@ func name(s string) (n dnsmessage.Name) {
 
 // roundTrip packs one question and unpacks the message again.
 func roundTrip(want string) (got string) {
-	q := dnsmessage.Question{Name: name(want), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
-	m := dnsmessage.Message{Header: dnsmessage.Header{ID: 1, RecursionDesired: true}, Questions: []dnsmessage.Question{q}}
+	q := dnsmessage.Question{
+		Name: name(want),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}
+	m := dnsmessage.Message{Header: dnsmessage.Header{
+		ID: 1,
+		RecursionDesired: true,
+	}, Questions: []dnsmessage.Question{q}}
 	buf, err := m.Pack()
 	if err != nil { fail("Pack(" | want | ")") }
 	var out dnsmessage.Message
@@ -42,8 +49,7 @@ func main() {
 	// Termination: a batch program must still be stoppable, so the entry
 	// handles the channel the runtime closes on SIGINT/SIGTERM.
 	select {
-	case <-shutdown:
-		return
+	case <-shutdown: return
 	default:
 	}
 	// A plain name, the root, and a 63-byte label (the maximum a label may be).
@@ -69,19 +75,31 @@ func main() {
 	// A 64-byte label is not encodable: the two top bits of the length byte are
 	// reserved, so pack must reject it.
 	label64 := label63 | "a"
-	segTooLong := dnsmessage.Message{Header: dnsmessage.Header{ID: 2}, Questions: []dnsmessage.Question{{Name: name(label64 | "."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	segTooLong := dnsmessage.Message{Header: dnsmessage.Header{ID: 2}, Questions: []dnsmessage.Question{{
+		Name: name(label64 | "."),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}}}
 	if _, e1 := segTooLong.Pack(); e1 == nil {
 		fail("64-byte label must not pack")
 	}
 	// A non-canonical name (no trailing dot) must not pack.
-	nonCanonical := dnsmessage.Message{Header: dnsmessage.Header{ID: 3}, Questions: []dnsmessage.Question{{Name: name("example.com"), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	nonCanonical := dnsmessage.Message{Header: dnsmessage.Header{ID: 3}, Questions: []dnsmessage.Question{{
+		Name: name("example.com"),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}}}
 	if _, e2 := nonCanonical.Pack(); e2 == nil {
 		fail("non-canonical name must not pack")
 	}
 	// A name whose Length runs past its storage is malformed: pack fails, and
 	// String returns empty rather than indexing past the slice.
 	broken := dnsmessage.Name{Length: 5}
-	brokenMsg := dnsmessage.Message{Header: dnsmessage.Header{ID: 4}, Questions: []dnsmessage.Question{{Name: broken, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	brokenMsg := dnsmessage.Message{Header: dnsmessage.Header{ID: 4}, Questions: []dnsmessage.Question{{
+		Name: broken,
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}}}
 	if _, e3 := brokenMsg.Pack(); e3 == nil {
 		fail("Length beyond storage must not pack")
 	}
@@ -91,18 +109,46 @@ func main() {
 	// Two questions with the same name: the packer compresses the second as a
 	// pointer, so unpack has to follow one. This is the compression path the
 	// resolver depends on.
-	twoNames := dnsmessage.Message{Header: dnsmessage.Header{ID: 5}, Questions: []dnsmessage.Question{{Name: name("compressed.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}, {Name: name("compressed.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}}}
+	twoNames := dnsmessage.Message{Header: dnsmessage.Header{ID: 5}, Questions: []dnsmessage.Question{{
+		Name: name("compressed.example."),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}, {
+		Name: name("compressed.example."),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}}}
 	cbuf, cerr := twoNames.Pack()
 	if cerr != nil { fail("compressed Pack") }
 	var cout dnsmessage.Message
 	if uerr := cout.Unpack(cbuf); uerr != nil { fail("compressed Unpack") }
 	if len(cout.Questions) != 2 { fail("compressed question count") }
-	if cout.Questions[0].Name.String() != "compressed.example." || cout.Questions[1].Name.String() != "compressed.example." {
+	if cout.Questions[0].Name.String() != "compressed.example." ||
+		cout.Questions[1].Name.String() != "compressed.example." {
 		fail("compressed names")
 	}
 	// A question name with no terminating zero: header + QDCOUNT=1 + a length
 	// byte and label bytes that run out. Unpack must fail cleanly.
-	truncated := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'e', 'x', 'a', 'm', 'p'}
+	truncated := []byte{
+		0,
+		0,
+		0,
+		0,
+		0,
+		1,
+		0,
+		0,
+		0,
+		0,
+		0,
+		0,
+		5,
+		'e',
+		'x',
+		'a',
+		'm',
+		'p',
+	}
 	// ID flags QDCOUNT NSCOUNT, ARCOUNT, and the last two of the header
 	var tmsg dnsmessage.Message
 	if e4 := tmsg.Unpack(truncated); e4 == nil {
@@ -114,15 +160,25 @@ func main() {
 	// port must keep them landing in the message, because a zero header or a
 	// zero RDLENGTH is a query no server answers and an answer no resolver
 	// parses.
-	bb := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x4321, Response: true})
+	bb := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID: 0x4321,
+		Response: true,
+	})
 	if serr := bb.StartQuestions(); serr != nil {
 		fail("builder StartQuestions")
 	}
-	if qerr := bb.Question(dnsmessage.Question{Name: name("build.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}); qerr != nil {
-		fail("builder Question")
-	}
+	if qerr := bb.Question(dnsmessage.Question{
+		Name: name("build.example."),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}); qerr != nil { fail("builder Question") }
 	if aerr := bb.StartAnswers(); aerr != nil { fail("builder StartAnswers") }
-	rh := dnsmessage.ResourceHeader{Name: name("build.example."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 60}
+	rh := dnsmessage.ResourceHeader{
+		Name: name("build.example."),
+		Type: dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+		TTL: 60,
+	}
 	var ares dnsmessage.AResource
 	ares.A = []byte{192, 0, 2, 1}
 	if rerr := bb.AResource(rh, ares); rerr != nil { fail("builder AResource") }

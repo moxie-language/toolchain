@@ -74,9 +74,7 @@ func chanRouteHandler(id int32) (h ChanHandler) {
 // steady state (+2096kB over 400 exchanges against a 2048kB threshold). A frame
 // that does not fit panics by name.
 chanSlotCount = int32(4)
-
 chanSlotBytes = int32(64 << 10)
-
 chanSlotFrame = int32(32) // fixed header words: len, status, route, 3 lens, bodylen, nheaders
 
 // chanSlotBase returns the start offset of slot i.
@@ -244,7 +242,14 @@ func chanSlotGetResp(slot []byte) (resp *Resp, ok bool) {
 // handler call there, writes the response back into the same slot and resets
 // the arena, so a worker that served a million requests holds no more memory
 // than one that served one.
-func chanWorkerLoop(jobs chan int32, results chan int32, slotPtr uintptr, muxPtr uintptr) (closed chan struct{}) {
+func chanWorkerLoop(
+	jobs chan int32,
+	results chan int32,
+	slotPtr uintptr,
+	muxPtr uintptr,
+) (
+	closed chan struct{},
+) {
 	// The shell's package globals are not this domain's: package variables are
 	// thread-local and a new domain starts with zeroed TLS. The two addresses
 	// travel as spawn arguments - the ring is process memory and the table is
@@ -266,15 +271,19 @@ func chanWorkerLoop(jobs chan int32, results chan int32, slotPtr uintptr, muxPtr
 
 // chanWorkerStep serves one message: the receive, the decode, the route's one
 // handler call and the reply. It reports whether the worker should continue.
-func chanWorkerStep(jobs chan int32, results chan int32, closed chan struct{}) (keep bool) {
+func chanWorkerStep(
+	jobs chan int32,
+	results chan int32,
+	closed chan struct{},
+) (
+	keep bool,
+) {
 	// The worker serves its inbox and watches its termination breaker in the
 	// same select: a shutdown must not wait for the next request.
 	var i int32
 	select {
-	case <-closed:
-		return false
-	case j := <-jobs:
-		i = j
+	case <-closed: return false
+	case j := <-jobs: i = j
 	}
 	if i < 0 { return false }
 	if i >= chanSlotCount { panic("chanpool: slot index out of range") }

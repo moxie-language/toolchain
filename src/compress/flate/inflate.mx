@@ -20,9 +20,7 @@ maxCodeLen = 16 // max length of Huffman code
 // proviso in section 3.2.5 which implies that distance codes 30 and 31 should
 // never occur in compressed data.
 maxNumLit = 286
-
 maxNumDist = 30
-
 numCodes = 19 // number of codes in Huffman meta-code
 
 // A CorruptInputError reports the presence of corrupt input at a given offset.
@@ -106,11 +104,8 @@ type Resetter interface{ Reset(r io.Reader, dict []byte) (error) }
 
 // chunk & 15 is number of bits chunk >> 4 is value, including table link
 huffmanChunkBits = 9
-
 huffmanNumChunks = 1 << huffmanChunkBits
-
 huffmanCountMask = 15
-
 huffmanValueShift = 4
 
 type huffmanDecoder struct{
@@ -220,7 +215,8 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 			}
 		} else {
 			chunkIdx = reverse & (int32(huffmanNumChunks) - 1)
-			if sanity && h.chunks[chunkIdx] & uint32(huffmanCountMask) != uint32(huffmanChunkBits + 1) {
+			if sanity &&
+				h.chunks[chunkIdx] & uint32(huffmanCountMask) != uint32(huffmanChunkBits + 1) {
 				// Longer codes should have been associated with a link table
 				// above.
 				panic("impossible: not an indirect chunk")
@@ -228,7 +224,9 @@ func (h *huffmanDecoder) init(lengths []int32) (ok bool) {
 			value = h.chunks[chunkIdx] >> huffmanValueShift
 			linkTable = h.links[value]
 			reverse >>= huffmanChunkBits
-			for off := reverse; off < len(linkTable); off += 1 << uint32(n - huffmanChunkBits) {
+			for off := reverse;
+				off < len(linkTable);
+				off += 1 << uint32(n - huffmanChunkBits) {
 				if sanity && linkTable[off] != 0 {
 					panic("impossible: overwriting existing chunk")
 				}
@@ -313,23 +311,19 @@ func (f *decompressor) nextBlock() {
 	f.b >>= 2
 	f.nb -= 1 + 2
 	switch typ {
-	case 0:
-		f.dataBlock()
-	case 1:
-		// compressed, fixed Huffman tables
-		f.hl = &f.fixedHuffmanDecoder
-		f.hd = nil
-		f.huffmanBlock()
+	case 0: f.dataBlock()
+	case 1: f.hl = &f.fixedHuffmanDecoder; f.hd = nil; f.huffmanBlock()
+	// compressed, fixed Huffman tables
 	case 2:
+
 		// compressed, dynamic Huffman tables
 		if f.err = f.readHuffman(); f.err != nil { break }
 		f.hl = &f.h1
 		f.hd = &f.h2
 		f.huffmanBlock()
-	default:
-		// 3 is reserved.
-		f.err = corruptInputError(f.roffset)
+	default: f.err = corruptInputError(f.roffset)
 	}
+	// 3 is reserved.
 }
 
 func (f *decompressor) Read(b []byte) (n int32, err error) {
@@ -408,21 +402,14 @@ func (f *decompressor) readHuffman() (rerr error) {
 		}
 		// Repeat previous length or zero.
 		switch x {
-		default:
-			return internalError("unexpected length code")
+		default: return internalError("unexpected length code")
 		case 16:
 			rep = 3
 			nb = 2
 			if i == 0 { return corruptInputError(f.roffset) }
 			b = f.bits[i - 1]
-		case 17:
-			rep = 3
-			nb = 3
-			b = 0
-		case 18:
-			rep = 11
-			nb = 7
-			b = 0
+		case 17: rep = 3; nb = 3; b = 0
+		case 18: rep = 11; nb = 7; b = 0
 		}
 		for f.nb < nb {
 			if merr := f.moreBits(); merr != nil { return merr }
@@ -457,10 +444,8 @@ func (f *decompressor) huffmanBlock() {
 		stateDict
 	)
 	switch f.stepState {
-	case stateInit:
-		goto readLiteral
-	case stateDict:
-		goto copyHistory
+	case stateInit: goto readLiteral
+	case stateDict: goto copyHistory
 	}
 	readLiteral: {
 		// Read literal and/or (length, distance) according to RFC section
@@ -482,34 +467,16 @@ func (f *decompressor) huffmanBlock() {
 				return
 			}
 			goto readLiteral
-		case v == 256:
-			f.finishBlock()
-			return
+		case v == 256: f.finishBlock(); return
 		// otherwise, reference to older data
-		case v < 265:
-			length = v - (257 - 3)
-			n = 0
-		case v < 269:
-			length = v * 2 - (265 * 2 - 11)
-			n = 1
-		case v < 273:
-			length = v * 4 - (269 * 4 - 19)
-			n = 2
-		case v < 277:
-			length = v * 8 - (273 * 8 - 35)
-			n = 3
-		case v < 281:
-			length = v * 16 - (277 * 16 - 67)
-			n = 4
-		case v < 285:
-			length = v * 32 - (281 * 32 - 131)
-			n = 5
-		case v < maxNumLit:
-			length = 258
-			n = 0
-		default:
-			f.err = corruptInputError(f.roffset)
-			return
+		case v < 265: length = v - (257 - 3); n = 0
+		case v < 269: length = v * 2 - (265 * 2 - 11); n = 1
+		case v < 273: length = v * 4 - (269 * 4 - 19); n = 2
+		case v < 277: length = v * 8 - (273 * 8 - 35); n = 3
+		case v < 281: length = v * 16 - (277 * 16 - 67); n = 4
+		case v < 285: length = v * 32 - (281 * 32 - 131); n = 5
+		case v < maxNumLit: length = 258; n = 0
+		default: f.err = corruptInputError(f.roffset); return
 		}
 		if n > 0 {
 			for f.nb < n {
@@ -540,8 +507,7 @@ func (f *decompressor) huffmanBlock() {
 			}
 		}
 		switch {
-		case dist < 4:
-			dist++
+		case dist < 4: dist++
 		case dist < maxNumDist:
 			nb := uint32(dist - 2) >> 1
 			// have 1 bit in bottom of dist, need nb more.
@@ -556,9 +522,7 @@ func (f *decompressor) huffmanBlock() {
 			f.b >>= nb
 			f.nb -= nb
 			dist = 1 << (nb + 1) + 1 + extra
-		default:
-			f.err = corruptInputError(f.roffset)
-			return
+		default: f.err = corruptInputError(f.roffset); return
 		}
 		// No check on length; encoding can be prescient.
 		if dist > f.dict.histSize() {
@@ -734,7 +698,14 @@ func (f *decompressor) initFixedHuffmanDecoder() {
 }
 
 func (f *decompressor) Reset(r io.Reader, dict []byte) (err error) {
-	*f = decompressor{rBuf: f.rBuf, bits: f.bits, codebits: f.codebits, dict: f.dict, buf: []byte{:4}, step: (*decompressor).nextBlock}
+	*f = decompressor{
+		rBuf: f.rBuf,
+		bits: f.bits,
+		codebits: f.codebits,
+		dict: f.dict,
+		buf: []byte{:4},
+		step: (*decompressor).nextBlock,
+	}
 	f.initFixedHuffmanDecoder()
 	f.makeReader(r)
 	f.dict.init(maxMatchOffset, dict)

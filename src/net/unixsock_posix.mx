@@ -12,17 +12,23 @@ import (
 	"syscall"
 )
 
-func unixSocket(ctx context.Context, net []byte, laddr sockaddr, raddr sockaddr, mode []byte, ctxCtrlFn func(context.Context, []byte, []byte, syscall.RawConn) (error)) (rnetFD *netFD, rerr error) {
+func unixSocket(
+	ctx context.Context,
+	net []byte,
+	laddr sockaddr,
+	raddr sockaddr,
+	mode []byte,
+	ctxCtrlFn func(context.Context, []byte, []byte, syscall.RawConn) (error),
+) (
+	rnetFD *netFD,
+	rerr error,
+) {
 	var sotype int32
 	switch net {
-	case "unix":
-		sotype = syscall.SOCK_STREAM
-	case "unixgram":
-		sotype = syscall.SOCK_DGRAM
-	case "unixpacket":
-		sotype = syscall.SOCK_SEQPACKET
-	default:
-		return nil, UnknownNetworkError(net)
+	case "unix": sotype = syscall.SOCK_STREAM
+	case "unixgram": sotype = syscall.SOCK_DGRAM
+	case "unixpacket": sotype = syscall.SOCK_SEQPACKET
+	default: return nil, UnknownNetworkError(net)
 	}
 	switch mode {
 	case "dial":
@@ -32,8 +38,7 @@ func unixSocket(ctx context.Context, net []byte, laddr sockaddr, raddr sockaddr,
 			return nil, errMissingAddress
 		}
 	case "listen":
-	default:
-		return nil, errors.New("unknown mode: " | mode)
+	default: return nil, errors.New("unknown mode: " | mode)
 	}
 	fd, err := socket(ctx, net, syscall.AF_UNIX, sotype, 0, false, laddr, raddr, ctxCtrlFn)
 	if err != nil { return nil, err }
@@ -63,27 +68,34 @@ func sockaddrToUnixpacket(sa syscall.Sockaddr) (raddr2 Addr) {
 
 func sotypeToNet(sotype int32) (rb []byte) {
 	switch sotype {
-	case syscall.SOCK_STREAM:
-		return "unix"
-	case syscall.SOCK_DGRAM:
-		return "unixgram"
-	case syscall.SOCK_SEQPACKET:
-		return "unixpacket"
-	default:
-		panic("sotypeToNet unknown socket type")
+	case syscall.SOCK_STREAM: return "unix"
+	case syscall.SOCK_DGRAM: return "unixgram"
+	case syscall.SOCK_SEQPACKET: return "unixpacket"
+	default: panic("sotypeToNet unknown socket type")
 	}
 }
 
 func (a *UnixAddr) family() (rn int32) { return syscall.AF_UNIX }
 
-func (a *UnixAddr) sockaddr(family int32) (rsockaddr syscall.Sockaddr, rerr error) {
+func (a *UnixAddr) sockaddr(
+	family int32,
+) (
+	rsockaddr syscall.Sockaddr,
+	rerr error,
+) {
 	if a == nil { return nil, nil }
 	return &syscall.SockaddrUnix{Name: a.Name}, nil
 }
 
 func (a *UnixAddr) toLocal(net []byte) (rsockaddr sockaddr) { return a }
 
-func (c *UnixConn) readFrom(b []byte) (rn int32, runixAddr *UnixAddr, rerr error) {
+func (c *UnixConn) readFrom(
+	b []byte,
+) (
+	rn int32,
+	runixAddr *UnixAddr,
+	rerr error,
+) {
 	var addr *UnixAddr
 	n, sa, err := c.fd.readFrom(b)
 	switch saV := sa.(type) {
@@ -95,7 +107,16 @@ func (c *UnixConn) readFrom(b []byte) (rn int32, runixAddr *UnixAddr, rerr error
 	return n, addr, err
 }
 
-func (c *UnixConn) readMsg(b []byte, oob []byte) (n int32, oobn int32, flags int32, addr *UnixAddr, err error) {
+func (c *UnixConn) readMsg(
+	b []byte,
+	oob []byte,
+) (
+	n int32,
+	oobn int32,
+	flags int32,
+	addr *UnixAddr,
+	err error,
+) {
 	var sa syscall.Sockaddr
 	n, oobn, flags, sa, err = c.fd.readMsg(b, oob, readMsgFlags)
 	if readMsgFlags == 0 && err == nil && oobn > 0 {
@@ -118,7 +139,15 @@ func (c *UnixConn) writeTo(b []byte, addr *UnixAddr) (rn int32, rerr error) {
 	return c.fd.writeTo(b, sa)
 }
 
-func (c *UnixConn) writeMsg(b []byte, oob []byte, addr *UnixAddr) (n int32, oobn int32, err error) {
+func (c *UnixConn) writeMsg(
+	b []byte,
+	oob []byte,
+	addr *UnixAddr,
+) (
+	n int32,
+	oobn int32,
+	err error,
+) {
 	if c.fd.sotype == syscall.SOCK_DGRAM && c.fd.isConnected {
 		return 0, 0, ErrWriteToConnected
 	}
@@ -132,7 +161,14 @@ func (c *UnixConn) writeMsg(b []byte, oob []byte, addr *UnixAddr) (n int32, oobn
 	return c.fd.writeMsg(b, oob, sa)
 }
 
-func (sd *sysDialer) dialUnix(ctx context.Context, laddr *UnixAddr, raddr *UnixAddr) (runixConn *UnixConn, rerr error) {
+func (sd *sysDialer) dialUnix(
+	ctx context.Context,
+	laddr *UnixAddr,
+	raddr *UnixAddr,
+) (
+	runixConn *UnixConn,
+	rerr error,
+) {
 	ctrlCtxFn := sd.Dialer.ControlContext
 	fd, err := unixSocket(ctx, sd.network, laddr, raddr, "dial", ctrlCtxFn)
 	if err != nil { return nil, err }
@@ -180,14 +216,26 @@ func (ln *UnixListener) file() (rfile *os.File, rerr error) {
 // the socket file.
 func (l *UnixListener) SetUnlinkOnClose(unlink bool) { l.unlink = unlink }
 
-func (sl *sysListener) listenUnix(ctx context.Context, laddr *UnixAddr) (runixListener *UnixListener, rerr error) {
+func (sl *sysListener) listenUnix(
+	ctx context.Context,
+	laddr *UnixAddr,
+) (
+	runixListener *UnixListener,
+	rerr error,
+) {
 	ctrlCtxFn := sl.ListenConfig.ControlContext
 	fd, err := unixSocket(ctx, sl.network, laddr, nil, "listen", ctrlCtxFn)
 	if err != nil { return nil, err }
 	return &UnixListener{fd: fd, path: fd.laddr.String(), unlink: true}, nil
 }
 
-func (sl *sysListener) listenUnixgram(ctx context.Context, laddr *UnixAddr) (runixConn *UnixConn, rerr error) {
+func (sl *sysListener) listenUnixgram(
+	ctx context.Context,
+	laddr *UnixAddr,
+) (
+	runixConn *UnixConn,
+	rerr error,
+) {
 	ctrlCtxFn := sl.ListenConfig.ControlContext
 	fd, err := unixSocket(ctx, sl.network, laddr, nil, "listen", ctrlCtxFn)
 	if err != nil { return nil, err }

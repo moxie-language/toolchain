@@ -114,7 +114,12 @@ defaultBufSize = 4096
 // via t. It calls Reset on t.
 func NewReader(r io.Reader, t Transformer) (out *Reader) {
 	t.Reset()
-	return &Reader{r: r, t: t, dst: []byte{:defaultBufSize}, src: []byte{:defaultBufSize}}
+	return &Reader{
+		r: r,
+		t: t,
+		dst: []byte{:defaultBufSize},
+		src: []byte{:defaultBufSize},
+	}
 }
 
 // Read implements the io.Reader interface.
@@ -145,10 +150,10 @@ func (r *Reader) Read(p []byte) (out int32, res error) {
 				// cannot read more bytes into src.
 				r.transformComplete = r.err != nil
 				continue
-			case err == ErrShortDst && (r.dst1 != 0 || n != 0):
-				// Make room in dst by copying out, and try again.
-				continue
+			case err == ErrShortDst && (r.dst1 != 0 || n != 0): continue
+			// Make room in dst by copying out, and try again.
 			case err == ErrShortSrc && r.src1 - r.src0 != len(r.src) && r.err == nil:
+
 			// Read more bytes into src via the code below, and try again.
 			default:
 				r.transformComplete = true
@@ -184,7 +189,12 @@ type Writer struct{
 // via t. It calls Reset on t.
 func NewWriter(w io.Writer, t Transformer) (out *Writer) {
 	t.Reset()
-	return &Writer{w: w, t: t, dst: []byte{:defaultBufSize}, src: []byte{:defaultBufSize}}
+	return &Writer{
+		w: w,
+		t: t,
+		dst: []byte{:defaultBufSize},
+		src: []byte{:defaultBufSize},
+	}
 }
 
 // Write implements the io.Writer interface. If there are not enough bytes
@@ -221,9 +231,8 @@ func (w *Writer) Write(data []byte) (n int32, err error) {
 			}
 		}
 		switch terr {
-		case ErrShortDst:
-			// This error is okay as long as we are making progress.
-			if nDst > 0 || nSrc > 0 { continue }
+		case ErrShortDst: if nDst > 0 || nSrc > 0 { continue }
+		// This error is okay as long as we are making progress.
 		case ErrShortSrc:
 			if len(src) < len(w.src) {
 				m = copy(w.src, src)
@@ -241,8 +250,7 @@ func (w *Writer) Write(data []byte) (n int32, err error) {
 				// sizes during testing.
 				continue
 			}
-		case nil:
-			if w.n > 0 { terr = errInconsistentByteCount }
+		case nil: if w.n > 0 { terr = errInconsistentByteCount }
 		}
 		return n, terr
 	}
@@ -261,7 +269,15 @@ func (w *Writer) Close() (out error) {
 
 type nop struct{ NopResetter }
 
-func (x *nop) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc int32, err error) {
+func (x *nop) Transform(
+	dst []byte,
+	src []byte,
+	atEOF bool,
+) (
+	nDst int32,
+	nSrc int32,
+	err error,
+) {
 	n := copy(dst, src)
 	if n < len(src) { err = ErrShortDst }
 	return n, n, err
@@ -273,9 +289,15 @@ func (x *nop) Span(src []byte, atEOF bool) (n int32, err error) {
 
 type discard struct{ NopResetter }
 
-func (x *discard) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc int32, err error) {
-	return 0, len(src), nil
-}
+func (x *discard) Transform(
+	dst []byte,
+	src []byte,
+	atEOF bool,
+) (
+	nDst int32,
+	nSrc int32,
+	err error,
+) { return 0, len(src), nil }
 
 // Discard is a Transformer for which all Transform calls succeed by consuming
 // all bytes and writing nothing.
@@ -337,7 +359,15 @@ func (c *chain) Reset() {
 // TODO: make chain use Span (is going to be fun to implement!)
 
 // Transform applies the transformers of c in sequence.
-func (c *chain) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc int32, err error) {
+func (c *chain) Transform(
+	dst []byte,
+	src []byte,
+	atEOF bool,
+) (
+	nDst int32,
+	nSrc int32,
+	err error,
+) {
 	// Set up src and dst in the chain.
 	srcL := &c.link[0]
 	dstL := &c.link[len(c.link) - 1]
@@ -357,7 +387,9 @@ func (c *chain) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc 
 	// high is the highest index for which c.link[high] has a Transformer.
 	// The error returned by Transform determines whether to increase or
 	// decrease i. We try to completely fill a buffer before converting it.
-	for low, i, high := c.errStart, c.errStart, len(c.link) - 2; low <= i && i <= high; {
+	for low, i, high := c.errStart, c.errStart, len(c.link) - 2;
+		low <= i &&
+		i <= high {
 		in, out = &c.link[i], &c.link[i + 1]
 		dstN, srcN, err0 = in.t.Transform(out.dst(), in.src(), atEOF && low == i)
 		out.n += dstN
@@ -416,8 +448,7 @@ func (c *chain) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc 
 				i--
 				continue
 			}
-		default:
-			c.fatalError(i, err0)
+		default: c.fatalError(i, err0)
 		}
 		// Exhausted level low or fatal error: increase low and continue to
 		// process the bytes accepted so far.
@@ -443,7 +474,15 @@ func (x *removeF) Reset() {
 }
 
 // Transform implements the Transformer interface.
-func (t *removeF) Transform(dst []byte, src []byte, atEOF bool) (nDst int32, nSrc int32, err error) {
+func (t *removeF) Transform(
+	dst []byte,
+	src []byte,
+	atEOF bool,
+) (
+	nDst int32,
+	nSrc int32,
+	err error,
+) {
 	for r, sz := rune(0), 0; len(src) > 0; src = src[sz:] {
 		if r = rune(src[0]); r < rune(utf8.RuneSelf) { sz = 1 } else {
 			r, sz = utf8.DecodeRune(src)
@@ -560,7 +599,8 @@ func String(t Transformer, s string) (result string, n int32, err error) {
 	}
 	// Prevent duplicate Transform calls with atEOF being true at the end of the
 	// input. Also return if we have an unrecoverable error.
-	if (err == nil && pSrc == len(s)) || (err != nil && err != ErrShortDst && err != ErrShortSrc) {
+	if (err == nil && pSrc == len(s)) ||
+		(err != nil && err != ErrShortDst && err != ErrShortSrc) {
 		return string(dst[:pDst]), pSrc, err
 	}
 	// Transform the remaining input, growing dst and src buffers as necessary.
@@ -591,7 +631,15 @@ func Bytes(t Transformer, b []byte) (result []byte, n int32, err error) {
 
 // Append appends the result of converting src[:n] using t to dst, where n <=
 // len(src), If err == nil, n will be len(src). It calls Reset on t.
-func Append(t Transformer, dst []byte, src []byte) (result []byte, n int32, err error) {
+func Append(
+	t Transformer,
+	dst []byte,
+	src []byte,
+) (
+	result []byte,
+	n int32,
+	err error,
+) {
 	if len(dst) == cap(dst) {
 		nb := len(src) + len(dst) // It is okay for this to be 0.
 		b := []byte{:nb}
@@ -600,7 +648,16 @@ func Append(t Transformer, dst []byte, src []byte) (result []byte, n int32, err 
 	return doAppend(t, len(dst), dst[:cap(dst)], src)
 }
 
-func doAppend(t Transformer, pDst int32, dst []byte, src []byte) (result []byte, n int32, err error) {
+func doAppend(
+	t Transformer,
+	pDst int32,
+	dst []byte,
+	src []byte,
+) (
+	result []byte,
+	n int32,
+	err error,
+) {
 	t.Reset()
 	pSrc := 0
 	for  {
@@ -615,13 +672,9 @@ func doAppend(t Transformer, pDst int32, dst []byte, src []byte) (result []byte,
 }
 
 ErrEndOfSpan error
-
 ErrShortDst error
-
 ErrShortSrc error
-
 errInconsistentByteCount error
-
 errShortInternal error
 
 func init() {

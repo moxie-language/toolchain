@@ -54,7 +54,6 @@ import (
 // that used to carry one was the workaround for a []byte not surviving a spawn
 // channel, and that defect is fixed (the work log).
 DispatchInline = int32(0)
-
 DispatchSpawned = int32(1)
 
 // chanSovDrainBudget is how many queued sovereign groups the shell compacts at
@@ -118,7 +117,13 @@ func (mux *ChanMux) Match(reqPath string) (id int32, h ChanHandler) {
 // chanMatchRoutes is a free function because ChanMux is self-mutating and a
 // ':=' inside a loop of one of its methods is rejected: loop scratch belongs in
 // a function with its own frame arena.
-func chanMatchRoutes(routes []chanRoute, reqPath string) (id int32, h ChanHandler) {
+func chanMatchRoutes(
+	routes []chanRoute,
+	reqPath string,
+) (
+	id int32,
+	h ChanHandler,
+) {
 	best := int32(-1)
 	id = -1
 	for i := 0; i < len(routes); i++ {
@@ -211,8 +216,21 @@ func chanWriteResponse(bw *bufio.Writer, resp *Resp, keepAlive bool) (ok bool) {
 // boundary is what makes the abort paths (a parse failure, a missing route, a
 // client that disconnects) and the normal path take the same exit and the same
 // compaction drain.
-func chanServeRequest(bw *bufio.Writer, req *Request, routeID int32, h ChanHandler, pool *chanPool) (keepAlive bool) {
-	rq := &Req{Method: req.Method, Path: req.URL.Path, Proto: req.Proto, Headers: req.Header}
+func chanServeRequest(
+	bw *bufio.Writer,
+	req *Request,
+	routeID int32,
+	h ChanHandler,
+	pool *chanPool,
+) (
+	keepAlive bool,
+) {
+	rq := &Req{
+		Method: req.Method,
+		Path: req.URL.Path,
+		Proto: req.Proto,
+		Headers: req.Header,
+	}
 	payload, drained := chanReadBody(req.Body)
 	rq.Body = payload
 	keep := chanKeepAlive(req, drained)
@@ -235,15 +253,28 @@ func ChanServe(addr string, mux *ChanMux) (err error) {
 }
 
 // ChanServeMode is ChanServe with the dispatch policy named.
-func ChanServeMode(addr string, mux *ChanMux, mode int32, workers int32) (err error) {
-	return ChanServeTimeout(addr, mux, mode, workers, 0)
-}
+func ChanServeMode(
+	addr string,
+	mux *ChanMux,
+	mode int32,
+	workers int32,
+) (
+	err error,
+) { return ChanServeTimeout(addr, mux, mode, workers, 0) }
 
 // ChanServeTimeout is ChanServeMode with an idle deadline: a connection that
 // sends nothing for that long is closed. Zero means no deadline, which is what
 // a test wants; a deployment sets one so a silent client cannot hold the
 // single-domain loop forever.
-func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle time.Duration) (err error) {
+func ChanServeTimeout(
+	addr string,
+	mux *ChanMux,
+	mode int32,
+	workers int32,
+	idle time.Duration,
+) (
+	err error,
+) {
 	var pool *chanPool
 	if mode == DispatchSpawned {
 		n := workers
@@ -297,7 +328,14 @@ func ChanServeTimeout(addr string, mux *ChanMux, mode int32, workers int32, idle
 // served.
 // The connection object is also RELOCATED into the accepting frame at every
 // iteration, so the loop's own arena grew per connection as well.
-func serveNextConn(ln net.Listener, mux *ChanMux, pool *chanPool, idle time.Duration) (err error) {
+func serveNextConn(
+	ln net.Listener,
+	mux *ChanMux,
+	pool *chanPool,
+	idle time.Duration,
+) (
+	err error,
+) {
 	c, aerr := ln.Accept()
 	if aerr != nil { return aerr }
 	serveChanConn(c, mux, pool, idle)
@@ -307,7 +345,12 @@ func serveNextConn(ln net.Listener, mux *ChanMux, pool *chanPool, idle time.Dura
 // serveChanConn is the shell: it owns the socket for the life of the connection
 // and calls chanHandleOne once per request. Nothing per-request survives here
 // except the keep-alive decision.
-func serveChanConn(c net.Conn, mux *ChanMux, pool *chanPool, idle time.Duration) {
+func serveChanConn(
+	c net.Conn,
+	mux *ChanMux,
+	pool *chanPool,
+	idle time.Duration,
+) {
 	br := bufio.NewReader(c)
 	bw := bufio.NewWriter(c)
 	keep := true
@@ -338,11 +381,27 @@ func serveChanConn(c net.Conn, mux *ChanMux, pool *chanPool, idle time.Duration)
 // The Header map is born in this arena, so its owner arena is the one this call
 // resets - the map's own answer about whose lifetime its buckets belong to is
 // then correct and the buckets are freed with the request.
-func chanHandleOne(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, idle time.Duration) (keep bool) {
-	return chanHandleInner(c, br, bw, mux, pool, idle)
-}
+func chanHandleOne(
+	c net.Conn,
+	br *bufio.Reader,
+	bw *bufio.Writer,
+	mux *ChanMux,
+	pool *chanPool,
+	idle time.Duration,
+) (
+	keep bool,
+) { return chanHandleInner(c, br, bw, mux, pool, idle) }
 
-func chanHandleInner(c net.Conn, br *bufio.Reader, bw *bufio.Writer, mux *ChanMux, pool *chanPool, idle time.Duration) (keep bool) {
+func chanHandleInner(
+	c net.Conn,
+	br *bufio.Reader,
+	bw *bufio.Writer,
+	mux *ChanMux,
+	pool *chanPool,
+	idle time.Duration,
+) (
+	keep bool,
+) {
 	if idle > 0 { c.SetReadDeadline(time.Now().Add(idle)) }
 	req, rerr := readRequest(br)
 	if rerr != nil {

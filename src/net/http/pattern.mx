@@ -164,7 +164,11 @@ func parsePattern(s []byte) (_ *pattern, err error) {
 				return nil, fmt.Errorf("duplicate wildcard name %q", name)
 			}
 			seenNames[name] = true
-			p.segments = push(p.segments, segment{s: name, wild: true, multi: multi})
+			p.segments = push(p.segments, segment{
+				s: name,
+				wild: true,
+				multi: multi,
+			})
 		}
 	}
 	return p, nil
@@ -195,13 +199,9 @@ func pathUnescape(pat2 []byte) (rb []byte) {
 type relationship string
 
 equivalent relationship = "equivalent" // both match the same requests
-
 moreGeneral relationship = "moreGeneral" // p1 matches everything p2 does & more
-
 moreSpecific relationship = "moreSpecific" // p2 matches everything p1 does & more
-
 disjoint relationship = "disjoint" // there is no request that both match
-
 overlaps relationship = "overlaps" // there is a request that both match, but neither is more specific
 
 // conflictsWith reports whether p1 conflicts with p2, that is, whether there is
@@ -228,7 +228,11 @@ func (p1 *pattern) conflictsWith(p2 *pattern) (rok bool) {
 	return rel == equivalent || rel == overlaps
 }
 
-func (p1 *pattern) comparePathsAndMethods(p2 *pattern) (rrelationship relationship) {
+func (p1 *pattern) comparePathsAndMethods(
+	p2 *pattern,
+) (
+	rrelationship relationship,
+) {
 	mrel := p1.compareMethods(p2)
 	// Optimization: avoid a call to comparePaths.
 	if mrel == disjoint { return disjoint }
@@ -263,13 +267,16 @@ func (p1 *pattern) compareMethods(p2 *pattern) (rrelationship relationship) {
 func (p1 *pattern) comparePaths(p2 *pattern) (rrelationship relationship) {
 	// Optimization: if a path pattern doesn't end in a multi ("...") wildcard,
 	// then it can only match paths with the same number of segments.
-	if len(p1.segments) != len(p2.segments) && !p1.lastSegment().multi && !p2.lastSegment().multi {
-		return disjoint
-	}
+	if len(p1.segments) != len(p2.segments) &&
+		!p1.lastSegment().multi &&
+		!p2.lastSegment().multi { return disjoint }
 	// Consider corresponding segments in the two path patterns.
 	var segs1, segs2 []segment
 	rel := equivalent
-	for segs1, segs2 = p1.segments, p2.segments; len(segs1) > 0 && len(segs2) > 0; segs1, segs2 = segs1[1:], segs2[1:] {
+	for segs1, segs2 = p1.segments, p2.segments;
+		len(segs1) > 0 &&
+		len(segs2) > 0;
+		segs1, segs2 = segs1[1:], segs2[1:] {
 		rel = combineRelationships(rel, compareSegments(segs1[0], segs2[0]))
 		if rel == disjoint { return rel }
 	}
@@ -319,38 +326,32 @@ func compareSegments(s1 segment, s2 segment) (rrelationship relationship) {
 //
 // Or if p1 is more general in one way and more specific in the other, then they
 // overlap.
-func combineRelationships(r1 relationship, r2 relationship) (rrelationship relationship) {
+func combineRelationships(
+	r1 relationship,
+	r2 relationship,
+) (
+	rrelationship relationship,
+) {
 	switch r1 {
-	case equivalent:
-		return r2
-	case disjoint:
-		return disjoint
-	case overlaps:
-		if r2 == disjoint { return disjoint }
-		return overlaps
+	case equivalent: return r2
+	case disjoint: return disjoint
+	case overlaps: if r2 == disjoint { return disjoint }; return overlaps
 	case moreGeneral, moreSpecific:
 		switch r2 {
-		case equivalent:
-			return r1
-		case inverseRelationship(r1):
-			return overlaps
-		default:
-			return r2
+		case equivalent: return r1
+		case inverseRelationship(r1): return overlaps
+		default: return r2
 		}
-	default:
-		panic(fmt.Sprintf("unknown relationship %q", r1))
+	default: panic(fmt.Sprintf("unknown relationship %q", r1))
 	}
 }
 
 // If p1 has relationship `r` to p2, then p2 has inverseRelationship(r) to p1.
 func inverseRelationship(r relationship) (rrelationship relationship) {
 	switch r {
-	case moreSpecific:
-		return moreGeneral
-	case moreGeneral:
-		return moreSpecific
-	default:
-		return r
+	case moreSpecific: return moreGeneral
+	case moreGeneral: return moreSpecific
+	default: return r
 	}
 }
 
@@ -402,7 +403,10 @@ func writeSegment(b *bytes.Buffer, s segment) {
 func commonPath(p1 *pattern, p2 *pattern) (rb []byte) {
 	var b bytes.Buffer
 	var segs1, segs2 []segment
-	for segs1, segs2 = p1.segments, p2.segments; len(segs1) > 0 && len(segs2) > 0; segs1, segs2 = segs1[1:], segs2[1:] {
+	for segs1, segs2 = p1.segments, p2.segments;
+		len(segs1) > 0 &&
+		len(segs2) > 0;
+		segs1, segs2 = segs1[1:], segs2[1:] {
 		if s1 := segs1[0]; s1.wild { writeSegment(&b, segs2[0]) } else {
 			writeSegment(&b, s1)
 		}
@@ -418,7 +422,10 @@ func commonPath(p1 *pattern, p2 *pattern) (rb []byte) {
 func differencePath(p1 *pattern, p2 *pattern) (rb []byte) {
 	var b bytes.Buffer
 	var segs1, segs2 []segment
-	for segs1, segs2 = p1.segments, p2.segments; len(segs1) > 0 && len(segs2) > 0; segs1, segs2 = segs1[1:], segs2[1:] {
+	for segs1, segs2 = p1.segments, p2.segments;
+		len(segs1) > 0 &&
+		len(segs2) > 0;
+		segs1, segs2 = segs1[1:], segs2[1:] {
 		s1 := segs1[0]
 		s2 := segs2[0]
 		if s1.multi && s2.multi {
@@ -440,7 +447,8 @@ func differencePath(p1 *pattern, p2 *pattern) (rb []byte) {
 			}
 			return b.String()
 		}
-		if !s1.multi && s2.multi { writeSegment(&b, s1) } else if s1.wild && s2.wild {
+		if !s1.multi && s2.multi { writeSegment(&b, s1) } else if s1.wild &&
+			s2.wild {
 			// Both patterns will match whatever we put here; use the first
 			// wildcard name.
 			writeSegment(&b, s1)

@@ -10,16 +10,20 @@ import (
 
 func EvalBasicLitLocal(e *syntax.BasicLit) (c ConstVal) {
 	switch e.Kind {
-	case token.IntLit:
-		// A literal whose exact value is >= 2^63 (0xFFFFFFFFFFFFFFFF, 1<<63's
-		// decimal spelling) keeps its low bits in V, so it must carry the
-		// unsigned mark like any other folded constant: without it a float
-		// comparison against `9223372036854775808` used the signed text and was
-		// true for every value.
-		return intConst(uint64(ParseIntLocal(e.Value)))
+	case token.IntLit: return intConst(uint64(ParseIntLocal(e.Value)))
+	// A literal whose exact value is >= 2^63 (0xFFFFFFFFFFFFFFFF, 1<<63's
+	// decimal spelling) keeps its low bits in V, so it must carry the unsigned
+	// mark like any other folded constant: without it a float comparison
+	// against `9223372036854775808` used the signed text and was true for every
+	// value.
 	case token.FloatLit:
 		f := parseFloatLocal(e.Value)
-		return (&ConstFloat{Kind: ConstFloatKind, V: f, Lit: e.Value, Exact: ExactFloatText(e.Value)}).Const()
+		return (&ConstFloat{
+			Kind: ConstFloatKind,
+			V: f,
+			Lit: e.Value,
+			Exact: ExactFloatText(e.Value),
+		}).Const()
 	case token.StringLit:
 		s := interpStringLocal(e.Value)
 		return (&ConstStr{Kind: ConstStrKind, S: s}).Const()
@@ -62,11 +66,9 @@ func ParseIntLocal(s string) (n int64) {
 		ch := s[i]
 		if ch == '_' { continue }
 		var d int64
-		if ch >= '0' && ch <= '9' { d = int64(ch - '0') } else if ch >= 'a' && ch <= 'f' {
-			d = int64(ch - 'a') + 10
-		} else if ch >= 'A' && ch <= 'F' { d = int64(ch - 'A') + 10 } else {
-			break
-		}
+		if ch >= '0' && ch <= '9' { d = int64(ch - '0') } else if ch >= 'a' &&
+			ch <= 'f' { d = int64(ch - 'a') + 10 } else if ch >= 'A' &&
+			ch <= 'F' { d = int64(ch - 'A') + 10 } else { break }
 		n = n * base + d
 	}
 	if neg { return -n }
@@ -108,28 +110,17 @@ func interpStringLocal(s string) (sv string) {
 		i++
 		if i >= len(s) { break }
 		switch s[i] {
-		case 'n':
-			buf.add('\n')
-		case 't':
-			buf.add('\t')
-		case 'r':
-			buf.add('\r')
-		case '\\':
-			buf.add('\\')
-		case '\'':
-			buf.add('\'')
-		case '"':
-			buf.add('"')
-		case '0':
-			buf.add(0)
-		case 'a':
-			buf.add('\a')
-		case 'b':
-			buf.add('\b')
-		case 'f':
-			buf.add('\f')
-		case 'v':
-			buf.add('\v')
+		case 'n': buf.add('\n')
+		case 't': buf.add('\t')
+		case 'r': buf.add('\r')
+		case '\\': buf.add('\\')
+		case '\'': buf.add('\'')
+		case '"': buf.add('"')
+		case '0': buf.add(0)
+		case 'a': buf.add('\a')
+		case 'b': buf.add('\b')
+		case 'f': buf.add('\f')
+		case 'v': buf.add('\v')
 		case 'x':
 			if i + 2 < len(s) {
 				h := hexDigit(s[i + 1]) * 16 + hexDigit(s[i + 2])
@@ -207,8 +198,7 @@ func appendRuneUTF8(buf []byte, r rune) (buf2 []byte) {
 
 func EvalUnaryLocal(op token.Operator, x ConstVal) (c ConstVal) {
 	switch op {
-	case token.Add:
-		return x
+	case token.Add: return x
 	case token.Sub:
 		if ci := AsConstInt(x); ci != nil {
 			return (&ConstInt{Kind: ConstIntKind, V: -ci.V}).Const()
@@ -221,7 +211,12 @@ func EvalUnaryLocal(op token.Operator, x ConstVal) (c ConstVal) {
 				return (&ConstFloat{Kind: ConstFloatKind, V: -cf.V, Lit: neg}).Const()
 			}
 			nr := r.Negated()
-			return (&ConstFloat{Kind: ConstFloatKind, V: nr.Float64(), Lit: neg, Exact: &nr}).Const()
+			return (&ConstFloat{
+				Kind: ConstFloatKind,
+				V: nr.Float64(),
+				Lit: neg,
+				Exact: &nr,
+			}).Const()
 		}
 	case token.Xor:
 		if ci := AsConstInt(x); ci != nil {
@@ -282,7 +277,14 @@ func (o *overflowState) take() (msg string) {
 
 // EvalBinaryChecked evaluates a binary constant expression and returns the
 // overflow message, if the fold left its type's range.
-func EvalBinaryChecked(op token.Operator, x ConstVal, y ConstVal) (r ConstVal, err string) {
+func EvalBinaryChecked(
+	op token.Operator,
+	x ConstVal,
+	y ConstVal,
+) (
+	r ConstVal,
+	err string,
+) {
 	overflow.take()
 	r = EvalBinaryLocal(op, x, y)
 	err = overflow.take()
@@ -511,7 +513,12 @@ func intConstBig(x *mxexact.Int) (c ConstVal) {
 	}
 	// Wider than uint64. V still carries the low bits, as it always did, and
 	// Exact is what an exact reader must use.
-	return (&ConstInt{Kind: ConstIntKind, V: int64(lo), Unsigned: true, Exact: x}).Const()
+	return (&ConstInt{
+		Kind: ConstIntKind,
+		V: int64(lo),
+		Unsigned: true,
+		Exact: x,
+	}).Const()
 }
 
 // intFoldBig folds an integer binary operation exactly. It returns nil for an
@@ -522,26 +529,19 @@ func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	yi := intExact(y)
 	var r mxexact.Int
 	switch op {
-	case token.Add:
-		r = xi.Add(yi)
-	case token.Sub:
-		r = xi.Sub(yi)
-	case token.Mul:
-		r = xi.Mul(yi)
+	case token.Add: r = xi.Add(yi)
+	case token.Sub: r = xi.Sub(yi)
+	case token.Mul: r = xi.Mul(yi)
 	case token.Div:
 		if yi.IsZero() { return (&ConstInt{Kind: ConstIntKind, V: 0}).Const() }
 		r = xi.Quo(yi)
 	case token.Rem:
 		if yi.IsZero() { return (&ConstInt{Kind: ConstIntKind, V: 0}).Const() }
 		r = xi.Rem(yi)
-	case token.And:
-		r = xi.And(yi)
-	case token.Or:
-		r = xi.Or(yi)
-	case token.Xor:
-		r = xi.Xor(yi)
-	case token.AndNot:
-		r = xi.AndNot(yi)
+	case token.And: r = xi.And(yi)
+	case token.Or: r = xi.Or(yi)
+	case token.Xor: r = xi.Xor(yi)
+	case token.AndNot: r = xi.AndNot(yi)
 	case token.Shl:
 		sh := yi.I64()
 		if sh < 0 || sh > 512 { return nil }
@@ -556,8 +556,7 @@ func intFoldBig(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 			return (&ConstInt{Kind: ConstIntKind, V: 0}).Const()
 		}
 		r = xi.Rsh(uint32(sh))
-	default:
-		return nil
+	default: return nil
 	}
 	return intConstBig(&r)
 }
@@ -670,7 +669,11 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 			var uv uint64
 			if shift < 64 { uv = uint64(xi.V) << shift }
 			if xi.Unsigned {
-				return (&ConstInt{Kind: ConstIntKind, V: int64(uv), Unsigned: true}).Const()
+				return (&ConstInt{
+					Kind: ConstIntKind,
+					V: int64(uv),
+					Unsigned: true,
+				}).Const()
 			}
 			if shift >= 64 && xi.V != 0 {
 				// The exact value is a positive multiple of 2^64, which is at
@@ -708,11 +711,17 @@ func EvalBinaryLocal(op token.Operator, x ConstVal, y ConstVal) (c ConstVal) {
 	case token.Lss:
 		return (&ConstBool{Kind: ConstBoolKind, V: constLess(x, y)}).Const()
 	case token.Leq:
-		return (&ConstBool{Kind: ConstBoolKind, V: constLess(x, y) || constEqual(x, y)}).Const()
+		return (&ConstBool{
+			Kind: ConstBoolKind,
+			V: constLess(x, y) || constEqual(x, y),
+		}).Const()
 	case token.Gtr:
 		return (&ConstBool{Kind: ConstBoolKind, V: constLess(y, x)}).Const()
 	case token.Geq:
-		return (&ConstBool{Kind: ConstBoolKind, V: constLess(y, x) || constEqual(x, y)}).Const()
+		return (&ConstBool{
+			Kind: ConstBoolKind,
+			V: constLess(y, x) || constEqual(x, y),
+		}).Const()
 	case token.OrOr:
 		xb := AsConstBool(x)
 		xok := xb != nil
@@ -802,7 +811,12 @@ func ConvertConstLocal(v ConstVal, target Type) (c ConstVal) {
 				unsigned = iv < 0 && r.Sign() > 0
 			}
 		}
-		return MaskConstToBasic((&ConstInt{Kind: ConstIntKind, V: iv, Unsigned: unsigned, Exact: exact}).Const(), b)
+		return MaskConstToBasic((&ConstInt{
+			Kind: ConstIntKind,
+			V: iv,
+			Unsigned: unsigned,
+			Exact: exact,
+		}).Const(), b)
 	case b.Info & IsFloat != 0:
 		// An untyped target keeps the exact value; a sized one rounds to it
 		// (float32(0.1) is the float32 value, not the decimal literal).
@@ -833,30 +847,23 @@ func MaskConstToBasic(v ConstVal, b *Basic) (c ConstVal) {
 	}
 	n := ci.V
 	switch b.Kind {
-	case Int8:
-		n = int64(int8(n))
-	case Int16:
-		n = int64(int16(n))
-	case Int32:
-		n = int64(int32(n))
-	case Uint8:
-		n = int64(uint8(n))
-	case Uint16:
-		n = int64(uint16(n))
-	case Uint32:
-		n = int64(uint32(n))
-	case Int64:
-		// A signed 64-bit target is a genuinely signed value.
-		return (&ConstInt{Kind: ConstIntKind, V: n}).Const()
+	case Int8: n = int64(int8(n))
+	case Int16: n = int64(int16(n))
+	case Int32: n = int64(int32(n))
+	case Uint8: n = int64(uint8(n))
+	case Uint16: n = int64(uint16(n))
+	case Uint32: n = int64(uint32(n))
+	case Int64: return (&ConstInt{Kind: ConstIntKind, V: n}).Const()
+	// A signed 64-bit target is a genuinely signed value.
 	case Uint64:
+
 		// 64-bit: the int64 bit pattern is already exact. The value IS unsigned
 		// here - the target type says so - so the unsigned mark follows the
 		// conversion, not the operand's previous mark. Without that, ^uint64(0)
 		// stayed "signed" through the fold and `(^uint64(0)) >> 32` shifted
 		// arithmetically to -1 instead of 4294967295.
 		return (&ConstInt{Kind: ConstIntKind, V: n, Unsigned: true}).Const()
-	default:
-		return v
+	default: return v
 	}
 	// Every unsigned target marks the value unsigned, so a fold that leaves the
 	// range (uint64(0)-1) is detected instead of silently wrapping.
@@ -872,14 +879,10 @@ func MaskConstToBasic(v ConstVal, b *Basic) (c ConstVal) {
 // cannot be determined (untyped literals and untracked forms).
 func UntypedTypeOfCV(v ConstVal) (t Type) {
 	switch cvKind(v) {
-	case 1:
-		return Typ[UntypedBool].Type()
-	case 3:
-		return Typ[UntypedInt].Type()
-	case 4:
-		return Typ[UntypedFloat].Type()
-	case 2:
-		return Typ[UntypedString].Type()
+	case 1: return Typ[UntypedBool].Type()
+	case 3: return Typ[UntypedInt].Type()
+	case 4: return Typ[UntypedFloat].Type()
+	case 2: return Typ[UntypedString].Type()
 	}
 	return nil
 }
@@ -887,16 +890,11 @@ func UntypedTypeOfCV(v ConstVal) (t Type) {
 func cvKind(val ConstVal) (n int32) {
 	if val == nil { return 0 }
 	switch ConstKindOf(val) {
-	case ConstBoolKind:
-		return 1
-	case ConstStrKind:
-		return 2
-	case ConstIntKind:
-		return 3
-	case ConstFloatKind:
-		return 4
-	case ConstNilKind:
-		return 0
+	case ConstBoolKind: return 1
+	case ConstStrKind: return 2
+	case ConstIntKind: return 3
+	case ConstFloatKind: return 4
+	case ConstNilKind: return 0
 	}
 	return 0
 }

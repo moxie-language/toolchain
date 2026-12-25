@@ -172,7 +172,11 @@ func (r *LineReader) readHeader(compDir string) (_r0 error) {
 	unitLength, dwarf64 := b.unitLength()
 	r.endOffset = b.off + unitLength
 	if r.endOffset > b.off + Offset(len(b.data)) {
-		return &DecodeError{"line", hdrOffset, fmt.Sprintf("line table end %d exceeds section size %d", r.endOffset, b.off + Offset(len(b.data)))}
+		return &DecodeError{
+			"line",
+			hdrOffset,
+			fmt.Sprintf("line table end %d exceeds section size %d", r.endOffset, b.off + Offset(len(b.data))),
+		}
 	}
 	r.version = b.uint16()
 	if b.err == nil && (r.version < 2 || r.version > 5) {
@@ -180,7 +184,11 @@ func (r *LineReader) readHeader(compDir string) (_r0 error) {
 		// backward-compatible, and then adds fields right in the middle of the
 		// header in new versions, so we're picky about only supporting known
 		// line table versions.
-		return &DecodeError{"line", hdrOffset, fmt.Sprintf("unknown line table version %d", r.version)}
+		return &DecodeError{
+			"line",
+			hdrOffset,
+			fmt.Sprintf("unknown line table version %d", r.version),
+		}
 	}
 	if r.version >= 5 {
 		r.addrsize = int32(b.uint8())
@@ -195,7 +203,11 @@ func (r *LineReader) readHeader(compDir string) (_r0 error) {
 	}
 	programOffset := b.off + headerLength
 	if programOffset > r.endOffset {
-		return &DecodeError{"line", hdrOffset, fmt.Sprintf("malformed line table: program offset %d exceeds end offset %d", programOffset, r.endOffset)}
+		return &DecodeError{
+			"line",
+			hdrOffset,
+			fmt.Sprintf("malformed line table: program offset %d exceeds end offset %d", programOffset, r.endOffset),
+		}
 	}
 	r.programOffset = programOffset
 	r.minInstructionLength = int32(b.uint8())
@@ -209,7 +221,11 @@ func (r *LineReader) readHeader(compDir string) (_r0 error) {
 	// Validate header.
 	if b.err != nil { return b.err }
 	if r.maxOpsPerInstruction == 0 {
-		return &DecodeError{"line", hdrOffset, "invalid maximum operations per instruction: 0"}
+		return &DecodeError{
+			"line",
+			hdrOffset,
+			"invalid maximum operations per instruction: 0",
+		}
 	}
 	if r.lineRange == 0 {
 		return &DecodeError{"line", hdrOffset, "invalid line range: 0"}
@@ -223,7 +239,11 @@ func (r *LineReader) readHeader(compDir string) (_r0 error) {
 	kol := _knownOpcodeLengths()
 	for i, length := range r.opcodeLengths {
 		if known, ok := kol[i]; ok && known != length {
-			return &DecodeError{"line", hdrOffset, fmt.Sprintf("opcode %d expected to have length %d, but has length %d", i, known, length)}
+			return &DecodeError{
+				"line",
+				hdrOffset,
+				fmt.Sprintf("opcode %d expected to have length %d, but has length %d", i, known, length),
+			}
 		}
 	}
 	// Declared once, outside the loops below: declarations in a loop in a
@@ -297,19 +317,30 @@ func (r *LineReader) readLNCTFormat() (_r0 []lnctForm) {
 }
 
 // readLNCT reads a sequence of LNCT entries and returns path information.
-func (r *LineReader) readLNCT(s []lnctForm, dwarf64 bool) (fpath string, mtime uint64, size uint64, err error) {
+func (r *LineReader) readLNCT(
+	s []lnctForm,
+	dwarf64 bool,
+) (
+	fpath string,
+	mtime uint64,
+	size uint64,
+	err error,
+) {
 	var dir string
 	for _, lf := range s {
 		var str string
 		var val uint64
 		switch lf.form {
-		case formString:
-			str = r.buf.string()
+		case formString: str = r.buf.string()
 		case formStrp, formLineStrp:
 			var off uint64
 			if dwarf64 { off = r.buf.uint64() } else { off = r.buf.uintVar() }
 			if uint64(int32(off)) != off {
-				return "", 0, 0, &DecodeError{"line", r.buf.off, "strp/line_strp offset out of range"}
+				return "", 0, 0, &DecodeError{
+					"line",
+					r.buf.off,
+					"strp/line_strp offset out of range",
+				}
 			}
 			var b1 buf
 			if lf.form == formStrp {
@@ -320,49 +351,42 @@ func (r *LineReader) readLNCT(s []lnctForm, dwarf64 bool) (fpath string, mtime u
 			b1.skip(int32(off))
 			str = b1.string()
 			if b1.err != nil {
-				return "", 0, 0, &DecodeError{"line", r.buf.off, b1.err.String()}
+				return "", 0, 0, &DecodeError{
+					"line",
+					r.buf.off,
+					b1.err.String(),
+				}
 			}
-		case formStrpSup:
-			// Supplemental sections not yet supported.
-			if dwarf64 { r.buf.uint64() } else { r.buf.uintVar() }
-		case formStrx:
-			// .debug_line.dwo sections not yet supported.
-			r.buf.uintVar()
-		case formStrx1:
-			r.buf.uint8()
-		case formStrx2:
-			r.buf.uint16()
-		case formStrx3:
-			r.buf.uint24()
-		case formStrx4:
-			r.buf.uintVar()
-		case formData1:
-			val = uint64(r.buf.uint8())
-		case formData2:
-			val = uint64(r.buf.uint16())
-		case formData4:
-			val = r.buf.uintVar()
-		case formData8:
-			val = r.buf.uint64()
-		case formData16:
-			r.buf.bytes(16)
-		case formDwarfBlock:
-			r.buf.bytes(int32(r.buf.uint32()))
-		case formUdata:
-			val = r.buf.uintVar()
+		case formStrpSup: if dwarf64 { r.buf.uint64() } else { r.buf.uintVar() }
+		// Supplemental sections not yet supported.
+		case formStrx: r.buf.uintVar()
+
+		// .debug_line.dwo sections not yet supported.
+		case formStrx1: r.buf.uint8()
+		case formStrx2: r.buf.uint16()
+		case formStrx3: r.buf.uint24()
+		case formStrx4: r.buf.uintVar()
+		case formData1: val = uint64(r.buf.uint8())
+		case formData2: val = uint64(r.buf.uint16())
+		case formData4: val = r.buf.uintVar()
+		case formData8: val = r.buf.uint64()
+		case formData16: r.buf.bytes(16)
+		case formDwarfBlock: r.buf.bytes(int32(r.buf.uint32()))
+		case formUdata: val = r.buf.uintVar()
 		}
 		switch lf.lnct {
-		case lnctPath:
-			fpath = str
+		case lnctPath: fpath = str
 		case lnctDirectoryIndex:
 			if val >= uint64(len(r.directories)) {
-				return "", 0, 0, &DecodeError{"line", r.buf.off, "directory index out of range"}
+				return "", 0, 0, &DecodeError{
+					"line",
+					r.buf.off,
+					"directory index out of range",
+				}
 			}
 			dir = r.directories[val]
-		case lnctTimestamp:
-			mtime = val
-		case lnctSize:
-			size = val
+		case lnctTimestamp: mtime = val
+		case lnctSize: size = val
 		case lnctMD5:
 		}
 		// Ignored.
@@ -432,7 +456,18 @@ func (r *LineReader) Next(entry *LineEntry) (_r0 error) {
 // knownOpcodeLengths gives the opcode lengths (in varint arguments) of known
 // standard opcodes.
 func _knownOpcodeLengths() (_r0 map[int32]int32) {
-	return map[int32]int32{lnsCopy: 0, lnsAdvancePC: 1, lnsAdvanceLine: 1, lnsSetFile: 1, lnsNegateStmt: 0, lnsSetBasicBlock: 0, lnsConstAddPC: 0, lnsSetPrologueEnd: 0, lnsSetEpilogueBegin: 0, lnsSetISA: 1}
+	return map[int32]int32{
+		lnsCopy: 0,
+		lnsAdvancePC: 1,
+		lnsAdvanceLine: 1,
+		lnsSetFile: 1,
+		lnsNegateStmt: 0,
+		lnsSetBasicBlock: 0,
+		lnsConstAddPC: 0,
+		lnsSetPrologueEnd: 0,
+		lnsSetEpilogueBegin: 0,
+		lnsSetISA: 1,
+	}
 	// lnsFixedAdvancePC takes a uint8 rather than a varint; it's unclear what
 	// length the header is supposed to claim, so ignore it.
 }
@@ -462,64 +497,49 @@ func (r *LineReader) step(entry *LineEntry) (_r0 bool) {
 			r.resetState()
 		case lneSetAddress:
 			switch r.addrsize {
-			case 1:
-				r.state.Address = uint64(r.buf.uint8())
-			case 2:
-				r.state.Address = uint64(r.buf.uint16())
-			case 4:
-				r.state.Address = uint64(r.buf.uint32())
-			case 8:
-				r.state.Address = r.buf.uint64()
-			default:
-				r.buf.error("unknown address size")
+			case 1: r.state.Address = uint64(r.buf.uint8())
+			case 2: r.state.Address = uint64(r.buf.uint16())
+			case 4: r.state.Address = uint64(r.buf.uint32())
+			case 8: r.state.Address = r.buf.uint64()
+			default: r.buf.error("unknown address size")
 			}
 		case lneDefineFile:
 			if done, err := r.readFileEntry(); err != nil {
 				r.buf.err = err
 				return false
 			} else if done {
-				r.buf.err = &DecodeError{"line", startOff, "malformed DW_LNE_define_file operation"}
+				r.buf.err = &DecodeError{
+					"line",
+					startOff,
+					"malformed DW_LNE_define_file operation",
+				}
 				return false
 			}
 			r.updateFile()
-		case lneSetDiscriminator:
-			// [DWARF4 6.2.5.3]
-			r.state.Discriminator = int32(r.buf.uint32())
+		case lneSetDiscriminator: r.state.Discriminator = int32(r.buf.uint32())
 		}
+		// [DWARF4 6.2.5.3]
 		r.buf.skip(int32(startOff + length - r.buf.off))
 		if extOp == lneEndSequence { return true }
 	// Standard opcodes [DWARF2 6.2.5.2]
-	case lnsCopy:
-		goto emit
-	case lnsAdvancePC:
-		r.advancePC(int32(r.buf.uint32()))
-	case lnsAdvanceLine:
-		r.state.Line += int32(r.buf.int32())
-	case lnsSetFile:
-		r.fileIndex = int32(r.buf.uint32())
-		r.updateFile()
-	case lnsSetColumn:
-		r.state.Column = int32(r.buf.uint32())
-	case lnsNegateStmt:
-		r.state.IsStmt = !r.state.IsStmt
-	case lnsSetBasicBlock:
-		r.state.BasicBlock = true
-	case lnsConstAddPC:
-		r.advancePC((255 - r.opcodeBase) / r.lineRange)
-	case lnsFixedAdvancePC:
-		r.state.Address += uint64(r.buf.uint16())
+	case lnsCopy: goto emit
+	case lnsAdvancePC: r.advancePC(int32(r.buf.uint32()))
+	case lnsAdvanceLine: r.state.Line += int32(r.buf.int32())
+	case lnsSetFile: r.fileIndex = int32(r.buf.uint32()); r.updateFile()
+	case lnsSetColumn: r.state.Column = int32(r.buf.uint32())
+	case lnsNegateStmt: r.state.IsStmt = !r.state.IsStmt
+	case lnsSetBasicBlock: r.state.BasicBlock = true
+	case lnsConstAddPC: r.advancePC((255 - r.opcodeBase) / r.lineRange)
+	case lnsFixedAdvancePC: r.state.Address += uint64(r.buf.uint16())
+
 	// DWARF3 standard opcodes [DWARF3 6.2.5.2]
-	case lnsSetPrologueEnd:
-		r.state.PrologueEnd = true
-	case lnsSetEpilogueBegin:
-		r.state.EpilogueBegin = true
-	case lnsSetISA:
-		r.state.ISA = int32(r.buf.uint32())
-	default:
-		// Unhandled standard opcode. Skip the number of arguments that the
-		// prologue says this opcode has.
-		for i := 0; i < r.opcodeLengths[opcode]; i++ { r.buf.uintVar() }
+	case lnsSetPrologueEnd: r.state.PrologueEnd = true
+	case lnsSetEpilogueBegin: r.state.EpilogueBegin = true
+	case lnsSetISA: r.state.ISA = int32(r.buf.uint32())
+	default: for i := 0; i < r.opcodeLengths[opcode]; i++ { r.buf.uintVar() }
 	}
+	// Unhandled standard opcode. Skip the number of arguments that the prologue
+	// says this opcode has.
 	return false
 	emit: *entry = r.state
 	r.state.BasicBlock = false
@@ -584,7 +604,19 @@ func (r *LineReader) Reset() {
 func (r *LineReader) resetState() {
 	// Reset the state machine registers to the defaults given in [DWARF4
 	// 6.2.2].
-	r.state = LineEntry{Address: 0, OpIndex: 0, File: nil, Line: 1, Column: 0, IsStmt: r.defaultIsStmt, BasicBlock: false, PrologueEnd: false, EpilogueBegin: false, ISA: 0, Discriminator: 0}
+	r.state = LineEntry{
+		Address: 0,
+		OpIndex: 0,
+		File: nil,
+		Line: 1,
+		Column: 0,
+		IsStmt: r.defaultIsStmt,
+		BasicBlock: false,
+		PrologueEnd: false,
+		EpilogueBegin: false,
+		ISA: 0,
+		Discriminator: 0,
+	}
 	r.fileIndex = 1
 	r.updateFile()
 }
@@ -682,7 +714,8 @@ func pathJoin(dirname string, filename string) (_r0 string) {
 		}
 		// Drives are the same. Ignore drive on filename.
 	}
-	if !(bytes.HasSuffix(dirname, "/") || bytes.HasSuffix(dirname, `\`)) && dirname != "" {
+	if !(bytes.HasSuffix(dirname, "/") || bytes.HasSuffix(dirname, `\`)) &&
+		dirname != "" {
 		sep := `\`
 		if bytes.HasPrefix(dirname, "/") { sep = `/` }
 		dirname |= sep
@@ -698,7 +731,9 @@ func splitDrive(p string) (drive string, rest string) {
 			return p[:2], p[2:]
 		}
 	}
-	if len(p) > 3 && (p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') {
+	if len(p) > 3 &&
+		(p[0] == '\\' || p[0] == '/') &&
+		(p[1] == '\\' || p[1] == '/') {
 		// Normalize the path so we can search for just \ below.
 		npath := bytes.ReplaceAll(p, "/", `\`)
 		// Get the host part, which must be non-empty.

@@ -11,9 +11,10 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 	if u.Op == OpMul {
 		loadType := e.llvmType((ssaMake(unsafe.Pointer(u))).SSAType())
 		if loadType == "void" {
-			if at, ok := e.allocTypes.get(u.X); ok { loadType = at } else if a := (*SSAAlloc)(asSSAAlloc(u.X)); a != nil {
-				loadType = e.inferAllocTypeFromStores(a)
-			} else { loadType = "ptr" }
+			if at, ok := e.allocTypes.get(u.X); ok { loadType = at } else if a := (*SSAAlloc)(asSSAAlloc(u.X));
+				a != nil { loadType = e.inferAllocTypeFromStores(a) } else {
+				loadType = "ptr"
+			}
 			e.allocTypes.set(ssaMake(unsafe.Pointer(u)), loadType)
 		}
 		if loadType == "ptr" {
@@ -22,13 +23,13 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 				if sl := types.AsSlice(baseU); sl != nil && (sl.Elem != nil) {
 					et := e.llvmType(sl.Elem)
 					if et != "void" && et != "ptr" { loadType = et }
-				} else if b := types.AsBasic(baseU); b != nil && (b.Info & types.IsString != 0) {
-					loadType = "i8"
-				} else {
+				} else if b := types.AsBasic(baseU);
+					b != nil &&
+					(b.Info & types.IsString != 0) { loadType = "i8" } else {
 					et := e.llvmType((ssaMake(unsafe.Pointer(ia))).SSAType())
-					if p2 := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(ia))).SSAType())); p2 != nil && (p2.Base != nil) {
-						et = e.llvmType(p2.Base)
-					}
+					if p2 := types.AsPointer(types.SafeUnderlying((ssaMake(unsafe.Pointer(ia))).SSAType()));
+						p2 != nil &&
+						(p2.Base != nil) { et = e.llvmType(p2.Base) }
 					if et == "void" { et = "i8" }
 					if et != "ptr" { loadType = et }
 				}
@@ -39,7 +40,9 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 				if ft != "" && ft != "ptr" && ft != "void" { loadType = ft }
 			}
 		}
-		if (*SSAIndexAddr)(asSSAIndexAddr(u.X)) != nil && len(loadType) > 0 && loadType[0] == '[' {
+		if (*SSAIndexAddr)(asSSAIndexAddr(u.X)) != nil &&
+			len(loadType) > 0 &&
+			loadType[0] == '[' {
 			if at, ok2 := e.allocTypes.get(u.X); ok2 && at != loadType {
 				loadType = at
 				e.allocTypes.set(ssaMake(unsafe.Pointer(u)), loadType)
@@ -51,7 +54,11 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 			isGlobalLoad = true
 		}
 		if !isGlobalLoad {
-			if at, ok := e.allocTypes.get(u.X); ok && at != "ptr" && at != "void" && at != loadType {
+			if at, ok := e.allocTypes.get(u.X);
+				ok &&
+				at != "ptr" &&
+				at != "void" &&
+				at != loadType {
 				bothScalar := len(loadType) > 0 && loadType[0] == 'i' && len(at) > 0 && at[0] == 'i'
 				isArrayElem := len(at) > 0 && at[0] == '[' && len(loadType) > 0 && loadType[0] != '{' && loadType != at
 				bothAgg := len(loadType) > 0 && loadType[0] == '{' && len(at) > 0 && at[0] == '{'
@@ -135,7 +142,13 @@ func (e *irEmitter) emitUnOp(u *SSAUnOp) {
 	e.w("\n")
 }
 
-func (e *irEmitter) callArgType(arg SSAValue, sig *types.Signature, i int32) (s string) {
+func (e *irEmitter) callArgType(
+	arg SSAValue,
+	sig *types.Signature,
+	i int32,
+) (
+	s string,
+) {
 	if (*SSAFreeVar)(asSSAFreeVar(arg)) != nil { return "ptr" }
 	if (*SSAIndexAddr)(asSSAIndexAddr(arg)) != nil { return "ptr" }
 	if (*SSAGlobal)(asSSAGlobal(arg)) != nil {
@@ -150,7 +163,9 @@ func (e *irEmitter) callArgType(arg SSAValue, sig *types.Signature, i int32) (s 
 	// Integer constants take the signature's param width: an untyped const
 	// defaults to i32, and passing "i32 -1" to an i64 param silently zeroes the
 	// high half at the ABI boundary.
-	if k := (*SSAConst)(asSSAConst(arg)); k != nil && (k != nil && sig != nil && sig.Params != nil) {
+	if k := (*SSAConst)(asSSAConst(arg));
+		k != nil &&
+		(k != nil && sig != nil && sig.Params != nil) {
 		if types.AsConstInt(k.val) != nil {
 			sigIdx := i
 			if sig.Recv != nil { sigIdx = i - 1 }
@@ -168,14 +183,17 @@ func (e *irEmitter) callArgType(arg SSAValue, sig *types.Signature, i int32) (s 
 			if sig.Recv != nil { sigIdx = i - 1 }
 			if sigIdx >= 0 && sigIdx < sig.Params.Len() {
 				sigT := e.llvmType(sig.Params.At(sigIdx).Typ)
-				if sigT != "ptr" && sigT != "void" && sigT != "i1" && sigT != "" {
-					return sigT
-				}
+				if sigT != "ptr" &&
+					sigT != "void" &&
+					sigT != "i1" &&
+					sigT != "" { return sigT }
 			}
 		}
 	}
 	if t == "ptr" || t == "i1" {
-		if load := (*SSAUnOp)(asSSAUnOp(arg)); load != nil && (load != nil && load.Op == OpMul) {
+		if load := (*SSAUnOp)(asSSAUnOp(arg));
+			load != nil &&
+			(load != nil && load.Op == OpMul) {
 			if g := (*SSAGlobal)(asSSAGlobal(load.X)); g != nil {
 				if gt, ok3 := e.globalTypes.get2(e.globalName(g)); ok3 {
 					return gt
@@ -211,17 +229,27 @@ func (e *irEmitter) callParamType(sig *types.Signature, i int32) (s string) {
 // zero-extend it, so -42 arrived as 4294967254. The extension follows the
 // argument's own signedness, as at every other widening site; a narrowing is a
 // trunc.
-func (e *irEmitter) coerceIntArg(arg SSAValue, at string, pt string, av string) (out string) {
-	if at == "" || pt == "" || at == "void" || pt == "void" || at == "i1" || pt == "i1" {
-		return av
-	}
+func (e *irEmitter) coerceIntArg(
+	arg SSAValue,
+	at string,
+	pt string,
+	av string,
+) (
+	out string,
+) {
+	if at == "" ||
+		pt == "" ||
+		at == "void" ||
+		pt == "void" ||
+		at == "i1" ||
+		pt == "i1" { return av }
 	sb := e.intBits(at)
 	db := e.intBits(pt)
 	if sb <= 0 || db <= 0 || sb == db { return av }
 	op := "sext"
-	if b := types.AsBasic(types.SafeUnderlying((arg).SSAType())); b != nil && (b.Info & types.IsUnsigned != 0) {
-		op = "zext"
-	}
+	if b := types.AsBasic(types.SafeUnderlying((arg).SSAType()));
+		b != nil &&
+		(b.Info & types.IsUnsigned != 0) { op = "zext" }
 	if sb > db { op = "trunc" }
 	e.nextReg++
 	r := "%ca" | irItoa(e.nextReg)
@@ -244,7 +272,12 @@ func (e *irEmitter) coerceIntArg(arg SSAValue, at string, pt string, av string) 
 // the call. Rendering the whole list first also keeps operand materialisation
 // out of the middle of the call instruction, which is where a conversion would
 // otherwise land.
-func (e *irEmitter) callArgTexts(args []SSAValue, sig *types.Signature) (out strlist) {
+func (e *irEmitter) callArgTexts(
+	args []SSAValue,
+	sig *types.Signature,
+) (
+	out strlist,
+) {
 	out = []string{:0:len(args)}
 	for i := int32(0); i < int32(len(args)); i++ {
 		arg := args[i]
@@ -254,7 +287,11 @@ func (e *irEmitter) callArgTexts(args []SSAValue, sig *types.Signature) (out str
 		}
 		at := e.callArgType(arg, sig, i)
 		av := e.operand(arg)
-		if pt := e.callParamType(sig, i); pt != "" && at != pt && e.intBits(at) > 0 && e.intBits(pt) > 0 {
+		if pt := e.callParamType(sig, i);
+			pt != "" &&
+			at != pt &&
+			e.intBits(at) > 0 &&
+			e.intBits(pt) > 0 {
 			av = e.coerceIntArg(arg, at, pt, av)
 			at = pt
 		}
@@ -265,12 +302,11 @@ func (e *irEmitter) callArgTexts(args []SSAValue, sig *types.Signature) (out str
 }
 
 func (e *irEmitter) callSig(c *SSACall) (s *types.Signature) {
-	if fn := (*SSAFunction)(asSSAFunction(c.Call.Value)); fn != nil && (fn != nil && fn.Signature != nil) {
-		return fn.Signature
-	}
-	if sig := types.AsSignature(types.SafeUnderlying((c.Call.Value).SSAType())); sig != nil {
-		return sig
-	}
+	if fn := (*SSAFunction)(asSSAFunction(c.Call.Value));
+		fn != nil &&
+		(fn != nil && fn.Signature != nil) { return fn.Signature }
+	if sig := types.AsSignature(types.SafeUnderlying((c.Call.Value).SSAType()));
+		sig != nil { return sig }
 	return nil
 }
 
@@ -286,7 +322,9 @@ func (e *irEmitter) emitCall(c *SSACall) {
 	// Mirror legacy: runtime.supportsRecover is a compile-time constant.
 	// The runtime source declares it as false for archs without recover
 	// support; the compiler substitutes true on supported archs.
-	if fn := (*SSAFunction)(asSSAFunction(c.Call.Value)); fn != nil && (fn != nil && fn.Pkg != nil && fn.Pkg.Pkg != nil && fn.Pkg.Pkg.Path == "runtime" && fn.name == "supportsRecover") {
+	if fn := (*SSAFunction)(asSSAFunction(c.Call.Value));
+		fn != nil &&
+		(fn != nil && fn.Pkg != nil && fn.Pkg.Pkg != nil && fn.Pkg.Pkg.Path == "runtime" && fn.name == "supportsRecover") {
 		e.w("  ")
 		e.w(reg)
 		e.w(" = or i1 0, 1\n")
@@ -460,7 +498,8 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				return
 			}
 			if p := types.AsPointer(u); p != nil && (p.Base != nil) {
-				if arr := types.AsArray(types.SafeUnderlying(p.Base)); arr != nil {
+				if arr := types.AsArray(types.SafeUnderlying(p.Base));
+					arr != nil {
 					rt2 := e.llvmType((ssaMake(unsafe.Pointer(c))).SSAType())
 					e.w("  ")
 					e.w(reg)
@@ -610,7 +649,8 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				return
 			}
 			if p := types.AsPointer(uc); p != nil && (p.Base != nil) {
-				if arr := types.AsArray(types.SafeUnderlying(p.Base)); arr != nil {
+				if arr := types.AsArray(types.SafeUnderlying(p.Base));
+					arr != nil {
 					rt6 := e.llvmType((ssaMake(unsafe.Pointer(c))).SSAType())
 					e.w("  ")
 					e.w(reg)
@@ -809,10 +849,11 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 		if len(c.Call.Args) > 2 {
 			src := e.operand(c.Call.Args[0])
 			elemType := ""
-			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType())); sl != nil {
-				elemType = e.llvmType(sl.Elem)
-			}
-			if sl := types.AsSlice((c.Call.Args[0]).SSAType()); sl != nil && ((elemType == "" || elemType == "void")) {
+			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType()));
+				sl != nil { elemType = e.llvmType(sl.Elem) }
+			if sl := types.AsSlice((c.Call.Args[0]).SSAType());
+				sl != nil &&
+				((elemType == "" || elemType == "void")) {
 				elemType = e.llvmType(sl.Elem)
 			}
 			if elemType == "" || elemType == "void" {
@@ -832,7 +873,11 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			for j := 1; j < len(c.Call.Args); j++ {
 				elemVal := e.operand(c.Call.Args[j])
 				argLLT := e.llvmType((c.Call.Args[j]).SSAType())
-				if len(argLLT) > 1 && argLLT[0] == 'i' && len(elemType) > 1 && elemType[0] == 'i' && argLLT != elemType {
+				if len(argLLT) > 1 &&
+					argLLT[0] == 'i' &&
+					len(elemType) > 1 &&
+					elemType[0] == 'i' &&
+					argLLT != elemType {
 					aw := irParseIntWidth(argLLT)
 					ew := irParseIntWidth(elemType)
 					if ew > 0 && aw > ew {
@@ -1024,7 +1069,9 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			if sl := types.AsSlice(types.SafeUnderlying(arg0t)); sl != nil {
 				elemType = e.llvmType(sl.Elem)
 			}
-			if sl := types.AsSlice(arg0t); sl != nil && ((elemType == "" || elemType == "void")) {
+			if sl := types.AsSlice(arg0t);
+				sl != nil &&
+				((elemType == "" || elemType == "void")) {
 				elemType = e.llvmType(sl.Elem)
 			}
 			if elemType == "" || elemType == "void" {
@@ -1043,9 +1090,8 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				// log round 268, W9).
 				fallback := ""
 				if c.Call.HasDots {
-					if sl1 := types.AsSlice(types.SafeUnderlying((c.Call.Args[1]).SSAType())); sl1 != nil {
-						fallback = e.llvmType(sl1.Elem)
-					}
+					if sl1 := types.AsSlice(types.SafeUnderlying((c.Call.Args[1]).SSAType()));
+						sl1 != nil { fallback = e.llvmType(sl1.Elem) }
 				} else { fallback = e.llvmType((c.Call.Args[1]).SSAType()) }
 				if fallback != "" && fallback != "void" { elemType = fallback } else {
 					elemType = "i8"
@@ -1123,7 +1169,11 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 				arg1tv := (c.Call.Args[1]).SSAType()
 				if arg1tv != nil {
 					argLLT := e.llvmType(arg1tv)
-					if len(argLLT) > 1 && argLLT[0] == 'i' && len(elemType) > 1 && elemType[0] == 'i' && argLLT != elemType {
+					if len(argLLT) > 1 &&
+						argLLT[0] == 'i' &&
+						len(elemType) > 1 &&
+						elemType[0] == 'i' &&
+						argLLT != elemType {
 						aw := irParseIntWidth(argLLT)
 						ew := irParseIntWidth(elemType)
 						if ew > 0 && aw > ew {
@@ -1299,9 +1349,8 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			dst := e.operand(c.Call.Args[0])
 			src := e.operand(c.Call.Args[1])
 			elemType := "i8"
-			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType())); sl != nil {
-				elemType = e.llvmType(sl.Elem)
-			}
+			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType()));
+				sl != nil { elemType = e.llvmType(sl.Elem) }
 			dstBuf := e.nextReg2("cp")
 			e.w("  ")
 			e.w(dstBuf)
@@ -1538,7 +1587,9 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			cmpOp := "slt"
 			if b.id == types.BuiltinMax { cmpOp = "sgt" }
 			u := types.SafeUnderlying((ssaMake(unsafe.Pointer(c))).SSAType())
-			if bb := types.AsBasic(u); bb != nil && (bb.Info & types.IsUnsigned != 0) {
+			if bb := types.AsBasic(u);
+				bb != nil &&
+				(bb.Info & types.IsUnsigned != 0) {
 				cmpOp = "ult"
 				if b.id == types.BuiltinMax { cmpOp = "ugt" }
 			}
@@ -1627,9 +1678,10 @@ func (e *irEmitter) emitBuiltinCall(c *SSACall, b *SSABuiltin) {
 			e.w(l)
 			e.w(", 1\n")
 			var elemType string
-			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType())); sl != nil {
-				elemType = e.llvmType(sl.Elem)
-			} else { elemType = "i8" }
+			if sl := types.AsSlice(types.SafeUnderlying((c.Call.Args[0]).SSAType()));
+				sl != nil { elemType = e.llvmType(sl.Elem) } else {
+				elemType = "i8"
+			}
 			ep := e.nextReg2("po")
 			e.w("  ")
 			e.w(ep)
@@ -1853,7 +1905,9 @@ func (e *irEmitter) emitPrintArg(val string, t types.Type) {
 		e.declareRuntime("runtime.printptr", "void", ipt)
 	}
 	if u := types.AsSlice(types.SafeUnderlying(t)); u != nil {
-		if b := types.AsBasic(u.Elem); b != nil && ((b.Kind == types.Uint8 || b.Kind == types.Int8)) {
+		if b := types.AsBasic(u.Elem);
+			b != nil &&
+			((b.Kind == types.Uint8 || b.Kind == types.Int8)) {
 			e.w("  call void @runtime.printbytes(")
 			e.w(sty)
 			e.w(" ")
@@ -1916,7 +1970,13 @@ func isSpawnTargetSig(sig *types.Signature) (ok bool) {
 // builder into a plain receive, so requiring an SSASelect instruction would
 // refuse correct code that this compiler itself produced. The rule is about the
 // signal being consumed, and either shape satisfies it.
-func terminationConsumed(fn *SSAFunction, chanVal SSAValue, wantShutdown bool) (ok bool) {
+func terminationConsumed(
+	fn *SSAFunction,
+	chanVal SSAValue,
+	wantShutdown bool,
+) (
+	ok bool,
+) {
 	if fn == nil || len(fn.Blocks) == 0 { return true }
 	for _, blk := range fn.Blocks {
 		for _, instr := range blk.Instrs {
@@ -1930,7 +1990,8 @@ func terminationConsumed(fn *SSAFunction, chanVal SSAValue, wantShutdown bool) (
 				}
 			case instrUnOp:
 				in := (*SSAUnOp)(asUnOp(instr))
-				if in.Op == OpArrow && termChannelMatches(in.X, chanVal, wantShutdown) {
+				if in.Op == OpArrow &&
+					termChannelMatches(in.X, chanVal, wantShutdown) {
 					return true
 				}
 			}
@@ -1940,7 +2001,13 @@ func terminationConsumed(fn *SSAFunction, chanVal SSAValue, wantShutdown bool) (
 }
 
 // termChannelMatches reports whether ch names the termination channel.
-func termChannelMatches(ch SSAValue, chanVal SSAValue, wantShutdown bool) (ok bool) {
+func termChannelMatches(
+	ch SSAValue,
+	chanVal SSAValue,
+	wantShutdown bool,
+) (
+	ok bool,
+) {
 	if wantShutdown {
 		c := (*SSACall)(asSSACall(ch))
 		isCall := c != nil
@@ -1985,7 +2052,10 @@ func checkTerminationSelects(pkg *SSAPackage) {
 		m := pkg.Members.vals[mi1]
 		fn := (*SSAFunction)(memberFunc(m))
 		if fn == nil { continue }
-		if fn.name == "main" && pkg.Pkg != nil && pkg.Pkg.Name == "main" && !terminationConsumed(fn, SSAValue{}, true) {
+		if fn.name == "main" &&
+			pkg.Pkg != nil &&
+			pkg.Pkg.Name == "main" &&
+			!terminationConsumed(fn, SSAValue{}, true) {
 			reportCompileError("main must select on shutdown: add a `case <-shutdown:` arm to its select (or a non-blocking one at entry for a batch program), because a program that cannot be told to stop has to be killed")
 		}
 		checkSpawnCalls(fn)
@@ -2004,9 +2074,9 @@ func checkSpawnCalls(fn *SSAFunction) {
 			if c == nil { continue }
 			bi := (*SSABuiltin)(asSSABuiltin(c.Call.Value))
 			isBuiltin := bi != nil
-			if !isBuiltin || (ssaMake(unsafe.Pointer(bi))).SSAName() != "spawn" || len(c.Call.Args) == 0 {
-				continue
-			}
+			if !isBuiltin ||
+				(ssaMake(unsafe.Pointer(bi))).SSAName() != "spawn" ||
+				len(c.Call.Args) == 0 { continue }
 			target := (*SSAFunction)(asSSAFunction(c.Call.Args[0]))
 			isFn := target != nil
 			if !isFn || target == nil { continue }
@@ -2036,9 +2106,9 @@ func checkSpawnCalls(fn *SSAFunction) {
 // its error list once, right after the SSA build: an error recorded while the
 // wasm call is emitted is printed after the package was already accepted.
 func checkWasmSpawnValueParams(target *SSAFunction) {
-	if target == nil || target.Signature == nil || target.Signature.Params == nil {
-		return
-	}
+	if target == nil ||
+		target.Signature == nil ||
+		target.Signature.Params == nil { return }
 	for pi := int32(0); pi < target.Signature.Params.Len(); pi++ {
 		pt := target.Signature.Params.At(pi).Typ
 		if pt == nil { continue }
@@ -2361,8 +2431,7 @@ func isOwnershipType(t types.Type) (ok bool) {
 	isN := n != nil
 	if !isN || n == nil || n.Obj == nil || n.Obj.Pkg != nil { return false }
 	switch n.Obj.Name {
-	case "Edge", "Sender", "Receiver":
-		return true
+	case "Edge", "Sender", "Receiver": return true
 	}
 	return false
 }
@@ -2373,7 +2442,14 @@ func isOwnershipType(t types.Type) (ok bool) {
 // calls the target with a null context. Returns the wrapper symbol. chanIdxs
 // are the indices (into the arg list) of channel args in parameter order;
 // chanID = position+1, matching the parent side.
-func (e *irEmitter) emitSpawnWrapper(targetFn *SSAFunction, argTypes []string, structTy string, chanIdxs []int32) (sym string) {
+func (e *irEmitter) emitSpawnWrapper(
+	targetFn *SSAFunction,
+	argTypes []string,
+	structTy string,
+	chanIdxs []int32,
+) (
+	sym string,
+) {
 	sym = irSymbolSuffix(e.funcSymbol(targetFn), "$gowrapper")
 	if e.spawnWrappers.Has(sym) { return sym }
 	e.spawnWrappers.Set(sym, 1)

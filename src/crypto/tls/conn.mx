@@ -226,7 +226,14 @@ func (hc *halfConn) setErrorLocked(err error) (rerr error) {
 // a parameter is not a relocation boundary), so the record layer would dispatch
 // on a recycled frame. Building it here puts it in the receiver's arena, where
 // the borrow keeps it alive as long as the connection.
-func (hc *halfConn) prepareCipherSpec(version uint16, suite *cipherSuite, key []byte, iv []byte, macKey []byte, isRead bool) {
+func (hc *halfConn) prepareCipherSpec(
+	version uint16,
+	suite *cipherSuite,
+	key []byte,
+	iv []byte,
+	macKey []byte,
+	isRead bool,
+) {
 	hc.version = version
 	if suite.aead != nil {
 		hc.nextCipher = &aeadCipher{a: suite.aead(key, iv)}
@@ -254,7 +261,11 @@ func (hc *halfConn) changeCipherSpec() (rerr error) {
 // setTrafficSecret sets the traffic secret for the given encryption level.
 // setTrafficSecret should not be called directly, but rather through the Conn
 // setWriteTrafficSecret and setReadTrafficSecret wrapper methods.
-func (hc *halfConn) setTrafficSecret(suite *cipherSuiteTLS13, level QUICEncryptionLevel, secret []byte) {
+func (hc *halfConn) setTrafficSecret(
+	suite *cipherSuiteTLS13,
+	level QUICEncryptionLevel,
+	secret []byte,
+) {
 	hc.trafficSecret = secret
 	hc.level = level
 	key, iv := suite.trafficKey(secret)
@@ -280,16 +291,13 @@ func (hc *halfConn) incSeq() {
 func (hc *halfConn) explicitNonceLen() (rn int32) {
 	if hc.cipher == nil { return 0 }
 	switch c := hc.cipher.(type) {
-	case *streamCipher:
-		return 0
-	case *aeadCipher:
-		return c.a.explicitNonceLen()
+	case *streamCipher: return 0
+	case *aeadCipher: return c.a.explicitNonceLen()
 	case *cbcCipher:
 		// TLS 1.1 introduced a per-record explicit IV to fix the BEAST attack.
 		if hc.version >= VersionTLS11 { return c.b.BlockSize() }
 		return 0
-	default:
-		panic("unknown cipher type")
+	default: panic("unknown cipher type")
 	}
 }
 
@@ -360,7 +368,13 @@ type cbcMode interface{ cipher.BlockMode; SetIV([]byte) }
 
 // decrypt authenticates and decrypts the record if protection is active at this
 // stage. The returned plaintext might overlap with the input.
-func (hc *halfConn) decrypt(record []byte) (rb []byte, rrecordType recordType, rerr error) {
+func (hc *halfConn) decrypt(
+	record []byte,
+) (
+	rb []byte,
+	rrecordType recordType,
+	rerr error,
+) {
 	var plaintext []byte
 	typ := recordType(record[0])
 	payload := record[recordHeaderLen:]
@@ -374,8 +388,7 @@ func (hc *halfConn) decrypt(record []byte) (rb []byte, rrecordType recordType, r
 	explicitNonceLen := hc.explicitNonceLen()
 	if hc.cipher != nil {
 		switch c := hc.cipher.(type) {
-		case *streamCipher:
-			c.s.XORKeyStream(payload, payload)
+		case *streamCipher: c.s.XORKeyStream(payload, payload)
 		case *aeadCipher:
 			if len(payload) < explicitNonceLen {
 				return nil, 0, alertBadRecordMAC
@@ -416,8 +429,7 @@ func (hc *halfConn) decrypt(record []byte) (rb []byte, rrecordType recordType, r
 			// long as the digest computation is constant time and does not
 			// affect the subsequent write, modulo cache effects.
 			paddingLen, paddingGood = extractPadding(payload)
-		default:
-			panic("unknown cipher type")
+		default: panic("unknown cipher type")
 		}
 		if hc.version == VersionTLS13 {
 			if typ != recordTypeApplicationData {
@@ -479,7 +491,14 @@ func sliceForAppend(in []byte, n int32) (head []byte, tailOff int32) {
 
 // encrypt encrypts payload, adding the appropriate nonce and/or MAC, and
 // appends it to record, which must already contain the record header.
-func (hc *halfConn) encrypt(record []byte, payload []byte, rnd io.Reader) (rb []byte, rerr error) {
+func (hc *halfConn) encrypt(
+	record []byte,
+	payload []byte,
+	rnd io.Reader,
+) (
+	rb []byte,
+	rerr error,
+) {
 	if hc.cipher == nil { return push(record, payload...), nil }
 	explicitNonceLen := hc.explicitNonceLen()
 	nonceOff := int32(0)
@@ -497,9 +516,8 @@ func (hc *halfConn) encrypt(record []byte, payload []byte, rnd io.Reader) (rb []
 			// (see the Sweet32 attack).
 			mxutil.CopyAt(record, nonceOff, hc.seq)
 		} else {
-			if _, err := io.ReadFullIntoN(rnd, record, nonceOff, explicitNonceLen); err != nil {
-				return nil, err
-			}
+			if _, err := io.ReadFullIntoN(rnd, record, nonceOff, explicitNonceLen);
+				err != nil { return nil, err }
 		}
 	}
 	switch c := hc.cipher.(type) {
@@ -547,8 +565,7 @@ func (hc *halfConn) encrypt(record []byte, payload []byte, rnd io.Reader) (rb []
 		}
 		c.b.CryptBlocks(block, block)
 		record = push(record, block...)
-	default:
-		panic("unknown cipher type")
+	default: panic("unknown cipher type")
 	}
 	// Update length to include nonce, MAC and any block padding needed.
 	n2 := len(record) - recordHeaderLen
@@ -574,7 +591,12 @@ func (e *RecordHeaderError) Error() (rs string) { return "tls: " | e.Msg }
 
 func (e *RecordHeaderError) String() (rs string) { return e.Error() }
 
-func (c *Conn) newRecordHeaderError(conn net.Conn, msg []byte) (err *RecordHeaderError) {
+func (c *Conn) newRecordHeaderError(
+	conn net.Conn,
+	msg []byte,
+) (
+	err *RecordHeaderError,
+) {
 	err = &RecordHeaderError{}
 	err.Msg = msg
 	err.Conn = conn
@@ -650,7 +672,8 @@ func (c *Conn) readRecordOrCCS(expectChangeCipherSpec bool) (rerr error) {
 		// Bail out before reading a full 'body', if possible.
 		// The current max version is 3.3 so if the version is >= 16.0, it's
 		// probably not real.
-		if (typ != recordTypeAlert && typ != recordTypeHandshake) || vers >= 0x1000 {
+		if (typ != recordTypeAlert && typ != recordTypeHandshake) ||
+			vers >= 0x1000 {
 			return c.in.setErrorLocked(c.newRecordHeaderError(c.conn, "first record does not look like a TLS handshake"))
 		}
 	}
@@ -676,7 +699,9 @@ func (c *Conn) readRecordOrCCS(expectChangeCipherSpec bool) (rerr error) {
 	if c.in.cipher == nil && typ == recordTypeApplicationData {
 		return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 	}
-	if typ != recordTypeAlert && typ != recordTypeChangeCipherSpec && len(data) > 0 {
+	if typ != recordTypeAlert &&
+		typ != recordTypeChangeCipherSpec &&
+		len(data) > 0 {
 		// This is a state-advancing message: reset the retry count.
 		c.retryCount = 0
 	}
@@ -686,8 +711,7 @@ func (c *Conn) readRecordOrCCS(expectChangeCipherSpec bool) (rerr error) {
 		return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 	}
 	switch typ {
-	default:
-		return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
+	default: return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 	case recordTypeAlert:
 		if c.quic != nil {
 			return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
@@ -709,16 +733,21 @@ func (c *Conn) readRecordOrCCS(expectChangeCipherSpec bool) (rerr error) {
 				// retry.
 				return c.retryReadRecord(expectChangeCipherSpec)
 			}
-			return c.in.setErrorLocked(&net.OpError{Op: "remote error", Err: alert(data[1])})
+			return c.in.setErrorLocked(&net.OpError{
+				Op: "remote error",
+				Err: alert(data[1]),
+			})
 		}
 		switch data[0] {
 		case byte(alertLevelWarning):
 			// Drop the record on the floor and retry.
 			return c.retryReadRecord(expectChangeCipherSpec)
 		case byte(alertLevelError):
-			return c.in.setErrorLocked(&net.OpError{Op: "remote error", Err: alert(data[1])})
-		default:
-			return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
+			return c.in.setErrorLocked(&net.OpError{
+				Op: "remote error",
+				Err: alert(data[1]),
+			})
+		default: return c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 		}
 	case recordTypeChangeCipherSpec:
 		if len(data) != 1 || data[0] != 1 {
@@ -809,8 +838,7 @@ func (c *Conn) sendAlertLocked(err alert) (rerr error) {
 	switch err {
 	case alertNoRenegotiation, alertCloseNotify:
 		c.tmp[0] = byte(alertLevelWarning)
-	default:
-		c.tmp[0] = byte(alertLevelError)
+	default: c.tmp[0] = byte(alertLevelError)
 	}
 	c.tmp[1] = byte(err)
 	_, writeErr := c.writeRecordLocked(recordTypeAlert, c.tmp[0:2])
@@ -868,10 +896,8 @@ func (c *Conn) maxPayloadSizeForWrite(typ recordType) (rn int32) {
 		// ever matched it and every connection that reached an application-data
 		// record died in the default arm.
 		switch ciph := c.out.cipher.(type) {
-		case *streamCipher:
-			payloadBytes -= c.out.mac.Size()
-		case *aeadCipher:
-			payloadBytes -= ciph.a.Overhead()
+		case *streamCipher: payloadBytes -= c.out.mac.Size()
+		case *aeadCipher: payloadBytes -= ciph.a.Overhead()
 		case *cbcCipher:
 			blockSize := ciph.b.BlockSize()
 			// The payload must fit in a multiple of blockSize, with room for at
@@ -880,8 +906,7 @@ func (c *Conn) maxPayloadSizeForWrite(typ recordType) (rn int32) {
 			// The MAC is appended before padding so affects the payload size
 			// directly.
 			payloadBytes -= c.out.mac.Size()
-		default:
-			panic("unknown cipher type")
+		default: panic("unknown cipher type")
 		}
 	}
 	if c.vers == VersionTLS13 {
@@ -919,7 +944,13 @@ func (c *Conn) flush() (rn int32, rerr error) {
 
 // writeRecordLocked writes a TLS record with the given type and payload to the
 // connection and updates the record layer state.
-func (c *Conn) writeRecordLocked(typ recordType, data []byte) (rn int32, rerr error) {
+func (c *Conn) writeRecordLocked(
+	typ recordType,
+	data []byte,
+) (
+	rn int32,
+	rerr error,
+) {
 	if c.quic != nil {
 		if typ != recordTypeHandshake {
 			return 0, errors.New("tls: internal error: sending non-handshake message to QUIC transport")
@@ -976,7 +1007,13 @@ func (c *Conn) writeRecordLocked(typ recordType, data []byte) (rn int32, rerr er
 // writeHandshakeRecord writes a handshake message to the connection and updates
 // the record layer state. If transcript is non-nil the marshaled message is
 // written to it.
-func (c *Conn) writeHandshakeRecord(msg handshakeMessage, transcript transcriptHash) (rn int32, rerr error) {
+func (c *Conn) writeHandshakeRecord(
+	msg handshakeMessage,
+	transcript transcriptHash,
+) (
+	rn int32,
+	rerr error,
+) {
 	data, err := msg.marshal()
 	if err != nil { return 0, err }
 	if transcript != nil { transcript.Write(data) }
@@ -1002,7 +1039,12 @@ func (c *Conn) readHandshakeBytes(n int32) (rerr error) {
 
 // readHandshake reads the next handshake message from the record layer. If
 // transcript is non-nil, the message is written to the passed transcriptHash.
-func (c *Conn) readHandshake(transcript transcriptHash) (rhandshakeMessage handshakeMessage, rerr error) {
+func (c *Conn) readHandshake(
+	transcript transcriptHash,
+) (
+	rhandshakeMessage handshakeMessage,
+	rerr error,
+) {
 	if err := c.readHandshakeBytes(4); err != nil { return nil, err }
 	data := c.hand.Bytes()
 	maxHandshakeSize := maxHandshake
@@ -1025,15 +1067,18 @@ func (c *Conn) readHandshake(transcript transcriptHash) (rhandshakeMessage hands
 	return c.unmarshalHandshakeMessage(data, transcript)
 }
 
-func (c *Conn) unmarshalHandshakeMessage(data []byte, transcript transcriptHash) (rhandshakeMessage handshakeMessage, rerr error) {
+func (c *Conn) unmarshalHandshakeMessage(
+	data []byte,
+	transcript transcriptHash,
+) (
+	rhandshakeMessage handshakeMessage,
+	rerr error,
+) {
 	var m handshakeMessage
 	switch data[0] {
-	case typeHelloRequest:
-		m = &helloRequestMsg{}
-	case typeClientHello:
-		m = &clientHelloMsg{}
-	case typeServerHello:
-		m = &serverHelloMsg{}
+	case typeHelloRequest: m = &helloRequestMsg{}
+	case typeClientHello: m = &clientHelloMsg{}
+	case typeServerHello: m = &serverHelloMsg{}
 	case typeNewSessionTicket:
 		if c.vers == VersionTLS13 { m = &newSessionTicketMsgTLS13{} } else {
 			m = &newSessionTicketMsg{}
@@ -1044,26 +1089,20 @@ func (c *Conn) unmarshalHandshakeMessage(data []byte, transcript transcriptHash)
 		}
 	case typeCertificateRequest:
 		if c.vers == VersionTLS13 { m = &certificateRequestMsgTLS13{} } else {
-			m = &certificateRequestMsg{hasSignatureAlgorithm: c.vers >= VersionTLS12}
+			m = &certificateRequestMsg{
+				hasSignatureAlgorithm: c.vers >= VersionTLS12,
+			}
 		}
-	case typeCertificateStatus:
-		m = &certificateStatusMsg{}
-	case typeServerKeyExchange:
-		m = &serverKeyExchangeMsg{}
-	case typeServerHelloDone:
-		m = &serverHelloDoneMsg{}
-	case typeClientKeyExchange:
-		m = &clientKeyExchangeMsg{}
+	case typeCertificateStatus: m = &certificateStatusMsg{}
+	case typeServerKeyExchange: m = &serverKeyExchangeMsg{}
+	case typeServerHelloDone: m = &serverHelloDoneMsg{}
+	case typeClientKeyExchange: m = &clientKeyExchangeMsg{}
 	case typeCertificateVerify:
 		m = &certificateVerifyMsg{hasSignatureAlgorithm: c.vers >= VersionTLS12}
-	case typeFinished:
-		m = &finishedMsg{}
-	case typeEncryptedExtensions:
-		m = &encryptedExtensionsMsg{}
-	case typeEndOfEarlyData:
-		m = &endOfEarlyDataMsg{}
-	case typeKeyUpdate:
-		m = &keyUpdateMsg{}
+	case typeFinished: m = &finishedMsg{}
+	case typeEncryptedExtensions: m = &encryptedExtensionsMsg{}
+	case typeEndOfEarlyData: m = &endOfEarlyDataMsg{}
+	case typeKeyUpdate: m = &keyUpdateMsg{}
 	default:
 		return nil, c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 	}
@@ -1133,8 +1172,7 @@ func (c *Conn) handleRenegotiation() (rerr error) {
 	}
 	if !c.isClient { return c.sendAlert(alertNoRenegotiation) }
 	switch c.config.Renegotiation {
-	case RenegotiateNever:
-		return c.sendAlert(alertNoRenegotiation)
+	case RenegotiateNever: return c.sendAlert(alertNoRenegotiation)
 	case RenegotiateOnceAsClient:
 		if c.handshakes > 1 { return c.sendAlert(alertNoRenegotiation) }
 	case RenegotiateFreelyAsClient:
@@ -1144,9 +1182,8 @@ func (c *Conn) handleRenegotiation() (rerr error) {
 		return errors.New("tls: unknown Renegotiation value")
 	}
 	c.isHandshakeComplete = false
-	if c.handshakeErr = c.clientHandshake(context.Background()); c.handshakeErr == nil {
-		c.handshakes++
-	}
+	if c.handshakeErr = c.clientHandshake(context.Background());
+		c.handshakeErr == nil { c.handshakes++ }
 	return c.handshakeErr
 }
 
@@ -1163,10 +1200,8 @@ func (c *Conn) handlePostHandshakeMessage() (rerr error) {
 		return c.in.setErrorLocked(errors.New("tls: too many non-advancing records"))
 	}
 	switch m := msg.(type) {
-	case *newSessionTicketMsgTLS13:
-		return c.handleNewSessionTicket(m)
-	case *keyUpdateMsg:
-		return c.handleKeyUpdate(m)
+	case *newSessionTicketMsgTLS13: return c.handleNewSessionTicket(m)
+	case *keyUpdateMsg: return c.handleKeyUpdate(m)
 	}
 	// The QUIC layer is supposed to treat an unexpected post-handshake
 	// CertificateRequest as a QUIC-level PROTOCOL_VIOLATION error (RFC 9001,
@@ -1200,9 +1235,8 @@ func (c *Conn) handleKeyUpdate(keyUpdate *keyUpdateMsg) (rerr error) {
 		c.setWriteTrafficSecret(cipherSuite1, QUICEncryptionLevelInitial, newSecret1)
 	}
 	newSecret2 := cipherSuite1.nextTrafficSecret(c.in.trafficSecret)
-	if err := c.setReadTrafficSecret(cipherSuite1, QUICEncryptionLevelInitial, newSecret2); err != nil {
-		return err
-	}
+	if err := c.setReadTrafficSecret(cipherSuite1, QUICEncryptionLevelInitial, newSecret2);
+		err != nil { return err }
 	return nil
 }
 
@@ -1235,7 +1269,10 @@ func (c *Conn) Read(b []byte) (rn int32, rerr error) {
 	// until its next read, by which time a client goroutine might have already
 	// tried to reuse the HTTP connection for a new request.
 	// See https://golang.org/cl/76400046 and https://golang.org/issue/3514
-	if n != 0 && c.input.Len() == 0 && c.rawInput.Len() > 0 && recordType(c.rawInput.Bytes()[0]) == recordTypeAlert {
+	if n != 0 &&
+		c.input.Len() == 0 &&
+		c.rawInput.Len() > 0 &&
+		recordType(c.rawInput.Bytes()[0]) == recordTypeAlert {
 		if err := c.readRecord(); err != nil {
 			return n, err // will be io.EOF on closeNotify
 		}
@@ -1394,9 +1431,8 @@ func (c *Conn) handshakeContext(ctx context.Context) (ret error) {
 			// Provide the 1-RTT read secret now that the handshake is complete.
 			// The QUIC layer MUST NOT decrypt 1-RTT packets prior to completing
 			// the handshake (RFC 9001, Section 5.7).
-			if err := c.quicSetReadSecret(QUICEncryptionLevelApplication, c.cipherSuite, c.in.trafficSecret); err != nil {
-				return err
-			}
+			if err := c.quicSetReadSecret(QUICEncryptionLevelApplication, c.cipherSuite, c.in.trafficSecret);
+				err != nil { return err }
 		} else {
 			a, ok := c.out.err.(alert)
 			if !ok { a = alertInternalError }
@@ -1472,7 +1508,13 @@ func (c *Conn) VerifyHostname(host []byte) (rerr error) {
 // level. If being called at the same time as setWriteTrafficSecret, the caller
 // must ensure the call to setWriteTrafficSecret happens first so any alerts are
 // sent at the write level.
-func (c *Conn) setReadTrafficSecret(suite *cipherSuiteTLS13, level QUICEncryptionLevel, secret []byte) (rerr error) {
+func (c *Conn) setReadTrafficSecret(
+	suite *cipherSuiteTLS13,
+	level QUICEncryptionLevel,
+	secret []byte,
+) (
+	rerr error,
+) {
 	// Ensure that there are no buffered handshake messages before changing the
 	// read keys, since that can cause messages to be parsed that were encrypted
 	// using old keys which are no longer appropriate.
@@ -1488,6 +1530,8 @@ func (c *Conn) setReadTrafficSecret(suite *cipherSuiteTLS13, level QUICEncryptio
 // level. If being called at the same time as setReadTrafficSecret, the caller
 // must ensure the call to setWriteTrafficSecret happens first so any alerts are
 // sent at the write level.
-func (c *Conn) setWriteTrafficSecret(suite *cipherSuiteTLS13, level QUICEncryptionLevel, secret []byte) {
-	c.out.setTrafficSecret(suite, level, secret)
-}
+func (c *Conn) setWriteTrafficSecret(
+	suite *cipherSuiteTLS13,
+	level QUICEncryptionLevel,
+	secret []byte,
+) { c.out.setTrafficSecret(suite, level, secret) }

@@ -102,7 +102,6 @@ type Client struct{
 type _defaultClientDoneState struct{ done bool }
 
 _defaultClientDone = &_defaultClientDoneState{}
-
 _defaultClientVal *Client
 
 // DefaultClient returns the default [Client] used by [Get], [Head], and [Post].
@@ -151,7 +150,13 @@ type RoundTripper interface{ RoundTrip(*Request) (*Response, error) }
 // refererForURL returns a referer without any authentication info or an empty
 // string if lastReq scheme is https and newReq scheme is http.
 // If the referer was explicitly set, then it will continue to be used.
-func refererForURL(lastReq *url.URL, newReq *url.URL, explicitRef string) (rs string) {
+func refererForURL(
+	lastReq *url.URL,
+	newReq *url.URL,
+	explicitRef string,
+) (
+	rs string,
+) {
 	// https://tools.ietf.org/html/rfc7231#section-5.5.2 "Clients SHOULD NOT
 	// include a Referer header field in a (non-secure) HTTP request if the
 	// referring page was transferred with a secure protocol."
@@ -170,7 +175,14 @@ func refererForURL(lastReq *url.URL, newReq *url.URL, explicitRef string) (rs st
 }
 
 // didTimeout is non-nil only if err != nil.
-func (c *Client) send(req *Request, deadline time.Time) (resp *Response, cs *cancelState, err error) {
+func (c *Client) send(
+	req *Request,
+	deadline time.Time,
+) (
+	resp *Response,
+	cs *cancelState,
+	err error,
+) {
 	if c.Jar != nil {
 		for _, cookie := range c.Jar.Cookies(req.URL) { req.AddCookie(cookie) }
 	}
@@ -207,7 +219,15 @@ func forkRequest(reqp **Request, ireq *Request) {
 	}
 }
 
-func send(ireq *Request, rt RoundTripper, deadline time.Time) (resp *Response, cs *cancelState, err error) {
+func send(
+	ireq *Request,
+	rt RoundTripper,
+	deadline time.Time,
+) (
+	resp *Response,
+	cs *cancelState,
+	err error,
+) {
 	req := ireq // req is either the original request, or a modified fork
 	if rt == nil {
 		req.closeBody()
@@ -305,8 +325,7 @@ func knownRoundTripperImpl(rt RoundTripper, req *Request) (rok bool) {
 			return knownRoundTripperImpl(altRT, req)
 		}
 		return true
-	case *http2Transport, http2noDialH2RoundTripper:
-		return true
+	case *http2Transport, http2noDialH2RoundTripper: return true
 	}
 	// Moxie: removed reflect-based heuristic for external http2.Transport.
 	// The bundled http2 types are handled in the type switch above.
@@ -368,18 +387,19 @@ func (c *cancelState) didTimeout() (ok bool) {
 // be an immediately-invoked closure over all of this state.
 func (c *cancelState) run(initialReqCancel <-chan struct{}) {
 	select {
-	case <-initialReqCancel:
-		c.doCancel()
-		c.timer.Stop()
-	case <-c.timer.C:
-		c.timedOut = true
-		c.doCancel()
-	case <-c.stopTimerCh:
-		c.timer.Stop()
+	case <-initialReqCancel: c.doCancel(); c.timer.Stop()
+	case <-c.timer.C: c.timedOut = true; c.doCancel()
+	case <-c.stopTimerCh: c.timer.Stop()
 	}
 }
 
-func setRequestCancel(req *Request, rt RoundTripper, deadline time.Time) (cs *cancelState) {
+func setRequestCancel(
+	req *Request,
+	rt RoundTripper,
+	deadline time.Time,
+) (
+	cs *cancelState,
+) {
 	cs = &cancelState{req: req, rt: rt, deadline: deadline}
 	if deadline.IsZero() { return cs }
 	knownTransport := knownRoundTripperImpl(rt, req)
@@ -487,7 +507,15 @@ func (c *Client) checkRedirect(req *Request, via []*Request) (rerr error) {
 
 // redirectBehavior describes what should happen when the client encounters a
 // 3xx status code from the server.
-func redirectBehavior(reqMethod string, resp *Response, ireq *Request) (redirectMethod string, shouldRedirect bool, includeBody bool) {
+func redirectBehavior(
+	reqMethod string,
+	resp *Response,
+	ireq *Request,
+) (
+	redirectMethod string,
+	shouldRedirect bool,
+	includeBody bool,
+) {
 	switch resp.StatusCode {
 	case 301, 302, 303:
 		redirectMethod = reqMethod
@@ -562,7 +590,10 @@ func (c *Client) Do(req *Request) (rresponse *Response, rerr error) {
 func (c *Client) do(req *Request) (retres *Response, reterr error) {
 	if req.URL == nil {
 		req.closeBody()
-		return nil, &url.Error{Op: urlErrorOp(req.Method), Err: errors.New("http: nil Request.URL")}
+		return nil, &url.Error{
+			Op: urlErrorOp(req.Method),
+			Err: errors.New("http: nil Request.URL"),
+		}
 	}
 	_ = *c // panic early if c is nil; see go.dev/issue/53521
 	var (
@@ -602,7 +633,15 @@ func (c *Client) do(req *Request) (retres *Response, reterr error) {
 				}
 			}
 			ireq := reqs[0]
-			req = &Request{Method: redirectMethod, Response: resp, URL: u, Header: Header{}, Host: host, Cancel: ireq.Cancel, ctx: ireq.ctx}
+			req = &Request{
+				Method: redirectMethod,
+				Response: resp,
+				URL: u,
+				Header: Header{},
+				Host: host,
+				Cancel: ireq.Cancel,
+				ctx: ireq.ctx,
+			}
 			if includeBody && ireq.GetBody != nil {
 				req.Body, er2 = ireq.GetBody.getBody()
 				if er2 != nil {
@@ -624,9 +663,8 @@ func (c *Client) do(req *Request) (retres *Response, reterr error) {
 			hcopy.copyHeaders(req, stripSensitiveHeaders)
 			// Add the Referer header from the most recent request URL to the
 			// new one, if it's not https->http:
-			if ref := refererForURL(reqs[len(reqs) - 1].URL, req.URL, req.Header.Get("Referer")); ref != "" {
-				req.Header.Set("Referer", ref)
-			}
+			if ref := refererForURL(reqs[len(reqs) - 1].URL, req.URL, req.Header.Get("Referer"));
+				ref != "" { req.Header.Set("Referer", ref) }
 			er2 = c.checkRedirect(req, reqs)
 			// Sentinel error to let users select the previous response, without
 			// closing its body. See Issue 10069.
@@ -636,7 +674,8 @@ func (c *Client) do(req *Request) (retres *Response, reterr error) {
 			// re-used. No need to check for errors: if it fails, the Transport
 			// won't reuse it anyway.
 			var maxBodySlurpSize int64 = 2 << 10
-			if resp.ContentLength == -1 || resp.ContentLength <= maxBodySlurpSize {
+			if resp.ContentLength == -1 ||
+				resp.ContentLength <= maxBodySlurpSize {
 				io.CopyN(io.Discard(), resp.Body, maxBodySlurpSize)
 			}
 			resp.Body.Close()
@@ -657,7 +696,9 @@ func (c *Client) do(req *Request) (retres *Response, reterr error) {
 			// c.send() always closes req.Body
 			reqBodyClosed = true
 			if !deadline.IsZero() && cs.didTimeout() {
-				err = &timeoutError{err.String() | " (Client.Timeout exceeded while awaiting headers)"}
+				err = &timeoutError{
+					err.String() | " (Client.Timeout exceeded while awaiting headers)",
+				}
 			}
 			return nil, doURLError(reqBodyClosed, req, resp, reqs, err)
 		}
@@ -676,7 +717,15 @@ func (c *Client) do(req *Request) (retres *Response, reterr error) {
 // doURLError builds the *url.Error handed back for a failed request, closing
 // the request body unless c.send already closed it. The state it reads lives in
 // do's frame, so it arrives as parameters.
-func doURLError(reqBodyClosed bool, req *Request, resp *Response, reqs []*Request, err error) (rerr error) {
+func doURLError(
+	reqBodyClosed bool,
+	req *Request,
+	resp *Response,
+	reqs []*Request,
+	err error,
+) (
+	rerr error,
+) {
 	// the body may have been closed already by c.send()
 	if !reqBodyClosed { req.closeBody() }
 	var urlStr string
@@ -774,9 +823,14 @@ func defaultCheckRedirect(req *Request, via []*Request) (rerr error) {
 //
 // To make a request with a specified context.Context, use
 // [NewRequestWithContext] and DefaultClient.Do.
-func Post(urlStr string, contentType string, bodyReader io.Reader) (resp *Response, err error) {
-	return DefaultClient().Post(urlStr, contentType, bodyReader)
-}
+func Post(
+	urlStr string,
+	contentType string,
+	bodyReader io.Reader,
+) (
+	resp *Response,
+	err error,
+) { return DefaultClient().Post(urlStr, contentType, bodyReader) }
 
 // Post issues a POST to the specified URL.
 //
@@ -791,7 +845,14 @@ func Post(urlStr string, contentType string, bodyReader io.Reader) (resp *Respon
 //
 // See the [Client.Do] method documentation for details on how redirects are
 // handled.
-func (c *Client) Post(urlStr string, contentType string, bodyReader io.Reader) (resp *Response, err error) {
+func (c *Client) Post(
+	urlStr string,
+	contentType string,
+	bodyReader io.Reader,
+) (
+	resp *Response,
+	err error,
+) {
 	req, err := NewRequest("POST", urlStr, bodyReader)
 	if err != nil { return nil, err }
 	req.Header.Set("Content-Type", contentType)
@@ -832,7 +893,13 @@ func PostForm(urlStr string, data url.Values) (resp *Response, err error) {
 //
 // To make a request with a specified context.Context, use
 // [NewRequestWithContext] and Client.Do.
-func (c *Client) PostForm(urlStr string, data url.Values) (resp *Response, err error) {
+func (c *Client) PostForm(
+	urlStr string,
+	data url.Values,
+) (
+	resp *Response,
+	err error,
+) {
 	return c.Post(urlStr, "application/x-www-form-urlencoded", bytes.NewReader(data.Encode()))
 }
 
@@ -889,7 +956,9 @@ func (b *cancelTimerBody) Read(p []byte) (n int32, err error) {
 	if err == nil { return n, nil }
 	if err == io.EOF { return n, err }
 	if b.cs.didTimeout() {
-		err = &timeoutError{err.String() | " (Client.Timeout or context cancellation while reading body)"}
+		err = &timeoutError{
+			err.String() | " (Client.Timeout or context cancellation while reading body)",
+		}
 	}
 	return n, err
 }

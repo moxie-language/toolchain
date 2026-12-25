@@ -26,7 +26,6 @@ defaultTCPKeepAliveCount = 9
 // available, but not with dialers.
 // See go.dev/issue/56539
 defaultMPTCPEnabledListen = true
-
 defaultMPTCPEnabledDial = false
 
 // mptcpStatusDial is a tristate for Multipath TCP on clients, see
@@ -42,10 +41,8 @@ enum (
 
 func (m *mptcpStatusDial) get() (rok bool) {
 	switch *m {
-	case mptcpEnabledDial:
-		return true
-	case mptcpDisabledDial:
-		return false
+	case mptcpEnabledDial: return true
+	case mptcpDisabledDial: return false
 	}
 	return defaultMPTCPEnabledDial
 }
@@ -67,10 +64,8 @@ enum (
 
 func (m *mptcpStatusListen) get() (rok bool) {
 	switch *m {
-	case mptcpEnabledListen:
-		return true
-	case mptcpDisabledListen:
-		return false
+	case mptcpEnabledListen: return true
+	case mptcpDisabledListen: return false
 	}
 	return defaultMPTCPEnabledListen
 }
@@ -187,7 +182,12 @@ func minNonzeroTime(a time.Time, b time.Time) (rtime time.Time) {
 // - now+Timeout - d.Deadline - the context's deadline
 //
 // Or zero, if none of Timeout, Deadline, or context's deadline is set.
-func (d *Dialer) deadline(ctx context.Context, now time.Time) (earliest time.Time) {
+func (d *Dialer) deadline(
+	ctx context.Context,
+	now time.Time,
+) (
+	earliest time.Time,
+) {
 	if d.Timeout != 0 {
 		// including negative, for historical reasons
 		earliest = now.Add(d.Timeout)
@@ -203,7 +203,14 @@ func (d *Dialer) resolver() (rresolver *Resolver) {
 
 // partialDeadline returns the deadline to use for a single address, when
 // multiple addresses are pending.
-func partialDeadline(now time.Time, deadline time.Time, addrsRemaining int32) (rtime time.Time, rerr error) {
+func partialDeadline(
+	now time.Time,
+	deadline time.Time,
+	addrsRemaining int32,
+) (
+	rtime time.Time,
+	rerr error,
+) {
 	if deadline.IsZero() { return deadline, nil }
 	timeRemaining := deadline.Sub(now)
 	if timeRemaining <= 0 { return time.Time{}, errTimeout() }
@@ -225,7 +232,15 @@ func (d *Dialer) fallbackDelay() (rduration time.Duration) {
 	}
 }
 
-func parseNetwork(ctx context.Context, network string, needsProto bool) (afnet string, proto int32, err error) {
+func parseNetwork(
+	ctx context.Context,
+	network string,
+	needsProto bool,
+) (
+	afnet string,
+	proto int32,
+	err error,
+) {
 	i2 := bytealg.LastIndexByteString(network, ':')
 	if i2 < 0 {
 		// no colon
@@ -235,8 +250,7 @@ func parseNetwork(ctx context.Context, network string, needsProto bool) (afnet s
 		case "ip", "ip4", "ip6":
 			if needsProto { return "", 0, UnknownNetworkError(network) }
 		case "unix", "unixgram", "unixpacket":
-		default:
-			return "", 0, UnknownNetworkError(network)
+		default: return "", 0, UnknownNetworkError(network)
 		}
 		return network, 0, nil
 	}
@@ -256,7 +270,16 @@ func parseNetwork(ctx context.Context, network string, needsProto bool) (afnet s
 
 // resolveAddrList resolves addr using hint and returns a list of addresses. The
 // result contains at least one address when error is nil.
-func (r *Resolver) resolveAddrList(ctx context.Context, op string, network string, addr string, hint Addr) (raddrList []Addr, rerr error) {
+func (r *Resolver) resolveAddrList(
+	ctx context.Context,
+	op string,
+	network string,
+	addr string,
+	hint Addr,
+) (
+	raddrList []Addr,
+	rerr error,
+) {
 	afnet, _, err3 := parseNetwork(ctx, network, true)
 	if err3 != nil { return nil, err3 }
 	if op == "dial" && addr == "" { return nil, errMissingAddress }
@@ -265,7 +288,10 @@ func (r *Resolver) resolveAddrList(ctx context.Context, op string, network strin
 		addr2, err1 := ResolveUnixAddr(afnet, addr)
 		if err1 != nil { return nil, err1 }
 		if op == "dial" && hint != nil && addr2.Network() != hint.Network() {
-			return nil, &AddrError{Err: "mismatched local address type", Addr: hint.String()}
+			return nil, &AddrError{
+				Err: "mismatched local address type",
+				Addr: hint.String(),
+			}
 		}
 		return []Addr{addr2}, nil
 	}
@@ -278,41 +304,41 @@ func (r *Resolver) resolveAddrList(ctx context.Context, op string, network strin
 		wildcard bool
 	)
 	switch hintV := hint.(type) {
-	case *TCPAddr:
-		tcp = hintV
-		wildcard = tcp.isWildcard()
-	case *UDPAddr:
-		udp = hintV
-		wildcard = udp.isWildcard()
-	case *IPAddr:
-		ip = hintV
-		wildcard = ip.isWildcard()
+	case *TCPAddr: tcp = hintV; wildcard = tcp.isWildcard()
+	case *UDPAddr: udp = hintV; wildcard = udp.isWildcard()
+	case *IPAddr: ip = hintV; wildcard = ip.isWildcard()
 	}
 	naddrs := resize(addrs, 0)
 	for _, addr3 := range addrs {
 		if addr3.Network() != hint.Network() {
-			return nil, &AddrError{Err: "mismatched local address type", Addr: hint.String()}
+			return nil, &AddrError{
+				Err: "mismatched local address type",
+				Addr: hint.String(),
+			}
 		}
 		switch addr1 := addr3.(type) {
 		case *TCPAddr:
-			if !wildcard && !addr1.isWildcard() && !ipMatchAddrFamily(addr1.IP, tcp.IP) {
-				continue
-			}
+			if !wildcard &&
+				!addr1.isWildcard() &&
+				!ipMatchAddrFamily(addr1.IP, tcp.IP) { continue }
 			naddrs = push(naddrs, addr1)
 		case *UDPAddr:
-			if !wildcard && !addr1.isWildcard() && !ipMatchAddrFamily(addr1.IP, udp.IP) {
-				continue
-			}
+			if !wildcard &&
+				!addr1.isWildcard() &&
+				!ipMatchAddrFamily(addr1.IP, udp.IP) { continue }
 			naddrs = push(naddrs, addr1)
 		case *IPAddr:
-			if !wildcard && !addr1.isWildcard() && !ipMatchAddrFamily(addr1.IP, ip.IP) {
-				continue
-			}
+			if !wildcard &&
+				!addr1.isWildcard() &&
+				!ipMatchAddrFamily(addr1.IP, ip.IP) { continue }
 			naddrs = push(naddrs, addr1)
 		}
 	}
 	if len(naddrs) == 0 {
-		return nil, &AddrError{Err: errNoSuitableAddress.String(), Addr: hint.String()}
+		return nil, &AddrError{
+			Err: errNoSuitableAddress.String(),
+			Addr: hint.String(),
+		}
 	}
 	return naddrs, nil
 }
@@ -386,7 +412,14 @@ func Dial(network string, address string) (rconn Conn, rerr error) {
 // is given an appropriate fraction of the time to connect.
 //
 // See func Dial for a description of the network and address parameters.
-func DialTimeout(network string, address string, timeout time.Duration) (rconn Conn, rerr error) {
+func DialTimeout(
+	network string,
+	address string,
+	timeout time.Duration,
+) (
+	rconn Conn,
+	rerr error,
+) {
 	d := Dialer{Timeout: timeout}
 	return d.Dial(network, address)
 }
@@ -420,7 +453,14 @@ func (d *Dialer) Dial(network string, address string) (rconn Conn, rerr error) {
 // trying the next one.
 //
 // See func [Dial] for a description of the network and address parameters.
-func (d *Dialer) DialContext(ctx context.Context, network string, address string) (rconn Conn, rerr error) {
+func (d *Dialer) DialContext(
+	ctx context.Context,
+	network string,
+	address string,
+) (
+	rconn Conn,
+	rerr error,
+) {
 	if ctx == nil { panic("nil context") }
 	deadline := d.deadline(ctx, time.Now())
 	if !deadline.IsZero() {
@@ -435,8 +475,7 @@ func (d *Dialer) DialContext(ctx context.Context, network string, address string
 		defer cancel.Cancel()
 		// Moxie: no goroutines. Check oldCancel synchronously.
 		select {
-		case <-oldCancel:
-			cancel.Cancel()
+		case <-oldCancel: cancel.Cancel()
 		default:
 		}
 		ctx = subCtx
@@ -445,7 +484,13 @@ func (d *Dialer) DialContext(ctx context.Context, network string, address string
 	// hang one on - so there is no nettrace to shadow during resolve.
 	addrs, err := d.resolver().resolveAddrList(ctx, "dial", network, address, d.LocalAddr)
 	if err != nil {
-		return nil, &OpError{Op: "dial", Net: network, Source: nil, Addr: nil, Err: err}
+		return nil, &OpError{
+			Op: "dial",
+			Net: network,
+			Source: nil,
+			Addr: nil,
+			Err: err,
+		}
 	}
 	sd := &sysDialer{Dialer: *d, network: network, address: address}
 	var primaries, fallbacks []Addr
@@ -457,7 +502,14 @@ func (d *Dialer) DialContext(ctx context.Context, network string, address string
 
 // dialParallel tries primaries first, then fallbacks.
 // Moxie: no goroutines, so sequential instead of racing.
-func (sd *sysDialer) dialParallel(ctx context.Context, primaries []Addr, fallbacks []Addr) (rconn Conn, rerr error) {
+func (sd *sysDialer) dialParallel(
+	ctx context.Context,
+	primaries []Addr,
+	fallbacks []Addr,
+) (
+	rconn Conn,
+	rerr error,
+) {
 	c, err := sd.dialSerial(ctx, primaries)
 	if err == nil { return c, nil }
 	if len(fallbacks) == 0 { return nil, err }
@@ -466,12 +518,24 @@ func (sd *sysDialer) dialParallel(ctx context.Context, primaries []Addr, fallbac
 
 // dialSerial connects to a list of addresses in sequence, returning either the
 // first successful connection, or the first error.
-func (sd *sysDialer) dialSerial(ctx context.Context, ras []Addr) (rconn Conn, rerr error) {
+func (sd *sysDialer) dialSerial(
+	ctx context.Context,
+	ras []Addr,
+) (
+	rconn Conn,
+	rerr error,
+) {
 	var firstErr error // The error from the first address is most relevant.
 	for i, ra := range ras {
 		select {
 		case <-ctx.Done():
-			return nil, &OpError{Op: "dial", Net: sd.network, Source: sd.LocalAddr, Addr: ra, Err: mapErr(ctx.Err())}
+			return nil, &OpError{
+				Op: "dial",
+				Net: sd.network,
+				Source: sd.LocalAddr,
+				Addr: ra,
+				Err: mapErr(ctx.Err()),
+			}
 		default:
 		}
 		dialCtx := ctx
@@ -480,7 +544,13 @@ func (sd *sysDialer) dialSerial(ctx context.Context, ras []Addr) (rconn Conn, re
 			if err1 != nil {
 				// Ran out of time.
 				if firstErr == nil {
-					firstErr = &OpError{Op: "dial", Net: sd.network, Source: sd.LocalAddr, Addr: ra, Err: err1}
+					firstErr = &OpError{
+						Op: "dial",
+						Net: sd.network,
+						Source: sd.LocalAddr,
+						Addr: ra,
+						Err: err1,
+					}
 				}
 				break
 			}
@@ -495,14 +565,26 @@ func (sd *sysDialer) dialSerial(ctx context.Context, ras []Addr) (rconn Conn, re
 		if firstErr == nil { firstErr = err2 }
 	}
 	if firstErr == nil {
-		firstErr = &OpError{Op: "dial", Net: sd.network, Source: nil, Addr: nil, Err: errMissingAddress}
+		firstErr = &OpError{
+			Op: "dial",
+			Net: sd.network,
+			Source: nil,
+			Addr: nil,
+			Err: errMissingAddress,
+		}
 	}
 	return nil, firstErr
 }
 
 // dialSingle attempts to establish and returns a single connection to the
 // destination address.
-func (sd *sysDialer) dialSingle(ctx context.Context, ra Addr) (c Conn, err error) {
+func (sd *sysDialer) dialSingle(
+	ctx context.Context,
+	ra Addr,
+) (
+	c Conn,
+	err error,
+) {
 	la := sd.LocalAddr
 	switch raV := ra.(type) {
 	case *TCPAddr:
@@ -523,11 +605,20 @@ func (sd *sysDialer) dialSingle(ctx context.Context, ra Addr) (c Conn, err error
 		var unixLA *UnixAddr
 		if okv, okok := la.(*UnixAddr); okok { unixLA = okv }
 		c, err = sd.dialUnix(ctx, unixLA, raV)
-	default:
-		return nil, &OpError{Op: "dial", Net: sd.network, Source: la, Addr: raV, Err: &AddrError{Err: "unexpected address type", Addr: sd.address}}
+	default: return nil, &OpError{Op: "dial", Net: sd.network, Source: la, Addr: raV, Err: &AddrError{
+		Err: "unexpected address type",
+		Addr: sd.address,
+	}}
 	}
 	if err != nil {
-		return nil, &OpError{Op: "dial", Net: sd.network, Source: la, Addr: ra, Err: err} // c is non-nil interface containing nil pointer
+		return nil, &OpError{
+			Op: "dial",
+			Net: sd.network,
+			Source: la,
+			Addr: ra,
+			Err: err,
+		}
+		// c is non-nil interface containing nil pointer
 	}
 	return c, nil
 }
@@ -595,10 +686,23 @@ func (lc *ListenConfig) SetMultipathTCP(use bool) { lc.mptcpStatus.set(use) }
 //
 // The ctx argument is used while resolving the address on which to listen; it
 // does not affect the returned Listener.
-func (lc *ListenConfig) Listen(ctx context.Context, network string, address string) (rlistener Listener, rerr error) {
+func (lc *ListenConfig) Listen(
+	ctx context.Context,
+	network string,
+	address string,
+) (
+	rlistener Listener,
+	rerr error,
+) {
 	addrs, err := DefaultResolver().resolveAddrList(ctx, "listen", network, address, nil)
 	if err != nil {
-		return nil, &OpError{Op: "listen", Net: network, Source: nil, Addr: nil, Err: err}
+		return nil, &OpError{
+			Op: "listen",
+			Net: network,
+			Source: nil,
+			Addr: nil,
+			Err: err,
+		}
 	}
 	sl := &sysListener{ListenConfig: *lc, network: network, address: address}
 	var l Listener
@@ -608,13 +712,21 @@ func (lc *ListenConfig) Listen(ctx context.Context, network string, address stri
 		if sl.MultipathTCP() { l, err = sl.listenMPTCP(ctx, laV) } else {
 			l, err = sl.listenTCP(ctx, laV)
 		}
-	case *UnixAddr:
-		l, err = sl.listenUnix(ctx, laV)
-	default:
-		return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: laV, Err: &AddrError{Err: "unexpected address type", Addr: address}}
+	case *UnixAddr: l, err = sl.listenUnix(ctx, laV)
+	default: return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: laV, Err: &AddrError{
+		Err: "unexpected address type",
+		Addr: address,
+	}}
 	}
 	if err != nil {
-		return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: la, Err: err} // l is non-nil interface containing nil pointer
+		return nil, &OpError{
+			Op: "listen",
+			Net: sl.network,
+			Source: nil,
+			Addr: la,
+			Err: err,
+		}
+		// l is non-nil interface containing nil pointer
 	}
 	return l, nil
 }
@@ -626,26 +738,45 @@ func (lc *ListenConfig) Listen(ctx context.Context, network string, address stri
 //
 // The ctx argument is used while resolving the address on which to listen; it
 // does not affect the returned PacketConn.
-func (lc *ListenConfig) ListenPacket(ctx context.Context, network string, address string) (rpacketConn PacketConn, rerr error) {
+func (lc *ListenConfig) ListenPacket(
+	ctx context.Context,
+	network string,
+	address string,
+) (
+	rpacketConn PacketConn,
+	rerr error,
+) {
 	addrs, err := DefaultResolver().resolveAddrList(ctx, "listen", network, address, nil)
 	if err != nil {
-		return nil, &OpError{Op: "listen", Net: network, Source: nil, Addr: nil, Err: err}
+		return nil, &OpError{
+			Op: "listen",
+			Net: network,
+			Source: nil,
+			Addr: nil,
+			Err: err,
+		}
 	}
 	sl := &sysListener{ListenConfig: *lc, network: network, address: address}
 	var c PacketConn
 	la := addrListFirst(addrs, isIPv4)
 	switch laV := la.(type) {
-	case *UDPAddr:
-		c, err = sl.listenUDP(ctx, laV)
-	case *IPAddr:
-		c, err = sl.listenIP(ctx, laV)
-	case *UnixAddr:
-		c, err = sl.listenUnixgram(ctx, laV)
-	default:
-		return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: laV, Err: &AddrError{Err: "unexpected address type", Addr: address}}
+	case *UDPAddr: c, err = sl.listenUDP(ctx, laV)
+	case *IPAddr: c, err = sl.listenIP(ctx, laV)
+	case *UnixAddr: c, err = sl.listenUnixgram(ctx, laV)
+	default: return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: laV, Err: &AddrError{
+		Err: "unexpected address type",
+		Addr: address,
+	}}
 	}
 	if err != nil {
-		return nil, &OpError{Op: "listen", Net: sl.network, Source: nil, Addr: la, Err: err} // c is non-nil interface containing nil pointer
+		return nil, &OpError{
+			Op: "listen",
+			Net: sl.network,
+			Source: nil,
+			Addr: la,
+			Err: err,
+		}
+		// c is non-nil interface containing nil pointer
 	}
 	return c, nil
 }
@@ -696,7 +827,13 @@ func Listen(network string, address string) (rlistener Listener, rerr error) {
 //
 // ListenPacket uses context.Background internally; to specify the context, use
 // [ListenConfig.ListenPacket].
-func ListenPacket(network string, address string) (rpacketConn PacketConn, rerr error) {
+func ListenPacket(
+	network string,
+	address string,
+) (
+	rpacketConn PacketConn,
+	rerr error,
+) {
 	var lc ListenConfig
 	return lc.ListenPacket(context.Background(), network, address)
 }

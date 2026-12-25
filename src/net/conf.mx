@@ -79,7 +79,6 @@ enum (
 type confDoneState struct{ done bool }
 
 confDone = &confDoneState{}
-
 confVal *resolverConf
 
 // systemConf returns the machine's network configuration.
@@ -158,15 +157,16 @@ func initConfVal() {
 	}
 	// The remaining checks are specific to Unix systems.
 	switch runtime.GOOS {
-	case "js":
-		return
+	case "js": return
 	}
 	// If any environment-specified resolver options are specified, prefer the
 	// cgo resolver.
 	// Note that LOCALDOMAIN can change behavior merely by being specified with
 	// the empty string.
 	_, localDomainDefined := os.LookupEnv("LOCALDOMAIN")
-	if localDomainDefined || os.Getenv("RES_OPTIONS") != "" || os.Getenv("HOSTALIASES") != "" {
+	if localDomainDefined ||
+		os.Getenv("RES_OPTIONS") != "" ||
+		os.Getenv("HOSTALIASES") != "" {
 		confVal.preferCgo = true
 		return
 	}
@@ -187,7 +187,13 @@ func (c *resolverConf) mustUseGoResolver(r *Resolver) (rok bool) {
 // addrLookupOrder determines which strategy to use to resolve addresses.
 // The provided Resolver is optional. nil means to not consider its options.
 // It also returns dnsConfig when it was used to determine the lookup order.
-func (c *resolverConf) addrLookupOrder(r *Resolver, addr []byte) (ret hostLookupOrder, dnsConf *dnsConfig) {
+func (c *resolverConf) addrLookupOrder(
+	r *Resolver,
+	addr []byte,
+) (
+	ret hostLookupOrder,
+	dnsConf *dnsConfig,
+) {
 	if c.dnsDebugLevel > 1 {
 		defer debugLookupOrder("addrLookupOrder", addr, &ret)
 	}
@@ -197,14 +203,26 @@ func (c *resolverConf) addrLookupOrder(r *Resolver, addr []byte) (ret hostLookup
 // hostLookupOrder determines which strategy to use to resolve hostname.
 // The provided Resolver is optional. nil means to not consider its options.
 // It also returns dnsConfig when it was used to determine the lookup order.
-func (c *resolverConf) hostLookupOrder(r *Resolver, hostname []byte) (ret hostLookupOrder, dnsConf *dnsConfig) {
+func (c *resolverConf) hostLookupOrder(
+	r *Resolver,
+	hostname []byte,
+) (
+	ret hostLookupOrder,
+	dnsConf *dnsConfig,
+) {
 	if c.dnsDebugLevel > 1 {
 		defer debugLookupOrder("hostLookupOrder", hostname, &ret)
 	}
 	return c.lookupOrder(r, hostname)
 }
 
-func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookupOrder, dnsConf *dnsConfig) {
+func (c *resolverConf) lookupOrder(
+	r *Resolver,
+	hostname []byte,
+) (
+	ret hostLookupOrder,
+	dnsConf *dnsConfig,
+) {
 	// fallbackOrder is the order we return if we can't figure it out.
 	var fallbackOrder hostLookupOrder
 	var canUseCgo bool
@@ -222,7 +240,8 @@ func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookup
 		return hostLookupCgo, nil
 	} else {
 		// Neither resolver was explicitly requested and we have no preference.
-		if bytealg.IndexByteString(hostname, '\\') != -1 || bytealg.IndexByteString(hostname, '%') != -1 {
+		if bytealg.IndexByteString(hostname, '\\') != -1 ||
+			bytealg.IndexByteString(hostname, '%') != -1 {
 			// Don't deal with special form hostnames with backslashes or '%'.
 			return hostLookupCgo, nil
 		}
@@ -236,7 +255,10 @@ func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookup
 	// If we do figure out the order, return something other than fallbackOrder
 	// to use the Go resolver with that order.
 	dnsConf = getSystemDNSConfig()
-	if canUseCgo && dnsConf.err != nil && !errors.Is(dnsConf.err, fs.ErrNotExist) && !errors.Is(dnsConf.err, fs.ErrPermission) {
+	if canUseCgo &&
+		dnsConf.err != nil &&
+		!errors.Is(dnsConf.err, fs.ErrNotExist) &&
+		!errors.Is(dnsConf.err, fs.ErrPermission) {
 		// We can't read the resolv.conf file, so use cgo if we can.
 		return hostLookupCgo, dnsConf
 	}
@@ -281,9 +303,9 @@ func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookup
 			case hostname != "" && src.source == "myhostname":
 				// Let the cgo resolver handle myhostname if we are looking up
 				// the local hostname.
-				if isLocalhost(hostname) || isGateway(hostname) || isOutbound(hostname) {
-					return hostLookupCgo, dnsConf
-				}
+				if isLocalhost(hostname) ||
+					isGateway(hostname) ||
+					isOutbound(hostname) { return hostLookupCgo, dnsConf }
 				hn, err := os.Hostname()
 				if err != nil || stringsEqualFold(hostname, hn) {
 					return hostLookupCgo, dnsConf
@@ -309,17 +331,14 @@ func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookup
 						return hostLookupCgo, dnsConf
 					}
 					haveMDNSAllow = err == nil
-				case mdnsAssumeExists:
-					haveMDNSAllow = true
-				case mdnsAssumeDoesNotExist:
-					haveMDNSAllow = false
+				case mdnsAssumeExists: haveMDNSAllow = true
+				case mdnsAssumeDoesNotExist: haveMDNSAllow = false
 				}
 				if haveMDNSAllow { return hostLookupCgo, dnsConf }
 				continue
-			default:
-				// Some source we don't know how to deal with.
-				return hostLookupCgo, dnsConf
+			default: return hostLookupCgo, dnsConf
 			}
+			// Some source we don't know how to deal with.
 		}
 		if !hasDNSSourceChecked {
 			hasDNSSourceChecked = true
@@ -345,10 +364,8 @@ func (c *resolverConf) lookupOrder(r *Resolver, hostname []byte) (ret hostLookup
 		if first == "files" { return hostLookupFilesDNS, dnsConf } else {
 			return hostLookupDNSFiles, dnsConf
 		}
-	case filesSource:
-		return hostLookupFiles, dnsConf
-	case dnsSource:
-		return hostLookupDNS, dnsConf
+	case filesSource: return hostLookupFiles, dnsConf
+	case dnsSource: return hostLookupDNS, dnsConf
 	}
 	// Something weird. Fallback to the default.
 	return fallbackOrder, dnsConf

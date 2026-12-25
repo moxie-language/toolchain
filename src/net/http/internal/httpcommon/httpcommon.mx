@@ -58,9 +58,7 @@ func asciiToLower(s string) (lowered string, ok bool) {
 type commonBuildDoneState struct{ done bool }
 
 commonBuildDone = &commonBuildDoneState{}
-
 commonLowerHeader map[string]string // Go-Canonical-Case -> lower-case
-
 commonCanonHeader map[string]string // lower-case -> Go-Canonical-Case
 
 func buildCommonHeaderMapsOnce() {
@@ -75,7 +73,65 @@ func buildCommonHeaderMapsOnce() {
 // init-prefixed because only initialisation code allocates in the root arena;
 // the maps built here outlive every frame.
 func initCommonHeaderMaps() {
-	common := [][]byte{"accept", "accept-charset", "accept-encoding", "accept-language", "accept-ranges", "age", "access-control-allow-credentials", "access-control-allow-headers", "access-control-allow-methods", "access-control-allow-origin", "access-control-expose-headers", "access-control-max-age", "access-control-request-headers", "access-control-request-method", "allow", "authorization", "cache-control", "content-disposition", "content-encoding", "content-language", "content-length", "content-location", "content-range", "content-type", "cookie", "date", "etag", "expect", "expires", "from", "host", "if-match", "if-modified-since", "if-none-match", "if-unmodified-since", "last-modified", "link", "location", "max-forwards", "origin", "proxy-authenticate", "proxy-authorization", "range", "referer", "refresh", "retry-after", "server", "set-cookie", "strict-transport-security", "trailer", "transfer-encoding", "user-agent", "vary", "via", "www-authenticate", "x-forwarded-for", "x-forwarded-proto"}
+	common := [][]byte{
+		"accept",
+		"accept-charset",
+		"accept-encoding",
+		"accept-language",
+		"accept-ranges",
+		"age",
+		"access-control-allow-credentials",
+		"access-control-allow-headers",
+		"access-control-allow-methods",
+		"access-control-allow-origin",
+		"access-control-expose-headers",
+		"access-control-max-age",
+		"access-control-request-headers",
+		"access-control-request-method",
+		"allow",
+		"authorization",
+		"cache-control",
+		"content-disposition",
+		"content-encoding",
+		"content-language",
+		"content-length",
+		"content-location",
+		"content-range",
+		"content-type",
+		"cookie",
+		"date",
+		"etag",
+		"expect",
+		"expires",
+		"from",
+		"host",
+		"if-match",
+		"if-modified-since",
+		"if-none-match",
+		"if-unmodified-since",
+		"last-modified",
+		"link",
+		"location",
+		"max-forwards",
+		"origin",
+		"proxy-authenticate",
+		"proxy-authorization",
+		"range",
+		"referer",
+		"refresh",
+		"retry-after",
+		"server",
+		"set-cookie",
+		"strict-transport-security",
+		"trailer",
+		"transfer-encoding",
+		"user-agent",
+		"vary",
+		"via",
+		"www-authenticate",
+		"x-forwarded-for",
+		"x-forwarded-proto",
+	}
 	commonLowerHeader = map[string]string{}
 	commonCanonHeader = map[string]string{}
 	for _, v := range common {
@@ -152,7 +208,14 @@ type HeaderSink interface{ WriteHeader(name string, value string) }
 // header for the request.
 // The sink is called with the validated, canonicalized header name.
 // The client trace is passed concretely: Moxie's context carries no values.
-func EncodeHeaders(trace *httptrace.ClientTrace, param EncodeHeadersParam, sink HeaderSink) (res EncodeHeadersResult, _ error) {
+func EncodeHeaders(
+	trace *httptrace.ClientTrace,
+	param EncodeHeadersParam,
+	sink HeaderSink,
+) (
+	res EncodeHeadersResult,
+	_ error,
+) {
 	req := param.Request
 	// Check for invalid connection-level headers.
 	if cerr := checkConnHeaders(req.Header); cerr != nil { return res, cerr }
@@ -168,7 +231,8 @@ func EncodeHeaders(trace *httptrace.ClientTrace, param EncodeHeadersParam, sink 
 	isNormalConnect := false
 	var protocol string
 	if vv := req.Header[":protocol"]; len(vv) > 0 { protocol = vv[0] }
-	if req.Method == "CONNECT" && protocol == "" { isNormalConnect = true } else if protocol != "" && req.Method != "CONNECT" {
+	if req.Method == "CONNECT" && protocol == "" { isNormalConnect = true } else if protocol != "" &&
+		req.Method != "CONNECT" {
 		return res, errors.New("invalid :protocol header in non-CONNECT request")
 	}
 	// Validate the path, except for non-extended CONNECT requests which have no
@@ -210,7 +274,10 @@ func EncodeHeaders(trace *httptrace.ClientTrace, param EncodeHeadersParam, sink 
 		}
 	}
 	// Header list size is ok. Write the headers.
-	enumerateRequestHeaders(req, host, path, protocol, trailers, isNormalConnect, param, &requestHeaderWriter{sink: sink, trace: trace})
+	enumerateRequestHeaders(req, host, path, protocol, trailers, isNormalConnect, param, &requestHeaderWriter{
+		sink: sink,
+		trace: trace,
+	})
 	res.HasBody = req.ActualContentLength != 0
 	res.HasTrailers = trailers != ""
 	return res, nil
@@ -219,7 +286,16 @@ func EncodeHeaders(trace *httptrace.ClientTrace, param EncodeHeadersParam, sink 
 // enumerateRequestHeaders calls em for every header of the request, in the
 // order they are sent. The request state it walks arrives as parameters: a func
 // literal cannot carry it, and this used to be one.
-func enumerateRequestHeaders(req Request, host string, path string, protocol string, trailers string, isNormalConnect bool, param EncodeHeadersParam, em HeaderEmitter) {
+func enumerateRequestHeaders(
+	req Request,
+	host string,
+	path string,
+	protocol string,
+	trailers string,
+	isNormalConnect bool,
+	param EncodeHeadersParam,
+	em HeaderEmitter,
+) {
 	// 8.1.2.3 Request Pseudo-Header Fields The :path pseudo-header field
 	// includes the path and query parts of the target URI (the path-absolute
 	// production and optionally a '?' character followed by the query
@@ -240,7 +316,11 @@ func enumerateRequestHeaders(req Request, host string, path string, protocol str
 			// Host is :authority, already sent.
 			// Content-Length is automatic, set below.
 			continue
-		} else if asciiEqualFold(k, "connection") || asciiEqualFold(k, "proxy-connection") || asciiEqualFold(k, "transfer-encoding") || asciiEqualFold(k, "upgrade") || asciiEqualFold(k, "keep-alive") {
+		} else if asciiEqualFold(k, "connection") ||
+			asciiEqualFold(k, "proxy-connection") ||
+			asciiEqualFold(k, "transfer-encoding") ||
+			asciiEqualFold(k, "upgrade") ||
+			asciiEqualFold(k, "keep-alive") {
 			// Per 8.1.2.2 Connection-Specific Header Fields, don't send
 			// connection-specific fields. We have already checked if any are
 			// error-worthy so just ignore the rest.
@@ -313,9 +393,18 @@ func (w *requestHeaderWriter) emitHeader(name string, value string) {
 
 // IsRequestGzip reports whether we should add an Accept-Encoding: gzip header
 // for a request.
-func IsRequestGzip(method string, header map[string][][]byte, disableCompression bool) (rok bool) {
+func IsRequestGzip(
+	method string,
+	header map[string][][]byte,
+	disableCompression bool,
+) (
+	rok bool,
+) {
 	// TODO(bradfitz): this is a copy of the logic in net/http. Unify somewhere?
-	if !disableCompression && len(header["Accept-Encoding"]) == 0 && len(header["Range"]) == 0 && method != "HEAD" {
+	if !disableCompression &&
+		len(header["Accept-Encoding"]) == 0 &&
+		len(header["Range"]) == 0 &&
+		method != "HEAD" {
 		// Request gzip only, not deflate. Deflate is ambiguous and not as
 		// universally supported anyway.
 		// See: https://zlib.net/zlib_faq.html#faq39
@@ -344,16 +433,25 @@ func checkConnHeaders(h map[string][][]byte) (rerr error) {
 	if vv := h["Upgrade"]; len(vv) > 0 && (vv[0] != "" && vv[0] != "chunked") {
 		return fmt.Errorf("invalid Upgrade request header: %s", quotedValues(vv))
 	}
-	if vv := h["Transfer-Encoding"]; len(vv) > 0 && (len(vv) > 1 || vv[0] != "" && vv[0] != "chunked") {
+	if vv := h["Transfer-Encoding"];
+		len(vv) > 0 &&
+		(len(vv) > 1 || vv[0] != "" && vv[0] != "chunked") {
 		return fmt.Errorf("invalid Transfer-Encoding request header: %s", quotedValues(vv))
 	}
-	if vv := h["Connection"]; len(vv) > 0 && (len(vv) > 1 || vv[0] != "" && !asciiEqualFold(vv[0], "close") && !asciiEqualFold(vv[0], "keep-alive")) {
+	if vv := h["Connection"];
+		len(vv) > 0 &&
+		(len(vv) > 1 || vv[0] != "" && !asciiEqualFold(vv[0], "close") && !asciiEqualFold(vv[0], "keep-alive")) {
 		return fmt.Errorf("invalid Connection request header: %s", quotedValues(vv))
 	}
 	return nil
 }
 
-func commaSeparatedTrailers(trailer map[string][][]byte) (rs string, rerr error) {
+func commaSeparatedTrailers(
+	trailer map[string][][]byte,
+) (
+	rs string,
+	rerr error,
+) {
 	keys := [][]byte{:0:len(trailer)}
 	for k := range trailer {
 		k = CanonicalHeader(k)
@@ -415,10 +513,8 @@ func shouldSendReqContentLength(method string, contentLength int64) (rok bool) {
 	// For zero bodies, whether we send a content-length depends on the method.
 	// It also kinda doesn't matter for http2 either way, with END_STREAM.
 	switch method {
-	case "POST", "PUT", "PATCH":
-		return true
-	default:
-		return false
+	case "POST", "PUT", "PATCH": return true
+	default: return false
 	}
 }
 
@@ -449,7 +545,11 @@ type ServerRequestResult struct{
 // passing to the http2 package's CountError function.
 // It might be a bit odd to return errors this way rather than returing an
 // error, but this ensures we don't forget to include a CountError reason.
-func NewServerRequest(rp ServerRequestParam) (rserverRequestResult ServerRequestResult) {
+func NewServerRequest(
+	rp ServerRequestParam,
+) (
+	rserverRequestResult ServerRequestResult,
+) {
 	needsContinue := httpguts.HeaderValuesContainsToken(rp.Header["Expect"], "100-continue")
 	if needsContinue { delete(rp.Header, "Expect") }
 	// Merge Cookie headers into one "; "-delimited value.
@@ -474,7 +574,8 @@ func NewServerRequest(rp ServerRequestParam) (rserverRequestResult ServerRequest
 	// "':authority' MUST NOT include the deprecated userinfo subcomponent for
 	// "http" or "https" schemed URIs."
 	// https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1-2.3.8
-	if bytes.IndexByte(rp.Authority, '@') != -1 && (rp.Scheme == "http" || rp.Scheme == "https") {
+	if bytes.IndexByte(rp.Authority, '@') != -1 &&
+		(rp.Scheme == "http" || rp.Scheme == "https") {
 		return ServerRequestResult{InvalidReason: "userinfo_in_authority"}
 	}
 	var url_ *url.URL
@@ -488,7 +589,12 @@ func NewServerRequest(rp ServerRequestParam) (rserverRequestResult ServerRequest
 		if err != nil { return ServerRequestResult{InvalidReason: "bad_path"} }
 		requestURI = rp.Path
 	}
-	return ServerRequestResult{URL: url_, NeedsContinue: needsContinue, RequestURI: requestURI, Trailer: trailer}
+	return ServerRequestResult{
+		URL: url_,
+		NeedsContinue: needsContinue,
+		RequestURI: requestURI,
+		Trailer: trailer,
+	}
 }
 
 ErrRequestHeaderListSize error

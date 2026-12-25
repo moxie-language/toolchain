@@ -117,9 +117,9 @@ func (it *traceV1Converter) init(pr tracev1.Trace) (rerr error) {
 	for id, s := range pr.InlineStrings {
 		nid = maxID + 1 + uint64(id)
 		it.inlineToStringID = push(it.inlineToStringID, nid)
-		if ierr := evt.strings.insert(stringID(nid), s); ierr != nil && addErr == nil {
-			addErr = ierr
-		}
+		if ierr := evt.strings.insert(stringID(nid), s);
+			ierr != nil &&
+			addErr == nil { addErr = ierr }
 	}
 	maxID += uint64(len(pr.InlineStrings))
 	pr.InlineStrings = nil
@@ -132,9 +132,9 @@ func (it *traceV1Converter) init(pr tracev1.Trace) (rerr error) {
 	for c := 0; c < sLast; c++ {
 		bnid = maxID + 1 + uint64(c)
 		it.builtinToStringID[c] = bnid
-		if ierr := evt.strings.insert(stringID(bnid), v1BuiltinStrings[c]); ierr != nil && addErr == nil {
-			addErr = ierr
-		}
+		if ierr := evt.strings.insert(stringID(bnid), v1BuiltinStrings[c]);
+			ierr != nil &&
+			addErr == nil { addErr = ierr }
 	}
 	if addErr != nil {
 		// This should be impossible but let's be safe.
@@ -148,7 +148,12 @@ func (it *traceV1Converter) init(pr tracev1.Trace) (rerr error) {
 	// OPT(dh): if we could share the frame type between this package and
 	// tracev1 we wouldn't have to copy the map.
 	for pc, f := range pr.PCs {
-		evt.pcs[pc] = frame{pc: pc, funcID: stringID(f.Fn), fileID: stringID(f.File), line: uint64(f.Line)}
+		evt.pcs[pc] = frame{
+			pc: pc,
+			funcID: stringID(f.Fn),
+			fileID: stringID(f.File),
+			line: uint64(f.Line),
+		}
 	}
 	pr.Stacks = nil
 	pr.PCs = nil
@@ -198,7 +203,12 @@ v1BuiltinStrings []string
 // returns the first event and stores additional events in it.extra. When
 // encountering events that tracev1 shouldn't be able to emit, ocnvertEvent
 // returns a descriptive error.
-func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR error) {
+func (it *traceV1Converter) convertEvent(
+	ev *tracev1.Event,
+) (
+	OUT Event,
+	ERR error,
+) {
 	var mappedType tracev2.EventType
 	mappedArgs := timedEventArgs{:tracev2.MaxTimedEventArgs - 1}
 	mappedArgs[0] = ev.Arg(0)
@@ -218,7 +228,15 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 				// started but for which we received neither GoWaiting,
 				// GoInSyscall, or GoStart. These are goroutines that are in the
 				// states _Gidle or _Grunnable.
-				it.extra = push(it.extra, Event{ctx: schedCtx{G: NoGoroutine, P: NoProc, M: NoThread}, table: it.evt, base: baseEvent{typ: tracev2.EvGoStatus, time: Time(ev.Ts), args: timedEventArgs{uint64(gid), ^uint64(0), uint64(tracev2.GoRunnable)}}})
+				it.extra = push(it.extra, Event{ctx: schedCtx{
+					G: NoGoroutine,
+					P: NoProc,
+					M: NoThread,
+				}, table: it.evt, base: baseEvent{typ: tracev2.EvGoStatus, time: Time(ev.Ts), args: timedEventArgs{
+					uint64(gid),
+					^uint64(0),
+					uint64(tracev2.GoRunnable),
+				}}})
 				// G: GoID(gid),
 			}
 			it.createdPreInit = nil
@@ -232,7 +250,10 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		} else {
 			it.seenProcs[ProcID(ev.P)] = struct{}{}
 			mappedType = tracev2.EvProcStatus
-			mappedArgs = timedEventArgs{uint64(ev.P), uint64(tracev2.ProcRunning)}
+			mappedArgs = timedEventArgs{
+				uint64(ev.P),
+				uint64(tracev2.ProcRunning),
+			}
 		}
 	case tracev1.EvProcStop:
 		if _, ok := it.seenProcs[ProcID(ev.P)]; ok {
@@ -243,10 +264,8 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 			mappedType = tracev2.EvProcStatus
 			mappedArgs = timedEventArgs{uint64(ev.P), uint64(tracev2.ProcIdle)}
 		}
-	case tracev1.EvGCStart:
-		mappedType = tracev2.EvGCBegin
-	case tracev1.EvGCDone:
-		mappedType = tracev2.EvGCEnd
+	case tracev1.EvGCStart: mappedType = tracev2.EvGCBegin
+	case tracev1.EvGCDone: mappedType = tracev2.EvGCEnd
 	case tracev1.EvSTWStart:
 		sid := it.builtinToStringID[sSTWUnknown + it.trace.STWReason(ev.Arg(0))]
 		it.lastStwReason = sid
@@ -255,10 +274,8 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 	case tracev1.EvSTWDone:
 		mappedType = tracev2.EvSTWEnd
 		mappedArgs = timedEventArgs{it.lastStwReason}
-	case tracev1.EvGCSweepStart:
-		mappedType = tracev2.EvGCSweepBegin
-	case tracev1.EvGCSweepDone:
-		mappedType = tracev2.EvGCSweepEnd
+	case tracev1.EvGCSweepStart: mappedType = tracev2.EvGCSweepBegin
+	case tracev1.EvGCSweepDone: mappedType = tracev2.EvGCSweepEnd
 	case tracev1.EvGoCreate:
 		if it.preInit {
 			it.createdPreInit[GoID(ev.Arg(0))] = struct{}{}
@@ -268,52 +285,102 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 	case tracev1.EvGoStart:
 		if it.preInit {
 			mappedType = tracev2.EvGoStatus
-			mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoRunning)}
+			mappedArgs = timedEventArgs{
+				ev.Arg(0),
+				^uint64(0),
+				uint64(tracev2.GoRunning),
+			}
 			delete(it.createdPreInit, GoID(ev.Arg(0)))
 		} else { mappedType = tracev2.EvGoStart }
-	case tracev1.EvGoStartLabel:
-		it.extra = []Event{{ctx: schedCtx{G: GoID(ev.G), P: ProcID(ev.P), M: it.procMs[ProcID(ev.P)]}, table: it.evt, base: baseEvent{typ: tracev2.EvGoLabel, time: Time(ev.Ts), args: timedEventArgs{ev.Arg(2)}}}}
-		return Event{ctx: schedCtx{G: GoID(ev.G), P: ProcID(ev.P), M: it.procMs[ProcID(ev.P)]}, table: it.evt, base: baseEvent{typ: tracev2.EvGoStart, time: Time(ev.Ts), args: mappedArgs}}, nil
-	case tracev1.EvGoEnd:
-		mappedType = tracev2.EvGoDestroy
+	case tracev1.EvGoStartLabel: it.extra = []Event{{ctx: schedCtx{
+		G: GoID(ev.G),
+		P: ProcID(ev.P),
+		M: it.procMs[ProcID(ev.P)],
+	}, table: it.evt, base: baseEvent{typ: tracev2.EvGoLabel, time: Time(ev.Ts), args: timedEventArgs{
+		ev.Arg(2),
+	}}}}; return Event{ctx: schedCtx{
+		G: GoID(ev.G),
+		P: ProcID(ev.P),
+		M: it.procMs[ProcID(ev.P)],
+	}, table: it.evt, base: baseEvent{
+		typ: tracev2.EvGoStart,
+		time: Time(ev.Ts),
+		args: mappedArgs,
+	}}, nil
+	case tracev1.EvGoEnd: mappedType = tracev2.EvGoDestroy
 	case tracev1.EvGoStop:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sForever]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sForever]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoSched:
 		mappedType = tracev2.EvGoStop
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sGosched]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sGosched]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoPreempt:
 		mappedType = tracev2.EvGoStop
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sPreempted]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sPreempted]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoSleep:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sSleep]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sSleep]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlock:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sEmpty]), uint64(ev.StkID)}
-	case tracev1.EvGoUnblock:
-		mappedType = tracev2.EvGoUnblock
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sEmpty]),
+			uint64(ev.StkID),
+		}
+	case tracev1.EvGoUnblock: mappedType = tracev2.EvGoUnblock
 	case tracev1.EvGoBlockSend:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sChanSend]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sChanSend]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockRecv:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sChanRecv]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sChanRecv]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockSelect:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sSelect]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sSelect]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockSync:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sSync]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sSync]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockCond:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sSyncCond]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sSyncCond]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockNet:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sNetwork]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sNetwork]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoBlockGC:
 		mappedType = tracev2.EvGoBlock
-		mappedArgs = timedEventArgs{uint64(it.builtinToStringID[sMarkAssistWait]), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			uint64(it.builtinToStringID[sMarkAssistWait]),
+			uint64(ev.StkID),
+		}
 	case tracev1.EvGoSysCall:
 		// Look for the next event for the same G to determine if the syscall
 		// blocked.
@@ -335,43 +402,63 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 			// Convert the old instantaneous syscall event to a pair of syscall
 			// begin and syscall end and give it the shortest possible duration,
 			// 1ns.
-			out1 := Event{ctx: schedCtx{G: GoID(ev.G), P: ProcID(ev.P), M: it.procMs[ProcID(ev.P)]}, table: it.evt, base: baseEvent{typ: tracev2.EvGoSyscallBegin, time: Time(ev.Ts), args: timedEventArgs{1: uint64(ev.StkID)}}}
-			out2 := Event{ctx: out1.ctx, table: it.evt, base: baseEvent{typ: tracev2.EvGoSyscallEnd, time: Time(ev.Ts + 1), args: timedEventArgs{}}}
+			out1 := Event{ctx: schedCtx{
+				G: GoID(ev.G),
+				P: ProcID(ev.P),
+				M: it.procMs[ProcID(ev.P)],
+			}, table: it.evt, base: baseEvent{typ: tracev2.EvGoSyscallBegin, time: Time(ev.Ts), args: timedEventArgs{
+				1: uint64(ev.StkID),
+			}}}
+			out2 := Event{ctx: out1.ctx, table: it.evt, base: baseEvent{
+				typ: tracev2.EvGoSyscallEnd,
+				time: Time(ev.Ts + 1),
+				args: timedEventArgs{},
+			}}
 			it.extra = push(it.extra, out2)
 			return out1, nil
 		}
-	case tracev1.EvGoSysExit:
-		mappedType = tracev2.EvGoSyscallEndBlocked
-	case tracev1.EvGoSysBlock:
-		return Event{}, errSkip
+	case tracev1.EvGoSysExit: mappedType = tracev2.EvGoSyscallEndBlocked
+	case tracev1.EvGoSysBlock: return Event{}, errSkip
 	case tracev1.EvGoWaiting:
 		mappedType = tracev2.EvGoStatus
-		mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoWaiting)}
+		mappedArgs = timedEventArgs{
+			ev.Arg(0),
+			^uint64(0),
+			uint64(tracev2.GoWaiting),
+		}
 		delete(it.createdPreInit, GoID(ev.Arg(0)))
 	case tracev1.EvGoInSyscall:
 		mappedType = tracev2.EvGoStatus
 		// In the new tracer, GoStatus with GoSyscall knows what thread the
 		// syscall is on. In trace v1, EvGoInSyscall doesn't contain that
 		// information and all we can do here is specify NoThread.
-		mappedArgs = timedEventArgs{ev.Arg(0), ^uint64(0), uint64(tracev2.GoSyscall)}
+		mappedArgs = timedEventArgs{
+			ev.Arg(0),
+			^uint64(0),
+			uint64(tracev2.GoSyscall),
+		}
 		delete(it.createdPreInit, GoID(ev.Arg(0)))
-	case tracev1.EvHeapAlloc:
-		mappedType = tracev2.EvHeapAlloc
-	case tracev1.EvHeapGoal:
-		mappedType = tracev2.EvHeapGoal
-	case tracev1.EvGCMarkAssistStart:
-		mappedType = tracev2.EvGCMarkAssistBegin
-	case tracev1.EvGCMarkAssistDone:
-		mappedType = tracev2.EvGCMarkAssistEnd
+	case tracev1.EvHeapAlloc: mappedType = tracev2.EvHeapAlloc
+	case tracev1.EvHeapGoal: mappedType = tracev2.EvHeapGoal
+	case tracev1.EvGCMarkAssistStart: mappedType = tracev2.EvGCMarkAssistBegin
+	case tracev1.EvGCMarkAssistDone: mappedType = tracev2.EvGCMarkAssistEnd
 	case tracev1.EvUserTaskCreate:
 		mappedType = tracev2.EvUserTaskBegin
 		parent := ev.Arg(1)
 		if parent == 0 { parent = uint64(NoTask) }
-		mappedArgs = timedEventArgs{ev.Arg(0), parent, ev.Arg(2), uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			ev.Arg(0),
+			parent,
+			ev.Arg(2),
+			uint64(ev.StkID),
+		}
 		strs := it.evt.strings
 		var name []byte
 		name, _ = strs.get(stringID(ev.Arg(2)))
-		it.tasks[TaskID(ev.Arg(0))] = taskState{name: name, parentID: TaskID(ev.Arg(1))}
+		it.tasks[TaskID(ev.Arg(0))] = taskState{
+			name: name,
+			parentID: TaskID(ev.Arg(1)),
+		}
 	case tracev1.EvUserTaskEnd:
 		mappedType = tracev2.EvUserTaskEnd
 		// Event.Task expects the parent and name to be smuggled in extra args
@@ -379,9 +466,19 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		ts, ok := it.tasks[TaskID(ev.Arg(0))]
 		if ok {
 			delete(it.tasks, TaskID(ev.Arg(0)))
-			mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(1), uint64(ts.parentID), uint64(it.evt.addExtraString(ts.name))}
+			mappedArgs = timedEventArgs{
+				ev.Arg(0),
+				ev.Arg(1),
+				uint64(ts.parentID),
+				uint64(it.evt.addExtraString(ts.name)),
+			}
 		} else {
-			mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(1), uint64(NoTask), uint64(it.evt.addExtraString(""))}
+			mappedArgs = timedEventArgs{
+				ev.Arg(0),
+				ev.Arg(1),
+				uint64(NoTask),
+				uint64(it.evt.addExtraString("")),
+			}
 		}
 	case tracev1.EvUserRegion:
 		switch ev.Arg(1) {
@@ -393,7 +490,12 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(2), uint64(ev.StkID)}
 	case tracev1.EvUserLog:
 		mappedType = tracev2.EvUserLog
-		mappedArgs = timedEventArgs{ev.Arg(0), ev.Arg(1), it.inlineToStringID[ev.Arg(3)], uint64(ev.StkID)}
+		mappedArgs = timedEventArgs{
+			ev.Arg(0),
+			ev.Arg(1),
+			it.inlineToStringID[ev.Arg(3)],
+			uint64(ev.StkID),
+		}
 	case tracev1.EvCPUSample:
 		mappedType = tracev2.EvCPUSample
 		// When emitted by the Go 1.22 tracer, CPU samples have 5 arguments:
@@ -401,9 +503,13 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 		// they have the arguments stack, M, P, G.
 		//
 		// In Go 1.21, CPU samples did not have Ms.
-		mappedArgs = timedEventArgs{uint64(ev.StkID), ^uint64(0), uint64(ev.P), ev.G}
-	default:
-		return Event{}, fmt.Errorf("unexpected event type %v", ev.Type)
+		mappedArgs = timedEventArgs{
+			uint64(ev.StkID),
+			^uint64(0),
+			uint64(ev.P),
+			ev.G,
+		}
+	default: return Event{}, fmt.Errorf("unexpected event type %v", ev.Type)
 	}
 	ed := tracev1.EventDescriptions()
 	if ed[ev.Type].Stack {
@@ -418,7 +524,11 @@ func (it *traceV1Converter) convertEvent(ev *tracev1.Event) (OUT Event, ERR erro
 	if ev.Type == tracev1.EvProcStop { delete(it.procMs, ProcID(ev.P)) }
 	g := GoID(ev.G)
 	if g == 0 { g = NoGoroutine }
-	out := Event{ctx: schedCtx{G: GoID(g), P: ProcID(ev.P), M: m}, table: it.evt, base: baseEvent{typ: mappedType, time: Time(ev.Ts), args: mappedArgs}}
+	out := Event{ctx: schedCtx{G: GoID(g), P: ProcID(ev.P), M: m}, table: it.evt, base: baseEvent{
+		typ: mappedType,
+		time: Time(ev.Ts),
+		args: mappedArgs,
+	}}
 	return out, nil
 }
 

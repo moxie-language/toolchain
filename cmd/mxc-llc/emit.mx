@@ -163,7 +163,13 @@ func (e *Emitter) leaRegDisp(reg int32, base int32, disp int32) {
 }
 
 // loadReg loads width bytes from [base+disp] into reg, extending to 64 bits.
-func (e *Emitter) loadReg(reg int32, base int32, disp int32, size int32, signed bool) {
+func (e *Emitter) loadReg(
+	reg int32,
+	base int32,
+	disp int32,
+	size int32,
+	signed bool,
+) {
 	if size == 8 {
 		e.rex(1, reg, base)
 		e.b(0x8b)
@@ -265,7 +271,13 @@ func (e *Emitter) movqGprXmm(gpr int32, xmm int32) {
 }
 
 // xmmArith applies an SSE scalar arithmetic opcode to reg and a memory operand.
-func (e *Emitter) xmmArith(opcode byte, xmm int32, base int32, disp int32, double bool) {
+func (e *Emitter) xmmArith(
+	opcode byte,
+	xmm int32,
+	base int32,
+	disp int32,
+	double bool,
+) {
 	if double { e.b(0xf2) } else { e.b(0xf3) }
 	e.rex(0, xmm, base)
 	e.b(0x0f)
@@ -279,13 +291,9 @@ func (e *Emitter) loadOpF(o Operand, xmm int32, double bool) {
 	size := int32(4)
 	if double { size = 8 }
 	switch o.kind {
-	case okLocal:
-		e.movsXmmMem(xmm, regRBP, -m.vals[int32(o.val)].slot, double)
-	case okFloat:
-		e.movRegImm64(regRAX, o.val)
-		e.movqXmmGpr(xmm, regRAX)
-	default:
-		e.bad("expected a floating value operand", e.line)
+	case okLocal: e.movsXmmMem(xmm, regRBP, -m.vals[int32(o.val)].slot, double)
+	case okFloat: e.movRegImm64(regRAX, o.val); e.movqXmmGpr(xmm, regRAX)
+	default: e.bad("expected a floating value operand", e.line)
 	}
 	_ = size
 }
@@ -469,7 +477,8 @@ func (e *Emitter) layoutFrame() {
 		for k := int32(0); k < in.n; k++ {
 			o := m.ops[in.first + k]
 			k0 := tt.kind(o.ty)
-			if o.kind == okAgg || (o.kind == okInt && (k0 == tkStruct || k0 == tkArray)) {
+			if o.kind == okAgg ||
+				(o.kind == okInt && (k0 == tkStruct || k0 == tkArray)) {
 				sz := tt.size(o.ty)
 				if sz > maxConst { maxConst = sz }
 			}
@@ -561,7 +570,9 @@ func (e *Emitter) evalConstExpr(o Operand) (v int64, ok bool) {
 	sp.advance()
 	if !sp.atWord("getelementptr") { return 0, false }
 	sp.advance()
-	for sp.tok.kind == kWord && (sp.atWord("inbounds") || sp.atWord("nuw") || sp.atWord("nusw") || sp.atWord("nneg")) {
+	for 
+		sp.tok.kind == kWord &&
+		(sp.atWord("inbounds") || sp.atWord("nuw") || sp.atWord("nusw") || sp.atWord("nneg")) {
 		sp.advance()
 	}
 	if !sp.atPunct('(') { return 0, false }
@@ -608,7 +619,13 @@ func (e *Emitter) evalConstExpr(o Operand) (v int64, ok bool) {
 
 // evalConstGlobal evaluates a constant expression whose value is the address of
 // a module-level symbol: ptrtoint (ptr @x to i64) and its bitcast siblings.
-func (e *Emitter) evalConstGlobal(o Operand) (nameOff int32, nameLen int32, ok bool) {
+func (e *Emitter) evalConstGlobal(
+	o Operand,
+) (
+	nameOff int32,
+	nameLen int32,
+	ok bool,
+) {
 	if o.off <= 0 || o.len <= 0 { return 0, 0, false }
 	c := Ctx{src: e.src, tt: e.tt, mod: e.m}
 	sp := P{ok: true, ctx: &c}
@@ -665,7 +682,13 @@ func (e *Emitter) emitGlobalAddr(o Operand, reg int32) {
 		if (reg & 7) == 4 { e.b(0x24 | byte(reg & 7)) }
 		at2 := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{at: at2, nameOff: o.off, nameLen: o.len, addend: 0, typ: rX86Tpoff32})
+		e.rel = push(e.rel, Reloc{
+			at: at2,
+			nameOff: o.off,
+			nameLen: o.len,
+			addend: 0,
+			typ: rX86Tpoff32,
+		})
 		return
 	}
 	e.rex(1, reg, 0)
@@ -673,21 +696,22 @@ func (e *Emitter) emitGlobalAddr(o Operand, reg int32) {
 	e.b(0x05 | byte((reg & 7) << 3)) // reg field names the destination
 	at := int32(len(e.code))
 	e.i32(0)
-	e.rel = push(e.rel, Reloc{at: at, nameOff: o.off, nameLen: o.len, addend: -4, typ: rX86Pc32})
+	e.rel = push(e.rel, Reloc{
+		at: at,
+		nameOff: o.off,
+		nameLen: o.len,
+		addend: -4,
+		typ: rX86Pc32,
+	})
 }
 
 func (e *Emitter) loadOp(o Operand, reg int32, signed bool) {
 	switch o.kind {
-	case okLocal:
-		e.loadVal(int32(o.val), reg, signed)
-	case okInt:
-		e.movRegImm64(reg, o.val)
-	case okGlobal:
-		e.emitGlobalAddr(o, reg)
-	case okAgg:
-		e.bad("aggregate constant operand is not supported yet", e.line)
-	case okFloat:
-		e.movRegImm64(reg, o.val)
+	case okLocal: e.loadVal(int32(o.val), reg, signed)
+	case okInt: e.movRegImm64(reg, o.val)
+	case okGlobal: e.emitGlobalAddr(o, reg)
+	case okAgg: e.bad("aggregate constant operand is not supported yet", e.line)
+	case okFloat: e.movRegImm64(reg, o.val)
 	case okExpr:
 		if noff, nlen, gok := e.evalConstGlobal(o); gok {
 			e.emitGlobalAddr(Operand{kind: okGlobal, off: noff, len: nlen}, reg)
@@ -698,8 +722,7 @@ func (e *Emitter) loadOp(o Operand, reg int32, signed bool) {
 			return
 		}
 		e.bad("constant expression operand is not supported yet", e.line)
-	default:
-		e.bad("unsupported operand", e.line)
+	default: e.bad("unsupported operand", e.line)
 	}
 }
 
@@ -870,7 +893,8 @@ func (e *Emitter) fillAggAt(ty int32, base int32, lx *Lexer, top bool) {
 		e.storeReg(regRBP, base, regRAX, size)
 		return
 	}
-	if v.kind == kWord && (spanEq(e.src, v.off, v.len, "null") || spanEq(e.src, v.off, v.len, "undef") || spanEq(e.src, v.off, v.len, "poison") || spanEq(e.src, v.off, v.len, "zeroinitializer")) {
+	if v.kind == kWord &&
+		(spanEq(e.src, v.off, v.len, "null") || spanEq(e.src, v.off, v.len, "undef") || spanEq(e.src, v.off, v.len, "poison") || spanEq(e.src, v.off, v.len, "zeroinitializer")) {
 		e.movRegImm64(regRAX, 0)
 		e.storeReg(regRBP, base, regRAX, size)
 		return
@@ -908,15 +932,19 @@ func (e *Emitter) copyArm(o Operand, dstDisp int32, ty int32) {
 	case okAgg:
 		e.materializeAgg(o, -e.constTmp)
 		e.copyMem(regRBP, dstDisp, regRBP, -e.constTmp, size)
-	case okInt:
-		e.zeroMem(regRBP, dstDisp, size)
-	default:
-		e.bad("select arm is not a value", e.line)
+	case okInt: e.zeroMem(regRBP, dstDisp, size)
+	default: e.bad("select arm is not a value", e.line)
 	}
 }
 
 // copyMem copies size bytes from [srcBase+srcDisp] to [dstBase+dstDisp].
-func (e *Emitter) copyMem(dstBase int32, dstDisp int32, srcBase int32, srcDisp int32, size int32) {
+func (e *Emitter) copyMem(
+	dstBase int32,
+	dstDisp int32,
+	srcBase int32,
+	srcDisp int32,
+	size int32,
+) {
 	off := int32(0)
 	for size - off >= 8 {
 		e.loadReg(regRAX, srcBase, srcDisp + off, 8, false)
@@ -970,7 +998,14 @@ func (e *Emitter) isAgg(ty int32) (ok bool) {
 
 // aggOffset walks constant aggregate indices from first, returning the byte
 // offset and the type reached.
-func (e *Emitter) aggOffset(ty int32, first int32, n int32) (off int32, cur int32) {
+func (e *Emitter) aggOffset(
+	ty int32,
+	first int32,
+	n int32,
+) (
+	off int32,
+	cur int32,
+) {
 	cur = ty
 	for k := int32(0); k < n; k++ {
 		o := e.m.ops[first + k]
@@ -1288,7 +1323,13 @@ func (e *Emitter) emitCall(in *Instr) {
 		e.b(0xe8)
 		at := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{at: at, nameOff: callee.off, nameLen: callee.len, addend: -4, typ: rX86Plt32})
+		e.rel = push(e.rel, Reloc{
+			at: at,
+			nameOff: callee.off,
+			nameLen: callee.len,
+			addend: -4,
+			typ: rX86Plt32,
+		})
 	}
 	if stackBytes > 0 {
 		e.b(0x48)
@@ -1492,11 +1533,19 @@ func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
 		e.b(0xe8)
 		at := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{at: at, addend: -4, typ: rX86Plt32, name: libc})
+		e.rel = push(e.rel, Reloc{
+			at: at,
+			addend: -4,
+			typ: rX86Plt32,
+			name: libc,
+		})
 		if in.res >= 0 { e.storeResF(in, 0, dbl) }
 		return true
 	}
-	if nm == "llvm.minnum.f64" || nm == "llvm.minnum.f32" || nm == "llvm.maxnum.f64" || nm == "llvm.maxnum.f32" {
+	if nm == "llvm.minnum.f64" ||
+		nm == "llvm.minnum.f32" ||
+		nm == "llvm.maxnum.f64" ||
+		nm == "llvm.maxnum.f32" {
 		dbl := strHasSuffix(nm, "f64")
 		op := byte(0x5d)
 		if strHasPrefix(nm, "llvm.maxnum") { op = 0x5f }
@@ -1549,9 +1598,10 @@ func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
 		return true
 	}
 	if e.libcFloatCall(in, nm) { return true }
-	if nm == "llvm.lifetime.start.p0" || nm == "llvm.lifetime.end.p0" || nm == "llvm.lifetime.start" || nm == "llvm.lifetime.end" {
-		return true
-	}
+	if nm == "llvm.lifetime.start.p0" ||
+		nm == "llvm.lifetime.end.p0" ||
+		nm == "llvm.lifetime.start" ||
+		nm == "llvm.lifetime.end" { return true }
 	if nm == "llvm.returnaddress" {
 		e.loadReg(regRAX, regRBP, 8, 8, false) // the return address
 		if in.res >= 0 { e.storeRes(in, regRAX) }
@@ -1677,7 +1727,12 @@ func (e *Emitter) emitInstr(idx int32) {
 				e.storeRes(&in, regRAX)
 				return
 			}
-			if pred == fcmpUeq || pred == fcmpUne || pred == fcmpUlt || pred == fcmpUle || pred == fcmpUgt || pred == fcmpUge {
+			if pred == fcmpUeq ||
+				pred == fcmpUne ||
+				pred == fcmpUlt ||
+				pred == fcmpUle ||
+				pred == fcmpUgt ||
+				pred == fcmpUge {
 				second = 0x9a // setp cl
 				andOr = 0x08 // or
 			}
@@ -1906,8 +1961,7 @@ func (e *Emitter) emitInstr(idx int32) {
 		e.loadOp(m.ops[in.first], regRCX, false)
 		e.loadOp(m.ops[in.first + 1], regRAX, false)
 		e.storeReg(regRAX, 0, regRCX, size)
-	case opGep:
-		e.emitGep(&in)
+	case opGep: e.emitGep(&in)
 	case opAdd, opSub, opAnd, opOr, opXor, opMul:
 		e.loadOp(m.ops[in.first], regRAX, false)
 		e.loadOp(m.ops[in.first + 1], regRCX, false)
@@ -2116,7 +2170,8 @@ func (e *Emitter) emitInstr(idx int32) {
 			// invalid IR, and emitting the pointer into RAX would return a
 			// value the caller reads as a boolean.
 			if ty >= 0 && e.tt.kind(e.fn.retTy) != tkVoid {
-				if e.tt.kind(ty) != e.tt.kind(e.fn.retTy) || e.tt.size(ty) != e.tt.size(e.fn.retTy) {
+				if e.tt.kind(ty) != e.tt.kind(e.fn.retTy) ||
+					e.tt.size(ty) != e.tt.size(e.fn.retTy) {
 					e.bad("return operand type does not match the function result type", in.line)
 					return
 				}
@@ -2197,13 +2252,11 @@ func (e *Emitter) emitInstr(idx int32) {
 		e.b(0xc3)
 	case opPhi:
 	// No code: the value is stored on the incoming edge.
-	case opUnreachable:
-		e.b(0x0f)
-		e.b(0x0b) // ud2
-	case opCall:
-		e.emitCall(&in)
-	default:
-		e.bad("instruction not implemented by the selector", in.line)
+	case opUnreachable: e.b(0x0f); e.b(0x0b)
+
+	// ud2
+	case opCall: e.emitCall(&in)
+	default: e.bad("instruction not implemented by the selector", in.line)
 	}
 }
 
@@ -2305,7 +2358,9 @@ func (e *Emitter) prologue() {
 func (e *Emitter) patch() (ok bool) {
 	for i := int32(0); i < int32(len(e.fix)); i++ {
 		f := e.fix[i]
-		if f.label < 0 || f.label >= int32(len(e.labels)) || e.labels[f.label] < 0 {
+		if f.label < 0 ||
+			f.label >= int32(len(e.labels)) ||
+			e.labels[f.label] < 0 {
 			e.bad("unresolved branch target", 0)
 			return false
 		}

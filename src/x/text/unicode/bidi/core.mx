@@ -97,7 +97,15 @@ type paragraph struct{
 // rune (suggested is the rune of the open bracket for opening and matching
 // close brackets, after normalization). The embedding levels are optional, but
 // may be supplied to encode embedding levels of styled text.
-func newParagraph(types []Class, pairTypes []bracketType, pairValues []rune, levels level) (out *paragraph, res error) {
+func newParagraph(
+	types []Class,
+	pairTypes []bracketType,
+	pairValues []rune,
+	levels level,
+) (
+	out *paragraph,
+	res error,
+) {
 	var err error
 	if err = validateTypes(types); err != nil { return nil, err }
 	if err = validatePbTypes(pairTypes); err != nil { return nil, err }
@@ -107,7 +115,13 @@ func newParagraph(types []Class, pairTypes []bracketType, pairValues []rune, lev
 	if err = validateParagraphEmbeddingLevel(levels); err != nil {
 		return nil, err
 	}
-	p := &paragraph{initialTypes: push([]Class(nil), types...), embeddingLevel: levels, pairTypes: pairTypes, pairValues: pairValues, resultTypes: push([]Class(nil), types...)}
+	p := &paragraph{
+		initialTypes: push([]Class(nil), types...),
+		embeddingLevel: levels,
+		pairTypes: pairTypes,
+		pairValues: pairValues,
+		resultTypes: push([]Class(nil), types...),
+	}
 	p.run()
 	return p, nil
 }
@@ -204,7 +218,12 @@ func (p *paragraph) determineMatchingIsolates() {
 //
 // Determines the paragraph level based on rules P2, P3. This is also used in
 // rule X5c to find if an FSI should resolve to LRI or RLI.
-func (p *paragraph) determineParagraphEmbeddingLevel(start int32, end int32) (out level) {
+func (p *paragraph) determineParagraphEmbeddingLevel(
+	start int32,
+	end int32,
+) (
+	out level,
+) {
 	var strongType Class = unknownClass
 	// Rule P2.
 	for i := start; i < end; i++ {
@@ -222,8 +241,7 @@ func (p *paragraph) determineParagraphEmbeddingLevel(start int32, end int32) (ou
 
 		// default embedding level when no strong types found is 0.
 		return 0
-	case L:
-		return 0
+	case L: return 0
 	default: // AL, R
 		return 1
 	}
@@ -245,7 +263,11 @@ func (s *directionalStatusStack) pop() { s.stackCounter-- }
 
 func (s *directionalStatusStack) depth() (out int32) { return s.stackCounter }
 
-func (s *directionalStatusStack) push(lvl level, overrideStatus Class, isolateStatus bool) {
+func (s *directionalStatusStack) push(
+	lvl level,
+	overrideStatus Class,
+	isolateStatus bool,
+) {
 	s.embeddingLevelStack[s.stackCounter] = lvl
 	s.overrideStatusStack[s.stackCounter] = overrideStatus
 	s.isolateStatusStack[s.stackCounter] = isolateStatus
@@ -266,7 +288,11 @@ func (s *directionalStatusStack) lastDirectionalIsolateStatus() (out bool) {
 
 // Determine explicit levels using rules X1 - X8
 func (p *paragraph) determineExplicitEmbeddingLevels() {
-	stack := directionalStatusStack{embeddingLevelStack: []level{:maxDepth + 1}, overrideStatusStack: []Class{:maxDepth + 1}, isolateStatusStack: []bool{:maxDepth + 1}}
+	stack := directionalStatusStack{
+		embeddingLevelStack: []level{:maxDepth + 1},
+		overrideStatusStack: []Class{:maxDepth + 1},
+		isolateStatusStack: []bool{:maxDepth + 1},
+	}
 	var overflowIsolateCount, overflowEmbeddingCount, validIsolateCount int32
 	// Rule X1.
 	stack.push(p.embeddingLevel, ON, false)
@@ -299,19 +325,18 @@ func (p *paragraph) determineExplicitEmbeddingLevels() {
 				// least greater even
 				newLevel = (stack.lastEmbeddingLevel() + 2) &^ 1
 			}
-			if newLevel <= level(maxDepth) && overflowIsolateCount == 0 && overflowEmbeddingCount == 0 {
+			if newLevel <= level(maxDepth) &&
+				overflowIsolateCount == 0 &&
+				overflowEmbeddingCount == 0 {
 				if isIsolate { validIsolateCount++ }
 				// Push new embedding level, override status, and isolated
 				// status.
 				// No check for valid stack counter, since the level check
 				// suffices.
 				switch t {
-				case LRO:
-					stack.push(newLevel, L, isIsolate)
-				case RLO:
-					stack.push(newLevel, R, isIsolate)
-				default:
-					stack.push(newLevel, ON, isIsolate)
+				case LRO: stack.push(newLevel, L, isIsolate)
+				case RLO: stack.push(newLevel, R, isIsolate)
+				default: stack.push(newLevel, ON, isIsolate)
 				}
 				// Not really part of the spec
 				if !isIsolate { p.resultLevels[i] = newLevel }
@@ -341,9 +366,8 @@ func (p *paragraph) determineExplicitEmbeddingLevels() {
 			p.resultLevels[i] = stack.lastEmbeddingLevel()
 			if overflowIsolateCount > 0 {
 				// do nothing
-			} else if overflowEmbeddingCount > 0 { overflowEmbeddingCount-- } else if !stack.lastDirectionalIsolateStatus() && stack.depth() >= 2 {
-				stack.pop()
-			}
+			} else if overflowEmbeddingCount > 0 { overflowEmbeddingCount-- } else if !stack.lastDirectionalIsolateStatus() &&
+				stack.depth() >= 2 { stack.pop() }
 		case B: // paragraph separator.
 			// Rule X8.
 
@@ -386,7 +410,11 @@ func maxLevel(a level, b level) (out level) {
 
 // Rule X10, second bullet: Determine the start-of-sequence (sos) and
 // end-of-sequence (eos) types, either L or R, for each isolating run sequence.
-func (p *paragraph) isolatingRunSequence(indexes []int32) (out *isolatingRunSequence) {
+func (p *paragraph) isolatingRunSequence(
+	indexes []int32,
+) (
+	out *isolatingRunSequence,
+) {
 	length := len(indexes)
 	types := []Class{:length}
 	for i, x := range indexes { types[i] = p.resultTypes[x] }
@@ -406,7 +434,14 @@ func (p *paragraph) isolatingRunSequence(indexes []int32) (out *isolatingRunSequ
 		if limit < p.Len() { succLevel = p.resultLevels[limit] }
 	}
 	runLevel := p.resultLevels[indexes[0]]
-	return &isolatingRunSequence{p: p, indexes: indexes, types: types, level: runLevel, sos: typeForLevel(maxLevel(prevLevel, runLevel)), eos: typeForLevel(maxLevel(succLevel, runLevel))}
+	return &isolatingRunSequence{
+		p: p,
+		indexes: indexes,
+		types: types,
+		level: runLevel,
+		sos: typeForLevel(maxLevel(prevLevel, runLevel)),
+		eos: typeForLevel(maxLevel(succLevel, runLevel)),
+	}
 }
 
 // Resolving weak types Rules W1-W7.
@@ -463,9 +498,9 @@ func (s *isolatingRunSequence) resolveWeakTypes() {
 		if curType == ES || curType == CS {
 			prevSepType = s.types[i - 1]
 			succSepType = s.types[i + 1]
-			if prevSepType == EN && succSepType == EN { s.types[i] = EN } else if s.types[i] == CS && prevSepType == AN && succSepType == AN {
-				s.types[i] = AN
-			}
+			if prevSepType == EN && succSepType == EN { s.types[i] = EN } else if s.types[i] == CS &&
+				prevSepType == AN &&
+				succSepType == AN { s.types[i] = AN }
 		}
 	}
 	// Rule W5.
@@ -607,7 +642,12 @@ func (s *isolatingRunSequence) applyLevelsAndTypes() {
 // Return the limit of the run consisting only of the types in validSet starting
 // at index. This checks the value at index, and will return index if that value
 // is not in validSet.
-func (s *isolatingRunSequence) findRunLimit(index int32, validSet ...Class) (out int32) {
+func (s *isolatingRunSequence) findRunLimit(
+	index int32,
+	validSet ...Class,
+) (
+	out int32,
+) {
 	loop: for ; index < len(s.types); index++ {
 		t := s.types[index]
 		for _, valid := range validSet {
@@ -660,7 +700,9 @@ func (p *paragraph) determineLevelRuns() (out [][]int32) {
 }
 
 // Definition BD13. Determine isolating run sequences.
-func (p *paragraph) determineIsolatingRunSequences() (out []*isolatingRunSequence) {
+func (p *paragraph) determineIsolatingRunSequences() (
+	out []*isolatingRunSequence,
+) {
 	levelRuns := p.determineLevelRuns()
 	// Compute the run that each character belongs to
 	runForCharacter := []int32{:p.Len()}
@@ -671,7 +713,8 @@ func (p *paragraph) determineIsolatingRunSequences() (out []*isolatingRunSequenc
 	var currentRunSequence []int32
 	for _, run := range levelRuns {
 		first := run[0]
-		if p.initialTypes[first] != PDI || p.matchingIsolateInitiator[first] == -1 {
+		if p.initialTypes[first] != PDI ||
+			p.matchingIsolateInitiator[first] == -1 {
 			currentRunSequence = nil
 			// int32 run = i;
 			for  {
@@ -785,7 +828,12 @@ func (p *paragraph) getReordering(linebreaks []int32) (out []int32) {
 
 // Return multiline reordering array for a given level array. Reordering does
 // not occur across a line break.
-func computeMultilineReordering(levels []level, linebreaks []int32) (out []int32) {
+func computeMultilineReordering(
+	levels []level,
+	linebreaks []int32,
+) (
+	out []int32,
+) {
 	result := []int32{:len(levels)}
 	start := 0
 	for _, limit := range linebreaks {
@@ -839,8 +887,7 @@ func computeReordering(levels []level) (out []int32) {
 // line break rules.
 func isWhitespace(c Class) (out bool) {
 	switch c {
-	case LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI, BN, WS:
-		return true
+	case LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI, PDI, BN, WS: return true
 	}
 	return false
 }
@@ -848,8 +895,7 @@ func isWhitespace(c Class) (out bool) {
 // isRemovedByX9 reports whether the type is one of the types removed in X9.
 func isRemovedByX9(c Class) (out bool) {
 	switch c {
-	case LRE, RLE, LRO, RLO, PDF, BN:
-		return true
+	case LRE, RLE, LRO, RLO, PDF, BN: return true
 	}
 	return false
 }
@@ -871,7 +917,9 @@ func validateTypes(types []Class) (out error) {
 }
 
 func validateParagraphEmbeddingLevel(embeddingLevel level) (out error) {
-	if embeddingLevel != implicitLevel && embeddingLevel != 0 && embeddingLevel != 1 {
+	if embeddingLevel != implicitLevel &&
+		embeddingLevel != 0 &&
+		embeddingLevel != 1 {
 		return fmt.Errorf("illegal paragraph embedding level: %d", embeddingLevel)
 	}
 	return nil

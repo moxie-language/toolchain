@@ -151,15 +151,10 @@ type channel struct{
 // a channel's send end belongs to exactly one domain, and two claimants on it
 // is the state the ownership model exists to make inexpressible.
 chanClassLocal = int32(0)
-
 chanClassShared = int32(1)
-
 chanOperationWaiting uint32 = 0b00 // waiting for a send/receive operation to continue
-
 chanOperationOk uint32 = 0b01 // successfully sent or received (not closed)
-
 chanOperationClosed uint32 = 0b10 // channel was closed, the value has been zeroed
-
 chanOperationMask uint32 = 0b11
 
 type chanQueue struct{ first *channelOp }
@@ -239,7 +234,15 @@ type chanSelectState struct{
 // - its own codec when the type has one, the structural codec otherwise - and
 // both are nil when the element is self-contained, in which case its extent IS
 // the frame. size is the element's size in bytes.
-func codecFrameEncode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uintptr) (frame []byte, ok bool) {
+func codecFrameEncode(
+	c moxie.Codec,
+	td *RawType,
+	value unsafe.Pointer,
+	size uintptr,
+) (
+	frame []byte,
+	ok bool,
+) {
 	if c != nil {
 		var w moxie.PipeWriter
 		if err := c.EncodeTo(&w); err != nil { return nil, false }
@@ -274,33 +277,19 @@ func codecFrameEncode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uin
 // without a rebuild. The last channel handle on each side is the identity: if
 // the send and recv handles differ, the arm holds a different pipe.
 chanDbgSent uint64
-
 chanDbgRecv uint64
-
 chanDbgZero uint64
-
 chanDbgClosed uint64
-
 chanDbgSendCh uintptr
-
 chanDbgRecvCh uintptr
-
 chanDbgLastLen uintptr
-
 chanDbgSendStruct uint64
-
 chanDbgRecvStruct uint64
-
 chanDbgSendEarly uint64
-
 chanDbgRecvEarly uint64
-
 chanDbgSendTdNil uint64
-
 chanDbgRecvTdNil uint64
-
 chanDbgFrameIn uint64
-
 chanDbgFrameFail uint64
 
 // ChanDebugReport prints the counters and the last handles for this domain.
@@ -324,16 +313,28 @@ func ChanDebugReport() {
 
 // ChanDebugCounters/ChanDebugHandle let a domain ship its plumbing view to the
 // main domain over a channel.
-func ChanDebugCounters() (sent uint64, recv uint64, zero uint64, closed uint64) {
-	return chanDbgSent, chanDbgRecv, chanDbgZero, chanDbgClosed
-}
+func ChanDebugCounters() (
+	sent uint64,
+	recv uint64,
+	zero uint64,
+	closed uint64,
+) { return chanDbgSent, chanDbgRecv, chanDbgZero, chanDbgClosed }
 
 func ChanDebugHandle() (sendCh uintptr, recvCh uintptr, lastLen uintptr) {
 	return chanDbgSendCh, chanDbgRecvCh, chanDbgLastLen
 }
 
 // ChanDebugCounters2 reports the structural-entry counters.
-func ChanDebugCounters2() (sendStruct uint64, recvStruct uint64, sendEarly uint64, recvEarly uint64, sendTdNil uint64, recvTdNil uint64, frameIn uint64, frameFail uint64) {
+func ChanDebugCounters2() (
+	sendStruct uint64,
+	recvStruct uint64,
+	sendEarly uint64,
+	recvEarly uint64,
+	sendTdNil uint64,
+	recvTdNil uint64,
+	frameIn uint64,
+	frameFail uint64,
+) {
 	return chanDbgSendStruct, chanDbgRecvStruct, chanDbgSendEarly, chanDbgRecvEarly, chanDbgSendTdNil, chanDbgRecvTdNil, chanDbgFrameIn, chanDbgFrameFail
 }
 
@@ -341,7 +342,15 @@ func chanDbgFrameEnter() { chanDbgFrameIn++ }
 
 func chanDbgFrameReject() { chanDbgFrameFail++ }
 
-func codecFrameDecode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uintptr, frame []byte) (ok bool) {
+func codecFrameDecode(
+	c moxie.Codec,
+	td *RawType,
+	value unsafe.Pointer,
+	size uintptr,
+	frame []byte,
+) (
+	ok bool,
+) {
 	chanDbgFrameEnter()
 	if c != nil {
 		var r moxie.PipeReader
@@ -349,7 +358,9 @@ func codecFrameDecode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uin
 		return c.DecodeFrom(&r) == nil
 	}
 	if td != nil {
-		if offsetFrameEligible(td) && len(frame) >= 5 && offsetGet32(frame, 0) == offsetFrameMagic {
+		if offsetFrameEligible(td) &&
+			len(frame) >= 5 &&
+			offsetGet32(frame, 0) == offsetFrameMagic {
 			return offsetFrameDecode(frame, td, value)
 		}
 		var cb CodecBuf
@@ -370,7 +381,15 @@ func codecFrameDecode(c moxie.Codec, td *RawType, value unsafe.Pointer, size uin
 	return true
 }
 
-func chanMake(elementSize uintptr, bufSize uintptr, frameBudget uintptr, notePtr unsafe.Pointer, noteLen uintptr) (out *channel) {
+func chanMake(
+	elementSize uintptr,
+	bufSize uintptr,
+	frameBudget uintptr,
+	notePtr unsafe.Pointer,
+	noteLen uintptr,
+) (
+	out *channel,
+) {
 	// A channel is a mailbox with at least one slot. A Moxie domain has one
 	// thread, so an unbuffered channel has no possible listener and its first
 	// send could never complete. The literal rewrite makes `chan T{}` one slot
@@ -383,7 +402,14 @@ func chanMake(elementSize uintptr, bufSize uintptr, frameBudget uintptr, notePtr
 	if notePtr != nil && noteLen > 0 {
 		note = unsafe.Slice((*byte)(notePtr), noteLen)
 	}
-	return &channel{elementSize: elementSize, bufCap: bufSize, frameBudget: frameBudget, frameNote: note, buf: alloc(elementSize * bufSize, nil, nil), arena: ArenaAcquire(65536)}
+	return &channel{
+		elementSize: elementSize,
+		bufCap: bufSize,
+		frameBudget: frameBudget,
+		frameNote: note,
+		buf: alloc(elementSize * bufSize, nil, nil),
+		arena: ArenaAcquire(65536),
+	}
 }
 
 // Return the number of entries in this chan, called from the len builtin.
@@ -730,7 +756,14 @@ sovSelectTrimPages = int32(64)
 
 // chanSelect implements blocking or non-blocking select operations.
 // The 'ops' slice must be set if (and only if) this is a blocking select.
-func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelOp) (out uint32, res bool) {
+func chanSelect(
+	recvbuf unsafe.Pointer,
+	states []chanSelectState,
+	ops []channelOp,
+) (
+	out uint32,
+	res bool,
+) {
 	mask := interrupt.Disable()
 	// Compaction is drained at every select, BEFORE the arms are examined, so a
 	// loop that selects at all cleans the queue without calling the runtime
@@ -759,7 +792,8 @@ func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelO
 			// direct send would encode it, and the peer decodes one format.
 			if state.value == nil {
 				// chan receive
-				if received, ok := state.ch.tryPipeRecv(recvbuf, state.codec, state.td); received {
+				if received, ok := state.ch.tryPipeRecv(recvbuf, state.codec, state.td);
+					received {
 					selectIndex = uint32(i)
 					selectOk = ok
 					break
@@ -844,9 +878,10 @@ func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelO
 			// tail so a later burst reuses those pages instead of the arena
 			// claiming new ones. Re-check between pages so a message is never
 			// delayed by more than one page.
-			for p := int32(0); p < sovSelectTrimPages && t.DataUint32() == chanOperationWaiting; p++ {
-				idleTrimPages(2)
-			}
+			for p := int32(0);
+				p < sovSelectTrimPages &&
+				t.DataUint32() == chanOperationWaiting;
+				p++ { idleTrimPages(2) }
 			if hasPoll { netpollBlock(100) } else if hasPipeBound {
 				// A select over several channels cannot park on one ring's
 				// index word without going deaf on the others, and it has to
@@ -864,9 +899,10 @@ func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelO
 			for t.DataUint32() == chanOperationWaiting {
 				shutdownPoll()
 				if pipeSelectRecheck(t, states, recvbuf) { break }
-				for p := int32(0); p < sovSelectTrimPages && t.DataUint32() == chanOperationWaiting; p++ {
-					idleTrimPages(2)
-				}
+				for p := int32(0);
+					p < sovSelectTrimPages &&
+					t.DataUint32() == chanOperationWaiting;
+					p++ { idleTrimPages(2) }
 				Gosched()
 				sleepTicks(nanosecondsToTicks(1_000_000))
 			}
@@ -906,7 +942,13 @@ func chanSelect(recvbuf unsafe.Pointer, states []chanSelectState, ops []channelO
 //
 // Single-threaded scheduler: the CAS always wins. The CAS is kept for
 // correctness if/when this is ported to a multi-thread scheduler.
-func pipeSelectRecheck(t *task.Task, states []chanSelectState, recvbuf unsafe.Pointer) (out bool) {
+func pipeSelectRecheck(
+	t *task.Task,
+	states []chanSelectState,
+	recvbuf unsafe.Pointer,
+) (
+	out bool,
+) {
 	for i, state := range states {
 		if state.ch == nil || state.ch.class != chanClassShared { continue }
 		var newDataValue uint32

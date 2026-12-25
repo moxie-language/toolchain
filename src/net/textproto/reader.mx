@@ -109,7 +109,13 @@ func (r *Reader) ReadContinuedLineBytes() (rb []byte, rerr2 error) {
 // on the first read line, and if it returns an error then this error is
 // returned from readContinuedLineSlice.
 // It reads up to lim bytes of data (or unlimited if lim is less than 0).
-func (r *Reader) readContinuedLineSlice(lim int64, validateFirstLine func([]byte) (error)) (rb []byte, rerr2 error) {
+func (r *Reader) readContinuedLineSlice(
+	lim int64,
+	validateFirstLine func([]byte) (error),
+) (
+	rb []byte,
+	rerr2 error,
+) {
 	if validateFirstLine == nil {
 		return nil, fmt.Errorf("missing validateFirstLine func")
 	}
@@ -123,9 +129,11 @@ func (r *Reader) readContinuedLineSlice(lim int64, validateFirstLine func([]byte
 	// non-existent whitespace.
 	if r.R.Buffered() > 1 {
 		peek, _ := r.R.Peek(2)
-		if len(peek) > 0 && (isASCIILetter(peek[0]) || peek[0] == '\n') || len(peek) == 2 && peek[0] == '\r' && peek[1] == '\n' {
-			return trim(line), nil
-		}
+		if len(peek) > 0 &&
+			(isASCIILetter(peek[0]) || peek[0] == '\n') ||
+			len(peek) == 2 &&
+			peek[0] == '\r' &&
+			peek[1] == '\n' { return trim(line), nil }
 	}
 	// ReadByte or the next readLineSlice will flush the read buffer; copy the
 	// slice into buf.
@@ -167,13 +175,28 @@ func (r *Reader) skipSpace() (rn int32) {
 	return n
 }
 
-func (r *Reader) readCodeLine(expectCode int32) (code int32, continued bool, message string, err error) {
+func (r *Reader) readCodeLine(
+	expectCode int32,
+) (
+	code int32,
+	continued bool,
+	message string,
+	err error,
+) {
 	line, err := r.ReadLine()
 	if err != nil { return }
 	return parseCodeLine(line, expectCode)
 }
 
-func parseCodeLine(line string, expectCode int32) (code int32, continued bool, message string, err error) {
+func parseCodeLine(
+	line string,
+	expectCode int32,
+) (
+	code int32,
+	continued bool,
+	message string,
+	err error,
+) {
 	if len(line) < 4 || line[3] != ' ' && line[3] != '-' {
 		err = &ProtocolError{Msg: "short response: " | line}
 		return
@@ -185,9 +208,15 @@ func parseCodeLine(line string, expectCode int32) (code int32, continued bool, m
 		return
 	}
 	message = line[4:]
-	if 1 <= expectCode && expectCode < 10 && code / 100 != expectCode || 10 <= expectCode && expectCode < 100 && code / 10 != expectCode || 100 <= expectCode && expectCode < 1000 && code != expectCode {
-		err = &Error{code, message}
-	}
+	if 1 <= expectCode &&
+		expectCode < 10 &&
+		code / 100 != expectCode ||
+		10 <= expectCode &&
+		expectCode < 100 &&
+		code / 10 != expectCode ||
+		100 <= expectCode &&
+		expectCode < 1000 &&
+		code != expectCode { err = &Error{code, message} }
 	return
 }
 
@@ -208,7 +237,13 @@ func parseCodeLine(line string, expectCode int32) (code int32, continued bool, m
 // If the response is multi-line, ReadCodeLine returns an error.
 //
 // An expectCode <= 0 disables the check of the status code.
-func (r *Reader) ReadCodeLine(expectCode int32) (code int32, message string, err error) {
+func (r *Reader) ReadCodeLine(
+	expectCode int32,
+) (
+	code int32,
+	message string,
+	err error,
+) {
 	code, continued, message, err := r.readCodeLine(expectCode)
 	if err == nil && continued {
 		err = &ProtocolError{Msg: "unexpected multi-line response: " | message}
@@ -238,7 +273,13 @@ func (r *Reader) ReadCodeLine(expectCode int32) (code int32, message string, err
 // not in the range [310,319].
 //
 // An expectCode <= 0 disables the check of the status code.
-func (r *Reader) ReadResponse(expectCode int32) (code int32, message string, err error) {
+func (r *Reader) ReadResponse(
+	expectCode int32,
+) (
+	code int32,
+	message string,
+	err error,
+) {
 	code, continued, first, err := r.readCodeLine(expectCode)
 	multi := continued
 	var messageBuilder bytes.Buffer
@@ -437,7 +478,14 @@ func (r *Reader) ReadMIMEHeader() (rmIMEHeader MIMEHeader, rerr error) {
 // readMIMEHeader is a version of ReadMIMEHeader which takes a limit on the
 // header size.
 // It is called by the mime/multipart package.
-func readMIMEHeader(r *Reader, maxMemory int64, maxHeaders int64) (rmIMEHeader MIMEHeader, rerr error) {
+func readMIMEHeader(
+	r *Reader,
+	maxMemory int64,
+	maxHeaders int64,
+) (
+	rmIMEHeader MIMEHeader,
+	rerr error,
+) {
 	var strs [][]byte
 	hint := r.upcomingHeaderKeys()
 	if hint > 0 {
@@ -457,7 +505,9 @@ func readMIMEHeader(r *Reader, maxMemory int64, maxHeaders int64) (rmIMEHeader M
 		var errorLimit int64 = 80
 		line, lerr := r.readLineSlice(errorLimit)
 		if lerr != nil { return m, lerr }
-		return m, &ProtocolError{Msg: "malformed MIME header initial line: " | string(line)}
+		return m, &ProtocolError{
+			Msg: "malformed MIME header initial line: " | string(line),
+		}
 	}
 	for  {
 		kv, err := r.readContinuedLineSlice(maxMemory, mustHaveFieldNameColon)
@@ -465,15 +515,21 @@ func readMIMEHeader(r *Reader, maxMemory int64, maxHeaders int64) (rmIMEHeader M
 		// Key ends at first colon.
 		k, v, ok := bytes.Cut(kv, colon)
 		if !ok {
-			return m, &ProtocolError{Msg: "malformed MIME header line: " | string(kv)}
+			return m, &ProtocolError{
+				Msg: "malformed MIME header line: " | string(kv),
+			}
 		}
 		key, ok := canonicalMIMEHeaderKey(k)
 		if !ok {
-			return m, &ProtocolError{Msg: "malformed MIME header line: " | string(kv)}
+			return m, &ProtocolError{
+				Msg: "malformed MIME header line: " | string(kv),
+			}
 		}
 		for _, c := range v {
 			if !validHeaderValueByte(c) {
-				return m, &ProtocolError{Msg: "malformed MIME header line: " | string(kv)}
+				return m, &ProtocolError{
+					Msg: "malformed MIME header line: " | string(kv),
+				}
 			}
 		}
 		maxHeaders--
@@ -511,7 +567,9 @@ func noValidation(_ []byte) (rerr error) { return nil }
 // single line, so the first line must contain a colon.
 func mustHaveFieldNameColon(line []byte) (rerr error) {
 	if bytes.IndexByte(line, ':') < 0 {
-		return &ProtocolError{Msg: fmt.Sprintf("malformed MIME header: missing colon: %q", line)}
+		return &ProtocolError{
+			Msg: fmt.Sprintf("malformed MIME header: missing colon: %q", line),
+		}
 	}
 	return nil
 }
@@ -589,7 +647,6 @@ toLower = 'a' - 'A'
 // precision bug that makes time.Date/time.Parse wrong (the work log).
 // Bits 0..63 sit in Lo, bits 64..127 in Hi as bit (c-64).
 validHeaderFieldLo uint64 = (1 << (10) - 1) << '0' | 1 << '!' | 1 << '#' | 1 << '$' | 1 << '%' | 1 << '&' | 1 << '\'' | 1 << '*' | 1 << '+' | 1 << '-' | 1 << '.'
-
 validHeaderFieldHi uint64 = (1 << (26) - 1) << ('a' - 64) | (1 << (26) - 1) << ('A' - 64) | 1 << ('^' - 64) | 1 << ('_' - 64) | 1 << ('`' - 64) | 1 << ('|' - 64) | 1 << ('~' - 64)
 
 func validHeaderFieldByte(c byte) (rok bool) {
@@ -647,9 +704,9 @@ func canonicalMIMEHeaderKey(a []byte) (_ string, ok bool) {
 		// Canonicalize: first letter upper case and upper case after each dash.
 		// (Host, User-Agent, If-Modified-Since).
 		// MIME headers are ASCII only, so no Unicode issues.
-		if upper && 'a' <= c && c <= 'z' { c -= byte(toLower) } else if !upper && 'A' <= c && c <= 'Z' {
-			c += byte(toLower)
-		}
+		if upper && 'a' <= c && c <= 'z' { c -= byte(toLower) } else if !upper &&
+			'A' <= c &&
+			c <= 'Z' { c += byte(toLower) }
 		a[i] = c
 		upper = c == '-' // for next time
 	}
@@ -681,9 +738,47 @@ func initCommonHeader() {
 	// hashmapGet: the same defect, and the same fix, as the hosts cache in
 	// src/net/hosts.mx.
 	commonHeader = map[string]string{}
-	for _, v := range [][]byte{"Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language", "Accept-Ranges", "Cache-Control", "Cc", "Connection", "Content-Id", "Content-Language", "Content-Length", "Content-Transfer-Encoding", "Content-Type", "Cookie", "Date", "Dkim-Signature", "Etag", "Expires", "From", "Host", "If-Modified-Since", "If-None-Match", "In-Reply-To", "Last-Modified", "Location", "Message-Id", "Mime-Version", "Pragma", "Received", "Return-Path", "Server", "Set-Cookie", "Subject", "To", "User-Agent", "Via", "X-Forwarded-For", "X-Imforwards", "X-Powered-By"} {
-		commonHeader[v] = v
-	}
+	for _, v := range [][]byte{
+		"Accept",
+		"Accept-Charset",
+		"Accept-Encoding",
+		"Accept-Language",
+		"Accept-Ranges",
+		"Cache-Control",
+		"Cc",
+		"Connection",
+		"Content-Id",
+		"Content-Language",
+		"Content-Length",
+		"Content-Transfer-Encoding",
+		"Content-Type",
+		"Cookie",
+		"Date",
+		"Dkim-Signature",
+		"Etag",
+		"Expires",
+		"From",
+		"Host",
+		"If-Modified-Since",
+		"If-None-Match",
+		"In-Reply-To",
+		"Last-Modified",
+		"Location",
+		"Message-Id",
+		"Mime-Version",
+		"Pragma",
+		"Received",
+		"Return-Path",
+		"Server",
+		"Set-Cookie",
+		"Subject",
+		"To",
+		"User-Agent",
+		"Via",
+		"X-Forwarded-For",
+		"X-Imforwards",
+		"X-Powered-By",
+	} { commonHeader[v] = v }
 }
 
 func init() { errMessageTooLarge = errors.New("message too large") }

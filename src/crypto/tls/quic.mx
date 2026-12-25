@@ -23,16 +23,11 @@ enum (
 func (l *QUICEncryptionLevel) String() (rs string) {
 	v := *l
 	switch v {
-	case QUICEncryptionLevelInitial:
-		return "Initial"
-	case QUICEncryptionLevelEarly:
-		return "Early"
-	case QUICEncryptionLevelHandshake:
-		return "Handshake"
-	case QUICEncryptionLevelApplication:
-		return "Application"
-	default:
-		return fmt.Sprintf("QUICEncryptionLevel(%v)", int32(v))
+	case QUICEncryptionLevelInitial: return "Initial"
+	case QUICEncryptionLevelEarly: return "Early"
+	case QUICEncryptionLevelHandshake: return "Handshake"
+	case QUICEncryptionLevelApplication: return "Application"
+	default: return fmt.Sprintf("QUICEncryptionLevel(%v)", int32(v))
 	}
 }
 
@@ -189,7 +184,11 @@ func QUICServer(config *QUICConfig) (rqUICConn *QUICConn) {
 }
 
 func newQUICConn(conn *Conn, config *QUICConfig) (rqUICConn *QUICConn) {
-	conn.quic = &quicState{signalc: chan struct{}{}, blockedc: chan struct{}{}, enableSessionEvents: config.EnableSessionEvents}
+	conn.quic = &quicState{
+		signalc: chan struct{}{},
+		blockedc: chan struct{}{},
+		enableSessionEvents: config.EnableSessionEvents,
+	}
 	// Room for the usual maximum number of events resulting from a single call:
 	// transport parameters, Initial data, Early read secret, Handshake write
 	// and read secrets, Handshake data, Application write secret, Application
@@ -268,7 +267,12 @@ func (q *QUICConn) Close() (rerr error) {
 // HandleData handles handshake bytes received from the peer.
 // It may produce connection events, which may be read with
 // [QUICConn.NextEvent].
-func (q *QUICConn) HandleData(level QUICEncryptionLevel, data []byte) (rerr error) {
+func (q *QUICConn) HandleData(
+	level QUICEncryptionLevel,
+	data []byte,
+) (
+	rerr error,
+) {
 	c := q.conn
 	if c.in.level != level {
 		return quicError(c.in.setErrorLocked(errors.New("tls: handshake data received at wrong level")))
@@ -309,7 +313,11 @@ type QUICSessionTicketOptions struct{ EarlyData bool; Extra [][]byte }
 // SendSessionTicket sends a session ticket to the client.
 // It produces connection events, which may be read with [QUICConn.NextEvent].
 // Currently, it can only be called once.
-func (q *QUICConn) SendSessionTicket(opts QUICSessionTicketOptions) (rerr error) {
+func (q *QUICConn) SendSessionTicket(
+	opts QUICSessionTicketOptions,
+) (
+	rerr error,
+) {
 	c := q.conn
 	if c.config.SessionTicketsDisabled { return nil }
 	if !c.isHandshakeComplete {
@@ -380,7 +388,13 @@ func (c *Conn) quicReadHandshakeBytes(n int32) (rerr error) {
 	return nil
 }
 
-func (c *Conn) quicSetReadSecret(level QUICEncryptionLevel, suite uint16, secret []byte) (rerr error) {
+func (c *Conn) quicSetReadSecret(
+	level QUICEncryptionLevel,
+	suite uint16,
+	secret []byte,
+) (
+	rerr error,
+) {
 	// Ensure that there are no buffered handshake messages before changing the
 	// read keys, since that can cause messages to be parsed that were encrypted
 	// using old keys which are no longer appropriate.
@@ -390,26 +404,46 @@ func (c *Conn) quicSetReadSecret(level QUICEncryptionLevel, suite uint16, secret
 		c.sendAlert(alertUnexpectedMessage)
 		return errors.New("tls: handshake buffer not empty before setting read traffic secret")
 	}
-	c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICSetReadSecret, Level: level, Suite: suite, Data: secret})
+	c.quic.events = push(c.quic.events, QUICEvent{
+		Kind: QUICSetReadSecret,
+		Level: level,
+		Suite: suite,
+		Data: secret,
+	})
 	return nil
 }
 
-func (c *Conn) quicSetWriteSecret(level QUICEncryptionLevel, suite uint16, secret []byte) {
-	c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICSetWriteSecret, Level: level, Suite: suite, Data: secret})
+func (c *Conn) quicSetWriteSecret(
+	level QUICEncryptionLevel,
+	suite uint16,
+	secret []byte,
+) {
+	c.quic.events = push(c.quic.events, QUICEvent{
+		Kind: QUICSetWriteSecret,
+		Level: level,
+		Suite: suite,
+		Data: secret,
+	})
 }
 
 func (c *Conn) quicWriteCryptoData(level QUICEncryptionLevel, data []byte) {
 	var last *QUICEvent
 	if len(c.quic.events) > 0 { last = &c.quic.events[len(c.quic.events) - 1] }
 	if last == nil || last.Kind != QUICWriteData || last.Level != level {
-		c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICWriteData, Level: level})
+		c.quic.events = push(c.quic.events, QUICEvent{
+			Kind: QUICWriteData,
+			Level: level,
+		})
 		last = &c.quic.events[len(c.quic.events) - 1]
 	}
 	last.Data = push(last.Data, data...)
 }
 
 func (c *Conn) quicResumeSession(session *SessionState) (rerr error) {
-	c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICResumeSession, SessionState: session})
+	c.quic.events = push(c.quic.events, QUICEvent{
+		Kind: QUICResumeSession,
+		SessionState: session,
+	})
 	c.quic.waitingForDrain = true
 	for c.quic.waitingForDrain {
 		if err := c.quicWaitForSignal(); err != nil { return err }
@@ -418,16 +452,24 @@ func (c *Conn) quicResumeSession(session *SessionState) (rerr error) {
 }
 
 func (c *Conn) quicStoreSession(session *SessionState) {
-	c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICStoreSession, SessionState: session})
+	c.quic.events = push(c.quic.events, QUICEvent{
+		Kind: QUICStoreSession,
+		SessionState: session,
+	})
 }
 
 func (c *Conn) quicSetTransportParameters(params []byte) {
-	c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICTransportParameters, Data: params})
+	c.quic.events = push(c.quic.events, QUICEvent{
+		Kind: QUICTransportParameters,
+		Data: params,
+	})
 }
 
 func (c *Conn) quicGetTransportParameters() (rb []byte, rerr error) {
 	if c.quic.transportParams == nil {
-		c.quic.events = push(c.quic.events, QUICEvent{Kind: QUICTransportParametersRequired})
+		c.quic.events = push(c.quic.events, QUICEvent{
+			Kind: QUICTransportParametersRequired,
+		})
 	}
 	for c.quic.transportParams == nil {
 		if err := c.quicWaitForSignal(); err != nil { return nil, err }

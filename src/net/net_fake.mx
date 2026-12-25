@@ -19,7 +19,6 @@ import (
 )
 
 sockets map[fakeSockAddr]*netFD // fakeSockAddr → *netFD
-
 fakePorts map[int32]*netFD // int32 (port #) → *netFD
 
 // nextPort is the fake allocator's port cursor. It is reached through a pointer
@@ -48,15 +47,27 @@ func fakeAddr(sa sockaddr) (rfakeSockAddr fakeSockAddr) {
 
 // socket returns a network file descriptor that is ready for I/O using the fake
 // network.
-func socket(ctx context.Context, net string, family int32, sotype int32, proto int32, ipv6only bool, laddr sockaddr, raddr sockaddr, ctrlCtxFn func(context.Context, string, string, syscall.RawConn) (error)) (rnetFD *netFD, rerr error) {
+func socket(
+	ctx context.Context,
+	net string,
+	family int32,
+	sotype int32,
+	proto int32,
+	ipv6only bool,
+	laddr sockaddr,
+	raddr sockaddr,
+	ctrlCtxFn func(context.Context, string, string, syscall.RawConn) (error),
+) (
+	rnetFD *netFD,
+	rerr error,
+) {
 	initFakeNet()
 	if raddr != nil && ctrlCtxFn != nil {
 		return nil, os.NewSyscallError("socket", syscall.ENOTSUP)
 	}
 	switch sotype {
 	case syscall.SOCK_STREAM, syscall.SOCK_SEQPACKET, syscall.SOCK_DGRAM:
-	default:
-		return nil, os.NewSyscallError("socket", syscall.ENOTSUP)
+	default: return nil, os.NewSyscallError("socket", syscall.ENOTSUP)
 	}
 	fd := &netFD{family: family, sotype: sotype, net: net}
 	fd.fakeNetFD = newFakeNetFD(fd)
@@ -85,8 +96,7 @@ func validateResolvedAddr(net string, family int32, sa sockaddr) (rerr error) {
 			if len(ip) != 16 {
 				return &AddrError{Err: "non-IPv6 address", Addr: ip.String()}
 			}
-		default:
-			panic("net: unexpected address family in validateResolvedAddr")
+		default: panic("net: unexpected address family in validateResolvedAddr")
 		}
 		return nil
 	}
@@ -94,7 +104,10 @@ func validateResolvedAddr(net string, family int32, sa sockaddr) (rerr error) {
 	case "tcp", "tcp4", "tcp6":
 		tcpAddr, ok := sa.(*TCPAddr)
 		if !ok {
-			return &AddrError{Err: "non-TCP address for " | net | " network", Addr: sa.String()}
+			return &AddrError{
+				Err: "non-TCP address for " | net | " network",
+				Addr: sa.String(),
+			}
 		}
 		if err := validateIP(tcpAddr.IP); err != nil { return err }
 		if tcpAddr.Port <= 0 || tcpAddr.Port >= 1 << 16 {
@@ -104,7 +117,10 @@ func validateResolvedAddr(net string, family int32, sa sockaddr) (rerr error) {
 	case "udp", "udp4", "udp6":
 		udpAddr, ok := sa.(*UDPAddr)
 		if !ok {
-			return &AddrError{Err: "non-UDP address for " | net | " network", Addr: sa.String()}
+			return &AddrError{
+				Err: "non-UDP address for " | net | " network",
+				Addr: sa.String(),
+			}
 		}
 		if err := validateIP(udpAddr.IP); err != nil { return err }
 		if udpAddr.Port <= 0 || udpAddr.Port >= 1 << 16 {
@@ -114,14 +130,20 @@ func validateResolvedAddr(net string, family int32, sa sockaddr) (rerr error) {
 	case "unix", "unixgram", "unixpacket":
 		unixAddr, ok := sa.(*UnixAddr)
 		if !ok {
-			return &AddrError{Err: "non-Unix address for " | net | " network", Addr: sa.String()}
+			return &AddrError{
+				Err: "non-Unix address for " | net | " network",
+				Addr: sa.String(),
+			}
 		}
 		if unixAddr.Name != "" {
 			i := len(unixAddr.Name) - 1
 			for i > 0 && !os.IsPathSeparator(unixAddr.Name[i]) { i-- }
 			for i > 0 && os.IsPathSeparator(unixAddr.Name[i]) { i-- }
 			if i <= 0 {
-				return &AddrError{Err: "unix socket name missing path component", Addr: unixAddr.Name}
+				return &AddrError{
+					Err: "unix socket name missing path component",
+					Addr: unixAddr.Name,
+				}
 			}
 			if _, err := os.Stat(unixAddr.Name[:i + 1]); err != nil {
 				return &AddrError{Err: err.String(), Addr: unixAddr.Name}
@@ -136,12 +158,9 @@ func validateResolvedAddr(net string, family int32, sa sockaddr) (rerr error) {
 func matchIPFamily(family int32, addr sockaddr) (rsockaddr sockaddr) {
 	convertIP := func(ip IP) (IP) {
 		switch family {
-		case syscall.AF_INET:
-			return ip.To4()
-		case syscall.AF_INET6:
-			return ip.To16()
-		default:
-			return ip
+		case syscall.AF_INET: return ip.To4()
+		case syscall.AF_INET6: return ip.To16()
+		default: return ip
 		}
 	}
 	switch addrV := addr.(type) {
@@ -153,8 +172,7 @@ func matchIPFamily(family int32, addr sockaddr) (rsockaddr sockaddr) {
 		ip := convertIP(addrV.IP)
 		if ip == nil || len(ip) == len(addrV.IP) { return addrV }
 		return &UDPAddr{IP: ip, Port: addrV.Port, Zone: addrV.Zone}
-	default:
-		return addrV
+	default: return addrV
 	}
 }
 
@@ -275,8 +293,7 @@ func (ffd *fakeNetFD) accept(laddr Addr) (rnetFD *netFD, rerr error) {
 	)
 	expired := ffd.readDeadline.expired
 	select {
-	case <-expired:
-		return nil, os.ErrDeadlineExceeded()
+	case <-expired: return nil, os.ErrDeadlineExceeded()
 	case incoming, ok = <-ffd.incoming:
 		if !ok { return nil, ErrClosed() }
 		select {
@@ -358,7 +375,11 @@ type packetQueue struct{
 // contains the packets when non-empty or closed contains the packets when
 // buffer is full and not closed
 func newPacketQueue(readBufferBytes int32) (rpacketQueue *packetQueue) {
-	pq := &packetQueue{empty: chan packetQueueState{}, ready: chan packetQueueState{}, full: chan packetQueueState{}}
+	pq := &packetQueue{
+		empty: chan packetQueueState{},
+		ready: chan packetQueueState{},
+		full: chan packetQueueState{},
+	}
 	pq.put(packetQueueState{readBufferBytes: readBufferBytes})
 	return pq
 }
@@ -375,17 +396,14 @@ func (pq *packetQueue) get() (rpacketQueueState packetQueueState) {
 
 func (pq *packetQueue) put(q packetQueueState) {
 	switch {
-	case q.readClosed || q.writeClosed:
-		pq.ready <- q
-	case q.nBytes >= q.readBufferBytes:
-		pq.full <- q
+	case q.readClosed || q.writeClosed: pq.ready <- q
+	case q.nBytes >= q.readBufferBytes: pq.full <- q
 	case q.head == nil:
 		if q.nBytes > 0 {
 			defer panic("net: put with nil packet list and nonzero nBytes")
 		}
 		pq.empty <- q
-	default:
-		pq.ready <- q
+	default: pq.ready <- q
 	}
 }
 
@@ -411,7 +429,14 @@ func (pq *packetQueue) setLinger(linger bool) (rerr error) {
 	return nil
 }
 
-func (pq *packetQueue) write(dt *deadlineTimer, b []byte, from sockaddr) (n int32, err error) {
+func (pq *packetQueue) write(
+	dt *deadlineTimer,
+	b []byte,
+	from sockaddr,
+) (
+	n int32,
+	err error,
+) {
 	for  {
 		dn := len(b)
 		if dn > maxPacketSize { dn = maxPacketSize }
@@ -423,7 +448,15 @@ func (pq *packetQueue) write(dt *deadlineTimer, b []byte, from sockaddr) (n int3
 	}
 }
 
-func (pq *packetQueue) send(dt *deadlineTimer, b []byte, from sockaddr, block bool) (n int32, err error) {
+func (pq *packetQueue) send(
+	dt *deadlineTimer,
+	b []byte,
+	from sockaddr,
+	block bool,
+) (
+	n int32,
+	err error,
+) {
 	if from == nil { return 0, os.NewSyscallError("send", syscall.EINVAL) }
 	if len(b) > maxPacketSize {
 		return 0, os.NewSyscallError("send", syscall.EMSGSIZE)
@@ -432,8 +465,7 @@ func (pq *packetQueue) send(dt *deadlineTimer, b []byte, from sockaddr, block bo
 	var full chan packetQueueState
 	if !block { full = pq.full }
 	select {
-	case <-dt.expired:
-		return 0, os.ErrDeadlineExceeded()
+	case <-dt.expired: return 0, os.ErrDeadlineExceeded()
 	case q = <-full:
 		pq.put(q)
 		return 0, os.NewSyscallError("send", syscall.ENOBUFS)
@@ -444,11 +476,11 @@ func (pq *packetQueue) send(dt *deadlineTimer, b []byte, from sockaddr, block bo
 	// Don't allow a packet to be sent if the deadline has expired, even if the
 	// select above chose a different branch.
 	select {
-	case <-dt.expired:
-		return 0, os.ErrDeadlineExceeded()
+	case <-dt.expired: return 0, os.ErrDeadlineExceeded()
 	default:
 	}
-	if q.writeClosed { return 0, ErrClosed() } else if q.readClosed && q.nBytes >= q.readBufferBytes {
+	if q.writeClosed { return 0, ErrClosed() } else if q.readClosed &&
+		q.nBytes >= q.readBufferBytes {
 		return 0, os.NewSyscallError("send", syscall.ECONNRESET)
 	}
 	p := &packet{}
@@ -460,7 +492,16 @@ func (pq *packetQueue) send(dt *deadlineTimer, b []byte, from sockaddr, block bo
 	return len(b), nil
 }
 
-func (pq *packetQueue) recvfrom(dt *deadlineTimer, b []byte, wholePacket bool, checkFrom func(sockaddr) (error)) (n int32, from sockaddr, err error) {
+func (pq *packetQueue) recvfrom(
+	dt *deadlineTimer,
+	b []byte,
+	wholePacket bool,
+	checkFrom func(sockaddr) (error),
+) (
+	n int32,
+	from sockaddr,
+	err error,
+) {
 	var q packetQueueState
 	var empty chan packetQueueState
 	if len(b) == 0 {
@@ -470,8 +511,7 @@ func (pq *packetQueue) recvfrom(dt *deadlineTimer, b []byte, wholePacket bool, c
 		empty = pq.empty
 	}
 	select {
-	case <-dt.expired:
-		return 0, nil, os.ErrDeadlineExceeded()
+	case <-dt.expired: return 0, nil, os.ErrDeadlineExceeded()
 	case q = <-empty:
 	case q = <-pq.ready:
 	case q = <-pq.full:
@@ -486,19 +526,16 @@ func (pq *packetQueue) recvfrom(dt *deadlineTimer, b []byte, wholePacket bool, c
 				return 0, nil, os.NewSyscallError("recvfrom", syscall.ECONNRESET)
 			}
 			return 0, nil, io.EOF
-		case len(b) == 0:
-			return 0, nil, nil
-		default:
-			// This should be impossible: pq.full should only contain a
-			// non-empty list, pq.ready should either contain a non-empty list
-			// or indicate that the connection is closed, and we should only
-			// receive from pq.empty if len(b) == 0.
-			panic("net: nil packet list from non-closed packetQueue")
+		case len(b) == 0: return 0, nil, nil
+		default: panic("net: nil packet list from non-closed packetQueue")
 		}
+		// This should be impossible: pq.full should only contain a non-empty
+		// list, pq.ready should either contain a non-empty list or indicate
+		// that the connection is closed, and we should only receive from
+		// pq.empty if len(b) == 0.
 	}
 	select {
-	case <-dt.expired:
-		return 0, nil, os.ErrDeadlineExceeded()
+	case <-dt.expired: return 0, nil, os.ErrDeadlineExceeded()
 	default:
 	}
 	if checkFrom != nil {
@@ -593,10 +630,8 @@ func fakeListen(fd *netFD, laddr sockaddr) (err error) {
 		ffd.incomingFull = chan []*netFD{}
 		ffd.incomingEmpty = chan bool{}
 		ffd.incomingEmpty <- true
-	case syscall.SOCK_DGRAM:
-		ffd.queue = newPacketQueue(defaultBuffer)
-	default:
-		return wrapErr(syscall.EINVAL)
+	case syscall.SOCK_DGRAM: ffd.queue = newPacketQueue(defaultBuffer)
+	default: return wrapErr(syscall.EINVAL)
 	}
 	fd.fakeNetFD = ffd
 	if _, dup := sockets[ffd.fakeAddr]; dup {
@@ -607,13 +642,22 @@ func fakeListen(fd *netFD, laddr sockaddr) (err error) {
 	return nil
 }
 
-func fakeConnect(ctx context.Context, fd *netFD, laddr sockaddr, raddr sockaddr) (rerr error) {
+func fakeConnect(
+	ctx context.Context,
+	fd *netFD,
+	laddr sockaddr,
+	raddr sockaddr,
+) (
+	rerr error,
+) {
 	wrapErr := func(err error) (error) {
 		if errno, isErrno := err.(syscall.Errno); isErrno {
 			err = os.NewSyscallError("connect", errno)
 		}
 		if errors.Is(err, syscall.EADDRINUSE) { return err }
-		if terr, isTimeout := err.(interface{ Timeout() (bool) }); !isTimeout || !terr.Timeout() {
+		if terr, isTimeout := err.(interface{ Timeout() (bool) });
+			!isTimeout ||
+			!terr.Timeout() {
 			// For consistency with the net implementation on other platforms,
 			// if we don't need to preserve the Timeout-ness of err we should
 			// wrap it in an AddrError. (Unfortunately we can't wrap errors that
@@ -628,9 +672,8 @@ func fakeConnect(ctx context.Context, fd *netFD, laddr sockaddr, raddr sockaddr)
 	if fd.isConnected { return wrapErr(syscall.EISCONN) }
 	if ctx.Err() != nil { return wrapErr(syscall.ETIMEDOUT) }
 	fd.raddr = matchIPFamily(fd.family, raddr)
-	if err := validateResolvedAddr(fd.net, fd.family, fd.raddr.(sockaddr)); err != nil {
-		return wrapErr(err)
-	}
+	if err := validateResolvedAddr(fd.net, fd.family, fd.raddr.(sockaddr));
+		err != nil { return wrapErr(err) }
 	if err := fd.fakeNetFD.assignFakeAddr(laddr); err != nil {
 		return wrapErr(err)
 	}
@@ -647,15 +690,21 @@ func fakeConnect(ctx context.Context, fd *netFD, laddr sockaddr, raddr sockaddr)
 		fd.isConnected = true
 		return nil
 	case syscall.SOCK_STREAM, syscall.SOCK_SEQPACKET:
-	default:
-		return wrapErr(syscall.EINVAL)
+	default: return wrapErr(syscall.EINVAL)
 	}
 	fa := fakeAddr(raddr)
 	ln, ok := sockets[fa]
 	if !ok { return wrapErr(syscall.ECONNREFUSED) }
 	if ln.sotype != fd.sotype { return wrapErr(syscall.EPROTOTYPE) }
 	if ln.incoming == nil { return wrapErr(syscall.ECONNREFUSED) }
-	peer := &netFD{family: ln.family, sotype: ln.sotype, net: ln.net, laddr: ln.laddr, raddr: fd.laddr, isConnected: true}
+	peer := &netFD{
+		family: ln.family,
+		sotype: ln.sotype,
+		net: ln.net,
+		laddr: ln.laddr,
+		raddr: fd.laddr,
+		isConnected: true,
+	}
 	peer.fakeNetFD = newFakeNetFD(fd)
 	peer.fakeNetFD.queue = newPacketQueue(defaultBuffer)
 	defer func() {
@@ -666,8 +715,7 @@ func fakeConnect(ctx context.Context, fd *netFD, laddr sockaddr, raddr sockaddr)
 	}()
 	var incoming []*netFD
 	select {
-	case <-ctx.Done():
-		return wrapErr(syscall.ETIMEDOUT)
+	case <-ctx.Done(): return wrapErr(syscall.ETIMEDOUT)
 	case ok = <-ln.incomingEmpty:
 	case incoming, ok = <-ln.incoming:
 	}
@@ -684,9 +732,8 @@ func fakeConnect(ctx context.Context, fd *netFD, laddr sockaddr, raddr sockaddr)
 
 func (ffd *fakeNetFD) assignFakeAddr(addr sockaddr) (rerr error) {
 	validate := func(sa sockaddr) (error) {
-		if err := validateResolvedAddr(ffd.fd.net, ffd.fd.family, sa); err != nil {
-			return err
-		}
+		if err := validateResolvedAddr(ffd.fd.net, ffd.fd.family, sa);
+			err != nil { return err }
 		ffd.fd.laddr = sa
 		return nil
 	}
@@ -709,15 +756,12 @@ func (ffd *fakeNetFD) assignFakeAddr(addr sockaddr) (rerr error) {
 				port = addrV.Port
 				zone = addrV.Zone
 			}
-		default:
-			return validate(addrV)
+		default: return validate(addrV)
 		}
 		if ip == nil { ip = IPv4(127, 0, 0, 1) }
 		switch ffd.fd.family {
-		case syscall.AF_INET:
-			if ip4 := ip.To4(); ip4 != nil { ip = ip4 }
-		case syscall.AF_INET6:
-			if ip16 := ip.To16(); ip16 != nil { ip = ip16 }
+		case syscall.AF_INET: if ip4 := ip.To4(); ip4 != nil { ip = ip4 }
+		case syscall.AF_INET6: if ip16 := ip.To16(); ip16 != nil { ip = ip16 }
 		}
 		if ip == nil { return syscall.EINVAL }
 		if port == 0 {
@@ -770,12 +814,9 @@ func (ffd *fakeNetFD) assignFakeAddr(addr sockaddr) (rerr error) {
 			}
 		}
 		switch addr.(type) {
-		case *TCPAddr:
-			return validate(&TCPAddr{IP: ip, Port: port, Zone: zone})
-		case *UDPAddr:
-			return validate(&UDPAddr{IP: ip, Port: port, Zone: zone})
-		default:
-			panic("unreachable")
+		case *TCPAddr: return validate(&TCPAddr{IP: ip, Port: port, Zone: zone})
+		case *UDPAddr: return validate(&UDPAddr{IP: ip, Port: port, Zone: zone})
+		default: panic("unreachable")
 		}
 	}
 	switch ffd.fd.net {
@@ -788,16 +829,28 @@ func (ffd *fakeNetFD) assignFakeAddr(addr sockaddr) (rerr error) {
 	case "unix", "unixgram", "unixpacket":
 		uaddr, ok := addr.(*UnixAddr)
 		if !ok && addr != nil {
-			return &AddrError{Err: "non-Unix address for " | ffd.fd.net | " network", Addr: addr.String()}
+			return &AddrError{
+				Err: "non-Unix address for " | ffd.fd.net | " network",
+				Addr: addr.String(),
+			}
 		}
 		if uaddr == nil { return validate(&UnixAddr{Net: ffd.fd.net}) }
 		return validate(&UnixAddr{Net: ffd.fd.net, Name: uaddr.Name})
 	default:
-		return &AddrError{Err: syscall.EAFNOSUPPORT.String(), Addr: addr.String()}
+		return &AddrError{
+			Err: syscall.EAFNOSUPPORT.String(),
+			Addr: addr.String(),
+		}
 	}
 }
 
-func (ffd *fakeNetFD) readFrom(p []byte) (n int32, sa syscall.Sockaddr, err error) {
+func (ffd *fakeNetFD) readFrom(
+	p []byte,
+) (
+	n int32,
+	sa syscall.Sockaddr,
+	err error,
+) {
 	if ffd.queue == nil {
 		return 0, nil, os.NewSyscallError("readFrom", syscall.EINVAL)
 	}
@@ -811,7 +864,13 @@ func (ffd *fakeNetFD) readFrom(p []byte) (n int32, sa syscall.Sockaddr, err erro
 	return n, sa, err
 }
 
-func (ffd *fakeNetFD) readFromInet4(p []byte, sa *syscall.SockaddrInet4) (n int32, err error) {
+func (ffd *fakeNetFD) readFromInet4(
+	p []byte,
+	sa *syscall.SockaddrInet4,
+) (
+	n int32,
+	err error,
+) {
 	n, _, err = ffd.queue.recvfrom(ffd.readDeadline, p, true, func(from sockaddr) (error) {
 		fromSA, saErr := from.sockaddr(syscall.AF_INET)
 		if saErr != nil { return saErr }
@@ -824,7 +883,13 @@ func (ffd *fakeNetFD) readFromInet4(p []byte, sa *syscall.SockaddrInet4) (n int3
 	return n, err
 }
 
-func (ffd *fakeNetFD) readFromInet6(p []byte, sa *syscall.SockaddrInet6) (n int32, err error) {
+func (ffd *fakeNetFD) readFromInet6(
+	p []byte,
+	sa *syscall.SockaddrInet6,
+) (
+	n int32,
+	err error,
+) {
 	n, _, err = ffd.queue.recvfrom(ffd.readDeadline, p, true, func(from sockaddr) (error) {
 		fromSA, saErr := from.sockaddr(syscall.AF_INET6)
 		if saErr != nil { return saErr }
@@ -837,7 +902,17 @@ func (ffd *fakeNetFD) readFromInet6(p []byte, sa *syscall.SockaddrInet6) (n int3
 	return n, err
 }
 
-func (ffd *fakeNetFD) readMsg(p []byte, oob []byte, flags int32) (n int32, oobn int32, retflags int32, sa syscall.Sockaddr, err error) {
+func (ffd *fakeNetFD) readMsg(
+	p []byte,
+	oob []byte,
+	flags int32,
+) (
+	n int32,
+	oobn int32,
+	retflags int32,
+	sa syscall.Sockaddr,
+	err error,
+) {
 	if flags != 0 {
 		return 0, 0, 0, nil, os.NewSyscallError("readMsg", syscall.ENOTSUP)
 	}
@@ -845,7 +920,17 @@ func (ffd *fakeNetFD) readMsg(p []byte, oob []byte, flags int32) (n int32, oobn 
 	return n, 0, 0, sa, err
 }
 
-func (ffd *fakeNetFD) readMsgInet4(p []byte, oob []byte, flags int32, sa *syscall.SockaddrInet4) (n int32, oobn int32, retflags int32, err error) {
+func (ffd *fakeNetFD) readMsgInet4(
+	p []byte,
+	oob []byte,
+	flags int32,
+	sa *syscall.SockaddrInet4,
+) (
+	n int32,
+	oobn int32,
+	retflags int32,
+	err error,
+) {
 	if flags != 0 {
 		return 0, 0, 0, os.NewSyscallError("readMsgInet4", syscall.ENOTSUP)
 	}
@@ -853,7 +938,17 @@ func (ffd *fakeNetFD) readMsgInet4(p []byte, oob []byte, flags int32, sa *syscal
 	return n, 0, 0, err
 }
 
-func (ffd *fakeNetFD) readMsgInet6(p []byte, oob []byte, flags int32, sa *syscall.SockaddrInet6) (n int32, oobn int32, retflags int32, err error) {
+func (ffd *fakeNetFD) readMsgInet6(
+	p []byte,
+	oob []byte,
+	flags int32,
+	sa *syscall.SockaddrInet6,
+) (
+	n int32,
+	oobn int32,
+	retflags int32,
+	err error,
+) {
 	if flags != 0 {
 		return 0, 0, 0, os.NewSyscallError("readMsgInet6", syscall.ENOTSUP)
 	}
@@ -861,7 +956,15 @@ func (ffd *fakeNetFD) readMsgInet6(p []byte, oob []byte, flags int32, sa *syscal
 	return n, 0, 0, err
 }
 
-func (ffd *fakeNetFD) writeMsg(p []byte, oob []byte, sa syscall.Sockaddr) (n int32, oobn int32, err error) {
+func (ffd *fakeNetFD) writeMsg(
+	p []byte,
+	oob []byte,
+	sa syscall.Sockaddr,
+) (
+	n int32,
+	oobn int32,
+	err error,
+) {
 	if len(oob) > 0 {
 		return 0, 0, os.NewSyscallError("writeMsg", syscall.ENOTSUP)
 	}
@@ -869,15 +972,33 @@ func (ffd *fakeNetFD) writeMsg(p []byte, oob []byte, sa syscall.Sockaddr) (n int
 	return n, 0, err
 }
 
-func (ffd *fakeNetFD) writeMsgInet4(p []byte, oob []byte, sa *syscall.SockaddrInet4) (n int32, oobn int32, err error) {
-	return ffd.writeMsg(p, oob, sa)
-}
+func (ffd *fakeNetFD) writeMsgInet4(
+	p []byte,
+	oob []byte,
+	sa *syscall.SockaddrInet4,
+) (
+	n int32,
+	oobn int32,
+	err error,
+) { return ffd.writeMsg(p, oob, sa) }
 
-func (ffd *fakeNetFD) writeMsgInet6(p []byte, oob []byte, sa *syscall.SockaddrInet6) (n int32, oobn int32, err error) {
-	return ffd.writeMsg(p, oob, sa)
-}
+func (ffd *fakeNetFD) writeMsgInet6(
+	p []byte,
+	oob []byte,
+	sa *syscall.SockaddrInet6,
+) (
+	n int32,
+	oobn int32,
+	err error,
+) { return ffd.writeMsg(p, oob, sa) }
 
-func (ffd *fakeNetFD) writeTo(p []byte, sa syscall.Sockaddr) (n int32, err error) {
+func (ffd *fakeNetFD) writeTo(
+	p []byte,
+	sa syscall.Sockaddr,
+) (
+	n int32,
+	err error,
+) {
 	raddr := ffd.fd.raddr
 	if sa != nil {
 		if ffd.fd.isConnected {
@@ -904,13 +1025,21 @@ func (ffd *fakeNetFD) writeTo(p []byte, sa syscall.Sockaddr) (n int32, err error
 	return peer.queue.send(ffd.writeDeadline, p, ffd.fd.laddr.(sockaddr), block)
 }
 
-func (ffd *fakeNetFD) writeToInet4(p []byte, sa *syscall.SockaddrInet4) (n int32, err error) {
-	return ffd.writeTo(p, sa)
-}
+func (ffd *fakeNetFD) writeToInet4(
+	p []byte,
+	sa *syscall.SockaddrInet4,
+) (
+	n int32,
+	err error,
+) { return ffd.writeTo(p, sa) }
 
-func (ffd *fakeNetFD) writeToInet6(p []byte, sa *syscall.SockaddrInet6) (n int32, err error) {
-	return ffd.writeTo(p, sa)
-}
+func (ffd *fakeNetFD) writeToInet6(
+	p []byte,
+	sa *syscall.SockaddrInet6,
+) (
+	n int32,
+	err error,
+) { return ffd.writeTo(p, sa) }
 
 func (ffd *fakeNetFD) dup() (f *os.File, err error) {
 	return nil, os.NewSyscallError("dup", syscall.ENOSYS)

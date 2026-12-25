@@ -137,21 +137,27 @@ func (s *Section) Open() (_r0 io.ReadSeeker) {
 		s.compressionType = COMPRESS_ZLIB
 		s.Size = binary.BigEndian().Uint64(b[4:12])
 		zrd = zlib.NewReader
-	} else if s.Flags & SHF_ALLOC != 0 {
-		return &errorReader{&FormatError{int64(s.Offset), "SHF_COMPRESSED applies only to non-allocable sections", s.compressionType}}
-	}
+	} else if s.Flags & SHF_ALLOC != 0 { return &errorReader{&FormatError{
+		int64(s.Offset),
+		"SHF_COMPRESSED applies only to non-allocable sections",
+		s.compressionType,
+	}} }
 	switch s.compressionType {
-	case COMPRESS_ZLIB:
-		zrd = zlib.NewReader
+	case COMPRESS_ZLIB: zrd = zlib.NewReader
 	case COMPRESS_ZSTD:
 		zrd = func(r io.Reader) (io.ReadCloser, error) {
 			return io.NopCloser(zstd.NewReader(r)), nil
 		}
 	}
-	if zrd == nil {
-		return &errorReader{&FormatError{int64(s.Offset), "unknown compression type", s.compressionType}}
+	if zrd == nil { return &errorReader{&FormatError{
+		int64(s.Offset),
+		"unknown compression type",
+		s.compressionType,
+	}} }
+	return &readSeekerFromReader{
+		reset: &sectionResetter{s: s, zrd: zrd},
+		size: int64(s.Size),
 	}
-	return &readSeekerFromReader{reset: &sectionResetter{s: s, zrd: zrd}, size: int64(s.Size)}
 }
 
 // sectionResetter reopens the reader for a compressed ELF section.
@@ -285,7 +291,6 @@ type elfHdrOffsets struct{
 }
 
 elf32Hdr = elfHdrOffsets{52, 16, 18, 20, 24, 28, 32, 42, 44, 46, 48, 50}
-
 elf64Hdr = elfHdrOffsets{64, 16, 18, 20, 24, 32, 40, 54, 56, 58, 60, 62}
 
 func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
@@ -293,7 +298,10 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	// Read and decode ELF identifier
 	ident := []byte{:16}
 	if _, rerr := r.ReadAt(ident, 0); rerr != nil { return nil, rerr }
-	if ident[0] != '\x7f' || ident[1] != 'E' || ident[2] != 'L' || ident[3] != 'F' {
+	if ident[0] != '\x7f' ||
+		ident[1] != 'E' ||
+		ident[2] != 'L' ||
+		ident[3] != 'F' {
 		return nil, &FormatError{0, "bad magic number", ident[0:4]}
 	}
 	f := &File{}
@@ -302,18 +310,14 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	case ELFCLASS32:
 	case ELFCLASS64:
 	// ok
-	default:
-		return nil, &FormatError{0, "unknown ELF class", f.Class}
+	default: return nil, &FormatError{0, "unknown ELF class", f.Class}
 	}
 	f.Data = Data(ident[EI_DATA])
 	var bo binary.ByteOrder
 	switch f.Data {
-	case ELFDATA2LSB:
-		bo = binary.LittleEndian()
-	case ELFDATA2MSB:
-		bo = binary.BigEndian()
-	default:
-		return nil, &FormatError{0, "unknown ELF data encoding", f.Data}
+	case ELFDATA2LSB: bo = binary.LittleEndian()
+	case ELFDATA2MSB: bo = binary.BigEndian()
+	default: return nil, &FormatError{0, "unknown ELF data encoding", f.Data}
 	}
 	f.ByteOrder = bo
 	f.Version = Version(ident[EI_VERSION])
@@ -373,9 +377,7 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	}
 	var wantPhentsize, wantShentsize int32
 	switch f.Class {
-	case ELFCLASS32:
-		wantPhentsize = 8 * 4
-		wantShentsize = 10 * 4
+	case ELFCLASS32: wantPhentsize = 8 * 4; wantShentsize = 10 * 4
 	case ELFCLASS64:
 		wantPhentsize = 2 * 4 + 6 * 8
 		wantShentsize = 4 * 4 + 6 * 8
@@ -393,16 +395,42 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 		switch f.Class {
 		case ELFCLASS32:
 			var ph Prog32
-			p.ProgHeader = ProgHeader{Type: ProgType(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Type):])), Flags: ProgFlag(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Flags):])), Off: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Off):])), Vaddr: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Vaddr):])), Paddr: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Paddr):])), Filesz: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Filesz):])), Memsz: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Memsz):])), Align: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Align):]))}
+			p.ProgHeader = ProgHeader{
+				Type: ProgType(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Type):])),
+				Flags: ProgFlag(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Flags):])),
+				Off: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Off):])),
+				Vaddr: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Vaddr):])),
+				Paddr: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Paddr):])),
+				Filesz: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Filesz):])),
+				Memsz: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Memsz):])),
+				Align: uint64(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Align):])),
+			}
 		case ELFCLASS64:
 			var ph Prog64
-			p.ProgHeader = ProgHeader{Type: ProgType(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Type):])), Flags: ProgFlag(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Flags):])), Off: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Off):]), Vaddr: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Vaddr):]), Paddr: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Paddr):]), Filesz: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Filesz):]), Memsz: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Memsz):]), Align: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Align):])}
+			p.ProgHeader = ProgHeader{
+				Type: ProgType(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Type):])),
+				Flags: ProgFlag(bo.Uint32(phdata[off + unsafe.Offsetof(ph.Flags):])),
+				Off: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Off):]),
+				Vaddr: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Vaddr):]),
+				Paddr: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Paddr):]),
+				Filesz: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Filesz):]),
+				Memsz: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Memsz):]),
+				Align: bo.Uint64(phdata[off + unsafe.Offsetof(ph.Align):]),
+			}
 		}
 		if int64(p.Off) < 0 {
-			return nil, &FormatError{phoff + int64(off), "invalid program header offset", p.Off}
+			return nil, &FormatError{
+				phoff + int64(off),
+				"invalid program header offset",
+				p.Off,
+			}
 		}
 		if int64(p.Filesz) < 0 {
-			return nil, &FormatError{phoff + int64(off), "invalid program header file size", p.Filesz}
+			return nil, &FormatError{
+				phoff + int64(off),
+				"invalid program header file size",
+				p.Filesz,
+			}
 		}
 		p.sr = io.NewSectionReader(r, int64(p.Off), int64(p.Filesz))
 		p.ReaderAt = p.sr
@@ -418,26 +446,32 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 		switch f.Class {
 		case ELFCLASS32:
 			sh := &Section32{}
-			if serr := binary.Read(sr, bo, unsafe.TypeOf(*sh), unsafe.Pointer(sh)); serr != nil {
-				return nil, serr
-			}
+			if serr := binary.Read(sr, bo, unsafe.TypeOf(*sh), unsafe.Pointer(sh));
+				serr != nil { return nil, serr }
 			shnum = int32(sh.Size)
 			typ = sh.Type
 			link = sh.Link
 		case ELFCLASS64:
 			sh := &Section64{}
-			if serr := binary.Read(sr, bo, unsafe.TypeOf(*sh), unsafe.Pointer(sh)); serr != nil {
-				return nil, serr
-			}
+			if serr := binary.Read(sr, bo, unsafe.TypeOf(*sh), unsafe.Pointer(sh));
+				serr != nil { return nil, serr }
 			shnum = int32(sh.Size)
 			typ = sh.Type
 			link = sh.Link
 		}
 		if SectionType(typ) != SHT_NULL {
-			return nil, &FormatError{shoff, "invalid type of the initial section", SectionType(typ)}
+			return nil, &FormatError{
+				shoff,
+				"invalid type of the initial section",
+				SectionType(typ),
+			}
 		}
 		if shnum < int32(SHN_LORESERVE) {
-			return nil, &FormatError{shoff, "invalid ELF shnum contained in sh_size", shnum}
+			return nil, &FormatError{
+				shoff,
+				"invalid ELF shnum contained in sh_size",
+				shnum,
+			}
 		}
 		// If the section name string table section index is greater than or
 		// equal to SHN_LORESERVE (0xff00), this member has the value SHN_XINDEX
@@ -447,7 +481,11 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 		if shstrndx == int32(SHN_XINDEX) {
 			shstrndx = int32(link)
 			if shstrndx < int32(SHN_LORESERVE) {
-				return nil, &FormatError{shoff, "invalid ELF shstrndx contained in sh_link", shstrndx}
+				return nil, &FormatError{
+					shoff,
+					"invalid ELF shstrndx contained in sh_link",
+					shstrndx,
+				}
 			}
 		}
 	}
@@ -471,17 +509,45 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 		case ELFCLASS32:
 			var sh Section32
 			names = push(names, bo.Uint32(shdata[off + unsafe.Offsetof(sh.Name):]))
-			s.SectionHeader = SectionHeader{Type: SectionType(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Type):])), Flags: SectionFlag(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Flags):])), Addr: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Addr):])), Offset: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Off):])), FileSize: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Size):])), Link: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Link):]), Info: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Info):]), Addralign: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Addralign):])), Entsize: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Entsize):]))}
+			s.SectionHeader = SectionHeader{
+				Type: SectionType(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Type):])),
+				Flags: SectionFlag(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Flags):])),
+				Addr: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Addr):])),
+				Offset: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Off):])),
+				FileSize: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Size):])),
+				Link: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Link):]),
+				Info: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Info):]),
+				Addralign: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Addralign):])),
+				Entsize: uint64(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Entsize):])),
+			}
 		case ELFCLASS64:
 			var sh Section64
 			names = push(names, bo.Uint32(shdata[off + unsafe.Offsetof(sh.Name):]))
-			s.SectionHeader = SectionHeader{Type: SectionType(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Type):])), Flags: SectionFlag(bo.Uint64(shdata[off + unsafe.Offsetof(sh.Flags):])), Offset: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Off):]), FileSize: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Size):]), Addr: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Addr):]), Link: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Link):]), Info: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Info):]), Addralign: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Addralign):]), Entsize: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Entsize):])}
+			s.SectionHeader = SectionHeader{
+				Type: SectionType(bo.Uint32(shdata[off + unsafe.Offsetof(sh.Type):])),
+				Flags: SectionFlag(bo.Uint64(shdata[off + unsafe.Offsetof(sh.Flags):])),
+				Offset: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Off):]),
+				FileSize: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Size):]),
+				Addr: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Addr):]),
+				Link: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Link):]),
+				Info: bo.Uint32(shdata[off + unsafe.Offsetof(sh.Info):]),
+				Addralign: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Addralign):]),
+				Entsize: bo.Uint64(shdata[off + unsafe.Offsetof(sh.Entsize):]),
+			}
 		}
 		if int64(s.Offset) < 0 {
-			return nil, &FormatError{shoff + int64(off), "invalid section offset", int64(s.Offset)}
+			return nil, &FormatError{
+				shoff + int64(off),
+				"invalid section offset",
+				int64(s.Offset),
+			}
 		}
 		if int64(s.FileSize) < 0 {
-			return nil, &FormatError{shoff + int64(off), "invalid section size", int64(s.FileSize)}
+			return nil, &FormatError{
+				shoff + int64(off),
+				"invalid section size",
+				int64(s.FileSize),
+			}
 		}
 		s.sr = io.NewSectionReader(r, int64(s.Offset), int64(s.FileSize))
 		if s.Flags & SHF_COMPRESSED == 0 {
@@ -523,7 +589,11 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 	}
 	shstr := f.Sections[shstrndx]
 	if shstr.Type != SHT_STRTAB {
-		return nil, &FormatError{shoff + int64(shstrndx * shentsize), "invalid ELF section name string table type", shstr.Type}
+		return nil, &FormatError{
+			shoff + int64(shstrndx * shentsize),
+			"invalid ELF section name string table type",
+			shstr.Type,
+		}
 	}
 	shstrtab, err := shstr.Data()
 	if err != nil { return nil, err }
@@ -531,7 +601,11 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 		var ok bool
 		s.Name, ok = getString(shstrtab, int32(names[i]))
 		if !ok {
-			return nil, &FormatError{shoff + int64(i * shentsize), "bad section name index", names[i]}
+			return nil, &FormatError{
+				shoff + int64(i * shentsize),
+				"bad section name index",
+				names[i],
+			}
 		}
 	}
 	return f, nil
@@ -539,12 +613,16 @@ func NewFile(r io.ReaderAt) (_r0 *File, _r1 error) {
 
 // getSymbols returns a slice of Symbols from parsing the symbol table with the
 // given type, along with the associated string table.
-func (f *File) getSymbols(typ SectionType) (_r0 []Symbol, _r1 []byte, _r2 error) {
+func (f *File) getSymbols(
+	typ SectionType,
+) (
+	_r0 []Symbol,
+	_r1 []byte,
+	_r2 error,
+) {
 	switch f.Class {
-	case ELFCLASS64:
-		return f.getSymbols64(typ)
-	case ELFCLASS32:
-		return f.getSymbols32(typ)
+	case ELFCLASS64: return f.getSymbols64(typ)
+	case ELFCLASS32: return f.getSymbols32(typ)
 	}
 	return nil, nil, errors.New("not implemented")
 }
@@ -553,7 +631,13 @@ func (f *File) getSymbols(typ SectionType) (_r0 []Symbol, _r1 []byte, _r2 error)
 // is no such section in the File.
 ErrNoSymbols error
 
-func (f *File) getSymbols32(typ SectionType) (_r0 []Symbol, _r1 []byte, _r2 error) {
+func (f *File) getSymbols32(
+	typ SectionType,
+) (
+	_r0 []Symbol,
+	_r1 []byte,
+	_r2 error,
+) {
 	symtabSection := f.SectionByType(typ)
 	if symtabSection == nil { return nil, nil, ErrNoSymbols }
 	data, err := symtabSection.Data()
@@ -595,7 +679,13 @@ func (f *File) getSymbols32(typ SectionType) (_r0 []Symbol, _r1 []byte, _r2 erro
 	return symbols, strdata, nil
 }
 
-func (f *File) getSymbols64(typ SectionType) (_r0 []Symbol, _r1 []byte, _r2 error) {
+func (f *File) getSymbols64(
+	typ SectionType,
+) (
+	_r0 []Symbol,
+	_r1 []byte,
+	_r2 error,
+) {
 	symtabSection := f.SectionByType(typ)
 	if symtabSection == nil { return nil, nil, ErrNoSymbols }
 	data, err := symtabSection.Data()
@@ -682,8 +772,7 @@ func (f *File) applyRelocations(dst []byte, rels []byte) (_r0 error) {
 		return f.applyRelocationss390x(dst, rels)
 	case f.Class == ELFCLASS64 && f.Machine == EM_SPARCV9:
 		return f.applyRelocationsSPARC64(dst, rels)
-	default:
-		return errors.New("applyRelocations: not implemented")
+	default: return errors.New("applyRelocations: not implemented")
 	}
 }
 
@@ -1079,12 +1168,9 @@ func dwarfSectionData(f *File, i int32, s *Section) (out []byte, oerr error) {
 func (f *File) DWARF() (_r0 *dwarf.Data, _r1 error) {
 	dwarfSuffix := func(s *Section) (string) {
 		switch {
-		case bytes.HasPrefix(s.Name, ".debug_"):
-			return s.Name[7:]
-		case bytes.HasPrefix(s.Name, ".zdebug_"):
-			return s.Name[8:]
-		default:
-			return ""
+		case bytes.HasPrefix(s.Name, ".debug_"): return s.Name[7:]
+		case bytes.HasPrefix(s.Name, ".zdebug_"): return s.Name[8:]
+		default: return ""
 		}
 	}
 	// sectionData gets the data for s, checks its size, and applies any
@@ -1092,7 +1178,13 @@ func (f *File) DWARF() (_r0 *dwarf.Data, _r1 error) {
 
 	// There are many DWARf sections, but these are the ones the debug/dwarf
 	// package started with.
-	var dat = map[string][]byte{"abbrev": nil, "info": nil, "str": nil, "line": nil, "ranges": nil}
+	var dat = map[string][]byte{
+		"abbrev": nil,
+		"info": nil,
+		"str": nil,
+		"line": nil,
+		"ranges": nil,
+	}
 	for i, s := range f.Sections {
 		suffix := dwarfSuffix(s)
 		if suffix == "" { continue }
@@ -1266,7 +1358,11 @@ func (f *File) dynamicVersions(str []byte) (_r0 error) {
 		if i + 20 > len(d) { break }
 		version = f.ByteOrder.Uint16(d[i:i + 2])
 		if version != 1 {
-			return &FormatError{int64(vd.Offset + uint64(i)), "unexpected dynamic version", version}
+			return &FormatError{
+				int64(vd.Offset + uint64(i)),
+				"unexpected dynamic version",
+				version,
+			}
 		}
 		flags = DynamicVersionFlag(f.ByteOrder.Uint16(d[i + 2:i + 4]))
 		ndx = f.ByteOrder.Uint16(d[i + 4:i + 6])
@@ -1274,7 +1370,11 @@ func (f *File) dynamicVersions(str []byte) (_r0 error) {
 		aux = f.ByteOrder.Uint32(d[i + 12:i + 16])
 		next = f.ByteOrder.Uint32(d[i + 16:i + 20])
 		if cnt == 0 {
-			return &FormatError{int64(vd.Offset + uint64(i)), "dynamic version has no name", nil}
+			return &FormatError{
+				int64(vd.Offset + uint64(i)),
+				"dynamic version has no name",
+				nil,
+			}
 		}
 		name = ""
 		depName = ""
@@ -1288,7 +1388,12 @@ func (f *File) dynamicVersions(str []byte) (_r0 error) {
 			if c == 0 { name = depName } else { deps = push(deps, depName) }
 			j += int32(vnext)
 		}
-		dynVers = push(dynVers, DynamicVersion{Name: name, Index: ndx, Flags: flags, Deps: deps})
+		dynVers = push(dynVers, DynamicVersion{
+			Name: name,
+			Index: ndx,
+			Flags: flags,
+			Deps: deps,
+		})
 		if next == 0 { break }
 		i += int32(next)
 	}
@@ -1340,7 +1445,11 @@ func (f *File) dynamicVersionNeeds(str []byte) (_r0 error) {
 		if i + 16 > len(d) { break }
 		vers = f.ByteOrder.Uint16(d[i:i + 2])
 		if vers != 1 {
-			return &FormatError{int64(vn.Offset + uint64(i)), "unexpected dynamic need version", vers}
+			return &FormatError{
+				int64(vn.Offset + uint64(i)),
+				"unexpected dynamic need version",
+				vers,
+			}
 		}
 		cnt = f.ByteOrder.Uint16(d[i + 2:i + 4])
 		fileoff = f.ByteOrder.Uint32(d[i + 4:i + 8])
@@ -1356,11 +1465,18 @@ func (f *File) dynamicVersionNeeds(str []byte) (_r0 error) {
 			nameoff = f.ByteOrder.Uint32(d[j + 8:j + 12])
 			dnext = f.ByteOrder.Uint32(d[j + 12:j + 16])
 			depName, _ = getString(str, int32(nameoff))
-			deps = push(deps, DynamicVersionDep{Flags: flags, Index: index, Dep: depName})
+			deps = push(deps, DynamicVersionDep{
+				Flags: flags,
+				Index: index,
+				Dep: depName,
+			})
 			if dnext == 0 { break }
 			j += int32(dnext)
 		}
-		dynVerNeeds = push(dynVerNeeds, DynamicVersionNeed{Name: file, Needs: deps})
+		dynVerNeeds = push(dynVerNeeds, DynamicVersionNeed{
+			Name: file,
+			Needs: deps,
+		})
 		if next == 0 { break }
 		i += int32(next)
 	}
@@ -1397,7 +1513,14 @@ func (f *File) gnuVersionInit(str []byte) (_r0 bool, _r1 error) {
 
 // gnuVersion adds Library and Version information to sym, which came from
 // offset i of the symbol table.
-func (f *File) gnuVersion(i int32) (hasVersion bool, versionIndex VersionIndex, version string, library string) {
+func (f *File) gnuVersion(
+	i int32,
+) (
+	hasVersion bool,
+	versionIndex VersionIndex,
+	version string,
+	library string,
+) {
 	// Each entry is two bytes; skip undef entry at beginning.
 	i = (i + 1) * 2
 	if i >= len(f.gnuVersym) { return false, 0, "", "" }
@@ -1431,8 +1554,7 @@ func (f *File) ImportedLibraries() (_r0 [][]byte, _r1 error) {
 func (f *File) DynString(tag DynTag) (_r0 [][]byte, _r1 error) {
 	switch tag {
 	case DT_NEEDED, DT_SONAME, DT_RPATH, DT_RUNPATH:
-	default:
-		return nil, fmt.Errorf("non-string-valued tag %v", tag)
+	default: return nil, fmt.Errorf("non-string-valued tag %v", tag)
 	}
 	ds := f.SectionByType(SHT_DYNAMIC)
 	if ds == nil {

@@ -41,8 +41,19 @@ type spilledBatch struct{ gen uint64; *batch }
 //
 // If gen is non-nil, it is valid and must be processed before handling the
 // returned error.
-func readGeneration(r *bufio.Reader, spill *spilledBatch, ver version.Version) (out *generation, next *spilledBatch, rerr error) {
-	g := &generation{evTable: &evTable{pcs: map[uint64]frame{}}, batches: map[ThreadID][]batch{}}
+func readGeneration(
+	r *bufio.Reader,
+	spill *spilledBatch,
+	ver version.Version,
+) (
+	out *generation,
+	next *spilledBatch,
+	rerr error,
+) {
+	g := &generation{
+		evTable: &evTable{pcs: map[uint64]frame{}},
+		batches: map[ThreadID][]batch{},
+	}
 	// Process the spilled batch.
 	if spill != nil {
 		g.gen = spill.gen
@@ -157,7 +168,13 @@ func processBatch(g *generation, b batch, ver version.Version) (rerr error) {
 
 // validateStackStrings makes sure all the string references in the stack table
 // are present in the string table.
-func validateStackStrings(stacks *dataTable[stackID, stack], strings *dataTable[stringID, string], frames map[uint64]frame) (rerr error) {
+func validateStackStrings(
+	stacks *dataTable[stackID, stack],
+	strings *dataTable[stringID, string],
+	frames map[uint64]frame,
+) (
+	rerr error,
+) {
 	for id, stk := range stacks.dense {
 		if stacks.present[id / 8] & (uint8(1) << (id % 8)) == 0 { continue }
 		if err := validateStack(stk, stackID(id), strings, frames); err != nil {
@@ -174,7 +191,14 @@ func validateStackStrings(stacks *dataTable[stackID, stack], strings *dataTable[
 	return nil
 }
 
-func validateStack(stk stack, id stackID, strings *dataTable[stringID, string], frames map[uint64]frame) (rerr error) {
+func validateStack(
+	stk stack,
+	id stackID,
+	strings *dataTable[stringID, string],
+	frames map[uint64]frame,
+) (
+	rerr error,
+) {
 	for _, pc := range stk.pcs {
 		fr, ok := frames[pc]
 		if !ok { return fmt.Errorf("found unknown pc %x for stack %d", pc, id) }
@@ -193,7 +217,12 @@ func validateStack(stk stack, id stackID, strings *dataTable[stringID, string], 
 // addStrings takes a batch whose first byte is an EvStrings event (indicating
 // that the batch contains only strings) and adds each string contained therein
 // to the provided strings map.
-func addStrings(stringTable *dataTable[stringID, string], b batch) (rerr error) {
+func addStrings(
+	stringTable *dataTable[stringID, string],
+	b batch,
+) (
+	rerr error,
+) {
 	if !b.isStringsBatch() {
 		return fmt.Errorf("internal error: addStrings called on non-string batch")
 	}
@@ -238,7 +267,13 @@ func addStrings(stringTable *dataTable[stringID, string], b batch) (rerr error) 
 // addStacks takes a batch whose first byte is an EvStacks event (indicating
 // that the batch contains only stacks) and adds each string contained therein
 // to the provided stacks map.
-func addStacks(stackTable *dataTable[stackID, stack], pcs map[uint64]frame, b batch) (rerr error) {
+func addStacks(
+	stackTable *dataTable[stackID, stack],
+	pcs map[uint64]frame,
+	b batch,
+) (
+	rerr error,
+) {
 	if !b.isStacksBatch() {
 		return fmt.Errorf("internal error: addStacks called on non-stacks batch")
 	}
@@ -286,13 +321,17 @@ func addStacks(stackTable *dataTable[stackID, stack], pcs map[uint64]frame, b ba
 			}
 			frames = push(frames, pc)
 			if _, ok := pcs[pc]; !ok {
-				pcs[pc] = frame{pc: pc, funcID: stringID(funcID), fileID: stringID(fileID), line: line}
+				pcs[pc] = frame{
+					pc: pc,
+					funcID: stringID(funcID),
+					fileID: stringID(fileID),
+					line: line,
+				}
 			}
 		}
 		// Add the stack to the map.
-		if err := stackTable.insert(stackID(id), stack{pcs: frames}); err != nil {
-			return err
-		}
+		if err := stackTable.insert(stackID(id), stack{pcs: frames});
+			err != nil { return err }
 	}
 	return nil
 }
@@ -336,7 +375,11 @@ func addCPUSamples(samples []cpuSample, b batch) (out []cpuSample, rerr error) {
 		s, err := binary.ReadUvarint(r)
 		if err != nil { return nil, err }
 		// Add the sample to the slice.
-		samples = push(samples, cpuSample{schedCtx: schedCtx{M: mid, P: pid, G: goid}, time: Time(ts), stack: stackID(s)})
+		samples = push(samples, cpuSample{schedCtx: schedCtx{
+			M: mid,
+			P: pid,
+			G: goid,
+		}, time: Time(ts), stack: stackID(s)})
 		// N.B. this is really a "timestamp," not a Time.
 	}
 	return samples, nil
@@ -408,10 +451,18 @@ func setSyncBatch(s *sync, b batch, ver version.Version) (rerr error) {
 
 // addExperimentalBatch takes an experimental batch and adds it to the list of
 // experimental batches for the experiment its a part of.
-func addExperimentalBatch(expBatches map[tracev2.Experiment][]ExperimentalBatch, b batch) (rerr error) {
+func addExperimentalBatch(
+	expBatches map[tracev2.Experiment][]ExperimentalBatch,
+	b batch,
+) (
+	rerr error,
+) {
 	if b.exp == tracev2.NoExperiment {
 		return fmt.Errorf("internal error: addExperimentalBatch called on non-experimental batch")
 	}
-	expBatches[b.exp] = push(expBatches[b.exp], ExperimentalBatch{Thread: b.m, Data: b.data})
+	expBatches[b.exp] = push(expBatches[b.exp], ExperimentalBatch{
+		Thread: b.m,
+		Data: b.data,
+	})
 	return nil
 }

@@ -117,7 +117,11 @@ func (s *SessionState) Bytes() (rb []byte, rerr error) {
 	b.EndLengthPrefixed()
 	if s.extMasterSecret { b.AddUint8(1) } else { b.AddUint8(0) }
 	if s.EarlyData { b.AddUint8(1) } else { b.AddUint8(0) }
-	marshalCertificate(&b, Certificate{Certificate: certificatesToBytesSlice(s.peerCertificates), OCSPStaple: s.ocspResponse, SignedCertificateTimestamps: s.scts})
+	marshalCertificate(&b, Certificate{
+		Certificate: certificatesToBytesSlice(s.peerCertificates),
+		OCSPStaple: s.ocspResponse,
+		SignedCertificateTimestamps: s.scts,
+	})
 	b.BeginUint24LengthPrefixed()
 	for _, chain := range s.verifiedChains {
 		b.BeginUint24LengthPrefixed()
@@ -161,7 +165,16 @@ func ParseSessionState(data []byte) (rsessionState *SessionState, rerr error) {
 	var typ, extMasterSecret, earlyData uint8
 	var cert3 Certificate
 	var extra cryptobyte.String
-	if !s.ReadUint16(&ss.version) || !s.ReadUint8(&typ) || !s.ReadUint16(&ss.cipherSuite) || !readUint64(&s, &ss.createdAt) || !readUint8LengthPrefixed(&s, &ss.secret) || !s.ReadUint24LengthPrefixed(&extra) || !s.ReadUint8(&extMasterSecret) || !s.ReadUint8(&earlyData) || len(ss.secret) == 0 || !unmarshalCertificate(&s, &cert3) {
+	if !s.ReadUint16(&ss.version) ||
+		!s.ReadUint8(&typ) ||
+		!s.ReadUint16(&ss.cipherSuite) ||
+		!readUint64(&s, &ss.createdAt) ||
+		!readUint8LengthPrefixed(&s, &ss.secret) ||
+		!s.ReadUint24LengthPrefixed(&extra) ||
+		!s.ReadUint8(&extMasterSecret) ||
+		!s.ReadUint8(&earlyData) ||
+		len(ss.secret) == 0 ||
+		!unmarshalCertificate(&s, &cert3) {
 		return nil, errors.New("tls: invalid session encoding")
 	}
 	for !extra.Empty() {
@@ -172,28 +185,19 @@ func ParseSessionState(data []byte) (rsessionState *SessionState, rerr error) {
 		ss.Extra = push(ss.Extra, e)
 	}
 	switch typ {
-	case 1:
-		ss.isClient = false
-	case 2:
-		ss.isClient = true
-	default:
-		return nil, errors.New("tls: unknown session encoding")
+	case 1: ss.isClient = false
+	case 2: ss.isClient = true
+	default: return nil, errors.New("tls: unknown session encoding")
 	}
 	switch extMasterSecret {
-	case 0:
-		ss.extMasterSecret = false
-	case 1:
-		ss.extMasterSecret = true
-	default:
-		return nil, errors.New("tls: invalid session encoding")
+	case 0: ss.extMasterSecret = false
+	case 1: ss.extMasterSecret = true
+	default: return nil, errors.New("tls: invalid session encoding")
 	}
 	switch earlyData {
-	case 0:
-		ss.EarlyData = false
-	case 1:
-		ss.EarlyData = true
-	default:
-		return nil, errors.New("tls: invalid session encoding")
+	case 0: ss.EarlyData = false
+	case 1: ss.EarlyData = true
+	default: return nil, errors.New("tls: invalid session encoding")
 	}
 	for _, cert2 := range cert3.Certificate {
 		c, err := _globalCertCache().newCert(cert2)
@@ -254,19 +258,43 @@ func ParseSessionState(data []byte) (rsessionState *SessionState, rerr error) {
 // sessionState returns a partially filled-out [SessionState] with information
 // from the current connection.
 func (c *Conn) sessionState() (rsessionState *SessionState) {
-	return &SessionState{version: c.vers, cipherSuite: c.cipherSuite, createdAt: uint64(c.config.time().Unix()), alpnProtocol: c.clientProtocol, peerCertificates: c.peerCertificates, ocspResponse: c.ocspResponse, scts: c.scts, isClient: c.isClient, extMasterSecret: c.extMasterSecret, verifiedChains: c.verifiedChains, curveID: c.curveID}
+	return &SessionState{
+		version: c.vers,
+		cipherSuite: c.cipherSuite,
+		createdAt: uint64(c.config.time().Unix()),
+		alpnProtocol: c.clientProtocol,
+		peerCertificates: c.peerCertificates,
+		ocspResponse: c.ocspResponse,
+		scts: c.scts,
+		isClient: c.isClient,
+		extMasterSecret: c.extMasterSecret,
+		verifiedChains: c.verifiedChains,
+		curveID: c.curveID,
+	}
 }
 
 // EncryptTicket encrypts a ticket with the [Config]'s configured (or default)
 // session ticket keys. It can be used as a [Config.WrapSession] implementation.
-func (c *Config) EncryptTicket(cs ConnectionState, ss *SessionState) (rb []byte, rerr error) {
+func (c *Config) EncryptTicket(
+	cs ConnectionState,
+	ss *SessionState,
+) (
+	rb []byte,
+	rerr error,
+) {
 	ticketKeys := c.ticketKeys(nil)
 	stateBytes, err := ss.Bytes()
 	if err != nil { return nil, err }
 	return c.encryptTicket(stateBytes, ticketKeys)
 }
 
-func (c *Config) encryptTicket(state []byte, ticketKeys []ticketKey) (rb []byte, rerr error) {
+func (c *Config) encryptTicket(
+	state []byte,
+	ticketKeys []ticketKey,
+) (
+	rb []byte,
+	rerr error,
+) {
 	if len(ticketKeys) == 0 {
 		return nil, errors.New("tls: internal error: session ticket keys unavailable")
 	}
@@ -292,7 +320,13 @@ func (c *Config) encryptTicket(state []byte, ticketKeys []ticketKey) (rb []byte,
 // be used as a [Config.UnwrapSession] implementation.
 //
 // If the ticket can't be decrypted or parsed, DecryptTicket returns (nil, nil).
-func (c *Config) DecryptTicket(identity []byte, cs ConnectionState) (rsessionState *SessionState, rerr error) {
+func (c *Config) DecryptTicket(
+	identity []byte,
+	cs ConnectionState,
+) (
+	rsessionState *SessionState,
+	rerr error,
+) {
 	ticketKeys := c.ticketKeys(nil)
 	stateBytes := c.decryptTicket(identity, ticketKeys)
 	if stateBytes == nil { return nil, nil }
@@ -303,7 +337,12 @@ func (c *Config) DecryptTicket(identity []byte, cs ConnectionState) (rsessionSta
 	return s, nil
 }
 
-func (c *Config) decryptTicket(encrypted []byte, ticketKeys []ticketKey) (rb []byte) {
+func (c *Config) decryptTicket(
+	encrypted []byte,
+	ticketKeys []ticketKey,
+) (
+	rb []byte,
+) {
 	if len(encrypted) < aes.BlockSize + sha256.Size { return nil }
 	iv := encrypted[:aes.BlockSize]
 	ciphertext := encrypted[aes.BlockSize:len(encrypted) - sha256.Size]
@@ -332,7 +371,11 @@ type ClientSessionState struct{ session *SessionState }
 //
 // It can be called by [ClientSessionCache.Put] to serialize (with
 // [SessionState.Bytes]) and store the session.
-func (cs *ClientSessionState) ResumptionState() (ticket []byte, state *SessionState, err error) {
+func (cs *ClientSessionState) ResumptionState() (
+	ticket []byte,
+	state *SessionState,
+	err error,
+) {
 	if cs == nil || cs.session == nil { return nil, nil, nil }
 	return cs.session.ticket, cs.session, nil
 }
@@ -342,7 +385,13 @@ func (cs *ClientSessionState) ResumptionState() (ticket []byte, state *SessionSt
 //
 // state needs to be returned by [ParseSessionState], and the ticket and session
 // state must have been returned by [ClientSessionState.ResumptionState].
-func NewResumptionState(ticket []byte, state *SessionState) (rclientSessionState *ClientSessionState, rerr error) {
+func NewResumptionState(
+	ticket []byte,
+	state *SessionState,
+) (
+	rclientSessionState *ClientSessionState,
+	rerr error,
+) {
 	state.ticket = ticket
 	return &ClientSessionState{session: state}, nil
 }

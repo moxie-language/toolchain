@@ -72,13 +72,30 @@ func _seqCodeInfo() (out []seqCodeInfoData) {
 	plt := _predefinedLiteralTable()
 	pot := _predefinedOffsetTable()
 	pmt := _predefinedMatchTable()
-	return []seqCodeInfoData{seqLiteral: {predefTable: plt, predefTableBits: 6, maxSym: 35, maxBits: 9}, seqOffset: {predefTable: pot, predefTableBits: 5, maxSym: 31, maxBits: 8}, seqMatch: {predefTable: pmt, predefTableBits: 6, maxSym: 52, maxBits: 9}}
+	return []seqCodeInfoData{seqLiteral: {
+		predefTable: plt,
+		predefTableBits: 6,
+		maxSym: 35,
+		maxBits: 9,
+	}, seqOffset: {predefTable: pot, predefTableBits: 5, maxSym: 31, maxBits: 8}, seqMatch: {
+		predefTable: pmt,
+		predefTableBits: 6,
+		maxSym: 52,
+		maxBits: 9,
+	}}
 }
 
 // initSeqs reads the Sequences_Section_Header and sets up the FSE tables used
 // to read the sequence codes. It returns the number of sequences and the new
 // offset. RFC 3.1.1.3.2.1.
-func (r *Reader) initSeqs(data []byte, off int32) (count int32, noff int32, rerr error) {
+func (r *Reader) initSeqs(
+	data []byte,
+	off int32,
+) (
+	count int32,
+	noff int32,
+	rerr error,
+) {
 	if off >= len(data) { return 0, 0, r.makeEOFError(off) }
 	seqHdr := data[off]
 	off++
@@ -114,7 +131,15 @@ func (r *Reader) initSeqs(data []byte, off int32) (count int32, noff int32, rerr
 // setSeqTable uses the Compression_Mode in mode to set up r.seqTables and
 // r.seqTableBits for kind. We store these in the Reader because one of the
 // modes simply reuses the value from the last block in the frame.
-func (r *Reader) setSeqTable(data []byte, off int32, kind seqCode, mode byte) (noff int32, rerr error) {
+func (r *Reader) setSeqTable(
+	data []byte,
+	off int32,
+	kind seqCode,
+	mode byte,
+) (
+	noff int32,
+	rerr error,
+) {
 	sci := _seqCodeInfo()
 	info := &sci[kind]
 	switch mode {
@@ -134,9 +159,8 @@ func (r *Reader) setSeqTable(data []byte, off int32, kind seqCode, mode byte) (n
 			r.seqTableBuffers[kind] = []fseBaselineEntry{:1 << info.maxBits}
 		}
 		r.seqTableBuffers[kind] = resize(r.seqTableBuffers[kind], 1)
-		if berr := r.toBaseline(kind, off, entry, r.seqTableBuffers[kind]); berr != nil {
-			return 0, berr
-		}
+		if berr := r.toBaseline(kind, off, entry, r.seqTableBuffers[kind]);
+			berr != nil { return 0, berr }
 		r.seqTables[kind] = r.seqTableBuffers[kind]
 		r.seqTableBits[kind] = 0
 		return off, nil
@@ -153,9 +177,8 @@ func (r *Reader) setSeqTable(data []byte, off int32, kind seqCode, mode byte) (n
 			r.seqTableBuffers[kind] = []fseBaselineEntry{:1 << info.maxBits}
 		}
 		r.seqTableBuffers[kind] = resize(r.seqTableBuffers[kind], 1 << tableBits)
-		if ferr := r.toBaseline(kind, roff, r.fseScratch, r.seqTableBuffers[kind]); ferr != nil {
-			return 0, ferr
-		}
+		if ferr := r.toBaseline(kind, roff, r.fseScratch, r.seqTableBuffers[kind]);
+			ferr != nil { return 0, ferr }
 		r.seqTables[kind] = r.seqTableBuffers[kind]
 		r.seqTableBits[kind] = uint8(tableBits)
 		return roff, nil
@@ -170,20 +193,32 @@ func (r *Reader) setSeqTable(data []byte, off int32, kind seqCode, mode byte) (n
 }
 
 // toBaseline converts kind's FSE table to a baseline table.
-func (r *Reader) toBaseline(kind seqCode, off int32, fseTable []fseEntry, baselineTable []fseBaselineEntry) (rerr error) {
+func (r *Reader) toBaseline(
+	kind seqCode,
+	off int32,
+	fseTable []fseEntry,
+	baselineTable []fseBaselineEntry,
+) (
+	rerr error,
+) {
 	switch kind {
 	case seqLiteral:
 		return r.makeLiteralBaselineFSE(off, fseTable, baselineTable)
-	case seqOffset:
-		return r.makeOffsetBaselineFSE(off, fseTable, baselineTable)
-	case seqMatch:
-		return r.makeMatchBaselineFSE(off, fseTable, baselineTable)
+	case seqOffset: return r.makeOffsetBaselineFSE(off, fseTable, baselineTable)
+	case seqMatch: return r.makeMatchBaselineFSE(off, fseTable, baselineTable)
 	}
 	return r.makeError(off, "unknown sequence code kind")
 }
 
 // execSeqs reads and executes the sequences. RFC 3.1.1.3.2.1.2.
-func (r *Reader) execSeqs(data []byte, off int32, litbuf []byte, seqCount int32) (rerr error) {
+func (r *Reader) execSeqs(
+	data []byte,
+	off int32,
+	litbuf []byte,
+	seqCount int32,
+) (
+	rerr error,
+) {
 	// Set up the initial states for the sequence code readers.
 	rbr, err := r.makeReverseBitReader(data, len(data) - 1, off)
 	if err != nil { return err }
@@ -232,8 +267,7 @@ func (r *Reader) execSeqs(data []byte, off int32, litbuf []byte, seqCount int32)
 		} else {
 			if literal == 0 { offset++ }
 			switch offset {
-			case 1:
-				offset = r.repeatedOffset1
+			case 1: offset = r.repeatedOffset1
 			case 2:
 				offset = r.repeatedOffset2
 				r.repeatedOffset2 = r.repeatedOffset1
@@ -288,7 +322,13 @@ func (r *Reader) execSeqs(data []byte, off int32, litbuf []byte, seqCount int32)
 }
 
 // Copy match bytes from the decoded output, or the window, at offset.
-func (r *Reader) copyFromWindow(rbr *reverseBitReader, offset uint32, match uint32) (rerr error) {
+func (r *Reader) copyFromWindow(
+	rbr *reverseBitReader,
+	offset uint32,
+	match uint32,
+) (
+	rerr error,
+) {
 	if offset == 0 { return rbr.makeError("invalid zero offset") }
 	// Offset may point into the buffer or the window and match may extend past
 	// the end of the initial buffer.

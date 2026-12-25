@@ -125,7 +125,14 @@ func parseECHConfigList(data []byte) (rechConfig []echConfig, rerr error) {
 	return configs, nil
 }
 
-func pickECHConfig(list []echConfig) (rechConfig *echConfig, rpublicKey hpke.PublicKey, rkDF hpke.KDF, raEAD hpke.AEAD) {
+func pickECHConfig(
+	list []echConfig,
+) (
+	rechConfig *echConfig,
+	rpublicKey hpke.PublicKey,
+	rkDF hpke.KDF,
+	raEAD hpke.AEAD,
+) {
 	for _, ec := range list {
 		if !validDNSName([]byte(ec.PublicName)) { continue }
 		var unsupportedExt bool
@@ -158,7 +165,13 @@ func pickECHConfig(list []echConfig) (rechConfig *echConfig, rpublicKey hpke.Pub
 	return nil, nil, nil, nil
 }
 
-func encodeInnerClientHello(inner *clientHelloMsg, maxNameLength int32) (rb []byte, rerr error) {
+func encodeInnerClientHello(
+	inner *clientHelloMsg,
+	maxNameLength int32,
+) (
+	rb []byte,
+	rerr error,
+) {
 	h, err := inner.marshalMsg(true)
 	if err != nil { return nil, err }
 	h = h[4:] // strip four byte prefix
@@ -184,9 +197,17 @@ func skipUint16LengthPrefixed(s *cryptobyte.String) (rok bool) {
 
 type rawExtension struct{ extType uint16; data []byte }
 
-func extractRawExtensions(hello *clientHelloMsg) (rrawExtension []rawExtension, rerr error) {
+func extractRawExtensions(
+	hello *clientHelloMsg,
+) (
+	rrawExtension []rawExtension,
+	rerr error,
+) {
 	s := cryptobyte.String(hello.original)
-	if !s.Skip(4 + 2 + 32) || !skipUint8LengthPrefixed(&s) || !skipUint16LengthPrefixed(&s) || !skipUint8LengthPrefixed(&s) {
+	if !s.Skip(4 + 2 + 32) ||
+		!skipUint8LengthPrefixed(&s) ||
+		!skipUint16LengthPrefixed(&s) ||
+		!skipUint8LengthPrefixed(&s) {
 		// header, version, random session ID cipher suites compression methods
 		return nil, errors.New("tls: malformed outer client hello")
 	}
@@ -198,7 +219,8 @@ func extractRawExtensions(hello *clientHelloMsg) (rrawExtension []rawExtension, 
 	for !extensions.Empty() {
 		var extension uint16
 		var extData cryptobyte.String
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) {
 			return nil, errors.New("tls: invalid inner client hello")
 		}
 		rawExtensions = push(rawExtensions, rawExtension{extension, extData})
@@ -209,7 +231,17 @@ func extractRawExtensions(hello *clientHelloMsg) (rrawExtension []rawExtension, 
 // marshalInnerClientHello reconstructs the inner ClientHello body. It is a free
 // function so the builder frames can be written inline: a closure would have to
 // capture the caller's frame, which Moxie forbids.
-func marshalInnerClientHello(recon *cryptobyte.Builder, versionAndRandom []byte, cipherSuites []byte, compressionMethods []byte, outer *clientHelloMsg, extensions cryptobyte.String, rawOuterExts []rawExtension) (rerr error) {
+func marshalInnerClientHello(
+	recon *cryptobyte.Builder,
+	versionAndRandom []byte,
+	cipherSuites []byte,
+	compressionMethods []byte,
+	outer *clientHelloMsg,
+	extensions cryptobyte.String,
+	rawOuterExts []rawExtension,
+) (
+	rerr error,
+) {
 	recon.AddBytes(versionAndRandom)
 	recon.BeginUint8LengthPrefixed()
 	recon.AddBytes(outer.sessionId)
@@ -224,7 +256,8 @@ func marshalInnerClientHello(recon *cryptobyte.Builder, versionAndRandom []byte,
 	for !extensions.Empty() {
 		var extension uint16
 		var extData cryptobyte.String
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) {
 			recon.SetError(errors.New("tls: invalid inner client hello"))
 			return errors.New("tls: invalid inner client hello")
 		}
@@ -267,7 +300,13 @@ func marshalInnerClientHello(recon *cryptobyte.Builder, versionAndRandom []byte,
 	return nil
 }
 
-func decodeInnerClientHello(outer *clientHelloMsg, encoded []byte) (rclientHelloMsg *clientHelloMsg, rerr error) {
+func decodeInnerClientHello(
+	outer *clientHelloMsg,
+	encoded []byte,
+) (
+	rclientHelloMsg *clientHelloMsg,
+	rerr error,
+) {
 	// Reconstructing the inner client hello from its encoded form is somewhat
 	// complicated. It is missing its header (message type and length), session
 	// ID, and the extensions may be compressed. Since we need to put the
@@ -279,7 +318,12 @@ func decodeInnerClientHello(outer *clientHelloMsg, encoded []byte) (rclientHello
 	innerReader := cryptobyte.String(encoded)
 	var versionAndRandom, sessionID, cipherSuites, compressionMethods []byte
 	var extensions cryptobyte.String
-	if !innerReader.ReadBytes(&versionAndRandom, 2 + 32) || !readUint8LengthPrefixed(&innerReader, &sessionID) || len(sessionID) != 0 || !readUint16LengthPrefixed(&innerReader, &cipherSuites) || !readUint8LengthPrefixed(&innerReader, &compressionMethods) || !innerReader.ReadUint16LengthPrefixed(&extensions) {
+	if !innerReader.ReadBytes(&versionAndRandom, 2 + 32) ||
+		!readUint8LengthPrefixed(&innerReader, &sessionID) ||
+		len(sessionID) != 0 ||
+		!readUint16LengthPrefixed(&innerReader, &cipherSuites) ||
+		!readUint8LengthPrefixed(&innerReader, &compressionMethods) ||
+		!innerReader.ReadUint16LengthPrefixed(&extensions) {
 		return nil, errors.New("tls: invalid inner client hello")
 	}
 	// The specification says we must verify that the trailing padding is all
@@ -329,12 +373,28 @@ func decodeInnerClientHello(outer *clientHelloMsg, encoded []byte) (rclientHello
 	return inner, nil
 }
 
-func decryptECHPayload(ctxInfo *hpke.Recipient, hello []byte, payload []byte) (rb []byte, rerr error) {
+func decryptECHPayload(
+	ctxInfo *hpke.Recipient,
+	hello []byte,
+	payload []byte,
+) (
+	rb []byte,
+	rerr error,
+) {
 	outerAAD := bytes.Replace(hello[4:], payload, []byte{:len(payload)}, 1)
 	return ctxInfo.Open(outerAAD, payload)
 }
 
-func generateOuterECHExt(id uint8, kdfID uint16, aeadID uint16, encodedKey []byte, payload []byte) (rb []byte, rerr error) {
+func generateOuterECHExt(
+	id uint8,
+	kdfID uint16,
+	aeadID uint16,
+	encodedKey []byte,
+	payload []byte,
+) (
+	rb []byte,
+	rerr error,
+) {
 	var b cryptobyte.Builder
 	b.AddUint8(0) // outer
 	b.AddUint16(kdfID)
@@ -349,7 +409,14 @@ func generateOuterECHExt(id uint8, kdfID uint16, aeadID uint16, encodedKey []byt
 	return b.Bytes()
 }
 
-func computeAndUpdateOuterECHExtension(outer *clientHelloMsg, inner *clientHelloMsg, ech *echClientContext, useKey bool) (rerr error) {
+func computeAndUpdateOuterECHExtension(
+	outer *clientHelloMsg,
+	inner *clientHelloMsg,
+	ech *echClientContext,
+	useKey bool,
+) (
+	rerr error,
+) {
 	var encapKey []byte
 	if useKey { encapKey = ech.encapsulatedKey }
 	encodedInner, err := encodeInnerClientHello(inner, int32(ech.config.MaxNameLength))
@@ -383,9 +450,10 @@ func validDNSName(name []byte) (rok bool) {
 		if labelLen == 0 { return false }
 		for i, r := range l {
 			if r == '-' && (i == 0 || i == labelLen - 1) { return false }
-			if (r < '0' || r > '9') && (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && r != '-' {
-				return false
-			}
+			if (r < '0' || r > '9') &&
+				(r < 'a' || r > 'z') &&
+				(r < 'A' || r > 'Z') &&
+				r != '-' { return false }
 		}
 	}
 	return true
@@ -406,16 +474,23 @@ func (e *ECHRejectionError) Error() (rs string) {
 func (e *ECHRejectionError) String() (rs string) { return e.Error() }
 
 errMalformedECHExt error
-
 errInvalidECHExt error
 
 type echExtType uint8
 
 innerECHExt echExtType = 1
-
 outerECHExt echExtType = 0
 
-func parseECHExt(ext []byte) (echType echExtType, cs echCipher, configID uint8, encap []byte, payload []byte, err error) {
+func parseECHExt(
+	ext []byte,
+) (
+	echType echExtType,
+	cs echCipher,
+	configID uint8,
+	encap []byte,
+	payload []byte,
+	err error,
+) {
 	data := []byte{:len(ext)}
 	copy(data, ext)
 	s := cryptobyte.String(data)
@@ -461,7 +536,14 @@ func parseECHExt(ext []byte) (echType echExtType, cs echCipher, configID uint8, 
 	return echType, cs, configID, bytes.Clone(encap), bytes.Clone(payload), nil
 }
 
-func (c *Conn) processECHClientHello(outer *clientHelloMsg, echKeys []EncryptedClientHelloKey) (rclientHelloMsg *clientHelloMsg, rechServerContext *echServerContext, rerr error) {
+func (c *Conn) processECHClientHello(
+	outer *clientHelloMsg,
+	echKeys []EncryptedClientHelloKey,
+) (
+	rclientHelloMsg *clientHelloMsg,
+	rechServerContext *echServerContext,
+	rerr error,
+) {
 	echType, echCiphersuite, configID, encap, payload, err9 := parseECHExt(outer.encryptedClientHello)
 	if err9 != nil {
 		if errors.Is(err9, errInvalidECHExt) {
@@ -540,12 +622,21 @@ func (c *Conn) processECHClientHello(outer *clientHelloMsg, echKeys []EncryptedC
 			return nil, nil, errInvalidECHExt
 		}
 		c.echAccepted = true
-		return echInner, &echServerContext{hpkeContext: hpkeContext, configID: configID, ciphersuite: echCiphersuite}, nil
+		return echInner, &echServerContext{
+			hpkeContext: hpkeContext,
+			configID: configID,
+			ciphersuite: echCiphersuite,
+		}, nil
 	}
 	return outer, nil, nil
 }
 
-func buildRetryConfigList(keys []EncryptedClientHelloKey) (rb []byte, rerr error) {
+func buildRetryConfigList(
+	keys []EncryptedClientHelloKey,
+) (
+	rb []byte,
+	rerr error,
+) {
 	var atLeastOneRetryConfig bool
 	var retryBuilder cryptobyte.Builder
 	retryBuilder.BeginUint16LengthPrefixed()

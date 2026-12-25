@@ -45,9 +45,10 @@ func chRecvRing(ch *channel) (out uintptr) {
 // (chanID 0) is excluded: its ring is the spawn's control ring, owned by the
 // spawn rather than by a channel, and nothing sends on it.
 func channelDropRings(ch *channel) {
-	if ch == nil || ch.class != chanClassShared || ch.ringsDropped || ch.spawnChanID == 0 {
-		return
-	}
+	if ch == nil ||
+		ch.class != chanClassShared ||
+		ch.ringsDropped ||
+		ch.spawnChanID == 0 { return }
 	ch.ringsDropped = true
 	ringEndDrop(chSendRing(ch))
 	ringEndDrop(chRecvRing(ch))
@@ -259,9 +260,10 @@ func PipeChanRecv(ch *channel) (out []byte, res bool) {
 		if !peerAlive(ch) {
 			// The final chunk may have landed just before the close; deliver a
 			// complete message before declaring the channel dead.
-			if lateChunk, lateFinal, late := ringRecvChunk(ring); late && lateFinal && len(msg) == 0 {
-				return lateChunk, true
-			}
+			if lateChunk, lateFinal, late := ringRecvChunk(ring);
+				late &&
+				lateFinal &&
+				len(msg) == 0 { return lateChunk, true }
 			ringClose(ring)
 			// ok=false is the answer. A forked child used to exit() the PROCESS
 			// here, which is right for a process and fatal for a thread: it
@@ -354,7 +356,13 @@ func SharedBuffer(n int32) (b []byte) {
 // channel keeps the in-runtime queue path, where no encoding is needed.
 
 // PipeChanSendStructural encodes one value structurally onto the send ring.
-func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
+func PipeChanSendStructural(
+	ch *channel,
+	td *RawType,
+	value unsafe.Pointer,
+) (
+	out bool,
+) {
 	chanDbgSendStruct++
 	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
 		chanDbgSendEarly++
@@ -369,7 +377,13 @@ func PipeChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer) (out
 // PipeChanRecvStructural drains one frame and decodes it into value, which is
 // the receiver's own T-sized slot. A slice element therefore arrives with a
 // fresh backing in the receiver's current arena.
-func PipeChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer) (out bool) {
+func PipeChanRecvStructural(
+	ch *channel,
+	td *RawType,
+	value unsafe.Pointer,
+) (
+	out bool,
+) {
 	chanDbgRecvStruct++
 	if ch == nil || ch.class != chanClassShared || td == nil || value == nil {
 		chanDbgRecvEarly++
@@ -384,7 +398,12 @@ func PipeChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer) (out
 // ChanSendStructural is ChanSendDual's structural counterpart, emitted for chan
 // elements that hold pointers. A local channel takes the raw in-runtime queue
 // path: only a spawn boundary needs the encode.
-func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) {
+func ChanSendStructural(
+	ch *channel,
+	td *RawType,
+	value unsafe.Pointer,
+	op *channelOp,
+) {
 	if ch != nil && ch.class == chanClassShared {
 		PipeChanSendStructural(ch, td, value)
 		return
@@ -412,7 +431,14 @@ func ChanSendStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 }
 
 // ChanRecvStructural is ChanRecvDual's structural counterpart.
-func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *channelOp) (out bool) {
+func ChanRecvStructural(
+	ch *channel,
+	td *RawType,
+	value unsafe.Pointer,
+	op *channelOp,
+) (
+	out bool,
+) {
 	if ch != nil && ch.class == chanClassShared {
 		return PipeChanRecvStructural(ch, td, value)
 	}
@@ -434,7 +460,13 @@ func ChanRecvStructural(ch *channel, td *RawType, value unsafe.Pointer, op *chan
 //
 // It must not block: the cooperative event loop would deadlock, since the peer
 // that would unblock it is the one this loop has to keep servicing.
-func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType) (out bool) {
+func (ch *channel) tryPipeSend(
+	value unsafe.Pointer,
+	c moxie.Codec,
+	td *RawType,
+) (
+	out bool,
+) {
 	frame, ok := codecFrameEncode(c, td, value, ch.elementSize)
 	if !ok { return false }
 	ring := chSendRing(ch)
@@ -455,7 +487,14 @@ func (ch *channel) tryPipeSend(value unsafe.Pointer, c moxie.Codec, td *RawType)
 // Returns:
 // (true, true) : data received into value (true, false) : channel closed
 // (false, _) : no data right now, would block; caller should retry
-func (ch *channel) tryPipeRecv(value unsafe.Pointer, c moxie.Codec, td *RawType) (received bool, ok bool) {
+func (ch *channel) tryPipeRecv(
+	value unsafe.Pointer,
+	c moxie.Codec,
+	td *RawType,
+) (
+	received bool,
+	ok bool,
+) {
 	ring := chRecvRing(ch)
 	if ring == 0 { return false, false }
 	// The loop scratch is declared once, outside: this method mutates the
@@ -523,7 +562,12 @@ func rootPushBytes(dst []byte, src []byte) (out []byte) {
 // the compiler can't always tell from the SSA value whether a given chan-op
 // site refers to a spawn-bound chan, but the channel struct itself always
 // knows.
-func ChanSendDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) {
+func ChanSendDual(
+	ch *channel,
+	c moxie.Codec,
+	value unsafe.Pointer,
+	op *channelOp,
+) {
 	if ch != nil && ch.class == chanClassShared {
 		PipeChanSendCodec(ch, c)
 		return
@@ -532,7 +576,14 @@ func ChanSendDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelO
 }
 
 // ChanRecvDual is the recv counterpart of ChanSendDual.
-func ChanRecvDual(ch *channel, c moxie.Codec, value unsafe.Pointer, op *channelOp) (out bool) {
+func ChanRecvDual(
+	ch *channel,
+	c moxie.Codec,
+	value unsafe.Pointer,
+	op *channelOp,
+) (
+	out bool,
+) {
 	if ch != nil && ch.class == chanClassShared {
 		return PipeChanRecvCodec(ch, c)
 	}
@@ -607,7 +658,15 @@ func ChildPipeClosed() (out bool) {
 // storage in the root arena, never a function arena). No buffer is allocated:
 // a shared handle carries its payload in the ring, and bufCap is the declared
 // outstanding-message count, not a slot array.
-func edgeHandle(depth int32, size uintptr, budget uintptr, sendRing uintptr, recvRing uintptr) (ch *channel) {
+func edgeHandle(
+	depth int32,
+	size uintptr,
+	budget uintptr,
+	sendRing uintptr,
+	recvRing uintptr,
+) (
+	ch *channel,
+) {
 	ch = (*channel)(alloc(unsafe.Sizeof(channel{}), nil, nil))
 	ch.elementSize = size
 	ch.bufCap = uintptr(depth)
@@ -627,7 +686,15 @@ func edgeHandle(depth int32, size uintptr, budget uintptr, sendRing uintptr, rec
 // This is the factory the `edge[In, Out]{depth}` declaration lowers to. It is
 // not reachable from user source directly; the compiler emits the call with the
 // element sizes and frame budgets its type walk computed.
-func EdgeMake(parent unsafe.Pointer, child unsafe.Pointer, inElem uintptr, inBudget uintptr, outElem uintptr, outBudget uintptr, depth uintptr) {
+func EdgeMake(
+	parent unsafe.Pointer,
+	child unsafe.Pointer,
+	inElem uintptr,
+	inBudget uintptr,
+	outElem uintptr,
+	outBudget uintptr,
+	depth uintptr,
+) {
 	if parent == nil || child == nil {
 		runtimePanic("EdgeMake: nil destination")
 	}

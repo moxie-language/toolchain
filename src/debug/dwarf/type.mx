@@ -331,7 +331,11 @@ func (s *childReader) next() (out *Entry) {
 			return nil
 		}
 		if kid == nil {
-			s.err = &DecodeError{s.name, s.r.offset(), "unexpected end of DWARF entries"}
+			s.err = &DecodeError{
+				s.name,
+				s.r.offset(),
+				"unexpected end of DWARF entries",
+			}
 			return nil
 		}
 		if kid.Tag == 0 {
@@ -349,23 +353,39 @@ func (s *childReader) next() (out *Entry) {
 
 // typeOfEntry returns the Type referred to by an Entry's AttrType field.
 // A missing type means "void".
-func (d *Data) typeOfEntry(ent *Entry, name string, r typeReader, typeCache map[Offset]Type, fixups *typeFixer) (out Type, oerr error) {
+func (d *Data) typeOfEntry(
+	ent *Entry,
+	name string,
+	r typeReader,
+	typeCache map[Offset]Type,
+	fixups *typeFixer,
+) (
+	out Type,
+	oerr error,
+) {
 	tval := ent.Val(AttrType)
 	switch toff := tval.(type) {
 	case *valOffset:
 		return d.readType(name, r.clone(), Offset(*toff), typeCache, fixups)
-	case *valUint64:
-		return d.sigToType(uint64(*toff))
-	default:
-		// It appears that no Type means "void".
-		return &VoidType{}, nil
+	case *valUint64: return d.sigToType(uint64(*toff))
+	default: return &VoidType{}, nil
 	}
+	// It appears that no Type means "void".
 }
 
 // readType reads a type from r at off of name. It adds types to the type cache,
 // appends new typedef types to typedefs, and computes the sizes of types.
 // Callers should pass nil for typedefs; this is used for internal recursion.
-func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Offset]Type, fixups *typeFixer) (_r0 Type, _r1 error) {
+func (d *Data) readType(
+	name string,
+	r typeReader,
+	off Offset,
+	typeCache map[Offset]Type,
+	fixups *typeFixer,
+) (
+	_r0 Type,
+	_r1 error,
+) {
 	if t, ok := typeCache[off]; ok { return t, nil }
 	r.Seek(off)
 	e, err := r.Next()
@@ -399,9 +419,8 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		t := &ArrayType{}
 		typ = t
 		typeCache[off] = t
-		if t.Type, err = d.typeOfEntry(e, name, r, typeCache, fixups); err != nil {
-			goto Error
-		}
+		if t.Type, err = d.typeOfEntry(e, name, r, typeCache, fixups);
+			err != nil { goto Error }
 		if okv, okok := e.Val(AttrStrideSize).(*valInt64); okok {
 			t.StrideBitSize = int64(*okv)
 		}
@@ -430,7 +449,11 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 				}
 				dims = push(dims, count)
 			case TagEnumerationType:
-				err = &DecodeError{name, kid.Offset, "cannot handle enumeration type as array bound"}
+				err = &DecodeError{
+					name,
+					kid.Offset,
+					"cannot handle enumeration type as array bound",
+				}
 				goto Error
 			}
 		}
@@ -457,17 +480,23 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		if okv, okok := valString(e.Val(AttrName)); okok { tname = okv }
 		enc, ok := valInt(e.Val(AttrEncoding))
 		if !ok {
-			err = &DecodeError{tname, e.Offset, "missing encoding attribute for " | tname}
+			err = &DecodeError{
+				tname,
+				e.Offset,
+				"missing encoding attribute for " | tname,
+			}
 			goto Error
 		}
 		switch enc {
 		default:
-			err = &DecodeError{tname, e.Offset, "unrecognized encoding attribute value"}
+			err = &DecodeError{
+				tname,
+				e.Offset,
+				"unrecognized encoding attribute value",
+			}
 			goto Error
-		case encAddress:
-			typ = &AddrType{}
-		case encBoolean:
-			typ = &BoolType{}
+		case encAddress: typ = &AddrType{}
+		case encBoolean: typ = &BoolType{}
 		case encComplexFloat:
 			typ = &ComplexType{}
 			if tname == "complex" {
@@ -479,22 +508,15 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 				var byteSize int64
 				if v, okb := valInt(e.Val(AttrByteSize)); okb { byteSize = v }
 				switch byteSize {
-				case 8:
-					tname = "complex float"
-				case 16:
-					tname = "complex double"
+				case 8: tname = "complex float"
+				case 16: tname = "complex double"
 				}
 			}
-		case encFloat:
-			typ = &FloatType{}
-		case encSigned:
-			typ = &IntType{}
-		case encUnsigned:
-			typ = &UintType{}
-		case encSignedChar:
-			typ = &CharType{}
-		case encUnsignedChar:
-			typ = &UcharType{}
+		case encFloat: typ = &FloatType{}
+		case encSigned: typ = &IntType{}
+		case encUnsigned: typ = &UintType{}
+		case encSignedChar: typ = &CharType{}
+		case encUnsignedChar: typ = &UcharType{}
 		}
 		typeCache[off] = typ
 		t := typ.(interface{ Basic() (*BasicType) }).Basic()
@@ -505,7 +527,11 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		t.BitOffset, haveBitOffset = valInt(e.Val(AttrBitOffset))
 		t.DataBitOffset, haveDataBitOffset = valInt(e.Val(AttrDataBitOffset))
 		if haveBitOffset && haveDataBitOffset {
-			err = &DecodeError{tname, e.Offset, "duplicate bit offset attributes"}
+			err = &DecodeError{
+				tname,
+				e.Offset,
+				"duplicate bit offset attributes",
+			}
 			goto Error
 		}
 	case TagClassType, TagStructType, TagUnionType:
@@ -524,12 +550,9 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		typ = t
 		typeCache[off] = t
 		switch e.Tag {
-		case TagClassType:
-			t.Kind = "class"
-		case TagStructType:
-			t.Kind = "struct"
-		case TagUnionType:
-			t.Kind = "union"
+		case TagClassType: t.Kind = "class"
+		case TagStructType: t.Kind = "struct"
+		case TagUnionType: t.Kind = "union"
 		}
 		if okv, okok := valString(e.Val(AttrName)); okok { t.StructName = okv }
 		t.Incomplete = e.Val(AttrDeclaration) != nil
@@ -546,9 +569,8 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 			if kid == nil { break }
 			if kid.Tag != TagMember { continue }
 			f := &StructField{}
-			if f.Type, err = d.typeOfEntry(kid, name, r, typeCache, fixups); err != nil {
-				goto Error
-			}
+			if f.Type, err = d.typeOfEntry(kid, name, r, typeCache, fixups);
+				err != nil { goto Error }
 			switch loc := kid.Val(AttrDataMemberLoc).(type) {
 			case *valBytes:
 				// TODO: Should have original compilation unit here, not
@@ -563,8 +585,7 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 					err = b.err
 					goto Error
 				}
-			case *valInt64:
-				f.ByteOffset = int64(*loc)
+			case *valInt64: f.ByteOffset = int64(*loc)
 			}
 			if okv, okok := valString(kid.Val(AttrName)); okok { f.Name = okv }
 			if okv, okok := valInt(kid.Val(AttrByteSize)); okok {
@@ -575,14 +596,20 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 			f.BitOffset, haveBitOffset = valInt(kid.Val(AttrBitOffset))
 			f.DataBitOffset, haveDataBitOffset = valInt(kid.Val(AttrDataBitOffset))
 			if haveBitOffset && haveDataBitOffset {
-				err = &DecodeError{name, e.Offset, "duplicate bit offset attributes"}
+				err = &DecodeError{
+					name,
+					e.Offset,
+					"duplicate bit offset attributes",
+				}
 				goto Error
 			}
 			if okv, okok := valInt(kid.Val(AttrBitSize)); okok {
 				f.BitSize = okv
 			}
 			t.Field = push(t.Field, f)
-			if lastFieldBitSize == 0 && lastFieldByteOffset == f.ByteOffset && t.Kind != "union" {
+			if lastFieldBitSize == 0 &&
+				lastFieldByteOffset == f.ByteOffset &&
+				t.Kind != "union" {
 				// Last field was zero width. Fix array length.
 				// (DWARF writes out 0-length arrays as if they were 1-length
 				// arrays.)
@@ -605,16 +632,12 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		t := &QualType{}
 		typ = t
 		typeCache[off] = t
-		if t.Type, err = d.typeOfEntry(e, name, r, typeCache, fixups); err != nil {
-			goto Error
-		}
+		if t.Type, err = d.typeOfEntry(e, name, r, typeCache, fixups);
+			err != nil { goto Error }
 		switch e.Tag {
-		case TagConstType:
-			t.Qual = "const"
-		case TagRestrictType:
-			t.Qual = "restrict"
-		case TagVolatileType:
-			t.Qual = "volatile"
+		case TagConstType: t.Qual = "const"
+		case TagRestrictType: t.Qual = "restrict"
+		case TagVolatileType: t.Qual = "volatile"
 		}
 	case TagEnumerationType:
 		// Enumeration type (DWARF v2 §5.6) Attributes:
@@ -674,9 +697,8 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		t := &FuncType{}
 		typ = t
 		typeCache[off] = t
-		if t.ReturnType, err = d.typeOfEntry(e, name, r, typeCache, fixups); err != nil {
-			goto Error
-		}
+		if t.ReturnType, err = d.typeOfEntry(e, name, r, typeCache, fixups);
+			err != nil { goto Error }
 		t.ParamType = []Type{:0:8}
 		var kid *Entry
 		for kid = st.next(); ; kid = st.next() {
@@ -687,14 +709,11 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 			if kid == nil { break }
 			var tkid Type
 			switch kid.Tag {
-			default:
-				continue
+			default: continue
 			case TagFormalParameter:
-				if tkid, err = d.typeOfEntry(kid, name, r, typeCache, fixups); err != nil {
-					goto Error
-				}
-			case TagUnspecifiedParameters:
-				tkid = &DotDotDotType{}
+				if tkid, err = d.typeOfEntry(kid, name, r, typeCache, fixups);
+					err != nil { goto Error }
+			case TagUnspecifiedParameters: tkid = &DotDotDotType{}
 			}
 			t.ParamType = push(t.ParamType, tkid)
 		}
@@ -728,12 +747,10 @@ func (d *Data) readType(name string, r typeReader, off Offset, typeCache map[Off
 		if !ok {
 			b = -1
 			switch t := typ.(type) {
-			case *TypedefType:
-				// Record that we need to resolve this type's size once the type
-				// graph is constructed.
-				fixups.typedefs = push(fixups.typedefs, t)
-			case *PtrType:
-				b = int64(addressSize)
+			case *TypedefType: fixups.typedefs = push(fixups.typedefs, t)
+			// Record that we need to resolve this type's size once the type
+			// graph is constructed.
+			case *PtrType: b = int64(addressSize)
 			}
 		}
 		typ.Common().ByteSize = b

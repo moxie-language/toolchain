@@ -379,7 +379,10 @@ func (m *clientHelloMsg) updateBinders(pskBinders [][]byte) (rerr error) {
 func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 	*m = clientHelloMsg{original: data}
 	s := cryptobyte.String(data)
-	if !s.Skip(4) || !s.ReadUint16(&m.vers) || !s.ReadBytes(&m.random, 32) || !readUint8LengthPrefixed(&s, &m.sessionId) {
+	if !s.Skip(4) ||
+		!s.ReadUint16(&m.vers) ||
+		!s.ReadBytes(&m.random, 32) ||
+		!readUint8LengthPrefixed(&s, &m.sessionId) {
 		// message type and uint24 length field
 		return false
 	}
@@ -423,9 +426,8 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 	if !s.ReadUint16LengthPrefixed(&extensions) || !s.Empty() { return false }
 	seenExts := map[uint16]bool{}
 	for !extensions.Empty() {
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-			return false
-		}
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 		if seenExts[extension] { return false }
 		seenExts[extension] = true
 		m.extensions = push(m.extensions, extension)
@@ -436,9 +438,9 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 				return false
 			}
 			for !nameList.Empty() {
-				if !nameList.ReadUint8(&nameType) || !nameList.ReadUint16LengthPrefixed(&serverName) || serverName.Empty() {
-					return false
-				}
+				if !nameList.ReadUint8(&nameType) ||
+					!nameList.ReadUint16LengthPrefixed(&serverName) ||
+					serverName.Empty() { return false }
 				if nameType != 0 { continue }
 				if len(m.serverName) != 0 {
 					// Multiple names of the same name_type are prohibited.
@@ -450,9 +452,9 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 			}
 		case extensionStatusRequest:
 			// RFC 4366, Section 3.6
-			if !extData.ReadUint8(&statusType) || !extData.ReadUint16LengthPrefixed(&ignored) || !extData.ReadUint16LengthPrefixed(&ignored) {
-				return false
-			}
+			if !extData.ReadUint8(&statusType) ||
+				!extData.ReadUint16LengthPrefixed(&ignored) ||
+				!extData.ReadUint16LengthPrefixed(&ignored) { return false }
 			m.ocspStapling = statusType == statusTypeOCSP
 		case extensionSupportedCurves:
 			// RFC 4492, sections 5.1.1 and RFC 8446, Section 4.2.7
@@ -465,27 +467,24 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 			}
 		case extensionSupportedPoints:
 			// RFC 4492, Section 5.1.2
-			if !readUint8LengthPrefixed(&extData, &m.supportedPoints) || len(m.supportedPoints) == 0 {
-				return false
-			}
+			if !readUint8LengthPrefixed(&extData, &m.supportedPoints) ||
+				len(m.supportedPoints) == 0 { return false }
 		case extensionSessionTicket:
 			// RFC 5077, Section 3.2
 			m.ticketSupported = true
 			extData.ReadBytes(&m.sessionTicket, len(extData))
 		case extensionSignatureAlgorithms:
 			// RFC 5246, Section 7.4.1.4.1
-			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) || sigAndAlgs.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) ||
+				sigAndAlgs.Empty() { return false }
 			for !sigAndAlgs.Empty() {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) { return false }
 				m.supportedSignatureAlgorithms = push(m.supportedSignatureAlgorithms, SignatureScheme(sigAndAlg))
 			}
 		case extensionSignatureAlgorithmsCert:
 			// RFC 8446, Section 4.2.3
-			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) || sigAndAlgs.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) ||
+				sigAndAlgs.Empty() { return false }
 			for !sigAndAlgs.Empty() {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) { return false }
 				m.supportedSignatureAlgorithmsCert = push(m.supportedSignatureAlgorithmsCert, SignatureScheme(sigAndAlg))
@@ -496,24 +495,23 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 				return false
 			}
 			m.secureRenegotiationSupported = true
-		case extensionExtendedMasterSecret:
-			// RFC 7627
-			m.extendedMasterSecret = true
+		case extensionExtendedMasterSecret: m.extendedMasterSecret = true
+		// RFC 7627
 		case extensionALPN:
+
 			// RFC 7301, Section 3.1
-			if !extData.ReadUint16LengthPrefixed(&protoList) || protoList.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&protoList) ||
+				protoList.Empty() { return false }
 			for !protoList.Empty() {
 				if !protoList.ReadUint8LengthPrefixed(&proto) || proto.Empty() {
 					return false
 				}
 				m.alpnProtocols = push(m.alpnProtocols, []byte(proto))
 			}
-		case extensionSCT:
-			// RFC 6962, Section 3.3.1
-			m.scts = true
+		case extensionSCT: m.scts = true
+		// RFC 6962, Section 3.3.1
 		case extensionSupportedVersions:
+
 			// RFC 8446, Section 4.2.1
 			if !extData.ReadUint8LengthPrefixed(&versList) || versList.Empty() {
 				return false
@@ -524,22 +522,21 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 			}
 		case extensionCookie:
 			// RFC 8446, Section 4.2.2
-			if !readUint16LengthPrefixed(&extData, &m.cookie) || len(m.cookie) == 0 {
-				return false
-			}
+			if !readUint16LengthPrefixed(&extData, &m.cookie) ||
+				len(m.cookie) == 0 { return false }
 		case extensionKeyShare:
 			// RFC 8446, Section 4.2.8
 			if !extData.ReadUint16LengthPrefixed(&clientShares) { return false }
 			for !clientShares.Empty() {
-				if !clientShares.ReadUint16((*uint16)(&ks.group)) || !readUint16LengthPrefixed(&clientShares, &ks.data) || len(ks.data) == 0 {
-					return false
-				}
+				if !clientShares.ReadUint16((*uint16)(&ks.group)) ||
+					!readUint16LengthPrefixed(&clientShares, &ks.data) ||
+					len(ks.data) == 0 { return false }
 				m.keyShares = push(m.keyShares, ks)
 			}
-		case extensionEarlyData:
-			// RFC 8446, Section 4.2.10
-			m.earlyData = true
+		case extensionEarlyData: m.earlyData = true
+		// RFC 8446, Section 4.2.10
 		case extensionPSKModes:
+
 			// RFC 8446, Section 4.2.9
 			if !readUint8LengthPrefixed(&extData, &m.pskModes) { return false }
 		case extensionQUICTransportParameters:
@@ -550,32 +547,29 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 			if !extensions.Empty() {
 				return false // pre_shared_key must be the last extension
 			}
-			if !extData.ReadUint16LengthPrefixed(&identities) || identities.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&identities) ||
+				identities.Empty() { return false }
 			for !identities.Empty() {
-				if !readUint16LengthPrefixed(&identities, &psk.label) || !identities.ReadUint32(&psk.obfuscatedTicketAge) || len(psk.label) == 0 {
-					return false
-				}
+				if !readUint16LengthPrefixed(&identities, &psk.label) ||
+					!identities.ReadUint32(&psk.obfuscatedTicketAge) ||
+					len(psk.label) == 0 { return false }
 				m.pskIdentities = push(m.pskIdentities, psk)
 			}
 			if !extData.ReadUint16LengthPrefixed(&binders) || binders.Empty() {
 				return false
 			}
 			for !binders.Empty() {
-				if !readUint8LengthPrefixed(&binders, &binder) || len(binder) == 0 {
-					return false
-				}
+				if !readUint8LengthPrefixed(&binders, &binder) ||
+					len(binder) == 0 { return false }
 				m.pskBinders = push(m.pskBinders, binder)
 			}
 		case extensionEncryptedClientHello:
 			if !extData.ReadBytes(&m.encryptedClientHello, len(extData)) {
 				return false
 			}
-		default:
-			// Ignore unknown extensions.
-			continue
+		default: continue
 		}
+		// Ignore unknown extensions.
 		if !extData.Empty() { return false }
 	}
 	return true
@@ -584,7 +578,36 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 func (m *clientHelloMsg) originalBytes() (rb []byte) { return m.original }
 
 func (m *clientHelloMsg) clone() (rclientHelloMsg *clientHelloMsg) {
-	return &clientHelloMsg{original: slices.Clone(m.original), vers: m.vers, random: slices.Clone(m.random), sessionId: slices.Clone(m.sessionId), cipherSuites: slices.Clone(m.cipherSuites), compressionMethods: slices.Clone(m.compressionMethods), serverName: m.serverName, ocspStapling: m.ocspStapling, supportedCurves: slices.Clone(m.supportedCurves), supportedPoints: slices.Clone(m.supportedPoints), ticketSupported: m.ticketSupported, sessionTicket: slices.Clone(m.sessionTicket), supportedSignatureAlgorithms: slices.Clone(m.supportedSignatureAlgorithms), supportedSignatureAlgorithmsCert: slices.Clone(m.supportedSignatureAlgorithmsCert), secureRenegotiationSupported: m.secureRenegotiationSupported, secureRenegotiation: slices.Clone(m.secureRenegotiation), extendedMasterSecret: m.extendedMasterSecret, alpnProtocols: slices.Clone(m.alpnProtocols), scts: m.scts, supportedVersions: slices.Clone(m.supportedVersions), cookie: slices.Clone(m.cookie), keyShares: slices.Clone(m.keyShares), earlyData: m.earlyData, pskModes: slices.Clone(m.pskModes), pskIdentities: slices.Clone(m.pskIdentities), pskBinders: slices.Clone(m.pskBinders), quicTransportParameters: slices.Clone(m.quicTransportParameters), encryptedClientHello: slices.Clone(m.encryptedClientHello)}
+	return &clientHelloMsg{
+		original: slices.Clone(m.original),
+		vers: m.vers,
+		random: slices.Clone(m.random),
+		sessionId: slices.Clone(m.sessionId),
+		cipherSuites: slices.Clone(m.cipherSuites),
+		compressionMethods: slices.Clone(m.compressionMethods),
+		serverName: m.serverName,
+		ocspStapling: m.ocspStapling,
+		supportedCurves: slices.Clone(m.supportedCurves),
+		supportedPoints: slices.Clone(m.supportedPoints),
+		ticketSupported: m.ticketSupported,
+		sessionTicket: slices.Clone(m.sessionTicket),
+		supportedSignatureAlgorithms: slices.Clone(m.supportedSignatureAlgorithms),
+		supportedSignatureAlgorithmsCert: slices.Clone(m.supportedSignatureAlgorithmsCert),
+		secureRenegotiationSupported: m.secureRenegotiationSupported,
+		secureRenegotiation: slices.Clone(m.secureRenegotiation),
+		extendedMasterSecret: m.extendedMasterSecret,
+		alpnProtocols: slices.Clone(m.alpnProtocols),
+		scts: m.scts,
+		supportedVersions: slices.Clone(m.supportedVersions),
+		cookie: slices.Clone(m.cookie),
+		keyShares: slices.Clone(m.keyShares),
+		earlyData: m.earlyData,
+		pskModes: slices.Clone(m.pskModes),
+		pskIdentities: slices.Clone(m.pskIdentities),
+		pskBinders: slices.Clone(m.pskBinders),
+		quicTransportParameters: slices.Clone(m.quicTransportParameters),
+		encryptedClientHello: slices.Clone(m.encryptedClientHello),
+	}
 }
 
 type serverHelloMsg struct{
@@ -734,7 +757,12 @@ func (m *serverHelloMsg) marshal() (rb []byte, rerr error) {
 func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 	*m = serverHelloMsg{original: data}
 	s := cryptobyte.String(data)
-	if !s.Skip(4) || !s.ReadUint16(&m.vers) || !s.ReadBytes(&m.random, 32) || !readUint8LengthPrefixed(&s, &m.sessionId) || !s.ReadUint16(&m.cipherSuite) || !s.ReadUint8(&m.compressionMethod) {
+	if !s.Skip(4) ||
+		!s.ReadUint16(&m.vers) ||
+		!s.ReadBytes(&m.random, 32) ||
+		!readUint8LengthPrefixed(&s, &m.sessionId) ||
+		!s.ReadUint16(&m.cipherSuite) ||
+		!s.ReadUint8(&m.compressionMethod) {
 		// message type and uint24 length field
 		return false
 	}
@@ -752,30 +780,25 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 	var sctList cryptobyte.String
 	var sct []byte
 	for !extensions.Empty() {
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-			return false
-		}
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 		if seenExts[extension] { return false }
 		seenExts[extension] = true
 		switch extension {
-		case extensionStatusRequest:
-			m.ocspStapling = true
-		case extensionSessionTicket:
-			m.ticketSupported = true
+		case extensionStatusRequest: m.ocspStapling = true
+		case extensionSessionTicket: m.ticketSupported = true
 		case extensionRenegotiationInfo:
 			if !readUint8LengthPrefixed(&extData, &m.secureRenegotiation) {
 				return false
 			}
 			m.secureRenegotiationSupported = true
-		case extensionExtendedMasterSecret:
-			m.extendedMasterSecret = true
+		case extensionExtendedMasterSecret: m.extendedMasterSecret = true
 		case extensionALPN:
-			if !extData.ReadUint16LengthPrefixed(&protoList) || protoList.Empty() {
-				return false
-			}
-			if !protoList.ReadUint8LengthPrefixed(&proto) || proto.Empty() || !protoList.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&protoList) ||
+				protoList.Empty() { return false }
+			if !protoList.ReadUint8LengthPrefixed(&proto) ||
+				proto.Empty() ||
+				!protoList.Empty() { return false }
 			m.alpnProtocol = []byte(proto)
 		case extensionSCT:
 			if !extData.ReadUint16LengthPrefixed(&sctList) || sctList.Empty() {
@@ -790,9 +813,8 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 		case extensionSupportedVersions:
 			if !extData.ReadUint16(&m.supportedVersion) { return false }
 		case extensionCookie:
-			if !readUint16LengthPrefixed(&extData, &m.cookie) || len(m.cookie) == 0 {
-				return false
-			}
+			if !readUint16LengthPrefixed(&extData, &m.cookie) ||
+				len(m.cookie) == 0 { return false }
 		case extensionKeyShare:
 			// This extension has different formats in SH and HRR, accept either
 			// and let the handshake logic decide. See RFC 8446, Section 4.2.8.
@@ -801,7 +823,8 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 					return false
 				}
 			} else {
-				if !extData.ReadUint16((*uint16)(&m.serverShare.group)) || !readUint16LengthPrefixed(&extData, &m.serverShare.data) {
+				if !extData.ReadUint16((*uint16)(&m.serverShare.group)) ||
+					!readUint16LengthPrefixed(&extData, &m.serverShare.data) {
 					return false
 				}
 			}
@@ -810,19 +833,17 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 			if !extData.ReadUint16(&m.selectedIdentity) { return false }
 		case extensionSupportedPoints:
 			// RFC 4492, Section 5.1.2
-			if !readUint8LengthPrefixed(&extData, &m.supportedPoints) || len(m.supportedPoints) == 0 {
-				return false
-			}
+			if !readUint8LengthPrefixed(&extData, &m.supportedPoints) ||
+				len(m.supportedPoints) == 0 { return false }
 		case extensionEncryptedClientHello: // encrypted_client_hello
 			m.encryptedClientHello = []byte{:len(extData)}
 			if !extData.CopyBytes(m.encryptedClientHello) { return false }
 		case extensionServerName:
 			if len(extData) != 0 { return false }
 			m.serverNameAck = true
-		default:
-			// Ignore unknown extensions.
-			continue
+		default: continue
 		}
+		// Ignore unknown extensions.
 		if !extData.Empty() { return false }
 	}
 	return true
@@ -895,36 +916,32 @@ func (m *encryptedExtensionsMsg) unmarshal(data []byte) (rok bool) {
 	var protoList cryptobyte.String
 	var proto cryptobyte.String
 	for !extensions.Empty() {
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-			return false
-		}
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 		if seenExts[extension] { return false }
 		seenExts[extension] = true
 		switch extension {
 		case extensionALPN:
-			if !extData.ReadUint16LengthPrefixed(&protoList) || protoList.Empty() {
-				return false
-			}
-			if !protoList.ReadUint8LengthPrefixed(&proto) || proto.Empty() || !protoList.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&protoList) ||
+				protoList.Empty() { return false }
+			if !protoList.ReadUint8LengthPrefixed(&proto) ||
+				proto.Empty() ||
+				!protoList.Empty() { return false }
 			m.alpnProtocol = []byte(proto)
 		case extensionQUICTransportParameters:
 			m.quicTransportParameters = []byte{:len(extData)}
 			if !extData.CopyBytes(m.quicTransportParameters) { return false }
-		case extensionEarlyData:
-			// RFC 8446, Section 4.2.10
-			m.earlyData = true
+		case extensionEarlyData: m.earlyData = true
+		// RFC 8446, Section 4.2.10
 		case extensionEncryptedClientHello:
 			m.echRetryConfigs = []byte{:len(extData)}
 			if !extData.CopyBytes(m.echRetryConfigs) { return false }
 		case extensionServerName:
 			if len(extData) != 0 { return false }
 			m.serverNameAck = true
-		default:
-			// Ignore unknown extensions.
-			continue
+		default: continue
 		}
+		// Ignore unknown extensions.
 		if !extData.Empty() { return false }
 	}
 	return true
@@ -961,12 +978,9 @@ func (m *keyUpdateMsg) unmarshal(data []byte) (rok bool) {
 		return false
 	}
 	switch updateRequested {
-	case 0:
-		m.updateRequested = false
-	case 1:
-		m.updateRequested = true
-	default:
-		return false
+	case 0: m.updateRequested = false
+	case 1: m.updateRequested = true
+	default: return false
 	}
 	return true
 }
@@ -1007,23 +1021,27 @@ func (m *newSessionTicketMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = newSessionTicketMsgTLS13{}
 	s := cryptobyte.String(data)
 	var extensions cryptobyte.String
-	if !s.Skip(4) || !s.ReadUint32(&m.lifetime) || !s.ReadUint32(&m.ageAdd) || !readUint8LengthPrefixed(&s, &m.nonce) || !readUint16LengthPrefixed(&s, &m.label) || !s.ReadUint16LengthPrefixed(&extensions) || !s.Empty() {
+	if !s.Skip(4) ||
+		!s.ReadUint32(&m.lifetime) ||
+		!s.ReadUint32(&m.ageAdd) ||
+		!readUint8LengthPrefixed(&s, &m.nonce) ||
+		!readUint16LengthPrefixed(&s, &m.label) ||
+		!s.ReadUint16LengthPrefixed(&extensions) ||
+		!s.Empty() {
 		// message type and uint24 length field
 		return false
 	}
 	var extension uint16
 	var extData cryptobyte.String
 	for !extensions.Empty() {
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-			return false
-		}
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 		switch extension {
 		case extensionEarlyData:
 			if !extData.ReadUint32(&m.maxEarlyData) { return false }
-		default:
-			// Ignore unknown extensions.
-			continue
+		default: continue
 		}
+		// Ignore unknown extensions.
 		if !extData.Empty() { return false }
 	}
 	return true
@@ -1099,7 +1117,11 @@ func (m *certificateRequestMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = certificateRequestMsgTLS13{}
 	s := cryptobyte.String(data)
 	var ctxBlob, extensions cryptobyte.String
-	if !s.Skip(4) || !s.ReadUint8LengthPrefixed(&ctxBlob) || !ctxBlob.Empty() || !s.ReadUint16LengthPrefixed(&extensions) || !s.Empty() {
+	if !s.Skip(4) ||
+		!s.ReadUint8LengthPrefixed(&ctxBlob) ||
+		!ctxBlob.Empty() ||
+		!s.ReadUint16LengthPrefixed(&extensions) ||
+		!s.Empty() {
 		// message type and uint24 length field
 		return false
 	}
@@ -1110,26 +1132,21 @@ func (m *certificateRequestMsgTLS13) unmarshal(data []byte) (rok bool) {
 	var auths cryptobyte.String
 	var ca []byte
 	for !extensions.Empty() {
-		if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-			return false
-		}
+		if !extensions.ReadUint16(&extension) ||
+			!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 		switch extension {
-		case extensionStatusRequest:
-			m.ocspStapling = true
-		case extensionSCT:
-			m.scts = true
+		case extensionStatusRequest: m.ocspStapling = true
+		case extensionSCT: m.scts = true
 		case extensionSignatureAlgorithms:
-			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) || sigAndAlgs.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) ||
+				sigAndAlgs.Empty() { return false }
 			for !sigAndAlgs.Empty() {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) { return false }
 				m.supportedSignatureAlgorithms = push(m.supportedSignatureAlgorithms, SignatureScheme(sigAndAlg))
 			}
 		case extensionSignatureAlgorithmsCert:
-			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) || sigAndAlgs.Empty() {
-				return false
-			}
+			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) ||
+				sigAndAlgs.Empty() { return false }
 			for !sigAndAlgs.Empty() {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) { return false }
 				m.supportedSignatureAlgorithmsCert = push(m.supportedSignatureAlgorithmsCert, SignatureScheme(sigAndAlg))
@@ -1144,10 +1161,9 @@ func (m *certificateRequestMsgTLS13) unmarshal(data []byte) (rok bool) {
 				}
 				m.certificateAuthorities = push(m.certificateAuthorities, ca)
 			}
-		default:
-			// Ignore unknown extensions.
-			continue
+		default: continue
 		}
+		// Ignore unknown extensions.
 		if !extData.Empty() { return false }
 	}
 	return true
@@ -1270,7 +1286,11 @@ func (m *certificateMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = certificateMsgTLS13{}
 	s := cryptobyte.String(data)
 	var ctxBlob cryptobyte.String
-	if !s.Skip(4) || !s.ReadUint8LengthPrefixed(&ctxBlob) || !ctxBlob.Empty() || !unmarshalCertificate(&s, &m.certificate) || !s.Empty() {
+	if !s.Skip(4) ||
+		!s.ReadUint8LengthPrefixed(&ctxBlob) ||
+		!ctxBlob.Empty() ||
+		!unmarshalCertificate(&s, &m.certificate) ||
+		!s.Empty() {
 		// message type and uint24 length field
 		return false
 	}
@@ -1279,22 +1299,25 @@ func (m *certificateMsgTLS13) unmarshal(data []byte) (rok bool) {
 	return true
 }
 
-func unmarshalCertificate(s *cryptobyte.String, certificate *Certificate) (rok bool) {
+func unmarshalCertificate(
+	s *cryptobyte.String,
+	certificate *Certificate,
+) (
+	rok bool,
+) {
 	var certList cryptobyte.String
 	if !s.ReadUint24LengthPrefixed(&certList) { return false }
 	for !certList.Empty() {
 		var cert []byte
 		var extensions cryptobyte.String
-		if !readUint24LengthPrefixed(&certList, &cert) || !certList.ReadUint16LengthPrefixed(&extensions) {
-			return false
-		}
+		if !readUint24LengthPrefixed(&certList, &cert) ||
+			!certList.ReadUint16LengthPrefixed(&extensions) { return false }
 		certificate.Certificate = push(certificate.Certificate, cert)
 		for !extensions.Empty() {
 			var extension uint16
 			var extData cryptobyte.String
-			if !extensions.ReadUint16(&extension) || !extensions.ReadUint16LengthPrefixed(&extData) {
-				return false
-			}
+			if !extensions.ReadUint16(&extension) ||
+				!extensions.ReadUint16LengthPrefixed(&extData) { return false }
 			if len(certificate.Certificate) > 1 {
 				// This library only supports OCSP and SCT for leaf
 				// certificates.
@@ -1303,25 +1326,23 @@ func unmarshalCertificate(s *cryptobyte.String, certificate *Certificate) (rok b
 			switch extension {
 			case extensionStatusRequest:
 				var statusType uint8
-				if !extData.ReadUint8(&statusType) || statusType != statusTypeOCSP || !readUint24LengthPrefixed(&extData, &certificate.OCSPStaple) || len(certificate.OCSPStaple) == 0 {
-					return false
-				}
+				if !extData.ReadUint8(&statusType) ||
+					statusType != statusTypeOCSP ||
+					!readUint24LengthPrefixed(&extData, &certificate.OCSPStaple) ||
+					len(certificate.OCSPStaple) == 0 { return false }
 			case extensionSCT:
 				var sctList cryptobyte.String
-				if !extData.ReadUint16LengthPrefixed(&sctList) || sctList.Empty() {
-					return false
-				}
+				if !extData.ReadUint16LengthPrefixed(&sctList) ||
+					sctList.Empty() { return false }
 				for !sctList.Empty() {
 					var sct []byte
-					if !readUint16LengthPrefixed(&sctList, &sct) || len(sct) == 0 {
-						return false
-					}
+					if !readUint16LengthPrefixed(&sctList, &sct) ||
+						len(sct) == 0 { return false }
 					certificate.SignedCertificateTimestamps = push(certificate.SignedCertificateTimestamps, sct)
 				}
-			default:
-				// Ignore unknown extensions.
-				continue
+			default: continue
 			}
+			// Ignore unknown extensions.
 			if !extData.Empty() { return false }
 		}
 	}
@@ -1364,7 +1385,12 @@ func (m *certificateStatusMsg) marshal() (rb []byte, rerr error) {
 func (m *certificateStatusMsg) unmarshal(data []byte) (rok bool) {
 	s := cryptobyte.String(data)
 	var statusType uint8
-	if !s.Skip(4) || !s.ReadUint8(&statusType) || statusType != statusTypeOCSP || !readUint24LengthPrefixed(&s, &m.response) || len(m.response) == 0 || !s.Empty() {
+	if !s.Skip(4) ||
+		!s.ReadUint8(&statusType) ||
+		statusType != statusTypeOCSP ||
+		!readUint24LengthPrefixed(&s, &m.response) ||
+		len(m.response) == 0 ||
+		!s.Empty() {
 		// message type and uint24 length field
 		return false
 	}

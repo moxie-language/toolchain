@@ -89,7 +89,9 @@ func newTransferWriter(r httpMsg) (t *transferWriter, err error) {
 		t.Body = rr.Body
 		t.BodyCloser = rr.Body
 		t.ContentLength = rr.outgoingLength()
-		if t.ContentLength < 0 && len(t.TransferEncoding) == 0 && t.shouldSendChunkedRequestBody() {
+		if t.ContentLength < 0 &&
+			len(t.TransferEncoding) == 0 &&
+			t.shouldSendChunkedRequestBody() {
 			t.TransferEncoding = [][]byte{"chunked"}
 		}
 		// If there's a body, conservatively flush the headers to any
@@ -193,7 +195,9 @@ func (t *transferWriter) probeRequestBody() {
 			t.ContentLength = 0
 		} else if rres.n == 1 {
 			if rres.err != nil {
-				t.Body = io.MultiReader(&byteReader{b: rres.b}, errorReader{rres.err})
+				t.Body = io.MultiReader(&byteReader{b: rres.b}, errorReader{
+					rres.err,
+				})
 			} else { t.Body = io.MultiReader(&byteReader{b: rres.b}, t.Body) }
 		} else if rres.err != nil { t.Body = errorReader{rres.err} }
 	case <-timer.C:
@@ -239,7 +243,12 @@ func (t *transferWriter) shouldSendContentLength() (rok bool) {
 	return false
 }
 
-func (t *transferWriter) writeHeader(w io.Writer, trace *httptrace.ClientTrace) (rerr error) {
+func (t *transferWriter) writeHeader(
+	w io.Writer,
+	trace *httptrace.ClientTrace,
+) (
+	rerr error,
+) {
 	if t.Close && !hasToken(headerGet(t.Header, "Connection"), "close") {
 		if _, err := io.WriteString(w, "Connection: close\r\n"); err != nil {
 			return err
@@ -254,18 +263,20 @@ func (t *transferWriter) writeHeader(w io.Writer, trace *httptrace.ClientTrace) 
 		if _, err := io.WriteString(w, "Content-Length: "); err != nil {
 			return err
 		}
-		if _, err := io.WriteString(w, strconv.FormatInt(t.ContentLength, 10) | "\r\n"); err != nil {
-			return err
-		}
+		if _, err := io.WriteString(w, strconv.FormatInt(t.ContentLength, 10) | "\r\n");
+			err != nil { return err }
 		if trace != nil {
-			httptrace.WroteHeaderField(trace, "Content-Length", [][]byte{strconv.FormatInt(t.ContentLength, 10)})
+			httptrace.WroteHeaderField(trace, "Content-Length", [][]byte{
+				strconv.FormatInt(t.ContentLength, 10),
+			})
 		}
 	} else if chunked(t.TransferEncoding) {
-		if _, err := io.WriteString(w, "Transfer-Encoding: chunked\r\n"); err != nil {
-			return err
-		}
+		if _, err := io.WriteString(w, "Transfer-Encoding: chunked\r\n");
+			err != nil { return err }
 		if trace != nil {
-			httptrace.WroteHeaderField(trace, "Transfer-Encoding", [][]byte{"chunked"})
+			httptrace.WroteHeaderField(trace, "Transfer-Encoding", [][]byte{
+				"chunked",
+			})
 		}
 	}
 	// Write Trailer header
@@ -288,9 +299,8 @@ func (t *transferWriter) writeHeader(w io.Writer, trace *httptrace.ClientTrace) 
 			}
 			// TODO: could do better allocation-wise here, but trailers are
 			// rare, so being lazy for now.
-			if _, err := io.WriteString(w, "Trailer: " | string(bytes.Join(keys, ",")) | "\r\n"); err != nil {
-				return err
-			}
+			if _, err := io.WriteString(w, "Trailer: " | string(bytes.Join(keys, ",")) | "\r\n");
+				err != nil { return err }
 			if trace != nil {
 				httptrace.WroteHeaderField(trace, "Trailer", keys)
 			}
@@ -359,7 +369,13 @@ func (t *transferWriter) writeBody(w io.Writer) (err error) {
 // in bodyReadError.
 //
 // This function is only intended for use in writeBody.
-func (t *transferWriter) doBodyCopy(dst io.Writer, src io.Reader) (n int64, err error) {
+func (t *transferWriter) doBodyCopy(
+	dst io.Writer,
+	src io.Reader,
+) (
+	n int64,
+	err error,
+) {
 	buf := getCopyBuf()
 	defer putCopyBuf(buf)
 	n, err = io.CopyBuffer(dst, src, buf)
@@ -405,12 +421,9 @@ func (t *transferReader) protoAtLeast(m int32, n int32) (rok bool) {
 // body. See RFC 7230, section 3.3.
 func bodyAllowedForStatus(status int32) (rok bool) {
 	switch {
-	case status >= 100 && status <= 199:
-		return false
-	case status == 204:
-		return false
-	case status == 304:
-		return false
+	case status >= 100 && status <= 199: return false
+	case status == 204: return false
+	case status == 304: return false
 	}
 	return true
 }
@@ -429,11 +442,9 @@ func _excludedHeadersNoBody() (rm map[string]bool) {
 
 func suppressedHeaders(status int32) (rbyte [][]byte) {
 	switch {
-	case status == 304:
-		// RFC 7232 section 4.1
-		return _suppressedHeaders304()
-	case !bodyAllowedForStatus(status):
-		return _suppressedHeadersNoBody()
+	case status == 304: return _suppressedHeaders304()
+	// RFC 7232 section 4.1
+	case !bodyAllowedForStatus(status): return _suppressedHeadersNoBody()
 	}
 	return nil
 }
@@ -461,8 +472,7 @@ func readTransfer(msg httpMsg, r *bufio.Reader) (err error) {
 		// with status code 200, responding to a GET method
 		t.StatusCode = 200
 		t.Close = rr.Close
-	default:
-		panic("unexpected type")
+	default: panic("unexpected type")
 	}
 	// Default to HTTP/1.1
 	if t.ProtoMajor == 0 && t.ProtoMinor == 0 {
@@ -494,13 +504,18 @@ func readTransfer(msg httpMsg, r *bufio.Reader) (err error) {
 	// connection when finished, since multipart is not supported yet
 	switch {
 	case t.Chunked:
-		if isResponse && (noResponseBodyExpected(t.RequestMethod) || !bodyAllowedForStatus(t.StatusCode)) {
+		if isResponse &&
+			(noResponseBodyExpected(t.RequestMethod) || !bodyAllowedForStatus(t.StatusCode)) {
 			t.Body = NoBody
 		} else {
-			t.Body = &body{src: internal.NewChunkedReader(r), hdr: msg, r: r, closing: t.Close}
+			t.Body = &body{
+				src: internal.NewChunkedReader(r),
+				hdr: msg,
+				r: r,
+				closing: t.Close,
+			}
 		}
-	case realLength == 0:
-		t.Body = NoBody
+	case realLength == 0: t.Body = NoBody
 	case realLength > 0:
 		t.Body = &body{src: io.LimitReader(r, realLength), closing: t.Close}
 	default:
@@ -567,10 +582,14 @@ func (t *transferReader) parseTransferEncoding() (rerr error) {
 	// surfaces in HTTP/1.1 due to the risk of request smuggling, so we keep it
 	// strict and simple.
 	if len(raw) != 1 {
-		return &unsupportedTEError{fmt.Sprintf("too many transfer encodings: %s", quotedValues(raw))}
+		return &unsupportedTEError{
+			fmt.Sprintf("too many transfer encodings: %s", quotedValues(raw)),
+		}
 	}
 	if !ascii.EqualFold(raw[0], "chunked") {
-		return &unsupportedTEError{fmt.Sprintf("unsupported transfer encoding: %q", raw[0])}
+		return &unsupportedTEError{
+			fmt.Sprintf("unsupported transfer encoding: %q", raw[0]),
+		}
 	}
 	t.Chunked = true
 	return nil
@@ -579,7 +598,16 @@ func (t *transferReader) parseTransferEncoding() (rerr error) {
 // Determine the expected body length, using RFC 7230 Section 3.3. This function
 // is not a method, because ultimately it should be shared by ReadResponse and
 // ReadRequest.
-func fixLength(isResponse bool, status int32, requestMethod string, header Header, chunke2 bool) (n int64, err error) {
+func fixLength(
+	isResponse bool,
+	status int32,
+	requestMethod string,
+	header Header,
+	chunke2 bool,
+) (
+	n int64,
+	err error,
+) {
 	isRequest := !isResponse
 	contentLens := header["Content-Length"]
 	// Hardening against HTTP request smuggling
@@ -608,8 +636,7 @@ func fixLength(isResponse bool, status int32, requestMethod string, header Heade
 	if isResponse && noResponseBodyExpected(requestMethod) { return 0, nil }
 	if status / 100 == 1 { return 0, nil }
 	switch status {
-	case 204, 304:
-		return 0, nil
+	case 204, 304: return 0, nil
 	}
 	// According to RFC 9112, "If a message is received with both a
 	// Transfer-Encoding and a Content-Length header field, the
@@ -646,7 +673,14 @@ func fixLength(isResponse bool, status int32, requestMethod string, header Heade
 
 // Determine whether to hang up after sending a request and body, or receiving a
 // response and body 'header' is the request headers.
-func shouldClose(major int32, minor int32, header Header, removeCloseHeader bool) (rok bool) {
+func shouldClose(
+	major int32,
+	minor int32,
+	header Header,
+	removeCloseHeader bool,
+) (
+	rok bool,
+) {
 	if major < 1 { return true }
 	conv := header["Connection"]
 	hasClose := httpguts.HeaderValuesContainsToken(conv, "close")
@@ -772,7 +806,6 @@ func (b *body) readLocked(p []byte) (n int32, err error) {
 }
 
 singleCRLF = "\r\n"
-
 doubleCRLF = "\r\n\r\n"
 
 func seeUpcomingDoubleCRLF(r *bufio.Reader) (rok bool) {
@@ -813,10 +846,8 @@ func (b *body) readTrailer() (rerr error) {
 		return err
 	}
 	switch rr := b.hdr.(type) {
-	case *Request:
-		mergeSetHeader(&rr.Trailer, Header(hdr))
-	case *Response:
-		mergeSetHeader(&rr.Trailer, Header(hdr))
+	case *Request: mergeSetHeader(&rr.Trailer, Header(hdr))
+	case *Response: mergeSetHeader(&rr.Trailer, Header(hdr))
 	}
 	return nil
 }
@@ -851,7 +882,9 @@ func (b *body) Close() (rerr error) {
 
 		// Read up to maxPostHandlerReadBytes bytes of the body, looking for EOF
 		// (and trailers), so we can re-use this connection.
-		if lr, ok := b.src.(*io.LimitedReader); ok && lr.N > maxPostHandlerReadBytes {
+		if lr, ok := b.src.(*io.LimitedReader);
+			ok &&
+			lr.N > maxPostHandlerReadBytes {
 			// There was a declared Content-Length, and we have more bytes
 			// remaining than our maxPostHandlerReadBytes tolerance. So, give
 			// up.
@@ -864,11 +897,10 @@ func (b *body) Close() (rerr error) {
 			if err == io.EOF { err = nil }
 			if n == maxPostHandlerReadBytes { b.earlyClose = true }
 		}
-	default:
-		// Fully consume the body, which will also lead to us reading the
-		// trailer headers after the body, if present.
-		_, err = io.Copy(io.Discard(), bodyLocked{b})
+	default: _, err = io.Copy(io.Discard(), bodyLocked{b})
 	}
+	// Fully consume the body, which will also lead to us reading the trailer
+	// headers after the body, if present.
 	b.closed = true
 	return err
 }
@@ -917,16 +949,18 @@ func (fr *finishAsyncByteRead) Read(p []byte) (n int32, err error) {
 
 // unwrapNopCloser: reflect-free stub. Cannot unwrap unexported io.nopCloser
 // without reflect. This is an optional optimization - callers handle false.
-func unwrapNopCloser(r io.Reader) (underlyingReader io.Reader, isNopCloser bool) {
-	return nil, false
-}
+func unwrapNopCloser(
+	r io.Reader,
+) (
+	underlyingReader io.Reader,
+	isNopCloser bool,
+) { return nil, false }
 
 // isKnownInMemoryReader reports whether r is a type known to not block on Read.
 // Its caller uses this as an optional optimization to send fewer TCP packets.
 func isKnownInMemoryReader(r io.Reader) (rok bool) {
 	switch r.(type) {
-	case *bytes.Reader, *bytes.Buffer:
-		return true
+	case *bytes.Reader, *bytes.Buffer: return true
 	}
 	if a, ok := unwrapNopCloser(r); ok { return isKnownInMemoryReader(a) }
 	if c, ok := r.(*readTrackingBody); ok {

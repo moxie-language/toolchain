@@ -143,9 +143,37 @@ resets alignment.
 ## 9. Line Width
 
 80 columns is the hard threshold for the single-line rule, and the rule covers
-every brace construct: an if or for body, a func body, a struct, an interface. A
-struct or interface whose fields or methods fit prints as
-`type point struct{ x int32; y int32 }`, one line. Lines in multi-line
+every brace construct: an if or for body, a func body, a struct, an interface, a
+struct/map/slice literal, and a switch or select case body. A struct or interface
+whose fields or methods fit prints as `type point struct{ x int32; y int32 }`, one
+line; a literal whose elements fit prints on one line, otherwise one element per
+line with a trailing comma; a case whose body fits prints as `case 1: out = 1`.
+A comment anywhere in a construct keeps it multi-line, because a comment has to
+sit on a line of its own or after the statement it describes. An inline body may
+not itself wrap - a nested statement that needs more than one line means the
+outer one does too.
+
+The other half of the rule is what happens when the head does not fit. The block's
+`{` must stay inside the margin, so a head that would push it past it unfolds:
+
+    if elementCount > 0 &&
+        elementCount < limit &&
+        n > 0 { ... }
+
+    for i := int32(0);
+        i < int32(len(list)) && list[i] < limit;
+        i++ { ... }
+
+    func longName(
+        first int32,
+        second int32,
+    ) (
+        n int32,
+    ) { ... }
+
+One clause per indented line for `;` separated for clauses and for `&&` / `||`
+operands, and one item per indented line with its trailing comma for parameter and
+result lists. Lines in multi-line
 form should also target 80 columns but this is not enforced mechanically - the
 formatter only uses 80 as the single-line/multi-line decision boundary.
 
