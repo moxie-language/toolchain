@@ -375,7 +375,10 @@ public final class MoxieParser implements PsiParser {
     private boolean isTypeStart(IElementType t) {
         if (t == IDENTIFIER || t == LBRACK || t == MUL || t == CHAN || t == MAP
                 || t == FUNC || t == STRUCT || t == INTERFACE || t == ARROW
-                || t == LPAREN || t == TILDE) {
+                || t == LPAREN || t == TILDE || t == ELLIPSIS) {
+            // ELLIPSIS included: a variadic parameter is `name ...T`, so the
+            // three dots are what follows the name, and without this `parts`
+            // in `func f(parts ...[]byte)` was taken for the type.
             return true;
         }
         if (t instanceof MoxieTokenType) {

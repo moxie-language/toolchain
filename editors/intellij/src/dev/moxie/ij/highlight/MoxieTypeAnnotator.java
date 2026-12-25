@@ -147,11 +147,11 @@ public final class MoxieTypeAnnotator implements Annotator {
      * type. The qualifier keeps the identifier colour - it is a package.
      */
     private static boolean qualifiedLiteralType(PsiElement element, PsiFile file) {
-        PsiElement dot = element.getNextSibling();
-        if (dot == null || dot.getNode() == null || !".".equals(dot.getText())) {
+        PsiElement dot = nextSignificant(element);
+        if (dot == null || !".".equals(dot.getText())) {
             return false;
         }
-        PsiElement qualifier = element.getPrevSibling();
+        PsiElement qualifier = prevSignificant(element);
         if (qualifier == null || !isIdentifier(qualifier)) {
             return false;
         }
@@ -163,20 +163,56 @@ public final class MoxieTypeAnnotator implements Annotator {
 
     private static boolean braceFollows(@Nullable PsiElement element) {
         PsiElement e = element;
-        for (int i = 0; i < 3 && e != null; i++) {
-            if (e.getNode() != null) {
-                String text = e.getText();
-                if ("{".equals(text)) {
-                    return true;
-                }
-                if (!isIdentifier(e) && !".".equals(text)
-                        && !"[".equals(text) && !"]".equals(text) && !"*".equals(text)) {
-                    return false;
-                }
+        for (int i = 0; i < 6 && e != null; i++) {
+            if (isTrivial(e)) {
+                e = e.getNextSibling();
+                continue;
+            }
+            String text = e.getText();
+            if ("{".equals(text)) {
+                return true;
+            }
+            if (!isIdentifier(e) && !".".equals(text)
+                    && !"[".equals(text) && !"]".equals(text) && !"*".equals(text)) {
+                return false;
             }
             e = e.getNextSibling();
         }
         return false;
+    }
+
+    /**
+     * Whitespace and comments are siblings in the PSI. Skipping them is what
+     * makes `headerError{...}` recognisable: between the name and the brace the
+     * tree holds whitespace leaves, and a sibling walk that does not step over
+     * them decides the literal is not a literal.
+     */
+    private static boolean isTrivial(PsiElement element) {
+        if (element.getNode() == null) {
+            return true;
+        }
+        IElementType type = element.getNode().getElementType();
+        if (type == com.intellij.psi.TokenType.WHITE_SPACE
+                || type == com.intellij.psi.TokenType.NEW_LINE_INDENT) {
+            return true;
+        }
+        return dev.moxie.ij.lexer.MoxieTokens.COMMENTS.contains(type);
+    }
+
+    private static PsiElement nextSignificant(PsiElement element) {
+        PsiElement e = element == null ? null : element.getNextSibling();
+        while (e != null && isTrivial(e)) {
+            e = e.getNextSibling();
+        }
+        return e;
+    }
+
+    private static PsiElement prevSignificant(PsiElement element) {
+        PsiElement e = element == null ? null : element.getPrevSibling();
+        while (e != null && isTrivial(e)) {
+            e = e.getPrevSibling();
+        }
+        return e;
     }
 
     /**
