@@ -13,6 +13,7 @@ import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.tree.IFileElementType;
 import com.intellij.psi.tree.TokenSet;
 import dev.moxie.ij.lexer.MoxieLexer;
+import dev.moxie.ij.lexer.MoxiePsiLexer;
 import dev.moxie.ij.lexer.MoxieTokens;
 import dev.moxie.ij.parser.MoxieParser;
 import org.jetbrains.annotations.NotNull;
@@ -24,7 +25,9 @@ public final class MoxieParserDefinition implements ParserDefinition {
 
     @Override
     public @NotNull Lexer createLexer(Project project) {
-        return new MoxieLexer();
+        // Comments are invisible to the parser; the highlighter has its own
+        // MoxieLexer, so their colouring is unaffected.
+        return new MoxiePsiLexer();
     }
 
     @Override

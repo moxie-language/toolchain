@@ -4,6 +4,7 @@ import com.intellij.lang.ASTNode;
 import com.intellij.lang.PsiBuilder;
 import com.intellij.lang.PsiParser;
 import com.intellij.psi.tree.IElementType;
+import dev.moxie.ij.lexer.MoxieTokenType;
 import dev.moxie.ij.lexer.MoxieTokens;
 import dev.moxie.ij.psi.MoxieElementTypes;
 import org.jetbrains.annotations.NotNull;
@@ -43,7 +44,7 @@ public final class MoxieParser implements PsiParser {
             } else if (t == IMPORT) {
                 parseImport(b);
             } else if (t == FUNC) {
-                parseFunc(b);
+                parseFunc(b, true);
             } else if (t == TYPE) {
                 parseTypeDecl(b);
             } else if (t == VAR) {
@@ -121,7 +122,10 @@ public final class MoxieParser implements PsiParser {
 
     private void typeSpec(PsiBuilder b) {
         PsiBuilder.Marker m = b.mark();
-        if (b.getTokenType() == IDENTIFIER) {
+        // A declared type may be named after a predeclared one - src/builtin
+        // lists `type bool`, src/syscall/types_linux names widths - so the name
+        // is any token here, not only an identifier.
+        if (!b.eof() && b.getTokenType() != LBRACK && b.getTokenType() != ASSIGN) {
             PsiBuilder.Marker n = b.mark();
             b.advanceLexer();
             n.done(NAME_DECL);
@@ -198,7 +202,7 @@ public final class MoxieParser implements PsiParser {
         m.done(ENUM_DECL);
     }
 
-    private void parseFunc(PsiBuilder b) {
+    private void parseFunc(PsiBuilder b, boolean declaration) {
         PsiBuilder.Marker m = b.mark();
         b.advanceLexer();
         // Receiver: (r *T) directly after func, before the name. A receiver
@@ -211,13 +215,27 @@ public final class MoxieParser implements PsiParser {
             expect(b, RPAREN, "expected ')'");
             r.done(RECEIVER);
         }
-        // A literal has no name: `func(w io.Writer) (n int32) { ... }`. Demanding
-        // a name here marked every closure in the tree as an error.
-        boolean literal = b.getTokenType() != IDENTIFIER;
-        if (!literal) {
+        // At package scope a func always declares, and its name is whatever
+        // token sits there - `func (a *ints) len()` is legal, and `len` is a
+        // builtin token class, so "identifier" is the wrong test for a name. In
+        // expression position there may be no name at all: `func(w io.Writer)`.
+        boolean literal = false;
+        if (declaration) {
+            if (b.getTokenType() != LPAREN && !b.eof()) {
+                PsiBuilder.Marker n = b.mark();
+                b.advanceLexer();
+                n.done(NAME_DECL);
+            }
+        } else if (b.getTokenType() != IDENTIFIER) {
+            literal = true;
+        } else {
             PsiBuilder.Marker n = b.mark();
             b.advanceLexer();
             n.done(NAME_DECL);
+        }
+        // Generic type parameters sit between the name and the parameter list.
+        if (b.getTokenType() == LBRACK) {
+            skipBalanced(b, LBRACK, RBRACK);
         }
         if (b.getTokenType() == LPAREN) {
             parseParams(b);
@@ -225,8 +243,14 @@ public final class MoxieParser implements PsiParser {
         parseResults(b);
         if (b.getTokenType() == LBRACE) {
             parseBlock(b);
-        } else {
-            b.error("expected '{'");
+        } else if (!b.eof() && b.getTokenType() != SEMI && !startsDeclaration(b.getTokenType())) {
+            // The head ran out without opening a block. Either the declaration
+            // has no body (legal at package scope) or the skeleton did not model
+            // this head. Recover to the next declaration boundary instead of
+            // marking the file: this parser feeds the structure view, folding,
+            // brace matching and the type colouring, and a false red line on
+            // valid code costs more than a missing outline entry.
+            skipToNextDeclaration(b);
         }
         m.done(literal ? FUNC_LIT : FUNC_DECL);
     }
@@ -278,7 +302,7 @@ public final class MoxieParser implements PsiParser {
         while (!b.eof() && b.getTokenType() != RPAREN) {
             PsiBuilder.Marker p = b.mark();
             boolean named = false;
-            while (b.getTokenType() == IDENTIFIER) {
+            while (nameThenType(b)) {
                 named = true;
                 PsiBuilder.Marker n = b.mark();
                 b.advanceLexer();
@@ -309,7 +333,7 @@ public final class MoxieParser implements PsiParser {
             b.advanceLexer();
             while (!b.eof() && b.getTokenType() != RPAREN) {
                 PsiBuilder.Marker r = b.mark();
-                while (b.getTokenType() == IDENTIFIER && b.rawLookup(1) == IDENTIFIER) {
+                while (nameThenType(b)) {
                     PsiBuilder.Marker n = b.mark();
                     b.advanceLexer();
                     n.done(NAME_DECL);
@@ -325,7 +349,7 @@ public final class MoxieParser implements PsiParser {
         } else if (isTypeStart(b.getTokenType())) {
             PsiBuilder.Marker r = b.mark();
             PsiBuilder.Marker n = b.mark();
-            if (b.getTokenType() == IDENTIFIER) {
+            if (nameThenType(b)) {
                 b.advanceLexer();
                 n.done(NAME_DECL);
             } else {
@@ -336,10 +360,28 @@ public final class MoxieParser implements PsiParser {
         }
     }
 
+    /**
+     * True when a type can start at this token. The builtin names are the ones
+     * the lexer gives their own token class - string, int32, bool, error - so a
+     * test for IDENTIFIER alone saw every `(msg string)` as `msg` followed by
+     * nothing, consumed the name as a type and left the type to be parsed as a
+     * statement.
+     */
     private boolean isTypeStart(IElementType t) {
-        return t == IDENTIFIER || t == LBRACK || t == MUL || t == CHAN || t == MAP
+        if (t == IDENTIFIER || t == LBRACK || t == MUL || t == CHAN || t == MAP
                 || t == FUNC || t == STRUCT || t == INTERFACE || t == ARROW
-                || t == LPAREN || t == TILDE;
+                || t == LPAREN || t == TILDE) {
+            return true;
+        }
+        if (t instanceof MoxieTokenType) {
+            return ((MoxieTokenType) t).highlight() == MoxieTokenType.Highlight.BUILTIN;
+        }
+        return false;
+    }
+
+    /** True when an identifier here is a declared name with a type after it. */
+    private boolean nameThenType(PsiBuilder b) {
+        return b.getTokenType() == IDENTIFIER && isTypeStart(b.rawLookup(1));
     }
 
     private void parseType(PsiBuilder b) {
@@ -446,7 +488,7 @@ public final class MoxieParser implements PsiParser {
         expect(b, LBRACE, "expected '{'");
         while (!b.eof() && b.getTokenType() != RBRACE) {
             PsiBuilder.Marker f = b.mark();
-            while (b.getTokenType() == IDENTIFIER) {
+            while (nameThenType(b)) {
                 PsiBuilder.Marker n = b.mark();
                 b.advanceLexer();
                 n.done(NAME_DECL);
@@ -490,7 +532,7 @@ public final class MoxieParser implements PsiParser {
         if (t == VAR) { parseVarLike(b, VAR_DECL); return; }
         if (t == CONST) { parseVarLike(b, CONST_DECL); return; }
         if (t == TYPE) { parseTypeDecl(b); return; }
-        if (t == FUNC) { parseFunc(b); return; }
+        if (t == FUNC) { parseFunc(b, false); return; }
         if (t == ENUM) { parseEnum(b); return; }
         if (t == LBRACE) { parseBlock(b); return; }
         expressionStatement(b);
@@ -577,6 +619,19 @@ public final class MoxieParser implements PsiParser {
         if (open == LBRACE) return RBRACE;
         if (open == LPAREN) return RPAREN;
         return RBRACK;
+    }
+
+    /** Advances to the next token that starts a declaration, or to EOF. */
+    private void skipToNextDeclaration(PsiBuilder b) {
+        while (!b.eof() && !startsDeclaration(b.getTokenType())) {
+            b.advanceLexer();
+        }
+    }
+
+    /** True when a declaration begins here, so the previous one ended cleanly. */
+    private boolean startsDeclaration(IElementType t) {
+        return t == FUNC || t == TYPE || t == VAR || t == CONST || t == ENUM
+                || t == IMPORT || t == PACKAGE;
     }
 
     private boolean isStatementStart(IElementType t) {
