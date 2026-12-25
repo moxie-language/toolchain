@@ -394,6 +394,39 @@ public final class MoxieParser implements PsiParser {
     }
 
     /**
+     * True when a newline lies between the cursor and the n-th significant token.
+     *
+     * <p>A field list needs it: `FileHeader` alone on a line is an embedded field,
+     * a type, while `zip *Reader` on one line is a name and its type. The token
+     * types are identical in both, and the only thing that separates them is the
+     * line break.
+     */
+    private boolean newlineAhead(PsiBuilder b, int n) {
+        CharSequence text = b.getOriginalText();
+        int seen = 0;
+        for (int i = 0; i < 256; i++) {
+            IElementType t = b.rawLookup(i);
+            if (t == null) return false;
+            if (t == com.intellij.psi.TokenType.WHITE_SPACE) {
+                int start = b.rawTokenTypeStart(i);
+                int end = b.rawTokenTypeStart(i + 1);
+                for (int k = start; k < end && k < text.length(); k++) {
+                    if (text.charAt(k) == '\n') return true;
+                }
+                continue;
+            }
+            if (seen == n) return false;
+            seen++;
+        }
+        return false;
+    }
+
+    /** As nameThenType, but only for a name and type on the same line. */
+    private boolean nameThenTypeSameLine(PsiBuilder b) {
+        return nameThenType(b) && !newlineAhead(b, 1);
+    }
+
+    /**
      * The n-th significant token from the cursor, whitespace skipped.
      *
      * <p>rawLookup() indexes raw tokens, and in a real PsiBuilder the whitespace
@@ -519,7 +552,7 @@ public final class MoxieParser implements PsiParser {
         expect(b, LBRACE, "expected '{'");
         while (!b.eof() && b.getTokenType() != RBRACE) {
             PsiBuilder.Marker f = b.mark();
-            while (nameThenType(b)) {
+            while (nameThenTypeSameLine(b)) {
                 PsiBuilder.Marker n = b.mark();
                 b.advanceLexer();
                 n.done(NAME_DECL);
