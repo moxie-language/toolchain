@@ -26,25 +26,19 @@ import java.util.Set;
  * identifier from a keyword, not a type from a variable, so without this every
  * type in the tree reads as ordinary text.
  *
- * <p>Four sources, in the order they are checked:
- *
- * <ol>
- *   <li>the parse tree: any identifier inside a TYPE_EXPR that is not wrapped in
- *       a NAME_DECL is a type name, and a TYPE_DECL's own name is one;</li>
- *   <li>a name this file declares with {@code type} or {@code enum}, wherever it
- *       appears - a conversion, a generic argument, a composite literal;</li>
- *   <li>a qualified name whose qualifier is an imported package and which is
- *       followed by a brace, i.e. {@code bytes.Buffer{...}};</li>
- *   <li>nothing else. A call and a conversion are the same syntax, so a name
- *       from another package used as {@code pkg.T(x)} stays plain rather than
- *       claiming to be a type it might not be.</li>
- * </ol>
+ * <p>Only evidence counts. An identifier is a type when the parse tree says so -
+ * it sits in a TYPE_EXPR and is not the name of a parameter or field there - or
+ * when it is the name a {@code type} or {@code enum} declaration introduces, or
+ * when it is the selected name of an imported package followed by a brace
+ * ({@code bytes.Buffer{...}}). Nothing is coloured because its text matches a
+ * declared name: that rule was tried, and one mis-parse upstream put a variable
+ * name into the declared set, after which every use of that variable turned into
+ * a false positive. Type position is evidence; a matching string is not.
  */
 public final class MoxieTypeAnnotator implements Annotator {
     public static final TextAttributesKey TYPE_NAME =
             TextAttributesKey.createTextAttributesKey("MOXIE_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
 
-    private static final Key<CachedValue<Set<String>>> DECLARED = Key.create("moxie.declaredTypes");
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
 
     @Override
@@ -60,8 +54,7 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
-        if (inTypePosition(element) || declaredName(element) || declaredType(file, text)
-                || qualifiedLiteralType(element, file)) {
+        if (inTypePosition(element) || declaredName(element) || qualifiedLiteralType(element, file)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
                     .textAttributes(TYPE_NAME)
@@ -80,7 +73,7 @@ public final class MoxieTypeAnnotator implements Annotator {
     /**
      * True when the identifier sits in a type expression and is not the name of
      * a parameter or field there. The NAME_DECL check is what keeps
-     * `func(w io.Writer)` from colouring `w`.
+     * `func(w io.Writer)` and `(n int64)` from colouring `w` and `n`.
      */
     private static boolean inTypePosition(PsiElement element) {
         PsiElement up = element.getParent();
@@ -103,10 +96,8 @@ public final class MoxieTypeAnnotator implements Annotator {
     /** The name a `type` or `enum` declaration introduces. */
     private static boolean declaredName(PsiElement element) {
         PsiElement decl = element.getParent();
-        if (decl == null || decl.getNode() == null) {
-            return false;
-        }
-        if (decl.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
+        if (decl == null || decl.getNode() == null
+                || decl.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
             return false;
         }
         PsiElement owner = decl.getParent();
@@ -117,20 +108,14 @@ public final class MoxieTypeAnnotator implements Annotator {
         return type == MoxieElementTypes.TYPE_DECL || type == MoxieElementTypes.ENUM_DECL;
     }
 
-    /** A bare identifier that names a type this file declares. */
-    private static boolean declaredType(PsiFile file, String name) {
-        return declaredTypes(file).contains(name);
-    }
-
     /**
      * `pkg.Type{...}`: the qualifier is an imported package and a brace follows
      * the selected name, which is a composite literal, so the selected name is a
-     * type. The qualifier itself keeps the identifier colour - it is a package,
-     * not a type.
+     * type. The qualifier keeps the identifier colour - it is a package.
      */
     private static boolean qualifiedLiteralType(PsiElement element, PsiFile file) {
         PsiElement dot = element.getNextSibling();
-        if (dot == null || dot.getNode() == null || dot.getTextLength() != 1 || !".".equals(dot.getText())) {
+        if (dot == null || dot.getNode() == null || !".".equals(dot.getText())) {
             return false;
         }
         PsiElement qualifier = element.getPrevSibling();
@@ -160,33 +145,6 @@ public final class MoxieTypeAnnotator implements Annotator {
         return false;
     }
 
-    private static Set<String> declaredTypes(PsiFile file) {
-        return CachedValuesManager.getCachedValue(file, DECLARED, () -> {
-            Set<String> names = new HashSet<>();
-            collect(file, MoxieElementTypes.TYPE_DECL, names);
-            collect(file, MoxieElementTypes.ENUM_DECL, names);
-            return CachedValueProvider.Result.create(names, file);
-        });
-    }
-
-    /** Adds the declared name of every declaration of one kind in the file. */
-    private static void collect(PsiFile file, IElementType kind, Set<String> into) {
-        for (PsiElement decl : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
-            if (decl.getNode() == null || decl.getNode().getElementType() != kind) {
-                continue;
-            }
-            PsiElement child = decl.getFirstChild();
-            while (child != null) {
-                if (child.getNode() != null
-                        && child.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
-                    into.add(child.getText());
-                    break;
-                }
-                child = child.getNextSibling();
-            }
-        }
-    }
-
     private static Set<String> importedPackages(PsiFile file) {
         return CachedValuesManager.getCachedValue(file, PACKAGES, () -> {
             Set<String> names = new HashSet<>();
@@ -196,10 +154,9 @@ public final class MoxieTypeAnnotator implements Annotator {
                     continue;
                 }
                 for (PsiElement leaf : PsiTreeUtil.findChildrenOfType(spec, PsiElement.class)) {
-                    if (!isIdentifier(leaf)) {
-                        continue;
+                    if (isIdentifier(leaf)) {
+                        names.add(leaf.getText());
                     }
-                    names.add(leaf.getText());
                 }
             }
             return CachedValueProvider.Result.create(names, file);
