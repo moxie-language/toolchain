@@ -25,7 +25,13 @@ public final class MoxiePsiLexer extends LexerBase {
     @Override
     public void start(@NotNull CharSequence buffer, int startOffset, int endOffset, int initialState) {
         base.start(buffer, startOffset, endOffset, initialState);
-        advance();
+        // A Lexer is positioned on its FIRST token after start(); advancing here
+        // skipped it, so the PSI tree began one token late and its length did not
+        // match the document - which the platform reports as "commitDocument()
+        // left PSI inconsistent".
+        tokenType = map(base.getTokenType());
+        start = base.getTokenStart();
+        end = base.getTokenEnd();
     }
 
     @Override
@@ -51,12 +57,16 @@ public final class MoxiePsiLexer extends LexerBase {
     @Override
     public void advance() {
         base.advance();
-        tokenType = base.getTokenType();
+        tokenType = map(base.getTokenType());
         start = base.getTokenStart();
         end = base.getTokenEnd();
-        if (tokenType != null && MoxieTokens.COMMENTS.contains(tokenType)) {
-            tokenType = TokenType.WHITE_SPACE;
+    }
+
+    private static IElementType map(IElementType type) {
+        if (type != null && MoxieTokens.COMMENTS.contains(type)) {
+            return TokenType.WHITE_SPACE;
         }
+        return type;
     }
 
     @Override

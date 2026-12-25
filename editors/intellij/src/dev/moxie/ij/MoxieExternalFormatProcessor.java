@@ -46,8 +46,14 @@ public final class MoxieExternalFormatProcessor implements ExternalFormatProcess
             return TextRange.EMPTY_RANGE;
         }
         Runnable apply = () -> {
-            doc.setText(after);
-            PsiDocumentManager.getInstance(project).commitDocument(doc);
+            // Replace the range rather than setText: the platform tracks the
+            // change, and the postponed reformatting work has to be flushed
+            // before the commit or the PSI is committed against a document that
+            // has already moved on ("commitDocument() left PSI inconsistent").
+            doc.replaceString(0, doc.getTextLength(), after);
+            PsiDocumentManager manager = PsiDocumentManager.getInstance(project);
+            manager.doPostponedOperationsAndUnblockDocument(doc);
+            manager.commitDocument(doc);
         };
         if (ApplicationManager.getApplication().isWriteAccessAllowed()) {
             apply.run();
