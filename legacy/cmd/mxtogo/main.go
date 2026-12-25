@@ -221,6 +221,11 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 		if fi, serr := os.Stat(bin); serr == nil && fi.IsDir() {
 			fatal(fmt.Errorf("mxtogo build: output %q is a directory: pass -o to name the binary", bin))
 		}
+		// `go build -o` will not create the parent, and an IDE configuration
+		// points -o at a directory that does not exist yet.
+		if merr := os.MkdirAll(filepath.Dir(bin), 0o755); merr != nil {
+			fatal(merr)
+		}
 	}
 
 	goTool := os.Getenv("MOXIE_GO")
