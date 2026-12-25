@@ -175,3 +175,53 @@ func (c *Cmd) CombinedOutput() (out []byte, err error) {
 	if werr != nil { return out, werr }
 	return out, rerr
 }
+
+// ErrNotFound is what LookPath reports when no executable matches.
+ErrNotFound = errors.New("exec: executable file not found in $PATH")
+
+// LookPath searches for an executable named file in the directories named by
+// PATH and returns the path it found. A file containing a separator is used as
+// given and only checked for executability.
+//
+// It is the one piece of os/exec that a compiler needs (internal/goroot uses it
+// to locate gccgo), and it was missing from this port, which is why that
+// package could not be compiled by the transpiler.
+func LookPath(file string) (path string, err error) {
+	if containsSlash(file) {
+		if isExecutable(file) { return file, nil }
+		return "", ErrNotFound
+	}
+	pathVar := os.Getenv("PATH")
+	for len(pathVar) >= 0 {
+		var dir string
+		i := indexColon(pathVar)
+		if i < 0 { dir, pathVar = pathVar, "" } else {
+			dir, pathVar = pathVar[:i], pathVar[i + 1:]
+		}
+		if len(dir) == 0 { dir = "." }
+		cand := dir | "/" | file
+		if isExecutable(cand) { return cand, nil }
+		if len(pathVar) == 0 { break }
+	}
+	return "", ErrNotFound
+}
+
+func containsSlash(s string) (ok bool) {
+	for i := int32(0); i < len(s); i++ {
+		if s[i] == '/' { return true }
+	}
+	return false
+}
+
+func indexColon(s string) (at int32) {
+	for i := int32(0); i < len(s); i++ {
+		if s[i] == ':' { return i }
+	}
+	return -1
+}
+
+func isExecutable(path string) (ok bool) {
+	fi, err := os.Stat(path)
+	if err != nil || fi == nil || fi.IsDir() { return false }
+	return uint32(fi.Mode()) & 0o111 != 0
+}

@@ -327,9 +327,15 @@ func Chain(t ...Transformer) (out Transformer) {
 	if len(t) == 0 { return nop{} }
 	c := &chain{link: []link{:len(t) + 1}}
 	for i, tt := range t { c.link[i].t = tt }
-	// Allocate intermediate buffers.
-	b := [][defaultBufSize]byte{:len(t) - 1}
-	for i := range b { c.link[i + 1].b = b[i][:] }
+	// Allocate intermediate buffers. One flat allocation split into
+	// defaultBufSize windows, not a slice of fixed-size arrays: Moxie has no
+	// array type, and `[][N]byte` is exactly the leftover Go shape the rule
+	// forbids - it made this package the one the formatter gate could not
+	// transpile at all.
+	b := []byte{:defaultBufSize * (len(t) - 1)}
+	for i := int32(0); i < len(t) - 1; i++ {
+		c.link[i + 1].b = b[i * defaultBufSize:(i + 1) * defaultBufSize]
+	}
 	return c
 }
 

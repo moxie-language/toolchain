@@ -46,11 +46,27 @@ func ParseBytes(base *token.PosBase, src []byte, errh ErrorHandler, pragh Pragma
 	return ParseBytesArena(base, src, errh, pragh, mode, nil)
 }
 
+// ParseBytesArena parses src, with every allocation the parse makes - node
+// structs, the slices that hold them and the token text - landing in arena.
+//
+// The arena is made CURRENT for the parse, not merely handed to the node
+// allocator: p.Arena only covers node structs, while the declaration and
+// statement lists are built with push() and the identifier text with ordinary
+// slice copies, and both of those land in whatever arena is current. Without
+// the scoping they land in this function's own frame, which is released on
+// return, and a caller that prints or type-checks the tree afterwards reads
+// freed memory. A nil arena keeps the old frame-scoped behaviour, which is only
+// valid when the tree is consumed before this call returns.
 func ParseBytesArena(base *token.PosBase, src []byte, errh ErrorHandler, pragh PragmaHandler, mode Mode, arena *runtime.Arena) (_ *File, first error) {
 	var p Parser
 	p.Arena = arena
 	p.initBytes(base, src, errh, pragh, mode)
-	return parseTop(&p)
+	if arena == nil { return parseTop(&p) }
+	saved := runtime.CurrentArena()
+	runtime.SetCurrentArena(arena)
+	f, e := parseTop(&p)
+	runtime.SetCurrentArena(saved)
+	return f, e
 }
 
 // parseTop runs the parser. It used to be parseWithRecover; with no recover in

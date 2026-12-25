@@ -912,19 +912,28 @@ type codecSeenIdxFlag struct{
 	verify bool
 }
 
-codecSeenIdxState = &codecSeenIdxFlag{}
+// The storage is a package VALUE and the pointer to it is a static address.
+// The runtime's own initialisers run before initDomain (see
+// runtime.ensureDomainVars), so a binding that ALLOCATES here - and
+// `&codecSeenIdxFlag{}` does - panics with "alloc: domainRoot not initialized"
+// before the first instruction of any program a stage4-built compiler produces.
+// A field write through a pointer is still what keeps SetCodecSeenIndex legal
+// under the no-package-writes rule.
+codecSeenIdxState codecSeenIdxFlag
+
+codecSeenIdxStatePtr = &codecSeenIdxState
 
 // SetCodecSeenIndex turns the address index on or off. It must be called before
 // the first encode; the index is chosen per seen set at codecSeenInit.
-func SetCodecSeenIndex(on bool) { codecSeenIdxState.on = on }
+func SetCodecSeenIndex(on bool) { codecSeenIdxStatePtr.on = on }
 
-func codecSeenIdxOn() (on bool) { return codecSeenIdxState.on }
+func codecSeenIdxOn() (on bool) { return codecSeenIdxStatePtr.on }
 
 // SetCodecSeenVerify makes every indexed lookup compare its answer with the
 // linear scan and report a difference. It is how the index is tested where it
 // matters - inside the compiler on the graphs that only it produces - and it is
 // ruinously slow, so it is a diagnostic and not a mode.
-func SetCodecSeenVerify(on bool) { codecSeenIdxState.verify = on }
+func SetCodecSeenVerify(on bool) { codecSeenIdxStatePtr.verify = on }
 
 codecSeenHitDiff int32
 
@@ -1061,7 +1070,7 @@ func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32)
 			}
 		}
 		if best >= 0 {
-			if codecSeenIdxState.verify {
+			if codecSeenIdxStatePtr.verify {
 				lin := codecSeenLinear(ss, p, sz)
 				if lin != best && codecSeenHitDiff < 20 {
 					codecSeenHitDiff++
@@ -1074,7 +1083,7 @@ func codecSeenLookup(ss *codecSeenSet, p unsafe.Pointer, sz uintptr) (out int32)
 			}
 			return best
 		}
-		if codecSeenIdxState.verify && codecSeenHitDiff < 20 {
+		if codecSeenIdxStatePtr.verify && codecSeenHitDiff < 20 {
 			if lin := codecSeenLinear(ss, p, sz); lin >= 0 {
 				codecSeenHitDiff++
 				printstring("IDX-MISS2 lin=")
@@ -1251,14 +1260,6 @@ func codecEncodeValue(cb *CodecBuf, ss *codecSeenSet, ptr unsafe.Pointer, typ *R
 		// call's row (`d1 a1 a1`). The element walk is O(len) instead of O(1)
 		// for such slices, which is the trade-off already accepted for the
 		// sovereign store-back.
-		//
-		// A backing array inside a MANUAL PHASE frame is the exception: no
-		// return inside the phase releases it (ManualArenaExit does, and that
-		// is not a return), so its elements cannot die either and the walk has
-		// nothing to relocate. Without this the emitter's own `[]string`
-		// segment list was walked in full on every `Ensure` return - O(len) per
-		// push, quadratic - and the third package of an app build exhausted 3.2
-		// GB writing IR text.
 		if sl.ptr != nil && codecIsStableAddr(uintptr(unsafe.Pointer(sl.ptr))) && !(sl.length > 0 && (codecTopOnlyTransient || codecRetTransient) && elemType != nil && sovTypeHasPtrs(elemType)) {
 			codecNoteStable(uintptr(unsafe.Pointer(sl.ptr)))
 			codecWriteVarint(cb, codecTagStableSlice)

@@ -27,6 +27,7 @@ var (
 // that keeps the pointers the compiler already holds correct.
 type Arena struct {
 	regions [][]byte
+	dead    [][]byte // retired regions, kept reachable on purpose
 	cur     int    // index of the region being handed out
 	used    uintptr // bytes used in regions[cur]
 	total   uintptr // bytes handed out across all regions
@@ -133,6 +134,12 @@ func (r *RawType) Kind() Kind {
 }
 
 var allArenas []*Arena
+
+// retiredRegions holds every region this process has retired or freed. It
+// exists so a pointer into released arena memory reads its old bytes instead
+// of whatever the Go allocator put there later: the shim's job is to keep a
+// program that outlives its arenas readable, and a collected region is not.
+var retiredRegions [][]byte
 
 func owningOf(p uintptr) *Arena {
 	for i := len(allArenas) - 1; i >= 0; i-- {
@@ -245,6 +252,20 @@ func retireRegion(a *Arena) {
 	if a == nil {
 		return
 	}
+	// The retired region is KEPT, not dropped: this shim exists so a program
+	// that outlives a region can still be read safely, and a program can hold
+	// pointers into it. Leaving it out of the live list let Go's GC free and
+	// reuse those bytes, so a stale pointer read whatever was allocated there
+	// next - measured as a corrupt types.Named whose TArgs field held source
+	// text, then SIGSEGV inside llvmType on the compiler's own self-build.
+	// Retirement therefore leaks in this shim, deliberately.
+	a.dead = append(a.dead, a.regions[a.cur])
+	// And keep it reachable from a package-level list as well: the Arena struct
+	// itself can become garbage (a temporary arena is ArenaFree'd and its
+	// variable goes out of scope), and then the per-arena dead list dies with
+	// it and Go's GC recycles region memory a Moxie pointer may still name.
+	// One global list means no retired byte is ever collected.
+	retiredRegions = append(retiredRegions, a.regions[a.cur])
 	a.cur++
 	a.used = 0
 	if a.cur == len(a.regions) {

@@ -4,11 +4,19 @@ Status: active. Owner: transpiler.
 Related: `docs/plan-mxtogo-targets.md` (targets, domain ABI, the arena removal),
 `docs/plan-moxie-to-go.md` (the emitter).
 
-## Status, 2026-12-24
+## Status, 2026-12-25
 
-W1, W4, W5 and W6 are DONE. W3 is done as far as it can go without W2: the shim
-gaps it can reach are closed, and the remaining one is named (the wasmimport
-bridge, which W2's first build will either hit or not). W2 is the handoff.
+Every work item is done and measured on the current tree: W1 (native and wasm
+corpora), W3 (every package in `src/`, `pkg/` and `cmd/` either emits or has a
+named structural reason why it cannot), W4 (target matrix with a named blocker
+per target), W5, W6, and W2 (`cmd/moxiefmt` builds and runs on host, native and
+wasm with identical output).
+
+What the plan does not cover, and the next plan starts from, is the compiler's
+own self-build: the emitted compiler still faults on an `io/fs` type assertion,
+and the native compiler still needs the arena threading of
+`docs/plan-manual-arena-recursion.md` before it type-checks its first package.
+Both are recorded at the end of this file.
 
 ### W1 result
 
@@ -193,27 +201,351 @@ reproducible across runs, and `SetCurrentArena`/`CurrentArena` remain solely for
 `InitArenaRestore` (the compiler's init-arena protocol) and for
 `pkg/types/tc_types.mx`.
 
-## Handoff: W2, the real program
+## W2 step 1, 2026-12-24: the compiler is the program
 
-Everything above is fixtures, package compiles and the stdlib's own tests. The
-objective - "build real moxie code" - is proven only when a substantial
-non-compiler program builds and runs on all three backends with identical output,
-and its missing shim entries are closed (W3).
+The program chosen is the compiler itself, because "the transpiler is the legacy
+implementation" is only true when `mxtogo emit ./_mxc_stage4` plus `go build`
+produces a working compiler. The alternative bootstrap - `legacy/moxie` and its
+hand-written Go port - stays as the second opinion until then.
 
-W2 is deliberately left to the owner: choose the program. W1-W6 are done, so the
-plan is complete except for W2, which begins from that program's first build
-failure.
+**Done.**
 
-To start it, say which program. The best candidate is something that exercises
-the parts the fixtures do not: a CLI that reads files, parses with
-`encoding/*`, and does a network dial - `pkg/*` consumers and any tool under
-`tests/` that is not a fixture are fair game. The first run should be:
+- Every manual-arena call site in `_mxc_stage4` is gone. `ManualArenaEnter`,
+  `ManualArenaExit`, `SetArenaScope`, `ArenaScopeOf` and `ManualFrameDepth` no
+  longer appear in the tree outside `docs/`; the phase scopes became
+  `SetCurrentArena` save/restore pairs, `typeDurable` compares arena identity
+  (`cctx.memberArena`, `cctx.recvClassArena`) instead of scope tags, and the
+  per-check arena is bracketed by `checkBegin`/`checkLeave`.
+- Two runtime defects surfaced by that removal, both fixed at the root:
+  `codecSovereignArena` created the receiver table's `hashmapMake` with whatever
+  arena was current, so the buckets lived in a transient frame (measured:
+  buckets pointing at source text, SIGSEGV in `hashmapGet`'s tophash read); the
+  table and every write into it are now built with the root current
+  (`sovTableSet`/`sovTableDelete`).
+- `legacy/moxie build -a ./_mxc_stage4` exits 0.
+- `mxtogo emit -o OUT ./_mxc_stage4` exits 0 and `go build OUT` exits 0: the
+  transpiler produces the compiler, and the compiler runs (startup, dispatch
+  pre-pass, typecheck of every package up to `io`).
+- `tests/mxtogo/fmt.sh _mxc_stage4` passes: the formatted compiler emits the
+  same Go as the unformatted one, so the formatter is now validated on the
+  largest package in the tree.
+- Host corpus 92 pass / 0 fail with `MOXIE_SNAPSHOT=$PWD` after the runtime
+  changes.
 
-    MOXIEROOT=$PWD MOXIEPATH=$PWD/tests/mxtogo/moxiepath mxtogo emit -o OUT <program>
-    cd OUT && go build .
+**Round 3 (same day): the compiler builds a program.**
 
-and, once that is clean, the same program through `tests/mxtogo/native.sh`-style
-TinyGo and through `pw.sh` for wasm, with the three outputs diffed.
+`mxtogo emit -o OUT ./_mxc_stage4 && (cd OUT && go build)` now produces a
+compiler that runs the whole pipeline and links a real program:
+
+    /tmp/mxc-s build -o /tmp/hb11 ./tests/features/push/storeback
+      ... objects: 24 files, 1 parallel
+      link
+      -> /tmp/hb11                    (658248 bytes, exit 0)
+
+Five defects had to be fixed to get there, four of them in the compiler and one
+class in the shim:
+
+| defect | evidence | fix |
+| --- | --- | --- |
+| `[]io.Reader` failed assignability against itself | `cannot use value of type []interface{Read(...)} as []io.Reader in struct literal` on `&multiReader{r}` | `durableTypeInner` copies a Named type's underlying interface and drops the wrapper; a Named is now an identity boundary and is never rebuilt (`ssa_builder.mx`) |
+| a package could declare only one `init()` | `at most one init() per package` for `src/runtime`, which declares three native ones | multiple `init()` are legal: numbered `init`, `init$1`, `init$2` exactly as go/ssa numbers them, all called from `__varinit` in declaration order |
+| the numbered `init$N` bodies were never built | `undefined symbol: runtime.init$2` at link, then `use of undefined value '@runtime.init$1'` from clang | `buildFunc` derived the member name from the declaration (`init`) instead of using the numbered member, so all three bodies landed in one member; the member name is now passed in |
+| `MaxFloat32 = 0x1p127 * (...)` had no type | `panic: package member has no type: MaxFloat32` | `varInitExprType` treated the `*` token as a dereference for BINARY multiplication too, so the binding typed as the pointee of an untyped float; address/deref arms are now unary-only (`&` and `*` are also binary operators) |
+| the host boundary lied about running commands | the link "succeeded" and produced no file | `cRun` returned 0 without exec; it now execs and returns the real exit code. `cRunAsync`/`cWaitAny` run the pool (runPool uses them even for one worker), `cFreeMem` reports MemAvailable, `cNproc` reports 1 (the Go host cannot fork, so a parallel build is not a capability it has), `cDetectTLS` reports 0 for the same reason |
+
+**The linked program ran, and the entry ordering was the reason it first
+did not.** `main` calls `runtime.ensureDomainVars()` before `initDomain`, so an
+initialiser that allocates panics with `alloc: domainRoot not initialized`. Two
+fixes, both at the source:
+
+- `codecSeenIdxState = &codecSeenIdxFlag{}` was the one runtime binding whose
+  initialiser allocated. The storage is now a package VALUE with a static
+  pointer to it (`codecSeenIdxStatePtr = &codecSeenIdxState`), so the binding
+  costs no allocation and `SetCodecSeenIndex` still writes through a pointer.
+- the compiler injected the package's `init()` bodies into `domainVarsHook`
+  together with the variable initialisers, and those bodies allocate the
+  runtime's own pools. The hook now carries the variable initialisers only; the
+  runtime package's `init()` bodies run from its package stub in `initAll`,
+  which is after `initDomain`.
+
+Evidence, repeated:
+
+    mxc-u build -o /tmp/hb14 ./tests/features/push/storeback
+    /tmp/hb14 | diff - tests/features/push/storeback/expect   -> identical
+
+**Round 4: the bootstrap gate exists, and the self-build fault is narrowed.**
+
+`tests/mxtogo/selfhost.sh` is the gate for this path: emit the compiler with
+mxtogo, build the emitted Go, make that compiler build a fixture and diff the
+fixture's output against `expect`. It passes. It then tries the next milestone
+(the emitted compiler building itself) and reports it without failing, because a
+gate that fails on the milestone it exists to measure stops being run.
+
+The self-build fault is reproducible in 40 s by compiling any program that
+imports `io/fs`:
+
+    mxc-w build -o OUT /tmp/fsprog          # package main; import io/fs
+    SIGSEGV in main.namedTParams <- llvmTypeInner <- llvmType
+                                  <- emitIfaceAssertOK <- emitTypeAssert
+
+With `-gcflags=all='-N -l'` and gdb, the corrupt value is a `types.Named` whose
+own fields are type-descriptor text:
+
+    *n = {TypeTag: 12, Obj: 0x3656d616e, Methods: {0x6f7272450000000c, ...},
+          TParams: {0x5f5f002e00010000, ...}, TArgs: {0x6165522e00005f5f, ...}}
+
+`0x6f727245` is "Erro", `0x6165522e` is ".Rea": the object occupies memory that
+a descriptor STRING was written into, so the arena handed the same bytes to two
+live objects. It is not GC reuse - it still happens with `GOGC=off` - and it is
+not fixed by keeping retired regions reachable (that fix was still right on its
+own terms and is in: `retireRegion` now records the retired buffer in
+`Arena.dead`, because dropping it let Go's GC free memory the program could
+still reach).
+
+**Round 5: three of the four plausible mechanisms are eliminated.**
+
+| hypothesis | test | verdict |
+| --- | --- | --- |
+| retired arena regions are collected by Go's GC and their bytes reused | `GOGC=off` still faults; keeping every retired region reachable from a package-level list in the shim (`retiredRegions`) changes nothing | eliminated |
+| a `types.Named` object is overwritten in place | register every Named at construction and check `TypeTag`+`Obj` per emitted block and per member | eliminated: no registered Named ever fails the check, and the fault still happens |
+| an `Arena` struct copied by value gives two allocators one region | no by-value `Arena` copy exists in the compiler | eliminated |
+| a stored `types.Type` VALUE is wrong (points at a non-type buffer whose first word happens to read 12 = `TagNamed`) | gdb dump of the pointee: `TypeTag: 12` followed by descriptor text (`"Erro"`, `".Rea"`) | **current hypothesis** |
+
+The faulting value arrives as an ELEMENT of a signature's result tuple, reached
+from `emitIfaceAssertOK` comparing an interface method's result type against a
+candidate implementation's: `e.llvmType(cand.Results.Type())`, where `cand` is
+either an SSA function's signature or `impls[ii].extSig`, the latter parsed from
+an `.mxh` export file. So the two producers to examine are the mxh signature
+parser (`_mxc_stage4/compile_exports.mx`, `parseTypeDesc`) and whatever copies a
+signature into the SSA graph.
+
+The shim keeps both retirement fixes (they are correct on their own terms: a
+retired region must stay readable for a program that outlives it).
+
+**Narrowed again the same round.** Registering every `Type` value at the twelve
+`Type()` methods and checking membership in `llvmType` shows that the faulting
+value was NEVER built by `pkg/types` at all: 49 such values appear in the io/fs
+build, the first one at the same place,
+
+    llvmType(t) -> llvmTypeInner -> llvmType(elem of a tuple)
+                -> emitIfaceAssertOK -> emitTypeAssert
+
+so a `TCVar.Typ` inside a candidate implementation's result tuple holds a value
+that is not a Type.
+
+Two follow-ups on that instrument, before it is trusted:
+
+- checking every `.Typ = typ` assignment (`NewTCVar`, `varObject`, three sites in
+  `ssa_builder`) catches NOTHING, so the bad value does not enter through an
+  assignment the checker could see;
+- the membership set has false positives: `types.Typ[...]` and constructors used
+  through paths that never call `.Type()` leave a legitimate Type outside the
+  set, and the four elements it flagged carried plausible tags (`Slice`,
+  `Interface`, `Basic`). A `varSet` test said the same thing about the `TCVar`
+  wrappers, for the same reason: `NewTCField` and friends build TCVars too and
+  were not registering. The next version must register in EVERY constructor
+  (`NewTCVar`, `NewTCField`, `NewTCRecv`, ...) and tag every `Type()` call site
+  before the membership answer means anything. The tuple comes from `cand.Results` where `cand` is
+`impls[ii].fn.Signature` or `impls[ii].extSig`. That makes the next question
+narrow and mechanical: which assignment put a non-Type into a `TCVar.Typ`, and
+was it `varObject`'s `tv.Typ = typ` (ssa_builder) or a signature rebuild
+(`bindSignature`, `durableForMember`) that copied a signature built for a
+different type?
+
+**Next defect, measured: the compiler cannot yet build itself.** Asking the
+transpiler-built compiler for a native compiler gets through 29 members of
+`io/fs` and then faults:
+
+    unexpected fault address 0x0   SIGSEGV
+    main.(*irEmitter).llvmTypeInner        ir_types.go:191
+    main.(*irEmitter).llvmType             ir_types.go:164
+    main.(*irEmitter).llvmTypeInner        ir_types.go:259
+    main.(*irEmitter).emitIfaceAssertOK    ir_iface.go:1709
+    main.(*irEmitter).emitTypeAssert       ir_iface.go:2782
+    ... emitAllFunctions
+
+A type assertion in `io/fs` (from `FormatFileInfo`/`Lstat`'s asserts) hands
+`llvmType` a type whose tail is nil, and `llvmTypeInner` dereferences it. The
+guard question is upstream: which constructor produced a type with a nil tail,
+and why is it not the one the checker built.
+
+**Open, in order.**
+
+1. `io/multi.mx` fails type identity under the transpiled compiler:
+   `cannot use value of type []interface{Read(...)} as []io.Reader in struct
+   literal` at `multi.mx:70` (`&multiReader{r}`, field `readers []Reader`), and
+   the same for `MultiWriter`. Both sides are the same declared type, so this is
+   a type-object identity miss in the checker, not an assignability rule: one
+   side prints named (`[]io.Reader`) and the other structural. It stops every
+   build because `io` is in every program's closure. This is the first defect W2
+   has to close.
+2. The LLVM-built compiler (`legacy/moxie build`) now dies later than it did:
+   `nil pointer dereference` at `typeCheckPkg` on the first package of the
+   dispatch pre-pass, with the faulting guard reading the `cctx` TLS slot as nil.
+   The mechanical `SetCurrentArena` conversion keeps the *shape* of each phase
+   but not its allocation lifetime: a durable phase's state is created in the
+   frames of the helpers it calls, which those frames release at return. Closing
+   that is the explicit `ArenaAlloc` threading of
+   `docs/plan-manual-arena-recursion.md` bucket 2/3, and it is what the
+   self-host gate needs.
+
+**Round 6: the manual-arena vocabulary is gated.**
+
+`tests/restrictions/no-manual-arena.sh` fails if any of the nine identifiers
+reappears in source, scripts or shim templates (docs excluded, where the mode is
+described on purpose). Verified both ways: passes on the tree, fails with the
+offending path and line when one call is pasted back in. That closes item 7 of
+`docs/plan-manual-arena-recursion.md`.
+
+**Round 7: the whole tree emits, and two stdlib defects it exposed.**
+
+The formatter gate over every package with a top-level `.mx` (279 of them) now
+reports 265 pass, 14 skip, 0 fail. Three packages only join that count after
+source fixes, and each was a real defect rather than a gate artefact:
+
+| package | symptom | fix |
+| --- | --- | --- |
+| `src/x/text/transform` | `fixed-size arrays are not a type` at `transform.mx:331` | `Chain` allocated `[][defaultBufSize]byte`; it now allocates one flat `[]byte` and gives each link a `defaultBufSize` window of it |
+| `src/internal/runtime/cgroup` | `out redeclared in this block` in six functions, then `out (variable of type int32) for built-in len` | the buffer parameter was named `out` in functions whose named RESULT is also `out`; the parameter is `buf` now |
+| same | `cannot use err ... as []byte value in argument to __moxie_eq` | the `stringError` sentinels were stringError VALUES while `Error()` is on `*stringError`, so a sentinel did not implement `error` and the comparison could never be true; they are built by `newStringError`, which returns a pointer |
+
+The 14 remaining skips are packages the transpiler cannot stand up on its own
+(`src/builtin`, `src/runtime`, `src/internal/{goroot,profile,testhash,xcoff}`,
+`src/x/net/idna` and its two dependants, `src/x/sys/cpu`,
+`src/internal/runtime/exithook`, `src/net/internal/socktest`,
+`src/internal/cgrouptest`): shim and stub gaps, not formatter or arena questions.
+
+`build.sh` now uses the transpiler when it finds no compiler binary: it builds
+`legacy/mxtogo`, emits `_mxc_stage4` into `.bootstrap/gen`, builds that with Go
+and installs it as `./moxie`. `BOOTSTRAP_TRANSPILER=1` forces the path. The
+script's later steps (`update --all`, the unit run) are not exercised through
+this route yet, because they need the self-build defect below.
+
+## W2: `cmd/moxiefmt` on three backends
+
+The program is `cmd/moxiefmt`: a real tool (1289 lines over three files) that
+reads Moxie source, parses it with `pkg/syntax`, and prints the canonical form.
+It is target-neutral - no exec, no network, no clock - so "identical output on
+all three backends" tests the language rather than a host facility.
+
+**Acceptance, measured.** Same input, three binaries, same bytes:
+
+| input | host vs native | host vs wasm | output |
+| --- | --- | --- | --- |
+| a hand-written badly spaced sample | identical | identical | 375 bytes |
+| `cmd/moxiefmt/main.mx` | identical | identical | 5 281 bytes |
+| `pkg/syntax/nodes.mx` | identical | identical | 20 900 bytes |
+| `src/x/sys/cpu/cpu.mx` | identical | identical | 13 819 bytes |
+
+Re-measured after the W3 fixes below, with all three binaries rebuilt from that
+tree.
+
+    moxiefmt emit -o /tmp/final-h ./cmd/moxiefmt && (cd /tmp/final-h && go build)
+    moxiefmt emit -target native -o /tmp/final-n ./cmd/moxiefmt && tinygo build
+    moxiefmt emit -target wasm -o /tmp/final-w ./cmd/moxiefmt && tinygo build -target wasm
+    /tmp/mf-host - < FILE > a; /tmp/mf-native - < FILE > b
+    node tests/mxtogo/pwrun.js /tmp/mf.wasm wasm_exec.js FILE "moxiefmt,-" > c
+    cmp a b; cmp a c
+
+Five defects stood between the first build and that table. All five are the same
+mistake in different places: **the parser and the printer kept memory that
+belonged to a frame.** The Go host never reuses a released arena, so every one of
+them read back correctly there; the native backend read zeroes or garbage.
+
+1. `ParseBytesArena(..., nil)` left the tree in the parser's frame. Fixed by
+   making the caller's arena current for the parse, and by making the nine grow
+   helpers `*Parser` methods that allocate from `p.Arena`.
+2. Decl and statement appends (`pushDecl`, `pushStmt`) were free functions
+   returning slices; they are in-place parser methods now.
+3. `nameList` built `[]*Name{First}`, and the expression list built
+   `[]Expr{x, p.expr()}`: slice literals whose arrays sat in the callee's frame.
+   They grow from the arena, and `newExprs`/`newFields` allocate fixed-size
+   arrays there.
+4. Identifier and literal text (`Name.Value`, `BasicLit.Value`) aliased the
+   scanner's token buffer. `NewName` and the literal parser copy through
+   `p.arenaBytes` now.
+5. The printer's output buffer and the `bytes.Buffer` it writes through were
+   built in `newPrinter`'s frame. `bytes.NewBufferArena` (new) and
+   `newPrinterIn` allocate both from the formatter's arena.
+
+Two host-boundary gaps closed on the way:
+
+- `-` now means standard input, so the tool is testable on a target with no
+  filesystem and usable from an editor. The rewrite modes refuse it by name.
+- The browser target had no filesystem and no stdout path. `os.go.txt` was one
+  untagged file calling Go's `os`, which under TinyGo's wasm answers ENOSYS for
+  every file operation and writes to the console. It is split into common,
+  `os_host.go.txt` (`!js`) and `os_js.go.txt` (`js`), the last going through
+  `globalThis.__moxieFS` for files and through `moxierun.WriteOut`/`WriteErr` for
+  stdio. `pwrun.js` gained an argv parameter (`globalThis.__moxieArgv`), because
+  a page has no command line and `os.Args` on js has nowhere else to read.
+
+The wasm file bridge is installed by the runner, not by the shim: a run with no
+`__moxieFS` gets a named error from every file operation, which is the truth
+about a browser with no runner.
+
+### W3, closed
+
+W3's acceptance is "no missing-symbol failure on any backend for any package in
+the stdlib or `pkg/`". The formatter gate over every package in `src/`, `pkg/`
+and `cmd/` (286 of them) now reports **282 pass, 4 skip, 0 fail**, and every skip
+is named:
+
+| package | why it cannot be emitted | kind |
+| --- | --- | --- |
+| `src/builtin` | `int32 redeclared`: the loader injects the predeclared names, so the package that declares them collides with them | loader-owned, structural |
+| `src/runtime` | `method bool.String already declared`: the runtime defines the builtin stringers the compiler also synthesises | loader-owned, structural |
+| `cmd/mxcgen` | `undefined: syntax.SimpleStmt`: the tool still targets a syntax API that no longer exists, so it has not compiled for some time | stale tool, outside W3's scope |
+| `cmd/mxlex` | untyped constants (`runeSelf`, `sentinel`) mixing with `byte` and `rune` | stale tool, outside W3's scope |
+
+The eleven packages that were skipped when this round started are fixed, and each
+fix is a source defect rather than a shim entry:
+
+- `src/internal/testhash`: `%T` needs reflection, which Moxie does not have; the
+  failure message no longer passes the value.
+- `src/internal/runtime/exithook`: `string(e)` on a `*exitError` became
+  `string(*e)`.
+- `src/net/internal/socktest`: calling a `*Filter` / `*AfterFilter` became
+  `(*f)(st)`; a pointer to a func is not callable.
+- `src/internal/profile`: `mapsizeRounding` is a `uint64`.
+- `src/internal/xcoff`: more than a hundred untyped numeric constants were typed. They carried
+  Go's `int`, which Moxie does not have, so every use against an `int64` offset,
+  a `uint16` flag or an `int32` storage class was a type error.
+- `src/x/sys/cpu`: the auxv tag widths were unified (two switches read the same
+  tags as `uintptr` and as `uint32`), and the feature detection was made an
+  `init()`: Moxie refuses a write to a package variable outside one, and the
+  port had left the arch hooks behind an unused `cpuInited` gate, so nothing ran
+  them and every feature flag stayed zero.
+- `src/os/exec`: gained `LookPath`. It was missing, which is why
+  `src/internal/goroot` could not compile; the whole chain
+  `goroot` -> `idna` -> `httpguts`/`httpproxy` was blocked behind it.
+- `src/x/net/idna`: the join-state machine is one flat slice with a stride
+  instead of a slice of `[numJoinTypes]joinState` arrays. Moxie has no array
+  type, and that one literal kept three packages from compiling.
+
+## Handoff: what comes after W2
+
+The objective - "build real moxie code" - is proven only when a substantial
+non-compiler program builds and runs on all three backends with identical output.
+`cmd/moxiefmt` now does (see the table above), and the five defects it exposed
+were all one class: parser and printer state kept in a frame instead of the
+arena that owns it.
+
+What is left is that class applied to a larger program, and the two programs
+that still exercise it hardest:
+
+- **The compiler itself** (`_mxc_stage4`): it builds and runs on the host through
+  mxtogo, and the self-build fixpoint still faults on an `io/fs` type assertion
+  (`fatal error: fault`, reproducible in 40 s with any program that imports
+  `io/fs`). Every fix above narrows it; the next instrument is the completed
+  constructor registry described in round 5.
+- **The native compiler**: `typeCheckPkg` dies on the first pre-pass package,
+  which the arena threading in `docs/plan-manual-arena-recursion.md` (buckets 2
+  and 3) is the planned fix for.
+
+The next program for W2's own criterion should be one that reads files, parses
+with `encoding/*` and dials: `cmd/mxcore` is the cheapest, and it now has a
+working filesystem on all three backends to read through.
 
 ## Order and checkpoints
 

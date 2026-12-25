@@ -4,6 +4,8 @@ import (
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/token"
 	"moxielang.dev/src/bytes"
+	"runtime"
+	"unsafe"
 )
 
 // The printer. One rule shapes all of it: a node is either printed completely
@@ -32,6 +34,7 @@ tabWidth = int32(4)
 // its own growth.
 type printer struct{
 	buf *bytes.Buffer
+	arena *runtime.Arena
 	indent int32
 	col int32
 	comments []*syntax.Comment
@@ -58,7 +61,12 @@ func newSub(p *printer) (q *printer) {
 	if p.subIn || p.sub == nil {
 		// A trial rendering a nested block needs its own scratch; the shared
 		// one is busy.
-		return &printer{buf: &bytes.Buffer{}, indent: p.indent, col: p.col, comments: p.comments, next: p.next}
+		q = newPrinterIn(p.arena, 0)
+		q.indent = p.indent
+		q.col = p.col
+		q.comments = p.comments
+		q.next = p.next
+		return q
 	}
 	q = p.sub
 	q.buf.Reset()
@@ -76,12 +84,30 @@ func (p *printer) releaseSub(q *printer) {
 	if q == p.sub { p.subIn = false }
 }
 
-func newPrinter(f *syntax.File, hint int32) (p *printer) {
-	p = &printer{buf: &bytes.Buffer{}, comments: f.Comments}
-	// One allocation for the whole output: the printed text is close to the
-	// source length, and growing a buffer with no collector to reclaim the
-	// abandoned backings is how a 130 KB file came to need gigabytes.
-	if hint > 0 { p.buf.Grow(hint) }
+// newPrinterIn allocates a printer and its output buffer from arena. A printer
+// built with a composite literal lives in the frame of whoever built it, and
+// the formatter keeps it for the whole file: the frame is released on return
+// and the printer writes into freed memory. Short files survived because
+// nothing had overwritten that frame yet; a file past a few hundred lines
+// printed garbage.
+//
+// One allocation for the whole output: the printed text is close to the source
+// length, and growing a buffer with no collector to reclaim the abandoned
+// backings is how a 130 KB file came to need gigabytes.
+func newPrinterIn(arena *runtime.Arena, hint int32) (p *printer) {
+	storage := []byte{}
+	if hint > 0 {
+		raw := runtime.ArenaAlloc(arena, uintptr(hint))
+		storage = resize(unsafe.Slice((*byte)(raw), hint), 0)
+	}
+	p = (*printer)(runtime.ArenaAlloc(arena, unsafe.Sizeof(printer{})))
+	*p = printer{buf: bytes.NewBufferArena(storage, arena), arena: arena}
+	return p
+}
+
+func newPrinter(f *syntax.File, hint int32, arena *runtime.Arena) (p *printer) {
+	p = newPrinterIn(arena, hint)
+	p.comments = f.Comments
 	return p
 }
 
@@ -292,8 +318,8 @@ func (p *printer) outWrapped(body []byte, indent int32) {
 // ---- entry ----------------------------------------------------------------
 
 // printFile formats a parsed file.
-func printFile(f *syntax.File, hint int32) (out []byte) {
-	p := newPrinter(f, hint)
+func printFile(f *syntax.File, hint int32, arena *runtime.Arena) (out []byte) {
+	p := newPrinter(f, hint, arena)
 	if f.PkgName != nil { p.before(f.PkgName.Pos()) }
 	p.out([]byte("package "))
 	p.name(f.PkgName)

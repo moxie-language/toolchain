@@ -213,7 +213,7 @@ func (p *Parser) interfaceType() (i *InterfaceType) {
 		var f *Field
 		if p.Tok == token.NameType { f = p.methodDecl() }
 		if f == nil || f.Name == nil { f = p.embeddedElem(f) }
-		growFields(&typ.MethodList, f)
+		p.growFields(&typ.MethodList, f)
 		more, ok2 := p.listSep("interface type", token.Semi, token.Rbrace)
 		if !ok2 { return typ }
 		if !more { break }
@@ -249,7 +249,9 @@ func (p *Parser) funcResult() (fs []*Field) {
 			p.syntaxError("named result values require parentheses: write (name type)")
 			panic("named result values require parentheses: write (name type)")
 		}
-		return []*Field{f}
+		var one []*Field
+		p.growFields(&one, f)
+		return one
 	}
 	return nil
 }
@@ -257,15 +259,15 @@ func (p *Parser) funcResult() (fs []*Field) {
 func (p *Parser) addField(styp *StructType, pos token.Pos, name *Name, typ Expr, tag *BasicLit) {
 	if tag != nil {
 		for i := len(styp.FieldList) - len(styp.TagList); i > 0; i-- {
-			growBasicLits(&styp.TagList, nil)
+			p.growBasicLits(&styp.TagList, nil)
 		}
-		growBasicLits(&styp.TagList, tag)
+		p.growBasicLits(&styp.TagList, tag)
 	}
 	f := (*Field)(p.nodeAlloc(unsafe.Sizeof(Field{})))
 	f.pos = pos
 	f.Name = name
 	f.Type = typ
-	growFields(&styp.FieldList, f)
+	p.growFields(&styp.FieldList, f)
 	if debug && tag != nil && len(styp.FieldList) != len(styp.TagList) {
 		panic("inconsistent struct field list")
 	}
@@ -375,7 +377,7 @@ func (p *Parser) oliteral() (b *BasicLit) {
 		if p.enumDepth != 0 && p.Kind == token.StringLit { p.enumText = true }
 		b = (*BasicLit)(p.nodeAlloc(unsafe.Sizeof(BasicLit{})))
 		b.pos = p.pos()
-		b.Value = p.Lit
+		b.Value = p.arenaBytes(p.Lit)
 		b.Kind = p.Kind
 		b.Bad = p.Bad
 		p.Next()
@@ -453,7 +455,7 @@ func (p *Parser) methodDecl() (f *Field) {
 			// len(list) > 1
 			l := (*ListExpr)(p.nodeAlloc(unsafe.Sizeof(ListExpr{})))
 			l.pos = list[0].Pos()
-			l.ElemList = []Expr{:len(list)}
+			l.ElemList = p.newExprs(int32(len(list)))
 			for i := range list { l.ElemList[i] = list[i].Type }
 			t.Index = exprOf(unsafe.Pointer(l), ExprList)
 		}
@@ -598,7 +600,9 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 		par.pos = name.pos
 		par.Name = name
 		par.Type = typ
-		return []*Field{par}
+		var one []*Field
+		p.growFields(&one, par)
+		return one
 	}
 	var named int32 // number of parameters that have an explicit name and type
 	var typed int32 // number of parameters that have an explicit type
@@ -628,7 +632,7 @@ func (p *Parser) paramList(name *Name, typ Expr, closeTok token.Token, requireNa
 			}
 			if par.Name != nil && !par.Type.IsNil() { named++ }
 			if !par.Type.IsNil() { typed++ }
-			growFields(&list, par)
+			p.growFields(&list, par)
 		}
 		more, ok := p.listSep("parameter list", token.Comma, closeTok)
 		if !ok {

@@ -84,15 +84,49 @@ if [ -z "$MOXIE" ]; then
         fi
     done
 fi
-if [ -z "$MOXIE" ]; then
-    echo "error: no moxie binary found" >&2
-    echo "  place a bootstrap binary at ./moxie-new, ./moxie, or ./legacy/moxie" >&2
-    exit 1
+TRANSPILER_BOOTSTRAP="${BOOTSTRAP_TRANSPILER:-0}"
+if [ -z "$MOXIE" ] && [ "$TRANSPILER_BOOTSTRAP" = 0 ]; then
+    # No compiler binary on this host: the legacy implementation is the
+    # transpiler. `mxtogo` emits the compiler as Go and Go builds it, so no
+    # prebuilt moxie is needed and the bootstrap tool does not link libLLVM.
+    # See docs/building.md, "The transpiler bootstrap".
+    TRANSPILER_BOOTSTRAP=1
 fi
 
-MOXIE="$(cd "$(dirname "$MOXIE")" && pwd)/$(basename "$MOXIE")"
-echo "=== Building moxie (self-hosting) ==="
-echo "Bootstrap: $MOXIE"
+if [ "$TRANSPILER_BOOTSTRAP" != 0 ]; then
+    command -v go >/dev/null 2>&1 || {
+        echo "error: the transpiler bootstrap needs a Go toolchain" >&2
+        exit 1
+    }
+    BOOT="$MOXIEROOT/.bootstrap"
+    echo "=== Bootstrapping moxie with the transpiler (mxtogo) ==="
+    mkdir -p "$BOOT"
+    ( cd "$MOXIEROOT/legacy" && go build -o "$BOOT/mxtogo" ./cmd/mxtogo ) || {
+        echo "error: could not build legacy/mxtogo" >&2
+        exit 1
+    }
+    rm -rf "$BOOT/gen"
+    MOXIEROOT="$MOXIEROOT" MOXIE_SNAPSHOT="$MOXIEROOT" \
+        MOXIEPATH="$MOXIEROOT/tests/mxtogo/moxiepath" \
+        "$BOOT/mxtogo" emit -o "$BOOT/gen" "$MOXIEROOT/_mxc_stage4" || {
+        echo "error: mxtogo could not emit the compiler" >&2
+        exit 1
+    }
+    ( cd "$BOOT/gen" && go build -o "$MOXIEROOT/moxie-new" . ) || {
+        echo "error: the emitted compiler did not build" >&2
+        exit 1
+    }
+    echo "Bootstrap: transpiled from _mxc_stage4 by $BOOT/mxtogo"
+    "$MOXIEROOT/moxie-new" version
+    mv "$MOXIEROOT/moxie-new" "$MOXIEROOT/moxie"
+    BOOTSTRAPPED=1
+fi
+
+if [ "${BOOTSTRAPPED:-0}" = 0 ]; then
+    MOXIE="$(cd "$(dirname "$MOXIE")" && pwd)/$(basename "$MOXIE")"
+    echo "=== Building moxie (self-hosting) ==="
+    echo "Bootstrap: $MOXIE"
+fi
 
 # compiler source directory
 COMPILER_SRC="$MOXIEROOT/_mxc_stage4"
@@ -102,12 +136,14 @@ if [ ! -d "$COMPILER_SRC" ] || [ ! -f "$COMPILER_SRC/main.mx" ]; then
 fi
 echo "Source: $COMPILER_SRC"
 
-$MOXIE build -o "$MOXIEROOT/moxie-new" "$COMPILER_SRC/"
+if [ "${BOOTSTRAPPED:-0}" = 0 ]; then
+    $MOXIE build -o "$MOXIEROOT/moxie-new" "$COMPILER_SRC/"
 
-# verify the new binary works
-"$MOXIEROOT/moxie-new" version
+    # verify the new binary works
+    "$MOXIEROOT/moxie-new" version
 
-mv "$MOXIEROOT/moxie-new" "$MOXIEROOT/moxie"
+    mv "$MOXIEROOT/moxie-new" "$MOXIEROOT/moxie"
+fi
 
 # rebuild all cached packages with the new compiler and remove old version caches
 "$MOXIEROOT/moxie" update --all

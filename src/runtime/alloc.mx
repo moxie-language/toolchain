@@ -698,10 +698,9 @@ func rootArenaAddr() (u uintptr) {
 	return uintptr(unsafe.Pointer(&domainRoot.root))
 }
 
-// FnStackDepth reports the function arena stack's depth, and ManualFrameDepth
-// the number of live manual frames. They exist so an invariant check outside
-// the runtime can say whether a suspicious arena state came from a pushed frame
-// or a popped manual phase, without reaching into domainRoot.
+// FnStackDepth reports the function arena stack's depth, so an invariant check
+// outside the runtime can say whether a suspicious arena state came from a
+// pushed frame, without reaching into domainRoot.
 func FnStackDepth() (n int32) {
 	if domainRoot == nil { return 0 }
 	return domainRoot.fnTop
@@ -714,11 +713,6 @@ func FnStackDepth() (n int32) {
 func ArenaRegionBase(a *Arena) (b uintptr) {
 	if a == nil { return 0 }
 	return a.regions[0].base
-}
-
-func ManualFrameDepth() (n int32) {
-	if domainRoot == nil { return 0 }
-	return 0
 }
 
 // CurrentArena returns the active arena (top of function stack).
@@ -948,6 +942,27 @@ type sovGroup struct{
 // rootScopeTouched marks a group that allocated while root was the current
 // arena and a root scope was open: one flag, so the scope exit can queue it
 // without scanning every group.
+
+// sovTableSet is every write into the receiver table, with the ROOT arena
+// current. The table is domain state; hashmapSet grows the bucket array and its
+// batch buffers through the current arena, so an insert reached from a receiver
+// that lives in a compiler frame would leave the table's buckets in that frame
+// - the next lookup then reads whatever reused the address (measured: buckets
+// pointing at source text, SIGSEGV in hashmapGet).
+func sovTableSet(m *hashmap, key unsafe.Pointer, value unsafe.Pointer, h uint32) {
+	save := CurrentArena()
+	SetCurrentArena(trueRootArena())
+	hashmapSet(m, key, value, h)
+	SetCurrentArena(save)
+}
+
+// sovTableDelete is sovTableSet's counterpart for the remove path.
+func sovTableDelete(m *hashmap, key unsafe.Pointer, h uint32) {
+	save := CurrentArena()
+	SetCurrentArena(trueRootArena())
+	hashmapDelete(m, key, h)
+	SetCurrentArena(save)
+}
 
 // sovRootAlloc grows a root-lifetime slice without disturbing the current
 // arena: it allocates FROM the root rather than making it current.
@@ -2057,9 +2072,15 @@ func codecSovereignArena(recv unsafe.Pointer, recvTypeDesc *RawType) (g *sovGrou
 	m := domainRoot.sovereignRoot
 	if m == nil {
 		// The table is domain state, so it is built into root storage: the map
-		// header is copied into a root block instead of making the root
-		// current.
+		// header AND its buckets. The header alone is not enough - hashmapMake
+		// allocates the bucket array in whatever arena is current, and this is
+		// reached from a receiver created in a compiler frame, so the buckets
+		// died with that frame and the next lookup faulted on a recycled
+		// address (measured: SIGSEGV in hashmapGet's tophash read).
+		mkSave := CurrentArena()
+		SetCurrentArena(trueRootArena())
 		tmp := hashmapMake(8, 8, 8, uint8(moxie.HashmapAlgorithmBinary))
+		SetCurrentArena(mkSave)
 		m = (*hashmap)(sovRootAlloc(unsafe.Sizeof(hashmap{})))
 		*m = *tmp
 		domainRoot.sovereignRoot = m
@@ -2133,7 +2154,7 @@ func codecSovereignArena(recv unsafe.Pointer, recvTypeDesc *RawType) (g *sovGrou
 		// arena had been recycled.
 		RecordSovUntracked()
 	}
-	hashmapSet(m, unsafe.Pointer(&keyv), unsafe.Pointer(&av), h)
+	sovTableSet(m, unsafe.Pointer(&keyv), unsafe.Pointer(&av), h)
 	sovTrackArenaGroup(g)
 	RecordSovCreate()
 	return g
@@ -3460,7 +3481,7 @@ func sovRekeyRelocated(g *sovGroup, oldData *Arena, oldAddr uintptr, newAddr uin
 		sovRekeyDropped++
 		return
 	}
-	hashmapSet(m, unsafe.Pointer(&nv), unsafe.Pointer(&av), nh)
+	sovTableSet(m, unsafe.Pointer(&nv), unsafe.Pointer(&av), nh)
 }
 
 // sovBorrowedReceiverIn reports whether a receiver living in g's data arena
@@ -3905,7 +3926,7 @@ func codecSovereignFree(recv unsafe.Pointer) {
 		RecordSovReleaseMiss()
 		return
 	}
-	hashmapDelete(domainRoot.sovereignRoot, unsafe.Pointer(&key), h)
+	sovTableDelete(domainRoot.sovereignRoot, unsafe.Pointer(&key), h)
 	sovReleaseGroup(g)
 }
 

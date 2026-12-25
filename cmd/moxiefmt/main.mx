@@ -4,27 +4,38 @@ import (
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/token"
 	"os"
+	"runtime"
 )
 
 // moxiefmt reprints Moxie source in the canonical layout of docs/style.md.
 //
-// 	moxiefmt FILE... print the formatted file to stdout 	moxiefmt -w FILE...
-// rewrite in place, only when the text changed 	moxiefmt -l FILE... print the
-// name of each file that would change 	moxiefmt -d FILE... print a unified diff
+// 	moxiefmt FILE... print the formatted file to stdout 	moxiefmt - FILE...
+// print the formatted standard input 	moxiefmt -w FILE... rewrite in place,
+// only when the text changed 	moxiefmt -l FILE... print the name of each file
+// that would change 	moxiefmt -d FILE... print a unified diff
 //
 // It refuses to write a file it cannot print in full: a partial rewrite is
 // corruption, and a formatter that silently drops a construct is worse than one
 // that stops.
 type opts struct{
 	write bool
+	arena *runtime.Arena
 	list bool
 	diff bool
 	files []string
 	strict bool
 }
 
+// The parsed AST is built in this arena, not in the parser's own frame.
+// A parser allocates node structs from the arena it is given, and a Decl is a
+// one-word unsafe.Pointer wrapper: the codec treats that as a basic value and
+// moves the word without following it, so nodes left in a frame die when that
+// frame is released and the printer reads whatever is there afterwards. It
+// printed the correct text on the Go host (whose arenas are never reused) and
+// garbage on the native backend.
 func main() {
 	o := parseArgs()
+	o.arena = runtime.ArenaNew(16 * 1024 * 1024)
 	if len(o.files) == 0 {
 		usage()
 		os.Exit(2)
@@ -32,9 +43,23 @@ func main() {
 	changed := false
 	for i := int32(0); i < int32(len(o.files)); i++ {
 		path := o.files[i]
+		if path == "-" {
+			// A formatter that cannot read a pipe is unusable from an editor
+			// and untestable on a target with no filesystem. The rewrite modes
+			// need a path, so they refuse it by name instead of silently doing
+			// nothing.
+			if o.write || o.list || o.diff {
+				die("'-' reads standard input: there is no path to rewrite, list or diff")
+			}
+			src := readStdin()
+			out, perr := format(src, "<stdin>", o.arena)
+			if perr != nil { die("parse <stdin>: " | perr.Error()) }
+			writeOut(1, out)
+			continue
+		}
 		src, err := os.ReadFile(path)
 		if err != nil { die("read " | path) }
-		out, perr := format(src, path)
+		out, perr := format(src, path, o.arena)
 		if perr != nil { die("parse " | path | ": " | perr.Error()) }
 		same := bytesEqual(src, out)
 		if !same { changed = true }
@@ -59,18 +84,29 @@ func main() {
 }
 
 // format parses and prints one source text.
-func format(src []byte, name string) (out []byte, first error) {
+func format(src []byte, name string, arena *runtime.Arena) (out []byte, first error) {
 	base := token.NewFileBase(name)
 	var f *syntax.File
-	f, first = syntax.ParseBytesArena(base, src, silent, nil, syntax.KeepComments, nil)
+	f, first = syntax.ParseBytesArena(base, src, silent, nil, syntax.KeepComments, arena)
 	if first != nil || f == nil { return nil, first }
 	// The printer panics on a node it does not know. There is no recover in the
 	// language, so an unknown construct kills the process before any write -
 	// which is the behaviour this tool wants.
-	return printFile(f, int32(len(src)) + int32(len(src)) / 2), nil
+	return printFile(f, int32(len(src)) + int32(len(src)) / 2, arena), nil
 }
 
 func silent(err error) {
+}
+
+// readStdin reads standard input to EOF. The size is unknown, so this grows; it
+// is a free function, so every abandoned buffer dies when it returns.
+func readStdin() (out []byte) {
+	chunk := []byte{:65536}
+	for  {
+		n, err := os.Stdin.Read(chunk)
+		if n > 0 { push(out, chunk[:n]...) }
+		if err != nil || n == 0 { return out }
+	}
 }
 
 func writeOut(fd int32, b []byte) { os.Stdout.Write(b) }
@@ -80,7 +116,9 @@ func die(msg string) {
 	os.Exit(1)
 }
 
-func usage() { os.Stderr.WriteString("usage: moxiefmt [-w|-l|-d] FILE...\n") }
+func usage() {
+	os.Stderr.WriteString("usage: moxiefmt [-w|-l|-d] FILE...  (a FILE of - reads standard input)\n")
+}
 
 func parseArgs() (o opts) {
 	args := os.Args

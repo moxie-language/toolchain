@@ -5,12 +5,33 @@ list, real R2 names, the `SetCurrentArena`/`ManualArenaEnter` bug split, the
 asn1 "90%" claim removed, `evEnter`/`evExit` + `SovereignMarkScratch` in the
 deletion inventory, §0.1 stop rule, §5 baseline, 124-row Appendix A).
 
-P0 (dot-import self-build break) and phase 1 (asn1 iterative parse) are
-**committed**. The next gate — a boxed stage4 cold build — is blocked by a
-pre-existing SSA/emit blow-up that §0.2 now documents with measurements and a
-sanctioned segmented-build / cache-relaxation divert path. The tree is
-bootstrappable via `legacy/moxie` throughout; nothing below depends on the
-stage4 gate to be committed.
+**Invariant 1 is now enforced, not remembered (2026-12-24).**
+`tests/restrictions/no-manual-arena.sh` greps the tree (source, scripts, shim
+templates) for the nine identifiers and fails if any reappears, excluding
+`docs/` where the mode is described on purpose. Verified both ways: it passes on
+the tree and fails with the offending path and line when one call is pasted back
+in. That closes plan item 7.
+
+**Measured cost of the mechanical conversion (2026-12-24).** A compiler built by
+`legacy/moxie` (native LLVM, real Moxie arenas) now dies at the first package of
+the dispatch pre-pass with `nil pointer dereference` in `typeCheckPkg`, where the
+`cctx` read faults. A compiler built by `mxtogo` (Go host, arena shim that never
+reclaims) runs the whole pipeline and links a program. The difference is exactly
+Effect A: a `SetCurrentArena` phase redirects its own frame, and everything its
+helpers build is released when those helpers return, so package state dangles.
+That is what the `ArenaAlloc` threading below has to close; nothing else on the
+native path can be measured until it is closed.
+
+**The name deletion is done (2026-12-24).** None of the nine identifiers appears
+in the tree outside `docs/`, the runtime no longer has the mode, and
+`_mxc_stage4` builds with `legacy/moxie` and transpiles with `mxtogo`. What is
+NOT done is the replacement of Effect A: a phase that used to make every nested
+helper allocate into its arena now only redirects its own frame, so the state
+those helpers build is released at their return. The call sites were converted
+to `SetCurrentArena` save/restore pairs (the working shape §1.1 already recorded)
+and to arena-identity tests where a scope tag used to answer the question; the
+permanent fix is the `ArenaAlloc` threading of buckets 2 and 3 below, and the
+self-host gate is what measures it.
 
 ## 0. Invariants this plan obeys
 

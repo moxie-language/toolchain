@@ -604,9 +604,63 @@ enum (
 	stateFAIL
 )
 
-func _joinStates() (out [][numJoinTypes]joinState) {
-	return [][numJoinTypes]joinState{stateStart: {joiningL: stateBefore, joiningD: stateBefore, joinZWNJ: stateFAIL, joinZWJ: stateFAIL, joinVirama: stateVirama}, stateVirama: {joiningL: stateBefore, joiningD: stateBefore}, stateBefore: {joiningL: stateBefore, joiningD: stateBefore, joiningT: stateBefore, joinZWNJ: stateAfter, joinZWJ: stateFAIL, joinVirama: stateBeforeVirama}, stateBeforeVirama: {joiningL: stateBefore, joiningD: stateBefore, joiningT: stateBefore}, stateAfter: {joiningL: stateFAIL, joiningD: stateBefore, joiningT: stateAfter, joiningR: stateStart, joinZWNJ: stateFAIL, joinZWJ: stateFAIL, joinVirama: stateAfter}, stateFAIL: {0: stateFAIL, joiningL: stateFAIL, joiningD: stateFAIL, joiningT: stateFAIL, joiningR: stateFAIL, joinZWNJ: stateFAIL, joinZWJ: stateFAIL, joinVirama: stateFAIL}}
-	// no-op as we can't accept joiners here
+// joinStates is the join-state machine as one flat table: row st occupies
+// [st*numJoinTypes, (st+1)*numJoinTypes). The original was a slice of
+// [numJoinTypes]joinState arrays, and Moxie has no array type - that is what
+// kept this package, and the two httpguts packages above it, from compiling.
+// Unset cells stay at the zero value (stateStart), exactly as the array literal
+// left them.
+joinStates = buildJoinStates()
+
+func buildJoinStates() (out []joinState) {
+	out = []joinState{:int32(numJoinTypes) * int32(stateFAIL) + int32(numJoinTypes)}
+	// stateStart
+	setJoinState(out, stateStart, joiningL, stateBefore)
+	setJoinState(out, stateStart, joiningD, stateBefore)
+	setJoinState(out, stateStart, joinZWNJ, stateFAIL)
+	setJoinState(out, stateStart, joinZWJ, stateFAIL)
+	setJoinState(out, stateStart, joinVirama, stateVirama)
+	// stateVirama
+	setJoinState(out, stateVirama, joiningL, stateBefore)
+	setJoinState(out, stateVirama, joiningD, stateBefore)
+	// stateBefore
+	setJoinState(out, stateBefore, joiningL, stateBefore)
+	setJoinState(out, stateBefore, joiningD, stateBefore)
+	setJoinState(out, stateBefore, joiningT, stateBefore)
+	setJoinState(out, stateBefore, joinZWNJ, stateAfter)
+	setJoinState(out, stateBefore, joinZWJ, stateFAIL)
+	setJoinState(out, stateBefore, joinVirama, stateBeforeVirama)
+	// stateBeforeVirama
+	setJoinState(out, stateBeforeVirama, joiningL, stateBefore)
+	setJoinState(out, stateBeforeVirama, joiningD, stateBefore)
+	setJoinState(out, stateBeforeVirama, joiningT, stateBefore)
+	// stateAfter
+	setJoinState(out, stateAfter, joiningL, stateFAIL)
+	setJoinState(out, stateAfter, joiningD, stateBefore)
+	setJoinState(out, stateAfter, joiningT, stateAfter)
+	setJoinState(out, stateAfter, joiningR, stateStart)
+	setJoinState(out, stateAfter, joinZWNJ, stateFAIL)
+	setJoinState(out, stateAfter, joinZWJ, stateFAIL)
+	setJoinState(out, stateAfter, joinVirama, stateAfter)
+	// stateFAIL
+	setJoinState(out, stateFAIL, 0, stateFAIL)
+	setJoinState(out, stateFAIL, joiningL, stateFAIL)
+	setJoinState(out, stateFAIL, joiningD, stateFAIL)
+	setJoinState(out, stateFAIL, joiningT, stateFAIL)
+	setJoinState(out, stateFAIL, joiningR, stateFAIL)
+	setJoinState(out, stateFAIL, joinZWNJ, stateFAIL)
+	setJoinState(out, stateFAIL, joinZWJ, stateFAIL)
+	setJoinState(out, stateFAIL, joinVirama, stateFAIL)
+	return out
+}
+
+func setJoinState(t []joinState, st joinState, jt int32, v joinState) {
+	t[int32(st) * int32(numJoinTypes) + jt] = v
+}
+
+// joinStateOf is the table read: state st, join type jt.
+func joinStateOf(st joinState, jt int32) (out joinState) {
+	return joinStates[int32(st) * int32(numJoinTypes) + jt]
 }
 
 // validateLabel validates the criteria from Section 4.1. Item 1, 4, and 6 are
@@ -636,8 +690,8 @@ func (p *Profile) validateLabel(s []byte) (err error) {
 		if s[i:i + sz] == zwj { jt = joinZWJ } else if s[i:i + sz] == zwnj {
 			jt = joinZWNJ
 		}
-		st = _joinStates()[st][jt]
-		if x.isViramaModifier() { st = _joinStates()[st][joinVirama] }
+		st = joinStateOf(st, int32(jt))
+		if x.isViramaModifier() { st = joinStateOf(st, int32(joinVirama)) }
 		if i += sz; i == len(s) { break }
 		v, sz = _trie().lookupString(s[i:])
 		x = info(v)

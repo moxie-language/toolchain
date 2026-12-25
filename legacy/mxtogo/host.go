@@ -17,13 +17,103 @@ import (
 // the native link provides it from host.c. The transpiled program provides it
 // from Go instead.
 var externBody = map[string]string{
-	"cRun":         `func cRun(argv unsafe.Pointer, argc int32) int32 { return 0 }`,
-	"cNproc":       `func cNproc() int32 { return int32(runtime.NumCPU()) }`,
-	"cFreeMem":     `func cFreeMem() int64 { return 512 << 20 }`,
-	"cSpawnWorker": `func cSpawnWorker(a, b, c unsafe.Pointer) int32 { return 0 }`,
-	"cFork":        `func cFork() int32 { return 0 }`,
-	"cWaitAny":     `func cWaitAny() int32 { return 0 }`,
-	"cRunAsync":    `func cRunAsync(argv unsafe.Pointer, argc int32) int32 { return 0 }`,
+	// cRun execs and waits. Returning 0 without running anything is what the
+	// stub did, and it is the worst possible answer: the compiler's link step
+	// reads the exit code to decide whether the toolchain succeeded, so every
+	// command "succeeded" and the build claimed an output file it never made.
+	"cRun": `func cRun(argv unsafe.Pointer, argc int32) int32 {
+	args := hostArgv(argv, argc)
+	if len(args) == 0 {
+		return -1
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return int32(ee.ExitCode())
+		}
+		os.Stderr.WriteString("mxtogo: run " + args[0] + ": " + err.Error() + "\n")
+		return -1
+	}
+	return 0
+}`,
+	// One worker, because the parallel build path is fork-based and the Go host
+	// cannot fork (cSpawnWorker/cWaitAny are stubs that refuse). Reporting
+	// runtime.NumCPU() here made the compiler schedule three bitcode jobs it
+	// then had no way to run: the pool panicked inside cWaitAny and clang was
+	// handed .ll files that were never written.
+	"cNproc": `func cNproc() int32 { return 1 }`,
+	// The probe asks whether this binary's package globals are thread-local,
+	// which is the precondition for the parallel build path. On the Go host they
+	// are not (and cSpawnWorker has no fork to run them in), so the honest
+	// answer is 0: the compiler then forces one worker instead of finding out
+	// later that two build units shared a package variable.
+	"cDetectTLS": `func cDetectTLS() int32 { return 0 }`,
+	"cFreeMem": `func cFreeMem() int64 {
+	// MemAvailable, not MemFree: a build needs the reclaimable part too, and
+	// a hardcoded number sizes the worker pool against a machine that does
+	// not exist.
+	data, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return -1
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(line, "MemAvailable:") {
+			f := strings.Fields(line)
+			if len(f) >= 2 {
+				if kb, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+					return kb * 1024
+				}
+			}
+		}
+	}
+	return -1
+}`,
+	// The spawn boundary is a native-only capability: it forks the process and
+	// shares the compiler's own address space. The Go host has no fork, so a
+	// build that asks for workers must fail here rather than run them
+	// serially and silently report a parallel build.
+	"cSpawnWorker": `func cSpawnWorker(a, b, c unsafe.Pointer) int32 {
+		panic("mxtogo: cSpawnWorker is not available on the Go host; build with one worker")
+	}`,
+	"cFork": `func cFork() int32 {
+		panic("mxtogo: cFork is not available on the Go host; build with one worker")
+	}`,
+	// runPool starts its jobs with cRunAsync and reaps them with cWaitAny even
+	// when it is given one worker, so both have to work on the Go host. The
+	// return convention is the C one: the pid when the child exited 0, -pid
+	// when it did not, and -1 when there is nothing left to reap.
+	"cWaitAny": `func cWaitAny() int32 {
+	hostRunMu.Lock()
+	if len(hostRuns) == 0 {
+		hostRunMu.Unlock()
+		return -1
+	}
+	cmd := hostRuns[0]
+	hostRuns = hostRuns[1:]
+	hostRunMu.Unlock()
+	pid := int32(cmd.Process.Pid)
+	if err := cmd.Wait(); err != nil {
+		return -pid
+	}
+	return pid
+}`,
+	"cRunAsync": `func cRunAsync(argv unsafe.Pointer, argc int32) int32 {
+	args := hostArgv(argv, argc)
+	if len(args) == 0 {
+		return -1
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		os.Stderr.WriteString("mxtogo: start " + args[0] + ": " + err.Error() + "\n")
+		return -1
+	}
+	hostRunMu.Lock()
+	hostRuns = append(hostRuns, cmd)
+	hostRunMu.Unlock()
+	return int32(cmd.Process.Pid)
+}`,
 	"cWrite": `func cWrite(fd int32, buf unsafe.Pointer, count uint32) (n int32) {
 	if count == 0 {
 		return 0
@@ -150,6 +240,18 @@ func hostCString(p unsafe.Pointer) string {
 	return string(b)
 }
 
+func hostArgv(argv unsafe.Pointer, argc int32) []string {
+	if argv == nil || argc <= 0 {
+		return nil
+	}
+	ps := unsafe.Slice((*unsafe.Pointer)(argv), int(argc))
+	out := make([]string, int(argc))
+	for i, p := range ps {
+		out[i] = hostCString(p)
+	}
+	return out
+}
+
 `
 
 func hostText(p unsafe.Pointer, n int32) string {
@@ -177,6 +279,18 @@ func hostCString(p unsafe.Pointer) string {
 	return string(b)
 }
 
+func hostArgv(argv unsafe.Pointer, argc int32) []string {
+	if argv == nil || argc <= 0 {
+		return nil
+	}
+	ps := unsafe.Slice((*unsafe.Pointer)(argv), int(argc))
+	out := make([]string, int(argc))
+	for i, p := range ps {
+		out[i] = hostCString(p)
+	}
+	return out
+}
+
 // writeHost emits the boundary file for a package that declared //export
 // symbols. A symbol with no Go implementation is a named error: the transpiled
 // program would otherwise link a call to a function that does not exist.
@@ -190,6 +304,7 @@ func writeHost(dir, pkgName string, exports []*ast.FuncDecl) error {
 	for _, fd := range exports {
 		names = append(names, fd.Name.Name)
 	}
+	body.WriteString("var (\n\thostRunMu sync.Mutex\n\thostRuns  []*exec.Cmd\n)\n\n")
 	if needsAllocs(names) {
 		body.WriteString("var (\n\thostMu     sync.Mutex\n\thostAllocs = map[uintptr][]byte{}\n)\n\n")
 	}
@@ -218,8 +333,12 @@ func writeHost(dir, pkgName string, exports []*ast.FuncDecl) error {
 	}
 	src := body.String()
 	var imports []string
-	for _, imp := range []string{"os", "sync", "syscall", "unsafe", "runtime"} {
-		if strings.Contains(src, imp+".") {
+	for _, imp := range []string{"os", "sync", "syscall", "unsafe", "runtime", "os/exec", "strconv", "strings"} {
+		// The package name is the last path element, and it is that name the
+		// body uses: "os/exec." never appears in generated code.
+		ref := imp
+		if i := strings.LastIndex(imp, "/"); i >= 0 { ref = imp[i+1:] }
+		if strings.Contains(src, ref+".") {
 			imports = append(imports, "\t\""+imp+"\"\n")
 		}
 	}

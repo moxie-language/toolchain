@@ -280,7 +280,7 @@ func (p *Parser) pexpr(x Expr, keep_parens bool) (ex Expr) {
 			// len 3, not len-0-cap-3: Index[0]=i below is an INDEX STORE, which
 			// writes nothing on a zero-length slice - every slice expression
 			// would silently lose its indices.
-			t.Index = []Expr{:3}
+			t.Index = p.newExprs(3)
 			t.Index[0] = i
 			if p.Tok != token.Colon && p.Tok != token.Rbrack {
 				// x[i:j...
@@ -412,9 +412,9 @@ func (p *Parser) sliceAllocCall(c *CompositeLit) (e Expr) {
 	nm.pos = c.pos
 	nm.Value = "__slicealloc"
 	cx.Fun = exprOf(unsafe.Pointer(nm), ExprName)
-	cx.ArgList = push(cx.ArgList, c.Type)
-	cx.ArgList = push(cx.ArgList, c.AllocLen)
-	if !c.AllocCap.IsNil() { cx.ArgList = push(cx.ArgList, c.AllocCap) }
+	p.growExprs(&cx.ArgList, c.Type)
+	p.growExprs(&cx.ArgList, c.AllocLen)
+	if !c.AllocCap.IsNil() { p.growExprs(&cx.ArgList, c.AllocCap) }
 	cx.Alloc = true
 	return exprOf(unsafe.Pointer(cx), ExprCall)
 }
@@ -465,7 +465,7 @@ func (p *Parser) complitexpr() (c *CompositeLit) {
 			e = exprOf(unsafe.Pointer(l), ExprKeyValue)
 			x.NKeys++
 		}
-		growExprs(&x.ElemList, e)
+		p.growExprs(&x.ElemList, e)
 		more, ok := p.listSep("composite literal", token.Comma, token.Rbrace)
 		if !ok { break }
 		if !more { break }
@@ -492,7 +492,7 @@ func (p *Parser) argList() (list []Expr, hasDots bool) {
 	// p.list's callback would have to read `list` and `hasDots` from this
 	// frame, and a Moxie closure captures nothing, so the loop is inlined.
 	for p.Tok != token.EOF && p.Tok != token.Rparen && !hasDots {
-		growExprs(&list, p.expr())
+		p.growExprs(&list, p.expr())
 		hasDots = p.got(token.DotDotDot)
 		more, ok := p.listSep("argument list", token.Comma, token.Rparen)
 		if !ok { return }
@@ -521,8 +521,9 @@ func (p *Parser) name() (n *Name) {
 func (p *Parser) nameList(First *Name) (ns []*Name) {
 	if trace { defer p.traceEnd(p.trace("nameList")) }
 	if debug && First == nil { panic("first name not provided") }
-	l := []*Name{First}
-	for p.got(token.Comma) { growNames(&l, p.name()) }
+	var l []*Name
+	p.growNames(&l, First)
+	for p.got(token.Comma) { p.growNames(&l, p.name()) }
 	return l
 }
 
@@ -557,8 +558,10 @@ func (p *Parser) exprList() (ex Expr) {
 	if trace { defer p.traceEnd(p.trace("exprList")) }
 	x := p.expr()
 	if p.got(token.Comma) {
-		list := []Expr{x, p.expr()}
-		for p.got(token.Comma) { growExprs(&list, p.expr()) }
+		var list []Expr
+		p.growExprs(&list, x)
+		p.growExprs(&list, p.expr())
+		for p.got(token.Comma) { p.growExprs(&list, p.expr()) }
 		t := (*ListExpr)(p.nodeAlloc(unsafe.Sizeof(ListExpr{})))
 		t.pos = x.Pos()
 		t.ElemList = list
@@ -582,10 +585,12 @@ func (p *Parser) typeList(strict bool) (x Expr, comma bool) {
 	if p.got(token.Comma) {
 		comma = true
 		if t := p.typeOrNil(); !t.IsNil() {
-			list := []Expr{x, t}
+			var list []Expr
+			p.growExprs(&list, x)
+			p.growExprs(&list, t)
 			for p.got(token.Comma) {
 				if t = p.typeOrNil(); t.IsNil() { break }
-				growExprs(&list, t)
+				p.growExprs(&list, t)
 			}
 			l := (*ListExpr)(p.nodeAlloc(unsafe.Sizeof(ListExpr{})))
 			l.pos = x.Pos() // == list[0].Pos()

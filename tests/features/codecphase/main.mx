@@ -1,10 +1,12 @@
-// codecphase exercises the encoder INSIDE a manual arena phase.
+// codecphase exercises the encoder INSIDE a frame whose arena slot is
+// redirected to a named arena.
 //
-// The compiler opens a manual phase around each member's emit
-// (runtime.ManualArenaEnter(fnArena) ... Exit), and every pointer-bearing return
-// inside that window runs the codec with a manual frame on the arena stack. That
-// is the one shape tests/features/codeccycle does not produce, and with the
-// indexed seen-set scan switched on it is where the compiler dies when it
+// The compiler does this per member (runtime.SetCurrentArena(fnArena) around
+// the build), and every pointer-bearing return inside that window runs the
+// codec with the frame's own slot naming a scratch arena rather than the
+// caller's.
+// That is the one shape tests/features/codeccycle does not produce, and with
+// the indexed seen-set scan switched on it is where the compiler dies when it
 // compiles its own packages (docs/plan-member-parallel.md 13.34, 15).
 //
 // Run with "indexed" as the first argument to use the indexed scan.
@@ -16,44 +18,37 @@ import (
 	"runtime"
 )
 
-type node struct {
+type node struct{
 	next *node
-	id   int32
+	id int32
 }
 
-// ringFrom returns a ring of n nodes. It is a separate function so its frame, not
-// the caller's, owns the nodes: the return is what encodes them.
+// ringFrom returns a ring of n nodes. It is a separate function so its frame,
+// not the caller's, owns the nodes: the return is what encodes them.
 func ringFrom(n int32) (head *node) {
 	var last *node
 	for i := int32(0); i < n; i++ {
 		cur := (&node{next: nil, id: i})
-		if head == nil {
-			head = cur
-		}
-		if last != nil {
-			last.next = cur
-		}
+		if head == nil { head = cur }
+		if last != nil { last.next = cur }
 		last = cur
 	}
-	if last != nil {
-		last.next = head
-	}
+	if last != nil { last.next = head }
 	return head
 }
 
 // bytesOf returns a byte slice of n bytes, which the return protocol streams.
 func bytesOf(n int32) (b []byte) {
 	b = []byte{:n}
-	for i := int32(0); i < n; i++ {
-		b[i] = byte(i & 0xff)
-	}
+	for i := int32(0); i < n; i++ { b[i] = byte(i & 0xff) }
 	return b
 }
 
-// underPhase does the same work with a manual arena phase open, which is the
-// shape the compiler's member loop has.
-func underPhase(a *runtime.Arena, ring int32, bytes int32) (sum int64) {
-	runtime.ManualArenaEnter(a)
+// underSwitch does the same work with the frame's arena slot redirected, which
+// is the shape the compiler's member loop has.
+func underSwitch(a *runtime.Arena, ring int32, bytes int32) (sum int64) {
+	save := runtime.CurrentArena()
+	runtime.SetCurrentArena(a)
 	h := ringFrom(ring)
 	b := bytesOf(bytes)
 	cur := h
@@ -61,10 +56,8 @@ func underPhase(a *runtime.Arena, ring int32, bytes int32) (sum int64) {
 		sum += int64(cur.id)
 		cur = cur.next
 	}
-	for i := int32(0); i < int32(len(b)); i++ {
-		sum += int64(b[i])
-	}
-	runtime.ManualArenaExit(a)
+	for i := int32(0); i < int32(len(b)); i++ { sum += int64(b[i]) }
+	runtime.SetCurrentArena(save)
 	return sum
 }
 
@@ -80,7 +73,7 @@ func main() {
 	a := runtime.ArenaNew(64 * 1024 * 1024)
 	total := int64(0)
 	for round := int32(0); round < 8; round++ {
-		total += underPhase(a, 4000, 1<<16)
+		total += underSwitch(a, 4000, 1 << 16)
 	}
 	mxutil.WriteStr(1, "codec-phase-ok sum=")
 	mxutil.WriteStr(1, total.String())

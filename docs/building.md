@@ -179,6 +179,43 @@ does the whole cycle, which is: the legacy compiler builds the stage4 compiler
 binary byte for byte (`s2 == s3`), the `s2` binary is installed as `./moxie`, and
 that installed compiler writes the runtime bake.
 
+## The transpiler bootstrap (the legacy implementation)
+
+`legacy/mxtogo` transpiles Moxie to Go, and the compiler is now expressible that
+way: emit the compiler's source and `go build` the result. That makes the
+transpiler the legacy implementation - the first generation no longer needs the
+hand-written Go port of the compiler, and no libLLVM link of the bootstrap tool.
+
+```sh
+tests/mxtogo/selfhost.sh
+```
+
+The gate does three things and fails on any of them:
+
+1. `mxtogo emit -o OUT ./_mxc_stage4` (the compiler's source typechecks and
+   transpiles);
+2. `cd OUT && go build` (the emitted Go is a program);
+3. that compiler builds `tests/features/push/storeback` and the program's output
+   matches the fixture's `expect` byte for byte.
+
+It then tries the next milestone - the emitted compiler building itself - and
+reports it without failing the gate, because a gate that fails on the milestone
+it exists to measure stops being run. As of 2026-12-24 that step faults inside
+`llvmType` while emitting a type assertion in `io/fs`; the record is in
+`docs/plan-mxtogo-finish.md`.
+
+`build.sh` uses this path by default when it finds no compiler binary: it
+builds `legacy/mxtogo`, emits `_mxc_stage4` into `.bootstrap/gen`, builds that
+with Go, and installs the result as `./moxie`. `BOOTSTRAP_TRANSPILER=1` forces it
+even when a compiler binary is present, which is how the path is tested without
+hiding `legacy/moxie`.
+
+What this path does not remove: the produced compiler still invokes `clang` and
+`ld.lld` to link its output, so a build host needs the sysroot that ships in the
+tree plus those two binaries, exactly as before. What it removes is the Go port
+of the compiler itself: `legacy/compiler` is no longer the only route from
+source to a working `mxc`.
+
 ## Building from Source
 
 The Moxie compiler is self-hosting. You need an existing moxie binary to bootstrap.

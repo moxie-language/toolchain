@@ -257,9 +257,9 @@ func parseV2Limit(buf []byte) (out float64, res bool, ret error) {
 // Returns the number of bytes written to out and the cgroup version (1 or 2).
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPU(out []byte, scratch []byte) (out int32, res Version, ret error) {
+func FindCPU(buf []byte, scratch []byte) (out int32, res Version, ret error) {
 	initCgroup()
-	checkBufferSize(out, PathSize)
+	checkBufferSize(buf, PathSize)
 	checkBufferSize(scratch, ParseSize)
 	// The cgroup path is <cgroup mount point> + <relative path>.
 	//
@@ -271,11 +271,11 @@ func FindCPU(out []byte, scratch []byte) (out int32, res Version, ret error) {
 	//
 	// In this case we'll later fail to read the cgroup files and fall back to
 	// assuming no cgroup.
-	n, err := FindCPUMountPoint(out, scratch)
+	n, err := FindCPUMountPoint(buf, scratch)
 	if err != nil { return 0, 0, err }
 	// The relative path always starts with /, so we can directly append it to
 	// the mount point.
-	n2, version, err := FindCPURelativePath(out[n:], scratch)
+	n2, version, err := FindCPURelativePath(buf[n:], scratch)
 	if err != nil { return 0, 0, err }
 	n += n2
 	return n, version, nil
@@ -291,7 +291,7 @@ func FindCPU(out []byte, scratch []byte) (out int32, res Version, ret error) {
 // Returns the number of bytes written to out and the cgroup version (1 or 2).
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPURelativePath(out []byte, scratch []byte) (out int32, res Version, ret error) {
+func FindCPURelativePath(buf []byte, scratch []byte) (out int32, res Version, ret error) {
 	initCgroup()
 	path := []byte("/proc/self/cgroup\x00")
 	fd, errno := syscall.Open(&path[0], syscall.O_RDONLY | syscall.O_CLOEXEC, 0)
@@ -300,7 +300,7 @@ func FindCPURelativePath(out []byte, scratch []byte) (out int32, res Version, re
 	}
 	// The relative path always starts with /, so we can directly append it to
 	// the mount point.
-	n, version, err := parseCPURelativePath(fd, syscall.Read, out, scratch)
+	n, version, err := parseCPURelativePath(fd, syscall.Read, buf, scratch)
 	if err != nil {
 		syscall.Close(fd)
 		return 0, 0, err
@@ -313,7 +313,7 @@ func FindCPURelativePath(out []byte, scratch []byte) (out int32, res Version, re
 // mount and writes it to out.
 //
 // Returns the number of bytes written and the cgroup version (1 or 2).
-func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (out int32, res Version, ret error) {
+func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintptr), buf []byte, scratch []byte) (out int32, res Version, ret error) {
 	// The format of each line is
 	//
 	// hierarchy-ID:controller-list:cgroup-path
@@ -360,7 +360,7 @@ func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintp
 		path := line
 		if string(hierarchy) == "0" {
 			// v2 hierarchy.
-			n = copy(out, path)
+			n = copy(buf, path)
 			// Keep searching, we might find a v1 hierarchy with a CPU
 			// controller, which takes precedence.
 		} else {
@@ -368,7 +368,7 @@ func parseCPURelativePath(fd int32, read func(rfd int32, b []byte) (int32, uintp
 			if containsCPU(controllers) {
 				// Found a v1 CPU controller. This must be the only one, so
 				// we're done.
-				return copy(out, path), V1, nil
+				return copy(buf, path), V1, nil
 			}
 		}
 	}
@@ -405,16 +405,16 @@ func containsCPU(b []byte) (out bool) {
 // Returns the number of bytes written to out.
 //
 // Returns ErrNoCgroup if the process is not in a CPU cgroup.
-func FindCPUMountPoint(out []byte, scratch []byte) (out int32, res error) {
+func FindCPUMountPoint(buf []byte, scratch []byte) (out int32, res error) {
 	initCgroup()
-	checkBufferSize(out, PathSize)
+	checkBufferSize(buf, PathSize)
 	checkBufferSize(scratch, ParseSize)
 	path := []byte("/proc/self/mountinfo\x00")
 	fd, errno := syscall.Open(&path[0], syscall.O_RDONLY | syscall.O_CLOEXEC, 0)
 	if errno == uintptr(syscall.ENOENT) { return 0, ErrNoCgroup } else if errno != 0 {
 		return 0, errSyscallFailed
 	}
-	n, err := parseCPUMount(fd, syscall.Read, out, scratch)
+	n, err := parseCPUMount(fd, syscall.Read, buf, scratch)
 	if err != nil {
 		syscall.Close(fd)
 		return 0, err
@@ -425,7 +425,7 @@ func FindCPUMountPoint(out []byte, scratch []byte) (out int32, res error) {
 
 // Returns the mount point for the cpu cgroup controller (v1 or v2) from
 // /proc/self/mountinfo.
-func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), out []byte, scratch []byte) (out int32, res error) {
+func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), buf []byte, scratch []byte) (out int32, res error) {
 	// The format of each line is:
 	//
 	// 36 35 98:0 /mnt1 /mnt2 rw,noatime master:1 - ext3 /dev/root
@@ -502,7 +502,7 @@ func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), ou
 		// over cgroup v2.
 		if string(ftype) == "cgroup2" {
 			// v2 hierarchy.
-			n, err = unescapePath(out, mnt)
+			n, err = unescapePath(buf, mnt)
 			if err != nil {
 				// Don't keep searching on error. The kernel should never
 				// produce broken escaping.
@@ -523,7 +523,7 @@ func parseCPUMount(fd int32, read func(rfd int32, b []byte) (int32, uintptr), ou
 		if containsCPU(superOpt) {
 			// Found a v1 CPU controller. This must be the only one, so we're
 			// done.
-			return unescapePath(out, mnt)
+			return unescapePath(buf, mnt)
 		}
 	}
 	if n == 0 {
@@ -546,15 +546,15 @@ errInvalidEscape = stringError("invalid path escape sequence")
 // Returns the number of bytes written to out.
 //
 // Also see escapePath in cgroup_linux_test.go.
-func unescapePath(out []byte, in []byte) (out int32, res error) {
+func unescapePath(buf []byte, in []byte) (out int32, res error) {
 	// Not strictly necessary, but simplifies the implementation and will always
 	// hold in users.
-	if len(out) < len(in) { throw("output too small") }
+	if len(buf) < len(in) { throw("output too small") }
 	var outi, ini int32
 	for ini < len(in) {
 		c := in[ini]
 		if c != '\\' {
-			out[outi] = c
+			buf[outi] = c
 			outi++
 			ini++
 			continue
@@ -570,7 +570,7 @@ func unescapePath(out []byte, in []byte) (out int32, res error) {
 			outc *= 8
 			outc += dig - '0'
 		}
-		out[outi] = outc
+		buf[outi] = outc
 		outi++
 		ini += 4
 	}

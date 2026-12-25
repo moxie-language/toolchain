@@ -20,82 +20,97 @@ import (
 // morly store's ppg/gpp shape): declares, implements, field-of, alias, embed.
 // A list is a diagnostic; the release test uses exists/count/intersects so it
 // never re-materialises the closure. The index is per build and non-durable -
-// the fact files on disk are the durable layer - and it is namespaced away
-// from the relay's event log, whose retention and fsync policy are wrong for a
+// the fact files on disk are the durable layer - and it is namespaced away from
+// the relay's event log, whose retention and fsync policy are wrong for a
 // compiler.
+EdgeDeclares = 0 // type -> method
 
-EdgeDeclares   = 0 // type -> method
 EdgeImplements = 1 // interface -> concrete type, actual conversion sites only
-EdgeFieldOf    = 2 // type -> field type
-EdgeAlias      = 3 // alias -> target
-EdgeEmbed      = 4 // type -> embedded type
-edgeKindCount  = 5
 
-type TypeFact struct {
-	Key     string // nominal identity: pkg|name (or desc:<structural text>)
-	Pkg     string
-	Name    string
-	Kind    string // "type", "alias", "iface", "methodrecv"
-	Under   string // underlying declaration text
-	Sig     string // interface method text (Kind == iface)
-	Hash    string // structural hash of this fact's body
-	Version string // package fact-set hash
+EdgeFieldOf = 2 // type -> field type
+
+EdgeAlias = 3 // alias -> target
+
+EdgeEmbed = 4 // type -> embedded type
+
+edgeKindCount = 5
+
+type TypeFact struct{
+	Key string
+	Pkg string
+	Name string
+	Kind string
+	Under string
+	Sig string
+	Hash string
+	Version string
 }
 
-type TypeDB struct {
-	facts    factTab
-	fwd      []strsTab // per kind: from -> tos (declares has no reverse)
-	rev      []strsTab // per kind: to -> froms (not used for declares)
-	cnt      []strIntTab // per kind: from|to -> site count
-	versions verTab    // package -> fact-set version
-	pkgFacts strsTab   // package -> fact keys
-	byHash   strsTab   // structural hash -> fact keys (interning only)
-	pkgIface strsTab   // package -> iface|type contributions (release)
-	ifaceMethods strsTab // iface key -> method names, from actual conversion sites
-	arena    *runtime.Arena        // ownership of every string the DB retains
+// nominal identity: pkg|name (or desc:<structural text>)
+
+// "type", "alias", "iface", "methodrecv" underlying declaration text interface
+// method text (Kind == iface) structural hash of this fact's body package
+// fact-set hash
+type TypeDB struct{
+	facts factTab
+	fwd []strsTab
+	rev []strsTab
+	cnt []strIntTab
+	versions verTab
+	pkgFacts strsTab
+	byHash strsTab
+	pkgIface strsTab
+	ifaceMethods strsTab
+	arena *runtime.Arena
 }
 
-// factTab is a string -> *TypeFact table with ONE allocation, taken from the root
-// arena at a declared capacity. It never grows: a map keeps its buckets in the
-// arena it was created in, and a slice-backed table that grew would allocate in
-// whatever frame performed the insert. A root-arena backing survives the return
-// protocol, and the table itself was validated standalone before this use
-// (`n=8192 miss=0 stillpresent=0 alive=4096 len=4096`).
+// per kind: from -> tos (declares has no reverse) per kind: to -> froms (not
+// used for declares) per kind: from|to -> site count package -> fact-set
+// version package -> fact keys structural hash -> fact keys (interning only)
+// package -> iface|type contributions (release) iface key -> method names, from
+// actual conversion sites ownership of every string the DB retains
+
+// factTab is a string -> *TypeFact table with ONE allocation, taken from the
+// root arena at a declared capacity. It never grows: a map keeps its buckets in
+// the arena it was created in, and a slice-backed table that grew would
+// allocate in whatever frame performed the insert. A root-arena backing
+// survives the return protocol, and the table itself was validated standalone
+// before this use (`n=8192 miss=0 stillpresent=0 alive=4096 len=4096`).
 //
 factTabCap int32 = 65536
 
-type factTab struct {
+type factTab struct{
 	keys []string
 	vals []*TypeFact
 	used []uint8
 	mask int32
-	n    int32
+	n int32
 }
 
 // verTab is factTab with string values: the same shape - one root-arena
 // allocation at a declared capacity, no growth - for a second value type.
 verTabCap int32 = 16384
 
-type verTab struct {
+type verTab struct{
 	keys []string
 	vals []string
 	used []uint8
 	mask int32
-	n    int32
+	n int32
 }
 
 func newVerTab() (t verTab) {
 	a := runtime.RootArena()
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap)*unsafe.Sizeof(""))), verTabCap)
-	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap)*unsafe.Sizeof(""))), verTabCap)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap) * unsafe.Sizeof(""))), verTabCap)
+	t.vals = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(verTabCap) * unsafe.Sizeof(""))), verTabCap)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(verTabCap))), verTabCap)
 	t.mask = verTabCap - 1
 	return t
 }
 
-func (t *verTab) set(k, v string) {
+func (t *verTab) set(k string, v string) {
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = k
 			t.vals[i] = v
@@ -113,26 +128,18 @@ func (t *verTab) set(k, v string) {
 
 func (t *verTab) find(k string) (v string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return ""
-		}
-		if t.keys[i] == k {
-			return t.vals[i]
-		}
+	for  {
+		if t.used[i] == 0 { return "" }
+		if t.keys[i] == k { return t.vals[i] }
 		i = (i + 1) & t.mask
 	}
 }
 
 func (t *verTab) del(k string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return
-		}
-		if t.keys[i] == k {
-			break
-		}
+	for  {
+		if t.used[i] == 0 { return }
+		if t.keys[i] == k { break }
 		i = (i + 1) & t.mask
 	}
 	t.used[i] = 0
@@ -161,13 +168,13 @@ func (t *verTab) len() (n int32) { return t.n }
 // backward shift, so the table never accumulates tombstones.
 strsTabCap int32 = 64
 
-type strsTab struct {
+type strsTab struct{
 	keys []string
 	vals [][]string
 	used []uint8
 	mask int32
-	n    int32
-	a    *runtime.Arena
+	n int32
+	a *runtime.Arena
 }
 
 func newStrsTab(a *runtime.Arena) (t strsTab) {
@@ -177,11 +184,12 @@ func newStrsTab(a *runtime.Arena) (t strsTab) {
 }
 
 func (t *strsTab) alloc(n int32) {
-	runtime.ManualArenaEnter(t.a)
+	tsave1 := runtime.CurrentArena()
+	runtime.SetCurrentArena(t.a)
 	t.keys = []string{:n}
 	t.vals = [][]string{:n}
 	t.used = []uint8{:n}
-	runtime.ManualArenaExit(t.a)
+	runtime.SetCurrentArena(tsave1)
 	t.mask = n - 1
 	t.n = 0
 }
@@ -197,18 +205,14 @@ func (t *strsTab) grow() {
 	}
 	t.alloc(oldLen * 2)
 	for i := int32(0); i < oldLen; i++ {
-		if oldUsed[i] == 1 {
-			t.set(oldKeys[i], oldVals[i])
-		}
+		if oldUsed[i] == 1 { t.set(oldKeys[i], oldVals[i]) }
 	}
 }
 
 func (t *strsTab) set(k string, v []string) {
-	if (t.n+1)*4 >= int32(len(t.keys))*3 {
-		t.grow()
-	}
+	if (t.n + 1) * 4 >= int32(len(t.keys)) * 3 { t.grow() }
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = k
 			t.vals[i] = v
@@ -226,31 +230,26 @@ func (t *strsTab) set(k string, v []string) {
 
 func (t *strsTab) find(k string) (v []string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return nil
-		}
-		if t.keys[i] == k {
-			return t.vals[i]
-		}
+	for  {
+		if t.used[i] == 0 { return nil }
+		if t.keys[i] == k { return t.vals[i] }
 		i = (i + 1) & t.mask
 	}
 }
 
 // add appends v to k's list unless it is already there. The append grows in the
 // table's arena, for the same reason the backing does.
-func (t *strsTab) add(k, v string) {
-	if (t.n+1)*4 >= int32(len(t.keys))*3 {
-		t.grow()
-	}
+func (t *strsTab) add(k string, v string) {
+	if (t.n + 1) * 4 >= int32(len(t.keys)) * 3 { t.grow() }
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
-			runtime.ManualArenaEnter(t.a)
+			tsave2 := runtime.CurrentArena()
+			runtime.SetCurrentArena(t.a)
 			tmpGrow := t.vals[i]
 			growStrings(&tmpGrow, v)
 			t.vals[i] = tmpGrow
-			runtime.ManualArenaExit(t.a)
+			runtime.SetCurrentArena(tsave2)
 			t.keys[i] = k
 			t.used[i] = 1
 			t.n++
@@ -258,15 +257,14 @@ func (t *strsTab) add(k, v string) {
 		}
 		if t.keys[i] == k {
 			for _, x := range t.vals[i] {
-				if x == v {
-					return
-				}
+				if x == v { return }
 			}
-			runtime.ManualArenaEnter(t.a)
+			tsave3 := runtime.CurrentArena()
+			runtime.SetCurrentArena(t.a)
 			tmpGrow := t.vals[i]
 			growStrings(&tmpGrow, v)
 			t.vals[i] = tmpGrow
-			runtime.ManualArenaExit(t.a)
+			runtime.SetCurrentArena(tsave3)
 			return
 		}
 		i = (i + 1) & t.mask
@@ -275,13 +273,9 @@ func (t *strsTab) add(k, v string) {
 
 func (t *strsTab) del(k string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return
-		}
-		if t.keys[i] == k {
-			break
-		}
+	for  {
+		if t.used[i] == 0 { return }
+		if t.keys[i] == k { break }
 		i = (i + 1) & t.mask
 	}
 	t.used[i] = 0
@@ -319,42 +313,38 @@ func (t *strsTab) clear() {
 // and the protocol copies what it points at.
 func (t *strsTab) slotOf(k string) (i int32) {
 	i = int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return -1
-		}
-		if t.keys[i] == k {
-			return i
-		}
+	for  {
+		if t.used[i] == 0 { return -1 }
+		if t.keys[i] == k { return i }
 		i = (i + 1) & t.mask
 	}
 }
 
 // append adds v to k's list without the uniqueness test: the emitter's per-base
 // indexes record every instruction, and two instructions can share a name.
-func (t *strsTab) append(k, v string) {
-	if (t.n+1)*4 >= int32(len(t.keys))*3 {
-		t.grow()
-	}
+func (t *strsTab) append(k string, v string) {
+	if (t.n + 1) * 4 >= int32(len(t.keys)) * 3 { t.grow() }
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
-			runtime.ManualArenaEnter(t.a)
+			tsave4 := runtime.CurrentArena()
+			runtime.SetCurrentArena(t.a)
 			tmpGrow := t.vals[i]
 			growStrings(&tmpGrow, v)
 			t.vals[i] = tmpGrow
-			runtime.ManualArenaExit(t.a)
+			runtime.SetCurrentArena(tsave4)
 			t.keys[i] = k
 			t.used[i] = 1
 			t.n++
 			return
 		}
 		if t.keys[i] == k {
-			runtime.ManualArenaEnter(t.a)
+			tsave5 := runtime.CurrentArena()
+			runtime.SetCurrentArena(t.a)
 			tmpGrow := t.vals[i]
 			growStrings(&tmpGrow, v)
 			t.vals[i] = tmpGrow
-			runtime.ManualArenaExit(t.a)
+			runtime.SetCurrentArena(tsave5)
 			return
 		}
 		i = (i + 1) & t.mask
@@ -362,13 +352,13 @@ func (t *strsTab) append(k, v string) {
 }
 
 // strIntTab is strsTab with int32 values: the per-kind edge site counts.
-type strIntTab struct {
+type strIntTab struct{
 	keys []string
 	vals []int32
 	used []uint8
 	mask int32
-	n    int32
-	a    *runtime.Arena
+	n int32
+	a *runtime.Arena
 }
 
 func newStrIntTab(a *runtime.Arena) (t strIntTab) {
@@ -378,11 +368,12 @@ func newStrIntTab(a *runtime.Arena) (t strIntTab) {
 }
 
 func (t *strIntTab) alloc(n int32) {
-	runtime.ManualArenaEnter(t.a)
+	tsave6 := runtime.CurrentArena()
+	runtime.SetCurrentArena(t.a)
 	t.keys = []string{:n}
 	t.vals = []int32{:n}
 	t.used = []uint8{:n}
-	runtime.ManualArenaExit(t.a)
+	runtime.SetCurrentArena(tsave6)
 	t.mask = n - 1
 	t.n = 0
 }
@@ -394,18 +385,14 @@ func (t *strIntTab) grow() {
 	oldLen := int32(len(oldKeys))
 	t.alloc(oldLen * 2)
 	for i := int32(0); i < oldLen; i++ {
-		if oldUsed[i] == 1 {
-			t.set(oldKeys[i], oldVals[i])
-		}
+		if oldUsed[i] == 1 { t.set(oldKeys[i], oldVals[i]) }
 	}
 }
 
 func (t *strIntTab) set(k string, v int32) {
-	if (t.n+1)*4 >= int32(len(t.keys))*3 {
-		t.grow()
-	}
+	if (t.n + 1) * 4 >= int32(len(t.keys)) * 3 { t.grow() }
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = k
 			t.vals[i] = v
@@ -423,26 +410,18 @@ func (t *strIntTab) set(k string, v int32) {
 
 func (t *strIntTab) find(k string) (v int32) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return 0
-		}
-		if t.keys[i] == k {
-			return t.vals[i]
-		}
+	for  {
+		if t.used[i] == 0 { return 0 }
+		if t.keys[i] == k { return t.vals[i] }
 		i = (i + 1) & t.mask
 	}
 }
 
 func (t *strIntTab) del(k string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return
-		}
-		if t.keys[i] == k {
-			break
-		}
+	for  {
+		if t.used[i] == 0 { return }
+		if t.keys[i] == k { break }
 		i = (i + 1) & t.mask
 	}
 	t.used[i] = 0
@@ -466,8 +445,8 @@ func (t *strIntTab) len() (n int32) { return t.n }
 
 func newFactTab() (t factTab) {
 	a := runtime.RootArena()
-	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(factTabCap)*unsafe.Sizeof(""))), factTabCap)
-	t.vals = unsafe.Slice((**TypeFact)(runtime.ArenaAlloc(a, uintptr(factTabCap)*unsafe.Sizeof((*TypeFact)(nil)))), factTabCap)
+	t.keys = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(factTabCap) * unsafe.Sizeof(""))), factTabCap)
+	t.vals = unsafe.Slice((**TypeFact)(runtime.ArenaAlloc(a, uintptr(factTabCap) * unsafe.Sizeof((*TypeFact)(nil)))), factTabCap)
 	t.used = unsafe.Slice((*uint8)(runtime.ArenaAlloc(a, uintptr(factTabCap))), factTabCap)
 	t.mask = factTabCap - 1
 	return t
@@ -484,7 +463,7 @@ func factHash(k string) (h uint32) {
 
 func (t *factTab) set(k string, v *TypeFact) {
 	i := int32(factHash(k)) & t.mask
-	for {
+	for  {
 		if t.used[i] == 0 {
 			t.keys[i] = k
 			t.vals[i] = v
@@ -502,26 +481,18 @@ func (t *factTab) set(k string, v *TypeFact) {
 
 func (t *factTab) find(k string) (v *TypeFact) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return nil
-		}
-		if t.keys[i] == k {
-			return t.vals[i]
-		}
+	for  {
+		if t.used[i] == 0 { return nil }
+		if t.keys[i] == k { return t.vals[i] }
 		i = (i + 1) & t.mask
 	}
 }
 
 func (t *factTab) del(k string) {
 	i := int32(factHash(k)) & t.mask
-	for {
-		if t.used[i] == 0 {
-			return
-		}
-		if t.keys[i] == k {
-			break
-		}
+	for  {
+		if t.used[i] == 0 { return }
+		if t.keys[i] == k { break }
 		i = (i + 1) & t.mask
 	}
 	t.used[i] = 0
@@ -561,31 +532,23 @@ func typeDBNew() (db *TypeDB) {
 }
 
 // typeDBKey is the nominal identity. A structural hash is never a key.
-func typeDBKey(pkg, name string) (k string) {
-	return pkg | "|" | name
-}
+func typeDBKey(pkg string, name string) (k string) { return pkg | "|" | name }
 
-// typeDBDescKey identifies a type node with no declaration of its own (a
-// slice, pointer, builtin or composite descriptor). Declared types keep their
-// nominal key; the `desc:` prefix cannot collide with one.
-func typeDBDescKey(text string) (k string) {
-	return "desc:" | text
-}
+// typeDBDescKey identifies a type node with no declaration of its own (a slice,
+// pointer, builtin or composite descriptor). Declared types keep their nominal
+// key; the `desc:` prefix cannot collide with one.
+func typeDBDescKey(text string) (k string) { return "desc:" | text }
 
 // typeDBCopy owns a string for the life of the build. The SSA builder records
 // conversion keys in a package arena that is freed at the end of that package's
 // typecheck, so a DB that kept the caller's string would compare against freed
 // memory in the next package's insert.
 func typeDBCopy(db *TypeDB, v string) (out string) {
-	if db == nil || v == "" || db.arena == nil {
-		return v
-	}
+	if db == nil || v == "" || db.arena == nil { return v }
 	save := runtime.CurrentArena()
 	runtime.SetCurrentArena(db.arena)
 	b := []byte{:len(v)}
-	for i := int32(0); i < int32(len(v)); i++ {
-		b[i] = v[i]
-	}
+	for i := int32(0); i < int32(len(v)); i++ { b[i] = v[i] }
 	out = string(b)
 	runtime.SetCurrentArena(save)
 	return out
@@ -603,9 +566,7 @@ func typeDBOwnFact(db *TypeDB, f *TypeFact) {
 
 func typeDBStrAddUnique(xs []string, v string) (out strlist) {
 	for _, x := range xs {
-		if x == v {
-			return strlist(xs)
-		}
+		if x == v { return strlist(xs) }
 	}
 	out = strlist(xs)
 	out.add(v)
@@ -633,7 +594,7 @@ func typeDBHex64(v uint64) (s string) {
 	var hex = "0123456789abcdef"
 	b := []byte{:16}
 	for i := int32(15); i >= 0; i-- {
-		b[i] = hex[v&0xf]
+		b[i] = hex[v & 0xf]
 		v >>= 4
 	}
 	return string(b)
@@ -641,22 +602,18 @@ func typeDBHex64(v uint64) (s string) {
 
 func typeDBRecvName(r string) (s string) {
 	r = typeDBTrimLeft(r)
-	if len(r) >= 2 && r[0] == '(' && r[len(r)-1] == ')' {
-		r = r[1 : len(r)-1]
+	if len(r) >= 2 && r[0] == '(' && r[len(r) - 1] == ')' {
+		r = r[1:len(r) - 1]
 	}
-	if len(r) > 0 && r[0] == '*' {
-		r = r[1:]
-	}
+	if len(r) > 0 && r[0] == '*' { r = r[1:] }
 	return r
 }
 
 // typeDBTypeRef resolves a type descriptor text to a node key: a qualified
 // named type keeps its declaration path; anything else is structural.
-func typeDBTypeRef(selfPkg, text string) (k string) {
+func typeDBTypeRef(selfPkg string, text string) (k string) {
 	text = typeDBTrimLeft(text)
-	if text == "" {
-		return typeDBDescKey(text)
-	}
+	if text == "" { return typeDBDescKey(text) }
 	base := text
 	for len(base) > 0 && (base[0] == '*' || base[0] == '[' || base[0] == ']' || base[0] == '(' || base[0] == ')') {
 		base = base[1:]
@@ -668,9 +625,7 @@ func typeDBTypeRef(selfPkg, text string) (k string) {
 			break
 		}
 	}
-	if dot > 0 {
-		return typeDBKey(string(base[:dot]), string(base[dot+1:]))
-	}
+	if dot > 0 { return typeDBKey(string(base[:dot]), string(base[dot + 1:])) }
 	if base != text || text[0] == '*' || text[0] == '[' {
 		return typeDBDescKey(text)
 	}
@@ -679,49 +634,37 @@ func typeDBTypeRef(selfPkg, text string) (k string) {
 
 // typeDBEdgeAdd records one directed edge of the given kind. Both directions
 // are materialised; a query scans only its own kind.
-func typeDBEdgeAdd(db *TypeDB, kind int32, from, to string) {
+func typeDBEdgeAdd(db *TypeDB, kind int32, from string, to string) {
 	if db == nil || kind < 0 || kind >= edgeKindCount || from == "" || to == "" {
 		return
 	}
 	from = typeDBCopy(db, from)
 	to = typeDBCopy(db, to)
 	save := runtime.CurrentArena()
-	if db.arena != nil {
-		runtime.SetCurrentArena(db.arena)
-	}
+	if db.arena != nil { runtime.SetCurrentArena(db.arena) }
 	db.fwd[kind].add(from, to)
-	if kind != EdgeDeclares {
-		db.rev[kind].add(to, from)
-	}
+	if kind != EdgeDeclares { db.rev[kind].add(to, from) }
 	k := from | "|" | to
-	db.cnt[kind].set(k, db.cnt[kind].find(k)+1)
+	db.cnt[kind].set(k, db.cnt[kind].find(k) + 1)
 	runtime.SetCurrentArena(save)
 }
 
 // typeDBEdgeExists answers membership without returning the set.
-func typeDBEdgeExists(db *TypeDB, kind int32, from, to string) (ok bool) {
-	if db == nil || kind < 0 || kind >= edgeKindCount {
-		return false
-	}
+func typeDBEdgeExists(db *TypeDB, kind int32, from string, to string) (ok bool) {
+	if db == nil || kind < 0 || kind >= edgeKindCount { return false }
 	for _, t := range db.fwd[kind].find(from) {
-		if t == to {
-			return true
-		}
+		if t == to { return true }
 	}
 	return false
 }
 
 func typeDBEdgeCount(db *TypeDB, kind int32, from string) (n int32) {
-	if db == nil || kind < 0 || kind >= edgeKindCount {
-		return 0
-	}
+	if db == nil || kind < 0 || kind >= edgeKindCount { return 0 }
 	return int32(len(db.fwd[kind].find(from)))
 }
 
 func typeDBEdgeCountTo(db *TypeDB, kind int32, to string) (n int32) {
-	if db == nil || kind < 0 || kind >= edgeKindCount {
-		return 0
-	}
+	if db == nil || kind < 0 || kind >= edgeKindCount { return 0 }
 	return int32(len(db.rev[kind].find(to)))
 }
 
@@ -730,13 +673,9 @@ func typeDBEdgeCountTo(db *TypeDB, kind int32, to string) (n int32) {
 // caller never receives the list.
 // typeDBIndexFact adds a fact to the (package,name), hash and package indexes.
 func typeDBIndexFact(db *TypeDB, f *TypeFact) {
-	if db == nil || f == nil {
-		return
-	}
+	if db == nil || f == nil { return }
 	db.pkgFacts.add(f.Pkg, f.Key)
-	if f.Hash != "" {
-		db.byHash.add(f.Hash, f.Key)
-	}
+	if f.Hash != "" { db.byHash.add(f.Hash, f.Key) }
 }
 
 // typeDBRemoveStr removes v from xs, preserving order. Release is delete, so
@@ -747,9 +686,7 @@ func typeDBRemoveStr(xs []string, v string) (out []string) {
 			out = []string{:len(xs) - 1}
 			j := int32(0)
 			for a := int32(0); a < int32(len(xs)); a++ {
-				if xs[a] == v {
-					continue
-				}
+				if xs[a] == v { continue }
 				out[j] = xs[a]
 				j++
 			}
@@ -759,15 +696,13 @@ func typeDBRemoveStr(xs []string, v string) (out []string) {
 	return xs
 }
 
-func typeDBRemoveEdge(db *TypeDB, kind int32, from, to string) {
+func typeDBRemoveEdge(db *TypeDB, kind int32, from string, to string) {
 	db.fwd[kind].set(from, typeDBRemoveStr(db.fwd[kind].find(from), to))
 	if kind != EdgeDeclares {
 		db.rev[kind].set(to, typeDBRemoveStr(db.rev[kind].find(to), from))
 	}
 	k := from | "|" | to
-	if c := db.cnt[kind].find(k); c > 1 {
-		db.cnt[kind].set(k, c-1)
-	} else {
+	if c := db.cnt[kind].find(k); c > 1 { db.cnt[kind].set(k, c - 1) } else {
 		db.cnt[kind].del(k)
 	}
 }
@@ -777,17 +712,13 @@ func typeDBRemoveEdge(db *TypeDB, kind int32, from, to string) {
 // scan of the store.
 func typeDBDeletePkg(db *TypeDB, pkg string) {
 	save := runtime.CurrentArena()
-	if db != nil && db.arena != nil {
-		runtime.SetCurrentArena(db.arena)
-	}
+	if db != nil && db.arena != nil { runtime.SetCurrentArena(db.arena) }
 	typeDBDeletePkgInner(db, pkg)
 	runtime.SetCurrentArena(save)
 }
 
 func typeDBDeletePkgInner(db *TypeDB, pkg string) {
-	if db == nil {
-		return
-	}
+	if db == nil { return }
 	keys := db.pkgFacts.find(pkg)
 	for _, key := range keys {
 		f := db.facts.find(key)
@@ -798,14 +729,10 @@ func typeDBDeletePkgInner(db *TypeDB, pkg string) {
 		for kind := int32(0); kind < edgeKindCount; kind++ {
 			// outgoing edges of this key
 			tos := db.fwd[kind].find(key)
-			for _, to := range tos {
-				typeDBRemoveEdge(db, kind, key, to)
-			}
+			for _, to := range tos { typeDBRemoveEdge(db, kind, key, to) }
 			// incoming edges to this key
 			froms := db.rev[kind].find(key)
-			for _, from := range froms {
-				typeDBRemoveEdge(db, kind, from, key)
-			}
+			for _, from := range froms { typeDBRemoveEdge(db, kind, from, key) }
 		}
 	}
 	db.pkgFacts.del(pkg)
@@ -817,27 +744,19 @@ func typeDBDeletePkgInner(db *TypeDB, pkg string) {
 // TCPackage: the text is the storage and the facts are the index.
 func typeDBLoadMxh(db *TypeDB, data []byte) (n int32) {
 	save := runtime.CurrentArena()
-	if db != nil && db.arena != nil {
-		runtime.SetCurrentArena(db.arena)
-	}
+	if db != nil && db.arena != nil { runtime.SetCurrentArena(db.arena) }
 	n = typeDBLoadMxhInner(db, data)
 	runtime.SetCurrentArena(save)
 	return n
 }
 
 func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
-	if db == nil || len(data) == 0 {
-		return 0
-	}
+	if db == nil || len(data) == 0 { return 0 }
 	d := string(data)
 	ls, le, pos := mxhNextLine(d, 0)
-	if !mxhHasPrefix(d, ls, le, "package ") {
-		return 0
-	}
-	ws, we := mxhNextWord(d, ls+8, le)
-	if ws == we {
-		return 0
-	}
+	if !mxhHasPrefix(d, ls, le, "package ") { return 0 }
+	ws, we := mxhNextWord(d, ls + 8, le)
+	if ws == we { return 0 }
 	pkg := string(d[ws:we])
 	ver := typeDBHash(d)
 	db.versions.set(typeDBCopy(db, pkg), typeDBCopy(db, ver))
@@ -847,10 +766,8 @@ func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
 		pos = next
 		switch {
 		case mxhHasPrefix(d, ls2, le2, "type "):
-			ns, ne := mxhNextWord(d, ls2+5, le2)
-			if ns == ne {
-				continue
-			}
+			ns, ne := mxhNextWord(d, ls2 + 5, le2)
+			if ns == ne { continue }
 			name := string(d[ns:ne])
 			f := &TypeFact{Key: typeDBKey(pkg, name), Pkg: pkg, Name: name, Kind: "type", Under: typeDBTrimLeft(d[ne:le2]), Version: ver}
 			f.Hash = typeDBHash(f.Kind | "|" | f.Under)
@@ -859,10 +776,8 @@ func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
 			typeDBIndexFact(db, f)
 			n++
 		case mxhHasPrefix(d, ls2, le2, "alias "):
-			ns, ne := mxhNextWord(d, ls2+6, le2)
-			if ns == ne {
-				continue
-			}
+			ns, ne := mxhNextWord(d, ls2 + 6, le2)
+			if ns == ne { continue }
 			name := string(d[ns:ne])
 			f := &TypeFact{Key: typeDBKey(pkg, name), Pkg: pkg, Name: name, Kind: "alias", Under: typeDBTrimLeft(d[ne:le2]), Version: ver}
 			f.Hash = typeDBHash(f.Kind | "|" | f.Under)
@@ -870,10 +785,8 @@ func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
 			typeDBEdgeAdd(db, EdgeAlias, f.Key, typeDBTypeRef(pkg, f.Under))
 			n++
 		case mxhHasPrefix(d, ls2, le2, "iface "):
-			ns, ne := mxhNextWord(d, ls2+6, le2)
-			if ns == ne {
-				continue
-			}
+			ns, ne := mxhNextWord(d, ls2 + 6, le2)
+			if ns == ne { continue }
 			name := string(d[ns:ne])
 			f := &TypeFact{Key: typeDBKey(pkg, name), Pkg: pkg, Name: name, Kind: "iface", Sig: typeDBTrimLeft(d[ne:le2]), Version: ver}
 			f.Hash = typeDBHash(f.Kind | "|" | f.Sig)
@@ -882,14 +795,10 @@ func typeDBLoadMxhInner(db *TypeDB, data []byte) (n int32) {
 			typeDBIndexFact(db, f)
 			n++
 		case mxhHasPrefix(d, ls2, le2, "method "):
-			rs, re := mxhNextWord(d, ls2+7, le2)
-			if rs == re {
-				continue
-			}
+			rs, re := mxhNextWord(d, ls2 + 7, le2)
+			if rs == re { continue }
 			ms, me := mxhNextWord(d, re, le2)
-			if ms == me {
-				continue
-			}
+			if ms == me { continue }
 			recv := typeDBRecvName(string(d[rs:re]))
 			mname := string(d[ms:me])
 			tkey := typeDBKey(pkg, recv)
@@ -917,13 +826,9 @@ func typeDBTypePkg(k string) (pkg string) {
 			break
 		}
 	}
-	if bar < 0 {
-		return ""
-	}
+	if bar < 0 { return "" }
 	head := k[:bar]
-	if !mxutil.HasPrefix(head, "desc:") {
-		return head
-	}
+	if !mxutil.HasPrefix(head, "desc:") { return head }
 	colon := int32(-1)
 	for i := int32(len(head)) - 1; i >= 5; i-- {
 		if head[i] == ':' {
@@ -931,23 +836,17 @@ func typeDBTypePkg(k string) (pkg string) {
 			break
 		}
 	}
-	if colon < 0 || colon+1 >= int32(len(head)) {
-		return ""
-	}
-	return head[colon+1:]
+	if colon < 0 || colon + 1 >= int32(len(head)) { return "" }
+	return head[colon + 1:]
 }
 
 // typeDBActualPkgsForMethod is the traffic query: the packages of the concrete
 // types actually converted to an interface that declares method. It is computed
 // from the conversion edges, never stored as a method->types index.
 func typeDBActualPkgsForMethod(db *TypeDB, method string) (pkgs []string) {
-	if db == nil || method == "" {
-		return nil
-	}
+	if db == nil || method == "" { return nil }
 	for mi := int32(0); mi < int32(len(db.ifaceMethods.keys)); mi++ {
-		if db.ifaceMethods.used[mi] != 1 {
-			continue
-		}
+		if db.ifaceMethods.used[mi] != 1 { continue }
 		iface := db.ifaceMethods.keys[mi]
 		ms := db.ifaceMethods.vals[mi]
 		has := false
@@ -957,14 +856,10 @@ func typeDBActualPkgsForMethod(db *TypeDB, method string) (pkgs []string) {
 				break
 			}
 		}
-		if !has {
-			continue
-		}
+		if !has { continue }
 		for _, tkey := range db.fwd[EdgeImplements].find(iface) {
 			p := typeDBTypePkg(tkey)
-			if p != "" {
-				pkgs = typeDBStrAddUnique(pkgs, p)
-			}
+			if p != "" { pkgs = typeDBStrAddUnique(pkgs, p) }
 		}
 	}
 	return pkgs
@@ -974,9 +869,7 @@ func typeDBActualPkgsForMethod(db *TypeDB, method string) (pkgs []string) {
 // nominal; a pointer/slice/basic is a structural node derived from its element,
 // because the dynamic type of `&T{}` stored in an interface is *T.
 func typeDBTypeKey(t types.Type) (k string) {
-	if t == nil {
-		return typeDBDescKey("invalid")
-	}
+	if t == nil { return typeDBDescKey("invalid") }
 	if n := types.AsNamed(t); n != nil {
 		if n != nil && n.Obj != nil && n.Obj.Pkg != nil && n.Obj.Pkg.Path != "" {
 			return typeDBKey(n.Obj.Pkg.Path, n.Obj.Name)
@@ -1001,14 +894,10 @@ func typeDBTypeKey(t types.Type) (k string) {
 // typeDBIfaceAddMethod records the interface's method set. It is taken from the
 // conversion's target type, the only place the compiler has both the interface
 // and the concrete value; the mxh fact format does not export iface lines.
-func typeDBIfaceAddMethod(db *TypeDB, iface, method string) {
-	if iface == "" || method == "" {
-		return
-	}
+func typeDBIfaceAddMethod(db *TypeDB, iface string, method string) {
+	if iface == "" || method == "" { return }
 	save := runtime.CurrentArena()
-	if db.arena != nil {
-		runtime.SetCurrentArena(db.arena)
-	}
+	if db.arena != nil { runtime.SetCurrentArena(db.arena) }
 	iface = typeDBCopy(db, iface)
 	method = typeDBCopy(db, method)
 	db.ifaceMethods.add(iface, method)
@@ -1017,10 +906,8 @@ func typeDBIfaceAddMethod(db *TypeDB, iface, method string) {
 
 // typeDBRecordIface records one conversion site together with the target
 // interface's method set.
-func typeDBRecordIface(db *TypeDB, iface types.Type, typeKey, sitePkg string) {
-	if db == nil || iface == nil {
-		return
-	}
+func typeDBRecordIface(db *TypeDB, iface types.Type, typeKey string, sitePkg string) {
+	if db == nil || iface == nil { return }
 	ik := typeDBTypeKey(iface)
 	if u := types.SafeUnderlying(iface); u != nil {
 		if ci := types.AsTCInterface(u); ci != nil {
@@ -1036,7 +923,7 @@ func typeDBRecordIface(db *TypeDB, iface types.Type, typeKey, sitePkg string) {
 
 // typeDBAddConversion records one actual conversion site (docs/type-db.md has
 // the exhaustive context list). Count is traffic, not potential.
-func typeDBAddConversion(db *TypeDB, iface, typeKey, sitePkg string) {
+func typeDBAddConversion(db *TypeDB, iface string, typeKey string, sitePkg string) {
 	iface = typeDBCopy(db, iface)
 	typeKey = typeDBCopy(db, typeKey)
 	sitePkg = typeDBCopy(db, sitePkg)
@@ -1044,9 +931,7 @@ func typeDBAddConversion(db *TypeDB, iface, typeKey, sitePkg string) {
 	if sitePkg != "" {
 		k := typeDBCopy(db, iface | "|" | typeKey)
 		save := runtime.CurrentArena()
-		if db.arena != nil {
-			runtime.SetCurrentArena(db.arena)
-		}
+		if db.arena != nil { runtime.SetCurrentArena(db.arena) }
 		db.pkgIface.add(sitePkg, k)
 		runtime.SetCurrentArena(save)
 	}
@@ -1054,9 +939,7 @@ func typeDBAddConversion(db *TypeDB, iface, typeKey, sitePkg string) {
 
 // typeDBActualImpls is a diagnostic only; the release path uses intersects.
 func typeDBActualImpls(db *TypeDB, iface string) (ts []string) {
-	if db == nil {
-		return nil
-	}
+	if db == nil { return nil }
 	return db.fwd[EdgeImplements].find(iface)
 }
 
@@ -1064,10 +947,8 @@ func typeDBImplCount(db *TypeDB, iface string) (n int32) {
 	return typeDBEdgeCount(db, EdgeImplements, iface)
 }
 
-func typeDBMethodsOf(db *TypeDB, pkg, name string) (ms []string) {
-	if db == nil {
-		return nil
-	}
+func typeDBMethodsOf(db *TypeDB, pkg string, name string) (ms []string) {
+	if db == nil { return nil }
 	return db.fwd[EdgeDeclares].find(typeDBKey(pkg, name))
 }
 
@@ -1079,9 +960,7 @@ func typeDBCheck(db *TypeDB) (shared int32) {
 			continue // deliberately no method-name reverse index
 		}
 		for fi := int32(0); fi < int32(len(db.fwd[kind].keys)); fi++ {
-			if db.fwd[kind].used[fi] != 1 {
-				continue
-			}
+			if db.fwd[kind].used[fi] != 1 { continue }
 			from := db.fwd[kind].keys[fi]
 			for _, to := range db.fwd[kind].vals[fi] {
 				ok := false
@@ -1099,9 +978,7 @@ func typeDBCheck(db *TypeDB) (shared int32) {
 	}
 	seen := newVerTab()
 	for si719 := int32(0); si719 < factTabCap; si719++ {
-		if db.facts.used[si719] == 0 {
-			continue
-		}
+		if db.facts.used[si719] == 0 { continue }
 		k := db.facts.keys[si719]
 		f := db.facts.vals[si719]
 		if k != typeDBKey(f.Pkg, f.Name) {
@@ -1109,28 +986,20 @@ func typeDBCheck(db *TypeDB) (shared int32) {
 		}
 		// A hash is never the empty string, so "" means "absent" here.
 		prev := seen.find(f.Hash)
-		if prev != "" && prev != k {
-			shared++
-		} else {
-			seen.set(f.Hash, k)
-		}
+		if prev != "" && prev != k { shared++ } else { seen.set(f.Hash, k) }
 	}
 	return shared
 }
 
 func typeDBItoa(n int32) (s string) {
-	if n == 0 {
-		return "0"
-	}
+	if n == 0 { return "0" }
 	b := []byte{:12}
 	i := int32(12)
 	neg := n < 0
-	if neg {
-		n = -n
-	}
+	if neg { n = -n }
 	for n > 0 && i > 0 {
 		i--
-		b[i] = byte('0' + n%10)
+		b[i] = byte('0' + n % 10)
 		n /= 10
 	}
 	if neg && i > 0 {
@@ -1141,32 +1010,22 @@ func typeDBItoa(n int32) (s string) {
 }
 
 func typeDBFactCount(db *TypeDB) (n int32) {
-	if db == nil {
-		return 0
-	}
+	if db == nil { return 0 }
 	return db.facts.len()
 }
 
 func typeDBMethodCount(db *TypeDB) (n int32) {
-	if db == nil {
-		return 0
-	}
+	if db == nil { return 0 }
 	seen := mxutil.StrTab{}
 	for di := int32(0); di < int32(len(db.fwd[EdgeDeclares].keys)); di++ {
-		if db.fwd[EdgeDeclares].used[di] != 1 {
-			continue
-		}
-		for _, m := range db.fwd[EdgeDeclares].vals[di] {
-			seen.Set(m, 1)
-		}
+		if db.fwd[EdgeDeclares].used[di] != 1 { continue }
+		for _, m := range db.fwd[EdgeDeclares].vals[di] { seen.Set(m, 1) }
 	}
 	return seen.Len()
 }
 
 func typeDBConvCount(db *TypeDB) (n int32) {
-	if db == nil {
-		return 0
-	}
+	if db == nil { return 0 }
 	return db.cnt[EdgeImplements].len()
 }
 
@@ -1174,7 +1033,7 @@ func typeDBConvCount(db *TypeDB) (n int32) {
 // It is the diagnostic that proves the facts and both edge directions without
 // involving a link, and the place to check nominal identity by hand:
 //
-//	mxc typedb pkg/a/<hash>.mxh pkg/b/<hash>.mxh
+// 	mxc typedb pkg/a/<hash>.mxh pkg/b/<hash>.mxh
 //
 // Two packages declaring the same layout under the same name report a shared
 // structural hash but keep distinct fact keys.
@@ -1193,17 +1052,12 @@ func cmdTypeDB(fs []string) {
 		typeDBLoadMxh(db, data)
 	}
 	shared := typeDBCheck(db)
-	mxutil.WriteStr(1, "typedb: facts=" | simpleItoa(typeDBFactCount(db)) |
-		" methods=" | simpleItoa(typeDBMethodCount(db)) |
-		" versions=" | simpleItoa(db.versions.len()) |
-		" shared=" | simpleItoa(shared) | "\n")
+	mxutil.WriteStr(1, "typedb: facts=" | simpleItoa(typeDBFactCount(db)) | " methods=" | simpleItoa(typeDBMethodCount(db)) | " versions=" | simpleItoa(db.versions.len()) | " shared=" | simpleItoa(shared) | "\n")
 	// Release is delete: prove the six indexes can drop one package in
 	// proportion to its own entries.
 	delPkg := ""
 	for si811 := int32(0); si811 < factTabCap; si811++ {
-		if db.facts.used[si811] == 0 {
-			continue
-		}
+		if db.facts.used[si811] == 0 { continue }
 		f := db.facts.vals[si811]
 		delPkg = f.Pkg
 		break
@@ -1211,7 +1065,6 @@ func cmdTypeDB(fs []string) {
 	if delPkg != "" {
 		typeDBDeletePkg(db, delPkg)
 		typeDBCheck(db)
-		mxutil.WriteStr(1, "typedb: after delete " | delPkg | ": facts=" |
-			simpleItoa(typeDBFactCount(db)) | " methods=" | simpleItoa(typeDBMethodCount(db)) | "\n")
+		mxutil.WriteStr(1, "typedb: after delete " | delPkg | ": facts=" | simpleItoa(typeDBFactCount(db)) | " methods=" | simpleItoa(typeDBMethodCount(db)) | "\n")
 	}
 }

@@ -61,7 +61,7 @@ func (p *Parser) fileOrNil() (f *File) {
 		case token.Func:
 			p.Next()
 			if d := p.funcDeclOrNil(); d != nil {
-				growDecls(&f.DeclList, declOf(unsafe.Pointer(d), DeclFunc))
+				p.growDecls(&f.DeclList, declOf(unsafe.Pointer(d), DeclFunc))
 			}
 		case token.Semi:
 			// A stray semicolon at top level is not an error. Go's parser has
@@ -149,11 +149,9 @@ func (p *Parser) listSep(context string, sep token.Token, closeTok token.Token) 
 	return p.Tok != token.EOF && p.Tok != closeTok, true
 }
 
-// pushDecl appends a declaration; push grows the accumulator.
-func pushDecl(list []Decl, x Decl) (r0 []Decl) {
-	growDecls(&list, x)
-	return list
-}
+// pushDecl appends a declaration in place. It grows from the parser's arena,
+// like every other append the tree needs.
+func (p *Parser) pushDecl(out *[]Decl, x Decl) { p.growDecls(out, x) }
 
 // The declaration kinds appendGroup and declStmt dispatch on. A small enum
 // rather than a func value: `p.importDecl` passed as a value is a bound method
@@ -189,14 +187,14 @@ func (p *Parser) declOfKind(kind int32, g *Group) (d Decl) {
 // nothing.
 func (p *Parser) appendGroup(list []Decl, kind int32) (ds []Decl) {
 	if p.Tok != token.Lparen {
-		if x := p.declOfKind(kind, nil); !x.IsNil() { list = pushDecl(list, x) }
+		if x := p.declOfKind(kind, nil); !x.IsNil() { p.pushDecl(&list, x) }
 		return list
 	}
 	g := (*Group)(p.nodeAlloc(unsafe.Sizeof(Group{})))
 	p.clearPragma()
 	p.Next() // must consume "(" after calling clearPragma!
 	for p.Tok != token.EOF && p.Tok != token.Rparen {
-		if x := p.declOfKind(kind, g); x.p != nil { list = pushDecl(list, x) }
+		if x := p.declOfKind(kind, g); x.p != nil { p.pushDecl(&list, x) }
 		// sep is optional before closeTok
 		if !p.got(token.Semi) && p.Tok != token.Rparen {
 			p.syntaxError("in grouped declaration; possibly missing ; or )")
@@ -231,7 +229,8 @@ func (p *Parser) bindingDecl(list []Decl) (ds []Decl) {
 			p.errorAt(v.NameList[1].Pos(), "a binding declares one name")
 		}
 	}
-	return pushDecl(list, d)
+	p.pushDecl(&list, d)
+	return list
 }
 
 // enumGroup parses a positional constant block; the caller has consumed the
