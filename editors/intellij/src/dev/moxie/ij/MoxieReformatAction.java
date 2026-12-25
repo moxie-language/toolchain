@@ -43,7 +43,7 @@ public final class MoxieReformatAction extends AnAction {
         String after = MoxieReformat.reformat(before);
         if (after == null) {
             Messages.showErrorDialog(project,
-                    "moxiefmt is not configured or failed. Set its path in Settings > Tools > Moxie.",
+                    "moxiefmt is not configured or failed. Set its path in Settings > Languages & Frameworks > Moxie.",
                     "Reformat Moxie File");
             return;
         }

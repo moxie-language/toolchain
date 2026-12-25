@@ -18,6 +18,7 @@ zips the result.
 | folding | `highlight/MoxieFoldingBuilder` |
 | comments, brace matching | `MoxieCommenter`, `MoxieBraceMatcher` |
 | completion (keywords, builtins, in-file names) | `MoxieCompletionContributor` |
+| Reformat Code (Ctrl+Alt+L) runs moxiefmt | `MoxieExternalFormatProcessor` |
 | structure view | `MoxieStructureViewFactory` |
 | run configurations (wasm dev server, native) | `run/*` |
 
@@ -39,6 +40,14 @@ Two IDEs on this box were built against and both compile clean:
 
 `plugin.properties` holds the version; bump it when the plugin changes so two
 builds do not overwrite each other in the IDE's plugin cache.
+
+## Formatting
+
+Reformat Code, in the Code menu and on Ctrl+Alt+L, runs `moxiefmt` over the file
+through the platform's `ExternalFormatProcessor` hook. There is no
+`FormattingModelBuilder`: the layout rules belong to the tool, and the IDE has
+neither the parser nor the rules. The whole file is formatted and the edit is one
+undo step; errors are logged to `idea.log` and reported in a dialog.
 
 ## Run configurations
 
