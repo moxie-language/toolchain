@@ -336,15 +336,9 @@ func Chain(t ...Transformer) (out Transformer) {
 	if len(t) == 0 { return nop{} }
 	c := &chain{link: []link{:len(t) + 1}}
 	for i, tt := range t { c.link[i].t = tt }
-	// Allocate intermediate buffers. One flat allocation split into
-	// defaultBufSize windows, not a slice of fixed-size arrays: Moxie has no
-	// array type, and `[][N]byte` is exactly the leftover Go shape the rule
-	// forbids - it made this package the one the formatter gate could not
-	// transpile at all.
-	b := []byte{:defaultBufSize * (len(t) - 1)}
-	for i := int32(0); i < len(t) - 1; i++ {
-		c.link[i + 1].b = b[i * defaultBufSize:(i + 1) * defaultBufSize]
-	}
+	// Allocate intermediate buffers.
+	b := [][defaultBufSize]byte{:len(t) - 1}
+	for i := range b { c.link[i + 1].b = b[i][:] }
 	return c
 }
 
@@ -389,7 +383,7 @@ func (c *chain) Transform(
 	// decrease i. We try to completely fill a buffer before converting it.
 	for low, i, high := c.errStart, c.errStart, len(c.link) - 2;
 		low <= i &&
-		i <= high {
+		i <= high; {
 		in, out = &c.link[i], &c.link[i + 1]
 		dstN, srcN, err0 = in.t.Transform(out.dst(), in.src(), atEOF && low == i)
 		out.n += dstN

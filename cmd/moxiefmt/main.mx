@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"moxielang.dev/pkg/syntax"
 	"moxielang.dev/pkg/token"
 	"os"
@@ -73,8 +74,20 @@ func main() {
 		}
 		if o.write {
 			if same { continue }
-			if err := os.WriteFile(path, out, 0o644); err != nil {
-				die("write " | path)
+			// An empty result for a non-empty source is a broken print, not a
+			// reformat: refusing here is the last line of defence against the
+			// truncation above.
+			if len(out) == 0 && len(src) != 0 {
+				die("refusing to write an empty result over " | path)
+			}
+			// Write beside the target and rename, so a crash mid-write leaves
+			// the original in place instead of a truncated file.
+			tmp := path | ".moxiefmt.tmp"
+			if err := os.WriteFile(tmp, out, 0o644); err != nil {
+				die("write " | tmp)
+			}
+			if err := os.Rename(tmp, path); err != nil {
+				die("rename " | tmp | " to " | path)
 			}
 			continue
 		}
@@ -94,16 +107,23 @@ func format(
 ) {
 	base := token.NewFileBase(name)
 	var f *syntax.File
-	f, first = syntax.ParseBytesArena(base, src, silent, nil, syntax.KeepComments, arena)
-	if first != nil || f == nil { return nil, first }
+	f, first = syntax.ParseBytesArena(base, src, failParse, nil, syntax.KeepComments, arena)
+	if first != nil { return nil, first }
+	// A parse that reports nothing and produces no file is not a parse. This
+	// used to pass through as "unchanged", and the rewrite mode then wrote the
+	// empty buffer over the source: src/archive/tar/common.mx went from 26 KB
+	// to zero bytes that way.
+	if f == nil { return nil, errors.New("parse produced no file") }
 	// The printer panics on a node it does not know. There is no recover in the
 	// language, so an unknown construct kills the process before any write -
 	// which is the behaviour this tool wants.
 	return printFile(f, int32(len(src)) + int32(len(src)) / 2, arena), nil
 }
 
-func silent(err error) {
-}
+// failParse stops the tool on the first parser diagnostic. There is nothing to
+// unwind: the file has not been opened, so exiting here leaves it untouched,
+// which is the contract.
+func failParse(err error) { die(err.Error()) }
 
 // readStdin reads standard input to EOF. The size is unknown, so this grows; it
 // is a free function, so every abandoned buffer dies when it returns.
