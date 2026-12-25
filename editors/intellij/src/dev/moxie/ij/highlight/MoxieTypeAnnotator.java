@@ -40,6 +40,7 @@ public final class MoxieTypeAnnotator implements Annotator {
             TextAttributesKey.createTextAttributesKey("MOXIE_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
 
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
+    private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
 
     @Override
     public void annotate(@NotNull PsiElement element, @NotNull AnnotationHolder holder) {
@@ -54,7 +55,8 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
-        if (inTypePosition(element) || declaredName(element) || qualifiedLiteralType(element, file)) {
+        if (inTypePosition(element) || declaredName(element) || qualifiedLiteralType(element, file)
+                || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
                     .textAttributes(TYPE_NAME)
@@ -85,12 +87,27 @@ public final class MoxieTypeAnnotator implements Annotator {
             if (type == MoxieElementTypes.TYPE_EXPR) {
                 return true;
             }
+            // The receiver's name is never wrapped in NAME_DECL (the parser
+            // skips the group), and a parameter, result or field name is the
+            // first identifier in its slot whatever the tree says. An identifier
+            // that leads a declaration slot is a name; the ones after it are
+            // types.
+            if (type == MoxieElementTypes.RECEIVER || type == MoxieElementTypes.PARAM
+                    || type == MoxieElementTypes.RESULT || type == MoxieElementTypes.FIELD) {
+                return !leadsDeclarationSlot(element, up);
+            }
             if (type == MoxieElementTypes.BLOCK || type == MoxieElementTypes.FUNC_DECL) {
                 return false;
             }
             up = up.getParent();
         }
         return false;
+    }
+
+    /** True when this identifier is the first leaf of the declaration slot. */
+    private static boolean leadsDeclarationSlot(PsiElement element, PsiElement slot) {
+        PsiElement leaf = PsiTreeUtil.getDeepestFirst(slot);
+        return leaf == element;
     }
 
     /** The name a `type` or `enum` declaration introduces. */
@@ -136,13 +153,48 @@ public final class MoxieTypeAnnotator implements Annotator {
                 if ("{".equals(text)) {
                     return true;
                 }
-                if (!isIdentifier(e) && !".".equals(text)) {
+                if (!isIdentifier(e) && !".".equals(text)
+                        && !"[".equals(text) && !"]".equals(text) && !"*".equals(text)) {
                     return false;
                 }
             }
             e = e.getNextSibling();
         }
         return false;
+    }
+
+    /**
+     * A type this file declares, used as a composite literal's element type:
+     * the name is a declared type and the next non-trivial tokens are the brace.
+     */
+    private static boolean localLiteralType(PsiElement element, PsiFile file, String text) {
+        return declaredTypes(file).contains(text) && braceFollows(element.getNextSibling());
+    }
+
+    private static Set<String> declaredTypes(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, TYPES, () -> {
+            Set<String> names = new HashSet<>();
+            collect(file, MoxieElementTypes.TYPE_DECL, names);
+            collect(file, MoxieElementTypes.ENUM_DECL, names);
+            return CachedValueProvider.Result.create(names, file);
+        });
+    }
+
+    private static void collect(PsiFile file, IElementType kind, Set<String> into) {
+        for (PsiElement decl : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
+            if (decl.getNode() == null || decl.getNode().getElementType() != kind) {
+                continue;
+            }
+            PsiElement child = decl.getFirstChild();
+            while (child != null) {
+                if (child.getNode() != null
+                        && child.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+                    into.add(child.getText());
+                    break;
+                }
+                child = child.getNextSibling();
+            }
+        }
     }
 
     private static Set<String> importedPackages(PsiFile file) {
