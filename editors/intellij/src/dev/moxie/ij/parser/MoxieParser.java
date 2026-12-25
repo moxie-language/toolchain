@@ -201,20 +201,23 @@ public final class MoxieParser implements PsiParser {
     private void parseFunc(PsiBuilder b) {
         PsiBuilder.Marker m = b.mark();
         b.advanceLexer();
-        // Receiver: (r *T) directly after func, before the name.
-        if (b.getTokenType() == LPAREN && looksLikeReceiver(b)) {
+        // Receiver: (r *T) directly after func, before the name. A receiver
+        // group is the only parenthesised thing a func can be followed by and
+        // still have a name, so the lookahead after the group is what decides.
+        if (b.getTokenType() == LPAREN && receiverAhead(b)) {
             PsiBuilder.Marker r = b.mark();
             b.advanceLexer();
             while (!b.eof() && b.getTokenType() != RPAREN) b.advanceLexer();
             expect(b, RPAREN, "expected ')'");
             r.done(RECEIVER);
         }
-        if (b.getTokenType() == IDENTIFIER) {
+        // A literal has no name: `func(w io.Writer) (n int32) { ... }`. Demanding
+        // a name here marked every closure in the tree as an error.
+        boolean literal = b.getTokenType() != IDENTIFIER;
+        if (!literal) {
             PsiBuilder.Marker n = b.mark();
             b.advanceLexer();
             n.done(NAME_DECL);
-        } else {
-            b.error("expected function name");
         }
         if (b.getTokenType() == LPAREN) {
             parseParams(b);
@@ -225,7 +228,28 @@ public final class MoxieParser implements PsiParser {
         } else {
             b.error("expected '{'");
         }
-        m.done(FUNC_DECL);
+        m.done(literal ? FUNC_LIT : FUNC_DECL);
+    }
+
+    /**
+     * True when the parenthesis at the cursor closes and an identifier follows:
+     * that is a receiver group with the function name after it. `func(a int32)`
+     * is a parameter list, because what follows the group is a result list or a
+     * brace.
+     */
+    private boolean receiverAhead(PsiBuilder b) {
+        int depth = 0;
+        for (int i = 0; i < 256; i++) {
+            IElementType t = b.rawLookup(i);
+            if (t == null) return false;
+            if (t == LPAREN) {
+                depth++;
+            } else if (t == RPAREN) {
+                depth--;
+                if (depth == 0) return b.rawLookup(i + 1) == IDENTIFIER;
+            }
+        }
+        return false;
     }
 
     /**

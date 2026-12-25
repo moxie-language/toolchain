@@ -21,6 +21,7 @@ public final class MoxieElementTypes {
     public static final IElementType ENUM_ENTRY = type("ENUM_ENTRY");
     public static final IElementType VALUE_SPEC = type("VALUE_SPEC");
     public static final IElementType FUNC_DECL = type("FUNC_DECL");
+    public static final IElementType FUNC_LIT = type("FUNC_LIT");
     public static final IElementType FUNC_SIG = type("FUNC_SIG");
     public static final IElementType RECEIVER = type("RECEIVER");
     public static final IElementType PARAM_LIST = type("PARAM_LIST");
