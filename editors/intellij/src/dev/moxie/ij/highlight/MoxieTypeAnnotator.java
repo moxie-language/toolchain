@@ -133,12 +133,22 @@ public final class MoxieTypeAnnotator implements Annotator {
                 || decl.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
             return false;
         }
+        // The name sits in a TYPE_SPEC (ENUM_SPEC) inside the declaration, not
+        // directly under it: `type headerError struct{...}` is TYPE_DECL ->
+        // TYPE_SPEC -> NAME_DECL. Looking only at the parent coloured every
+        // reference and none of the declarations.
         PsiElement owner = decl.getParent();
-        if (owner == null || owner.getNode() == null) {
-            return false;
+        for (int i = 0; i < 3 && owner != null; i++) {
+            if (owner.getNode() == null) {
+                return false;
+            }
+            IElementType type = owner.getNode().getElementType();
+            if (type == MoxieElementTypes.TYPE_DECL || type == MoxieElementTypes.ENUM_DECL) {
+                return true;
+            }
+            owner = owner.getParent();
         }
-        IElementType type = owner.getNode().getElementType();
-        return type == MoxieElementTypes.TYPE_DECL || type == MoxieElementTypes.ENUM_DECL;
+        return false;
     }
 
     /**
