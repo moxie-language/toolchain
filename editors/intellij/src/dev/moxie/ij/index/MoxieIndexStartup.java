@@ -18,5 +18,17 @@ public final class MoxieIndexStartup implements StartupActivity.Background {
         if (index != null) {
             index.warmUp();
         }
+        // A dumb-aware annotator paints while the platform indexes, and that pass is
+        // discarded when indexing ends - the file was coloured and then went back to
+        // the lexer's colours. One restart once the project is smart puts the
+        // annotations back on top and they stay there.
+        com.intellij.openapi.project.DumbService.getInstance(project).runWhenSmart(() ->
+                com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
+                    com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
+                            com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
+                    if (analyzer != null) {
+                        analyzer.restart();
+                    }
+                }));
     }
 }

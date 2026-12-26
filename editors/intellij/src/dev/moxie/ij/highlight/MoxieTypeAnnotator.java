@@ -42,6 +42,9 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             TextAttributesKey.createTextAttributesKey("MOXIE_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
 
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
+    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> VISITS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
     private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
     private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
@@ -58,6 +61,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         String text = element.getText();
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
+        }
+        if (file.getVirtualFile() != null) {
+            java.util.concurrent.atomic.AtomicInteger n =
+                    VISITS.computeIfAbsent(file.getVirtualFile().getPath(),
+                            k -> new java.util.concurrent.atomic.AtomicInteger());
+            int count = n.incrementAndGet();
+            if (count == 1 || count % 200 == 0) {
+                System.err.println("DBG-visit " + file.getVirtualFile().getPath()
+                        + " n=" + count + " at=" + element.getTextRange().getStartOffset());
+            }
         }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
         // function or a type: the colon decides it, before any other rule. The
