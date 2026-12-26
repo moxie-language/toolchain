@@ -59,6 +59,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
+        // A field's own name is plain. Without this, `F` in
+        // `F, E, W, I, D, T LevelPrinter` resolved to the TYPE `F` and drew as a type
+        // while the five names beside it stayed plain.
+        PsiElement decl = element.getParent();
+        if (decl != null && decl.getNode() != null
+                && decl.getNode().getElementType() == MoxieElementTypes.NAME_DECL
+                && decl.getParent() != null && decl.getParent().getNode() != null
+                && decl.getParent().getNode().getElementType() == MoxieElementTypes.FIELD) {
+            return;
+        }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
         // function or a type: the colon decides it, before any other rule. The
         // character after the name is read from the document, because the colon is
