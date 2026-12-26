@@ -93,15 +93,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         }
         Model model = colours(file);
         int offset = element.getTextRange().getStartOffset();
-        if (model.undefined.contains(offset)) {
-            holder.newAnnotation(HighlightSeverity.ERROR,
-                            "undefined: " + element.getText())
-                    .range(element.getTextRange())
-                    .create();
-            return;
-        }
         TextAttributesKey key = model.colours.get(offset);
         if (key == null) {
+            // Decided live: a cached answer outlived the index that should have changed
+            // it, so a name stayed squiggled after the package it belongs to was scanned.
+            if (isUndefined(element)) {
+                holder.newAnnotation(HighlightSeverity.ERROR,
+                                "undefined: " + element.getText())
+                        .range(element.getTextRange())
+                        .create();
+            }
             return;
         }
         holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
@@ -112,10 +113,9 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
 
     private static final Key<CachedValue<Model>> COLOURS = Key.create("moxie.colours");
 
-    /** The colours of a file and the names in it that nothing defines. */
+    /** The colours of a file. Undefined names are decided live, not cached. */
     private static final class Model {
         final java.util.Map<Integer, TextAttributesKey> colours = new java.util.HashMap<>();
-        final java.util.Set<Integer> undefined = new java.util.HashSet<>();
     }
 
     /**
@@ -142,9 +142,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             TextAttributesKey key = decide(element);
             if (key != null) {
                 model.colours.put(offset, key);
-            }
-            if (isUndefined(element)) {
-                model.undefined.add(offset);
             }
         }
         return model;
@@ -198,7 +195,11 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (idx == null) {
             return false;
         }
-        idx.decls(dirOf(file));
+        if (idx.decls(dirOf(file)).isEmpty()) {
+            // The package has not been scanned yet: every name in it would look undefined,
+            // which is exactly the storm this check caused on first open.
+            return false;
+        }
         if (idx.find(dirOf(file), text) != null) {
             return false;
         }
