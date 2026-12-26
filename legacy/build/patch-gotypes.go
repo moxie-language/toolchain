@@ -83,6 +83,8 @@ func main() {
 	patchPtrRecvMethodSet(dstDir)
 	patchArrayCapNegative(dstDir)
 	patchRangeIndexType(dstDir)
+	patchPushStringElement(dstDir)
+	patchNamedTypeAssignability(dstDir)
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
 	patchPutBuiltin(dstDir)
@@ -1060,5 +1062,74 @@ func patchRangeIndexType(dir string) {
 	src = mustReplace(f, src,
 		"\tcase *Slice:\n\t\treturn Typ[Int], typ.elem, \"\", true",
 		"\tcase *Slice:\n\t\treturn Typ[Int32], typ.elem, \"\", true")
+	mustWrite(f, src)
+}
+
+// patchPushStringElement lets push append a string onto a string.
+//
+// A string is a []byte in Moxie, so the slice path types the element as byte and
+// `push(s, ",")` was rejected. A string receiver takes the []byte branch below, whose
+// signature is `func(S, ...byte)`; one signature cannot say "byte or string", so the
+// arguments are judged here and the original error is produced when neither holds.
+func patchPushStringElement(dir string) {
+	f := filepath.Join(dir, "builtins.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t\t} else if isString(args[0].typ) {\n"+
+			"\t\t\t// string=[]byte: allow []byte via string\n"+
+			"\t\t\tsig = makeSig(args[0].typ, args[0].typ, NewSlice(universeByte))\n"+
+			"\t\t\tsig.variadic = true\n"+
+			"\t\t\tcheck.arguments(call, sig, nil, nil, args, nil)",
+		"\t\t} else if isString(args[0].typ) {\n"+
+			"\t\t\t// Moxie: a string is its bytes, so a string and a byte are both valid\n"+
+			"\t\t\t// elements to push onto one.\n"+
+			"\t\t\tok := true\n"+
+			"\t\t\tfor i := 1; i < nargs; i++ {\n"+
+			"\t\t\t\ta := args[i]\n"+
+			"\t\t\t\tb, isBasic := under(a.typ).(*Basic)\n"+
+			"\t\t\t\tif !(isString(a.typ) || (isBasic && b.kind == Byte)) {\n"+
+			"\t\t\t\t\tok = false\n"+
+			"\t\t\t\t}\n"+
+			"\t\t\t}\n"+
+			"\t\t\tif ok {\n"+
+			"\t\t\t\tx.mode = value\n"+
+			"\t\t\t\tx.typ = args[0].typ\n"+
+			"\t\t\t} else {\n"+
+			"\t\t\t\tsig = makeSig(args[0].typ, args[0].typ, NewSlice(universeByte))\n"+
+			"\t\t\t\tsig.variadic = true\n"+
+			"\t\t\t\tcheck.arguments(call, sig, nil, nil, args, nil)\n"+
+			"\t\t\t\tx.mode = value\n"+
+			"\t\t\t\tx.typ = args[0].typ\n"+
+			"\t\t\t}")
+	mustWrite(f, src)
+}
+
+// patchNamedTypeAssignability makes a value assignable to a named type with the same
+// underlying type.
+//
+// Moxie has no int and no implicit widening, so a name over a builtin type is a name for a
+// width, not a new kind of value: `Level = level` where Level is LogLevel and level is int32
+// is the same 32-bit integer, and a range key (int32) passed to a LogLevel parameter is the
+// same key. Go keeps the types distinct and demands a conversion; Moxie's types carry no
+// extra invariant, so the conversion would be noise.
+func patchNamedTypeAssignability(dir string) {
+	f := filepath.Join(dir, "operand.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t// x's type is identical to T\n"+
+			"\tif Identical(V, T) {\n"+
+			"\t\treturn true, 0\n"+
+			"\t}",
+		"\t// x's type is identical to T\n"+
+			"\tif Identical(V, T) {\n"+
+			"\t\treturn true, 0\n"+
+			"\t}\n"+
+			"\n"+
+			"\t// Moxie: a named type over a builtin is transparent for assignment.\n"+
+			"\tif _, okV := under(V).(*Basic); okV {\n"+
+			"\t\tif _, okT := under(T).(*Basic); okT && Identical(under(V), under(T)) {\n"+
+			"\t\t\treturn true, 0\n"+
+			"\t\t}\n"+
+			"\t}")
 	mustWrite(f, src)
 }
