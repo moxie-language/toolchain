@@ -894,27 +894,25 @@ codecSeenIdxStart = 256
 // MOXIE_CODEC_SEEN_INDEX at startup and calls SetCodecSeenIndex.
 type codecSeenIdxFlag struct{ on bool; verify bool }
 
-// The storage is a package VALUE and the pointer to it is a static address.
-// The runtime's own initialisers run before initDomain (see
-// runtime.ensureDomainVars), so a binding that ALLOCATES here - and
-// `&codecSeenIdxFlag{}` does - panics with "alloc: domainRoot not initialized"
-// before the first instruction of any program a stage4-built compiler produces.
-// A field write through a pointer is still what keeps SetCodecSeenIndex legal
-// under the no-package-writes rule.
+// The storage is a package VALUE, and each accessor takes its address locally.
+// A binding that ALLOCATES here - and `&codecSeenIdxFlag{}` does - panics with
+// "alloc: domainRoot not initialized", because the runtime's own initialisers run
+// before initDomain (see runtime.ensureDomainVars). Taking the address inside the
+// accessor also keeps the field write legal under the no-package-writes rule: the
+// write goes through a local pointer, not through the package variable.
 codecSeenIdxState codecSeenIdxFlag
-codecSeenIdxStatePtr = &codecSeenIdxState
 
 // SetCodecSeenIndex turns the address index on or off. It must be called before
 // the first encode; the index is chosen per seen set at codecSeenInit.
-func SetCodecSeenIndex(on bool) { codecSeenIdxStatePtr.on = on }
+func SetCodecSeenIndex(on bool) { p := &codecSeenIdxState; p.on = on }
 
-func codecSeenIdxOn() (on bool) { return codecSeenIdxStatePtr.on }
+func codecSeenIdxOn() (on bool) { p := &codecSeenIdxState; return p.on }
 
 // SetCodecSeenVerify makes every indexed lookup compare its answer with the
 // linear scan and report a difference. It is how the index is tested where it
 // matters - inside the compiler on the graphs that only it produces - and it is
 // ruinously slow, so it is a diagnostic and not a mode.
-func SetCodecSeenVerify(on bool) { codecSeenIdxStatePtr.verify = on }
+func SetCodecSeenVerify(on bool) { p := &codecSeenIdxState; p.verify = on }
 
 codecSeenHitDiff int32
 
@@ -1065,7 +1063,7 @@ func codecSeenLookup(
 				(best < 0 || e < best) { best = e }
 		}
 		if best >= 0 {
-			if codecSeenIdxStatePtr.verify {
+			if codecSeenIdxState.verify {
 				lin := codecSeenLinear(ss, p, sz)
 				if lin != best && codecSeenHitDiff < 20 {
 					codecSeenHitDiff++
@@ -1078,7 +1076,7 @@ func codecSeenLookup(
 			}
 			return best
 		}
-		if codecSeenIdxStatePtr.verify && codecSeenHitDiff < 20 {
+		if codecSeenIdxState.verify && codecSeenHitDiff < 20 {
 			if lin := codecSeenLinear(ss, p, sz); lin >= 0 {
 				codecSeenHitDiff++
 				printstring("IDX-MISS2 lin=")
