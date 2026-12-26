@@ -146,12 +146,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             return;
         }
         if (isPackageQualifier(element, file)) {
-            // A package identifier draws as a type, as it does in the Go scheme:
-            // `fmt` in `fmt.Sprint` and `io` in `io.Writer`.
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .textAttributes(TYPE_NAME)
-                    .create();
+            // A package name is plain: it is a name like any other global, and the Go
+            // scheme's choice to draw it as a type is not a reason to.
             return;
         }
         if (isScopedReference(element, text)) {

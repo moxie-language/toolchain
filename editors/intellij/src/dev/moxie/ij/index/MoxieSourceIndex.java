@@ -182,7 +182,23 @@ public final class MoxieSourceIndex implements DumbAware {
         if (project != null && project.getBasePath() != null) {
             File dir = new File(project.getBasePath());
             for (int i = 0; i < 4 && dir != null; i++) {
-                roots.add(dir.getPath());
+                // Only a directory that looks like a Moxie tree: without this the walk
+                // climbs into $HOME and indexes every source file on the machine.
+                if (isTree(dir)) {
+                    roots.add(dir.getPath());
+                }
+                // A sibling checkout: the toolchain usually sits beside the project
+                // that uses it (`~/moxie/git.smesh.lol/moxie` next to morly).
+                File[] siblings = dir.listFiles();
+                if (siblings != null) {
+                    int added = 0;
+                    for (File sibling : siblings) {
+                        if (added < 30 && sibling.isDirectory() && isTree(sibling)) {
+                            roots.add(sibling.getPath());
+                            added++;
+                        }
+                    }
+                }
                 dir = dir.getParentFile();
             }
         }
@@ -501,6 +517,12 @@ public final class MoxieSourceIndex implements DumbAware {
             return null;
         }
         Map<String, String> known = qualifierDirs();
+        if (known == null) {
+            // Not built yet: start it and answer nothing this pass. The daemon
+            // restarts when it lands, so the file repaints with the answer.
+            buildQualifierIndexAsync();
+            return null;
+        }
         return known.get(name);
     }
 
@@ -511,17 +533,15 @@ public final class MoxieSourceIndex implements DumbAware {
      * pass has the table.
      */
     private Map<String, String> qualifierDirs() {
-        Map<String, String> known = qualifierIndex;
-        return known == null ? java.util.Collections.emptyMap() : known;
+        return qualifierIndex;
     }
 
-    /** Builds the package-name table and the daemon's attention when it lands. */
-    public void warmUp() {
+    /** Builds the package-name table off the annotator thread, once. */
+    private void buildQualifierIndexAsync() {
+        if (!walking.compareAndSet(false, true)) {
+            return;
+        }
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            if (!walking.compareAndSet(false, true)) {
-                return;
-            }
-            long started = System.currentTimeMillis();
             Map<String, String> built = new HashMap<>();
             for (String root : roots()) {
                 for (String sub : new String[]{"/src", "/pkg", ""}) {
@@ -529,10 +549,30 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
             }
             qualifierIndex = built;
-            System.err.println("DBG-index dirs=" + built.size()
-                    + " ms=" + (System.currentTimeMillis() - started));
+            System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt"));
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
+                if (project != null) {
+                    com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
+                            com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
+                    if (analyzer != null) {
+                        analyzer.restart();
+                    }
+                }
+            });
         });
     }
+
+    /** Builds the package-name table and the daemon's attention when it lands. */
+    public void warmUp() {
+        buildQualifierIndexAsync();
+    }
+
+    private static boolean isTree(File dir) {
+        return new File(dir, "src").isDirectory() || new File(dir, "MANIFEST").isFile();
+    }
+
+    /** Guards the walk: a root that is far too large is abandoned, not indexed. */
+    private static final int MAX_DIRS = 20000;
 
     private static void walk(File dir, Map<String, String> into, int depth) {
         if (dir == null || depth > 6 || !dir.isDirectory()) {
@@ -543,6 +583,9 @@ public final class MoxieSourceIndex implements DumbAware {
         // Go's, not Moxie's - and a build tree holds stale copies of everything.
         if (depth > 0 && (base.equals("legacy") || base.equals("editors") || base.equals("docs")
                 || base.equals("tests") || base.equals("vendor") || base.startsWith("."))) {
+            return;
+        }
+        if (into.size() > MAX_DIRS * 4) {
             return;
         }
         File[] files = dir.listFiles();
