@@ -23,8 +23,13 @@ import static com.intellij.openapi.editor.colors.TextAttributesKey.createTextAtt
 public final class MoxieSyntaxHighlighter extends SyntaxHighlighterBase {
     public static final TextAttributesKey KEYWORD =
             createTextAttributesKey("MOXIE_KEYWORD", DefaultLanguageHighlighterColors.KEYWORD);
+    // A builtin type takes the string-literal colour, upright - the Go scheme's
+    // choice. PREDEFINED_SYMBOL is italic there and meant for something else.
     public static final TextAttributesKey BUILTIN =
-            createTextAttributesKey("MOXIE_BUILTIN", DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL);
+            createTextAttributesKey("MOXIE_BUILTIN", DefaultLanguageHighlighterColors.STRING);
+    // Parameters and package-scope bindings: the Go scheme's rust red.
+    public static final TextAttributesKey CONSTANT =
+            createTextAttributesKey("MOXIE_CONSTANT", DefaultLanguageHighlighterColors.CONSTANT);
     public static final TextAttributesKey IDENTIFIER =
             createTextAttributesKey("MOXIE_IDENTIFIER", DefaultLanguageHighlighterColors.IDENTIFIER);
     public static final TextAttributesKey NUMBER =

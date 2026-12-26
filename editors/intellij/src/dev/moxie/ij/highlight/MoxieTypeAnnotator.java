@@ -43,6 +43,7 @@ public final class MoxieTypeAnnotator implements Annotator {
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
     private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
     private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
+    private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
 
     @Override
     public void annotate(@NotNull PsiElement element, @NotNull AnnotationHolder holder) {
@@ -62,6 +63,25 @@ public final class MoxieTypeAnnotator implements Annotator {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
                     .textAttributes(TYPE_NAME)
+                    .create();
+            return;
+        }
+        if (isPackageQualifier(element, file)) {
+            // A package identifier draws as a type, as it does in the Go scheme:
+            // `fmt` in `fmt.Sprint` and `io` in `io.Writer`.
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                    .range(element.getTextRange())
+                    .textAttributes(TYPE_NAME)
+                    .create();
+            return;
+        }
+        if (isParameter(element) || isPackageBinding(element, file)) {
+            // Parameters and package-scope bindings are the Go scheme's rust red,
+            // and in Moxie that is every package identifier that is not a
+            // function or a type.
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                    .range(element.getTextRange())
+                    .enforcedTextAttributes(constantAttributes())
                     .create();
             return;
         }
@@ -124,6 +144,67 @@ public final class MoxieTypeAnnotator implements Annotator {
         PsiElement next = nextSignificant(element);
         return next != null && next.getNode() != null
                 && next.getNode().getElementType() == MoxieTokens.LPAREN;
+    }
+
+    /** The Go scheme's constant colour: rust red, upright. */
+    private static com.intellij.openapi.editor.markup.TextAttributes constantAttributes() {
+        com.intellij.openapi.editor.markup.TextAttributes base =
+                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
+                        .getGlobalScheme()
+                        .getAttributes(DefaultLanguageHighlighterColors.CONSTANT);
+        com.intellij.openapi.editor.markup.TextAttributes attrs =
+                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
+        attrs.setFontType(java.awt.Font.PLAIN);
+        return attrs;
+    }
+
+    /** True for an imported package used as a qualifier: `fmt` in `fmt.X`. */
+    private static boolean isPackageQualifier(PsiElement element, PsiFile file) {
+        PsiElement next = nextSignificant(element);
+        if (next == null || next.getNode() == null || !".".equals(next.getText())) {
+            return false;
+        }
+        return importedPackages(file).contains(element.getText());
+    }
+
+    /** True for a parameter's name: it sits inside a PARAM node. */
+    private static boolean isParameter(PsiElement element) {
+        if (element.getNode() == null
+                || element.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
+            return false;
+        }
+        for (PsiElement p = element.getParent(); p != null; p = p.getParent()) {
+            if (p.getNode() == null) return false;
+            IElementType t = p.getNode().getElementType();
+            if (t == MoxieElementTypes.PARAM) return true;
+            if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.BLOCK) return false;
+        }
+        return false;
+    }
+
+    /** True for a package-scope binding: `Names = ...`, `ErrUnsupported error`. */
+    private static boolean isPackageBinding(PsiElement element, PsiFile file) {
+        return packageBindings(file).contains(element.getText());
+    }
+
+    private static Set<String> packageBindings(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, BINDINGS, () -> {
+            Set<String> names = new HashSet<>();
+            for (PsiElement decl : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
+                if (decl.getNode() == null) continue;
+                if (decl.getNode().getElementType() != MoxieElementTypes.VALUE_SPEC) continue;
+                PsiElement child = decl.getFirstChild();
+                while (child != null) {
+                    if (child.getNode() != null
+                            && child.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+                        names.add(child.getText());
+                        break;
+                    }
+                    child = child.getNextSibling();
+                }
+            }
+            return CachedValueProvider.Result.create(names, file);
+        });
     }
 
     /** The builtin colour, upright: no italic on every call in the file. */
