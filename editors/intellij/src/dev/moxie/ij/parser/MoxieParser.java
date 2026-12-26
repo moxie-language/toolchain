@@ -55,11 +55,50 @@ public final class MoxieParser implements PsiParser {
                 parseEnum(b);
             } else if (b.getTokenType() == IDENTIFIER && typedBindingAhead(b)) {
                 parseTypedBinding(b);
+            } else if (b.getTokenType() == IDENTIFIER && lookAhead(b, 1) == ASSIGN) {
+                parseBinding(b);
             } else {
                 // Stray token at top level: consume it as an error so the next
                 // declaration still parses.
                 b.advanceLexer();
             }
+        }
+    }
+
+    /**
+     * Parses `name = value`. The value's own type is a type: in
+     * `LevelSpecs = []LevelSpec{{...}}` the `LevelSpec` inside the brackets is
+     * a type position, and leaving it unparsed made it plain text.
+     */
+    private void parseBinding(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        PsiBuilder.Marker n = b.mark();
+        b.advanceLexer();
+        n.done(NAME_DECL);
+        if (b.getTokenType() == ASSIGN) {
+            b.advanceLexer();
+            parseValueType(b);
+        }
+        while (!b.eof() && !newlineAhead(b, 1) && b.getTokenType() != SEMI) {
+            b.advanceLexer();
+        }
+        m.done(MoxieElementTypes.VALUE_SPEC);
+    }
+
+    /**
+     * Marks the type at the head of a composite literal value - `[]T{a}`, `[N]T{a}`,
+     * `map[K]V{a}`, `T{a}` - and leaves the braces and their contents alone.
+     */
+    private void parseValueType(PsiBuilder b) {
+        IElementType t = b.getTokenType();
+        if (t == LBRACK || t == MAP) {
+            parseType(b);
+            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+            return;
+        }
+        if (isTypeStart(t) && (lookAhead(b, 1) == LBRACE || lookAhead(b, 1) == LBRACK)) {
+            parseType(b);
+            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
         }
     }
 
@@ -641,6 +680,29 @@ public final class MoxieParser implements PsiParser {
         expect(b, LBRACE, "expected '{'");
         while (!b.eof() && b.getTokenType() != RBRACE) {
             PsiBuilder.Marker f = b.mark();
+            // A field may carry several names and one type: `F, E, W, I, D, T
+            // LevelPrinter`. Each name is a NAME_DECL; without this branch the
+            // first one is read as an embedded type and every name in the run
+            // draws as a type.
+            if (b.getTokenType() == IDENTIFIER && !newlineAhead(b, 1) && lookAhead(b, 1) == COMMA) {
+                while (b.getTokenType() == IDENTIFIER) {
+                    PsiBuilder.Marker n = b.mark();
+                    b.advanceLexer();
+                    n.done(NAME_DECL);
+                    if (b.getTokenType() == COMMA) {
+                        b.advanceLexer();
+                    } else {
+                        break;
+                    }
+                }
+                if (b.getTokenType() != RBRACE && b.getTokenType() != STRING_LITERAL) {
+                    parseType(b);
+                }
+                if (b.getTokenType() == STRING_LITERAL) b.advanceLexer();
+                f.done(FIELD);
+                if (b.getTokenType() == SEMI) b.advanceLexer();
+                continue;
+            }
             while (nameThenTypeSameLine(b)) {
                 PsiBuilder.Marker n = b.mark();
                 b.advanceLexer();
