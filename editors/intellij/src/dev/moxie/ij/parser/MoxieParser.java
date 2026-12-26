@@ -603,9 +603,20 @@ public final class MoxieParser implements PsiParser {
         if (t == FUNC) {
             b.advanceLexer();
             if (b.getTokenType() == LPAREN) {
-                skipBalanced(b, LPAREN, RPAREN);
+                // Real parameters, not a skipped group: `func(a ...Stringer)`
+                // has a parameter name whose type is Stringer, and skipping the
+                // group made every token in it a bare child of the TYPE_EXPR,
+                // which is how a parameter name ended up coloured as a type.
+                parseParams(b);
             }
-            parseResults(b);
+            // A func type states its results in parentheses, so nothing else
+            // may be read as one. Without this the next entry of a grouped
+            // `type` block was a named result of the previous line:
+            // `Err func(...)` followed by `LevelPrinter struct{...}` made
+            // LevelPrinter a result, and it lost its type colour.
+            if (b.getTokenType() == LPAREN) {
+                parseResults(b);
+            }
             return;
         }
         if (t == STRUCT) {
