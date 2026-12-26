@@ -27,6 +27,11 @@ public final class MoxieSyntaxHighlighter extends SyntaxHighlighterBase {
     // choice. PREDEFINED_SYMBOL is italic there and meant for something else.
     public static final TextAttributesKey BUILTIN =
             createTextAttributesKey("MOXIE_BUILTIN", DefaultLanguageHighlighterColors.STRING);
+    // A function call or reference. The key's fallback is the scheme's predefined
+    // symbol, which is the blue GoLand uses for a builtin name - the platform then
+    // resolves the chain itself, which an enforced copy cannot do.
+    public static final TextAttributesKey FUNCTION =
+            createTextAttributesKey("MOXIE_FUNCTION", DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL);
     // Parameters and package-scope bindings: the Go scheme's rust red.
     public static final TextAttributesKey CONSTANT =
             createTextAttributesKey("MOXIE_CONSTANT", DefaultLanguageHighlighterColors.CONSTANT);

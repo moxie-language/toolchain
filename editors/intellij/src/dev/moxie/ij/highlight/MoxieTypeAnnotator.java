@@ -63,8 +63,12 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // function or a type: the colon decides it, before any other rule. The
         // character after the name is read from the document, because the colon is
         // not reliably a PSI sibling of the name inside a statement.
-        CharSequence document = PsiDocumentManager.getInstance(file.getProject()).getDocument(file).getCharsSequence()
-                ; if (document == null) { document = file.getViewProvider().getContents(); }
+        com.intellij.openapi.editor.Document doc =
+                PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+        CharSequence document = doc != null ? doc.getCharsSequence() : file.getText();
+        if (document == null) {
+            return;
+        }
         int after = element.getTextRange().getEndOffset();
         while (after < document.length() && Character.isWhitespace(document.charAt(after))) {
             after++;
@@ -88,7 +92,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 case FUNC:
                     holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                             .range(element.getTextRange())
-                            .enforcedTextAttributes(functionAttributes())
+                            .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
                             .create();
                     return;
                 case BINDING:
@@ -132,7 +136,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             // suits a type keyword and not every call in a file.
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
-                    .enforcedTextAttributes(functionAttributes())
+                    .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
                     .create();
         }
     }
@@ -204,36 +208,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                         .getAttributes(DefaultLanguageHighlighterColors.CONSTANT);
         com.intellij.openapi.editor.markup.TextAttributes attrs =
                 base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
-        attrs.setFontType(java.awt.Font.PLAIN);
-        return attrs;
-    }
-
-    /**
-     * A function's colour: the scheme's predefined-symbol entry, upright, falling
-     * back down the chain when a theme leaves the entry without a foreground. A
-     * cloned attribute with no foreground paints as plain text, which is why calls
-     * lost their colour when this simply copied the first entry it found.
-     */
-    private static com.intellij.openapi.editor.markup.TextAttributes functionAttributes() {
-        com.intellij.openapi.editor.colors.EditorColorsScheme scheme =
-                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().getGlobalScheme();
-        com.intellij.openapi.editor.markup.TextAttributes base = null;
-        for (com.intellij.openapi.editor.colors.TextAttributesKey key : new com.intellij.openapi.editor.colors.TextAttributesKey[]{
-                DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL,
-                DefaultLanguageHighlighterColors.FUNCTION_DECLARATION,
-                DefaultLanguageHighlighterColors.STATIC_METHOD,
-                DefaultLanguageHighlighterColors.KEYWORD}) {
-            com.intellij.openapi.editor.markup.TextAttributes candidate = scheme.getAttributes(key);
-            if (candidate != null && candidate.getForegroundColor() != null) {
-                base = candidate;
-                break;
-            }
-        }
-        com.intellij.openapi.editor.markup.TextAttributes attrs =
-                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
-        if (attrs.getForegroundColor() == null) {
-            attrs.setForegroundColor(scheme.getDefaultForeground());
-        }
         attrs.setFontType(java.awt.Font.PLAIN);
         return attrs;
     }
