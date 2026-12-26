@@ -2,6 +2,7 @@ package dev.moxie.ij.index;
 
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
+import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.PsiTreeUtil;
 import dev.moxie.ij.psi.MoxieElementTypes;
 import org.jetbrains.annotations.Nullable;
@@ -128,17 +129,63 @@ public final class MoxieResolver {
         if (file == null) {
             return null;
         }
+        // A parameter or named result: its PARAM/RESULT node names one identifier and
+        // then its type. This is structural, so a name that also appears in a comment
+        // or inside a longer word cannot be mistaken for a declaration.
+        PsiElement func = element.getParent();
+        while (func != null && (func.getNode() == null
+                || func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL)) {
+            func = func.getParent();
+        }
+        if (func == null) {
+            return null;
+        }
+        for (PsiElement decl : PsiTreeUtil.findChildrenOfType(func, PsiElement.class)) {
+            if (decl.getNode() == null) {
+                continue;
+            }
+            IElementType kind = decl.getNode().getElementType();
+            if (kind != MoxieElementTypes.PARAM && kind != MoxieElementTypes.RESULT) {
+                continue;
+            }
+            int nameEnd = -1;
+            for (PsiElement leaf : PsiTreeUtil.findChildrenOfType(decl, PsiElement.class)) {
+                if (leaf.getNode() == null) {
+                    continue;
+                }
+                if (leaf.getNode().getElementType() == MoxieElementTypes.NAME_DECL
+                        && name.equals(leaf.getText())) {
+                    nameEnd = leaf.getTextRange().getEndOffset();
+                    break;
+                }
+            }
+            if (nameEnd < 0) {
+                continue;
+            }
+            // The type is the first identifier AFTER the declared name: the name is
+            // itself an identifier leaf inside NAME_DECL, so a plain traversal order
+            // returns the name and not its type.
+            for (PsiElement leaf : PsiTreeUtil.findChildrenOfType(decl, PsiElement.class)) {
+                if (leaf.getNode() == null
+                        || leaf.getNode().getElementType() != dev.moxie.ij.lexer.MoxieTokens.IDENTIFIER
+                        || leaf.getTextRange().getStartOffset() < nameEnd) {
+                    continue;
+                }
+                return leaf.getText();
+            }
+        }
+        return localTypeFromAssignment(file, element, name);
+    }
+
+    /** `l := &Log{}` inside a body: the declared type is the identifier after `&`. */
+    private static @Nullable String localTypeFromAssignment(PsiFile file, PsiElement element, String name) {
         java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\b" + java.util.regex.Pattern.quote(name)
-                        + "\\s*(?::=|=|,)?\\s*(?:\\*)?&?\\s*([A-Za-z_][A-Za-z0-9_]*)")
+                .compile("\\b" + java.util.regex.Pattern.quote(name) + "\\s*:=\\s*(?:&|\\*)?\\s*"
+                        + "([A-Za-z_][A-Za-z0-9_]*)")
                 .matcher(file.getText());
-        // Every match: the first `l` in the file may be a parameter in a signature
-        // rather than the declaration that introduces the value being read.
         while (m.find()) {
-            String type = m.group(1);
-            if (!type.equals("func") && !type.equals("var") && !type.equals("return")
-                    && !type.equals("if") && !type.equals("for") && !type.equals("range")) {
-                return type;
+            if (m.start() < element.getTextRange().getStartOffset()) {
+                return m.group(1);
             }
         }
         return null;

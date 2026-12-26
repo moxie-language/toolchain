@@ -228,11 +228,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             String dir = idx.dirOf(file.getVirtualFile());
             idx.decls(dir);
             String mt = new dev.moxie.ij.index.MoxieResolver(idx).memberType(element);
-            if ("Chk".equals(element.getText()) || "Err".equals(element.getText())) {
-                System.err.println("DBG-mem " + element.getText() + "@" + element.getTextRange().getStartOffset()
-                        + " dir=" + dir + " decls=" + (dir == null ? -1 : idx.decls(dir).size())
-                        + " type=" + mt + " isFunc=" + idx.isFuncType(mt));
-            }
             return idx.isFuncType(mt);
         }
         return isCall(element) || declaredFunctions(file).contains(element.getText());
