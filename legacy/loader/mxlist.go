@@ -47,6 +47,15 @@ func mxListPackagesImpl(config *compileopts.Config, goroot string, inputPkg stri
 	if err != nil {
 		return nil, fmt.Errorf("mxlist: %w", err)
 	}
+	if modPath == "" {
+		// No module file: the MANIFEST's `repo` line names this tree's own
+		// repository root, which is what makes an absolute self-import resolve
+		// inside the tree instead of through $MOXIEPATH.
+		if rp := readManifestRepoRoot(wd, goenv.Get("MOXIEROOT")); rp != "" {
+			modPath = rp
+			modDir = wd
+		}
+	}
 
 	// Modules are gone: imports resolve through the layout rules (the repository
 	// a package sits in, its vendor/ directory, and the installed-source cache)
@@ -656,7 +665,7 @@ func readManifestPins(buildDir, root string) map[string]string {
 		if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line == "repo (" {
+		if line == "require (" {
 			inBlock = true
 			continue
 		}
@@ -674,15 +683,12 @@ func readManifestPins(buildDir, root string) map[string]string {
 			// "source".
 			continue
 		}
-		if strings.HasPrefix(line, "require") && (line == "require" ||
-			strings.HasPrefix(line, "require ") || strings.HasPrefix(line, "require (")) {
-			// The pin keyword is `repo`; say so rather than silently resolving
-			// no pins at all.
-			fmt.Fprintf(os.Stderr, "MANIFEST: `require` is now `repo`, in %s\n", filepath.Join(buildDir, "MANIFEST"))
+		if strings.HasPrefix(line, "repo ") {
+			// The repository root of this tree, read by readManifestRepoRoot.
 			continue
 		}
-		if strings.HasPrefix(line, "repo ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "repo"))
+		if strings.HasPrefix(line, "require ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "require"))
 		} else if !inBlock {
 			continue
 		}
@@ -697,6 +703,35 @@ func readManifestPins(buildDir, root string) map[string]string {
 		pins[f[0]] = ref
 	}
 	return pins
+}
+
+// readManifestRepoRoot returns the `repo <path>` line from the build root's
+// MANIFEST, or MOXIEROOT's: the repository root this tree is addressed under, so
+// a package below it is a path in this filesystem and not a fetch.
+func readManifestRepoRoot(buildDir, root string) string {
+	var data []byte
+	for _, dir := range []string{buildDir, root} {
+		if dir == "" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "MANIFEST"))
+		if err == nil {
+			data = b
+			break
+		}
+	}
+	if data == nil {
+		return ""
+	}
+	for _, raw := range strings.Split(string(data), "\n") {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "repo ") {
+			if p := strings.TrimSpace(strings.TrimPrefix(line, "repo")); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
 }
 
 // layoutRepoDir resolves a repository import path through the layout rules.

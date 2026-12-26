@@ -1588,8 +1588,8 @@ func fieldsOf(s string) (out strlist) {
 	return []string(out)
 }
 
-// readManifest returns the pins in ./MANIFEST: a `repo ( path ref )` block and
-// single `repo path ref` lines. A missing MANIFEST is empty, which means
+// readManifest returns the pins in ./MANIFEST: a `require ( path ref )` block
+// and single `require path ref` lines. A missing MANIFEST is empty, which means
 // "whatever is checked out".
 func readManifest() (entries []manifestEntry) {
 	data, ok := mxutil.ReadFile(manifestFilePath())
@@ -1597,10 +1597,10 @@ func readManifest() (entries []manifestEntry) {
 	return parseManifestText(string(data))
 }
 
-// parseManifestText parses a MANIFEST body: a `repo ( path ref )` block and
-// single `repo path ref` lines, plus the `source` line that names the git-http
-// server. A line is a pin, nothing more: no module graph, no version solving, no
-// checksums.
+// parseManifestText parses a MANIFEST body: a `require ( path ref )` block and
+// single `require path ref` lines, plus `source` (the git-http server) and `repo`
+// (this tree's own repository root). A pin is one line: no module graph, no
+// version solving, no checksums.
 func parseManifestText(data string) (entries []manifestEntry) {
 	inBlock := false
 	for _, raw := range mxutil.SplitLines(data) {
@@ -1608,7 +1608,7 @@ func parseManifestText(data string) (entries []manifestEntry) {
 		if line == "" ||
 			mxutil.HasPrefix(line, "//") ||
 			mxutil.HasPrefix(line, "#") { continue }
-		if line == "repo (" {
+		if line == "require (" {
 			inBlock = true
 			continue
 		}
@@ -1621,17 +1621,14 @@ func parseManifestText(data string) (entries []manifestEntry) {
 			// here so it is never read as a repository called "source".
 			continue
 		}
-		if mxutil.HasPrefix(line, "require") &&
-			(mxutil.HasPrefix(line, "require ") || line == "require" ||
-				mxutil.HasPrefix(line, "require (")) {
-			// Refused rather than ignored: a MANIFEST that used the old keyword
-			// would otherwise resolve to zero pins and build whatever happened to
-			// be checked out, which is the silent fallback this file exists to
-			// prevent.
-			fatal("MANIFEST: `require` is now `repo` - rewrite the line as `repo <path> <ref>`")
-		}
 		if mxutil.HasPrefix(line, "repo ") {
-			line = mxutil.TrimSpace(line[5:])
+			// The repository root of THIS tree: `repo git.smesh.lol/morly` says
+			// packages in this filesystem are addressed under that prefix. It is
+			// not a pin and has no ref.
+			continue
+		}
+		if mxutil.HasPrefix(line, "require ") {
+			line = mxutil.TrimSpace(line[8:])
 		} else if !inBlock { continue }
 		f := fieldsOf(line)
 		if len(f) == 0 { continue }
@@ -1657,8 +1654,8 @@ func writeManifestEntry(repo string, ref string) {
 		growManifestEntries(&entries, manifestEntry{repo: repo, ref: ref})
 	}
 	var lines strlist
-	lines.add("# MANIFEST - repositories this build pins. Run `moxie get`")
-	lines.add("repo (")
+	lines.add("# MANIFEST - repository refs this build pins. Run `moxie get`")
+	lines.add("require (")
 	for _, e := range entries { lines.add("	" | e.repo | " " | e.ref) }
 	lines.add(")")
 	writeFile(manifestFilePath(), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
@@ -1859,12 +1856,29 @@ func resolvePinnedRepo(pkgPath string, repo string, ref string) (dir string) {
 	return mxutil.JoinPath(wt, pkgPath[len(repo) + 1:])
 }
 
+// buildDirNow is the working directory a build is rooted at.
+func buildDirNow() (d string) {
+	wd, err := os.Getwd()
+	if err != nil { return "" }
+	return wd
+}
+
 // resolveRemotePkg resolves a remote import path to a directory. A repo pinned
 // in the build root's MANIFEST is materialised as a worktree at
 // $MOXIEPATH/.refs/<repo>/<ref>, so the build reads exactly that commit and
 // never mutates the checkout a developer is editing. An unpinned repo uses the
 // checkout itself, fetching it when absent.
 func resolveRemotePkg(pkgPath string) (dir string) {
+	if root := manifestRepoRoot(); root != "" {
+		// Before any pin or fetch: a package under this tree's own repository
+		// root is in this filesystem. Resolving it remotely would compile a
+		// different copy of the code being edited.
+		if pkgPath == root { return buildDirNow() }
+		if mxutil.HasPrefix(pkgPath, root | "/") {
+			dir := mxutil.JoinPath(buildDirNow(), pkgPath[int32(len(root)) + 1:])
+			if len(listFiles(dir, ".mx")) > 0 { return dir }
+		}
+	}
 	repo := repoRootOf(pkgPath)
 	ref := manifestRef(repo)
 	if ref != "" {
@@ -1891,6 +1905,22 @@ func gitCapture(args []string, tmp string) (out string) {
 	os.Remove(tmp)
 	if !ok { return "" }
 	return mxutil.TrimSpace(string(data))
+}
+
+// manifestRepoRoot returns the path named by a `repo` line in the build root's
+// MANIFEST, or "" when there is none. It says this tree IS the repository at that
+// path, so a package under it is a path in this filesystem rather than something
+// to fetch: the internal reference a repository makes to its own packages.
+func manifestRepoRoot() (s string) {
+	data, ok := mxutil.ReadFile(manifestFilePath())
+	if !ok { return "" }
+	for _, raw := range mxutil.SplitLines(data) {
+		line := mxutil.TrimSpace(raw)
+		if !mxutil.HasPrefix(line, "repo ") { continue }
+		path := mxutil.TrimSpace(line[5:])
+		if path != "" { return path }
+	}
+	return ""
 }
 
 // manifestSourceURL returns the git-http base named by a `source` line in the
