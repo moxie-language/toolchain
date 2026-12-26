@@ -274,14 +274,17 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
 
     /** True for a parameter's name: it sits inside a PARAM node. */
     private static boolean isParameter(PsiElement element) {
-        if (element.getNode() == null
-                || element.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
+        // The annotator is handed the leaf token, never the NAME_DECL node, so the
+        // declaration has to be found above it: leaf -> NAME_DECL -> PARAM or RESULT.
+        PsiElement decl = element.getParent();
+        if (decl == null || decl.getNode() == null
+                || decl.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
             return false;
         }
-        for (PsiElement p = element.getParent(); p != null; p = p.getParent()) {
+        for (PsiElement p = decl.getParent(); p != null; p = p.getParent()) {
             if (p.getNode() == null) return false;
             IElementType t = p.getNode().getElementType();
-            if (t == MoxieElementTypes.PARAM) return true;
+            if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT) return true;
             if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.BLOCK) return false;
         }
         return false;
