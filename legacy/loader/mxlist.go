@@ -664,6 +664,16 @@ func readManifestPins(buildDir, root string) map[string]string {
 			inBlock = false
 			continue
 		}
+		if strings.HasPrefix(line, "source ") {
+			// The git-http source named by the build; configuration, not a pin.
+			continue
+		}
+		if strings.HasPrefix(line, "source ") {
+			// The git-http source a build names for itself: configuration, not
+			// a pin. Reading it as one would invent a repository called
+			// "source".
+			continue
+		}
 		if strings.HasPrefix(line, "require ") {
 			line = strings.TrimSpace(strings.TrimPrefix(line, "require"))
 		} else if !inBlock {

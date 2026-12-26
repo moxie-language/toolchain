@@ -1513,8 +1513,11 @@ func autoFetchRepo(pkgPath string, version string) (s string) {
 	_, exists := mxutil.ReadFile(gitHead)
 	if !exists {
 		mkdirAll(pathDir(dest), 0755)
-		url := "https://" | repoPath
-		mxutil.WriteStr(2, "  auto-fetch " | repoPath | "\n")
+		// The same resolution `moxie get` uses: an explicit remote, then the
+		// MANIFEST's git-http source, then the public host the path names. A
+		// build that has a local source must not reach for the public one.
+		url := getRemoteURL(repoPath, "", "https")
+		mxutil.WriteStr(2, "  auto-fetch " | repoPath | " from " | url | "\n")
 		if run([]string{"git", "clone", url, dest}) != 0 {
 			releaseRepoLock(mpath, repoPath)
 			// A fetch that fails must not be a quiet "carry on": the caller
@@ -1610,6 +1613,11 @@ func parseManifestText(data string) (entries []manifestEntry) {
 		}
 		if inBlock && line == ")" {
 			inBlock = false
+			continue
+		}
+		if mxutil.HasPrefix(line, "source ") {
+			// Configuration, not a pin: it names the git-http server. Skipped
+			// here so it is never read as a repository called "source".
 			continue
 		}
 		if mxutil.HasPrefix(line, "require ") {
@@ -1875,7 +1883,36 @@ func gitCapture(args []string, tmp string) (out string) {
 	return mxutil.TrimSpace(string(data))
 }
 
-// getRemoteURL builds the clone URL for a repository path.
+// manifestSourceURL returns the git-http base named by a `source` line in the
+// build root's MANIFEST, or "" when there is none. A build that names its source
+// fetches from it; a repository that is not there is an error, not a silent fall
+// back to the public host, because a build that quietly changes where it fetched
+// from is a build whose provenance is a guess.
+func manifestSourceURL() (s string) {
+	data, ok := mxutil.ReadFile(manifestFilePath())
+	if !ok { return "" }
+	for _, raw := range mxutil.SplitLines(data) {
+		line := mxutil.TrimSpace(raw)
+		if !mxutil.HasPrefix(line, "source ") { continue }
+		url := mxutil.TrimSpace(line[7:])
+		if url != "" { return url }
+	}
+	return ""
+}
+
+// repoName is the last element of a repository path: git.smesh.lol/morly -> morly.
+func repoName(repo string) (s string) {
+	slash := int32(-1)
+	for i := int32(0); i < int32(len(repo)); i++ {
+		if repo[i] == '/' { slash = i }
+	}
+	if slash < 0 { return repo }
+	return repo[slash + 1:]
+}
+
+// getRemoteURL builds the clone URL for a repository path. An explicit -remote
+// wins, then the ssh form, then the MANIFEST's git-http source, then the public
+// host the repository path already names.
 func getRemoteURL(repo string, remote string, protocol string) (s string) {
 	if remote != "" { return remote }
 	if protocol == "ssh" {
@@ -1890,6 +1927,14 @@ func getRemoteURL(repo string, remote string, protocol string) (s string) {
 			return "git@" | repo[:slash] | ":" | repo[slash + 1:] | ".git"
 		}
 		return "git@" | repo | ".git"
+	}
+	src := manifestSourceURL()
+	if src != "" {
+		base := src
+		for int32(len(base)) > 0 && base[int32(len(base)) - 1] == '/' {
+			base = base[:int32(len(base)) - 1]
+		}
+		return base | "/" | repoName(repo) | ".git"
 	}
 	return "https://" | repo
 }

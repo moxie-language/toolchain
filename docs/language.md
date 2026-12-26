@@ -2044,6 +2044,34 @@ cloned from `https://<repo>` into `MOXIEPATH` on demand, and a failed clone
 stops the build with the URL and the reason. A repository pinned in `MANIFEST`
 is materialised under `$MOXIEPATH/.refs/<repo>/<ref>` and read at that commit,
 so the build never mutates the checkout being edited.
+### MANIFEST
+
+A flat pin list in the build root. No module graph, no version solving, no
+checksums.
+
+```
+# MANIFEST - repository refs this build pins. Run `moxie get`
+source http://10.99.0.1:3000
+
+require (
+	git.smesh.lol/nostr main
+	git.smesh.lol/morly v1.2.0
+)
+require git.example.com/somepkg stable
+```
+
+- `require <repo> <ref>` on one line, or a `require (` ... `)` block with a bare
+  `<repo> <ref>` per line. The ref is a branch, tag or commit and may be omitted,
+  which pins whatever is checked out.
+- `source <base>` names the git-http server repositories are fetched from: the
+  repository is cloned as `<base>/<name>.git`. It is configuration, not a pin.
+  An explicit `moxie get -remote` wins over it, and with no `source` the public
+  host in the repository path is used.
+- `//` and `#` start comments; blank lines are ignored; any other line is ignored
+  rather than rejected.
+- A pinned repository is materialised at `$MOXIEPATH/.refs/<repo>/<ref>`, and a
+  pin whose worktree is missing is an error, not a fall back to the checkout.
+
 
 `.mxh` protocol headers in the install cache describe installed packages and
 are used for type-checking and the stable-API check; they are not a fetch path.
