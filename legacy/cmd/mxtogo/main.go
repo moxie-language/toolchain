@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 
+	"moxie/loader"
 	"moxie/mxtogo"
 )
 
@@ -53,6 +54,7 @@ func checkToolchain() {
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage: %[1]s <command> [flags] <dir>
 
+  check  load the package in <dir> and print every diagnostic, generating nothing
   ast    load the package in <dir> and print its files, or with -src its rewritten source
   emit   transpile the package in <dir> to Go under -o
   build  transpile and compile, like go build: -o names the binary
@@ -104,6 +106,25 @@ func main() {
 	}
 
 	switch cmd {
+	case "check":
+		if fs.NArg() != 1 {
+			usage()
+		}
+		_, err := load(fs.Arg(0), *goos, *goarch, *target, *test)
+		if err == nil {
+			return
+		}
+		// The loader carries the whole list, wrapped by load() in its own context:
+		// unwrap to find it, so a package with several errors reports all of them.
+		var list loader.Errors
+		if errors.As(err, &list) {
+			for _, e := range list.Errs {
+				fmt.Println(e.Error())
+			}
+			os.Exit(1)
+		}
+		fmt.Println(err.Error())
+		os.Exit(1)
 	case "ast", "emit":
 		if fs.NArg() != 1 {
 			usage()
