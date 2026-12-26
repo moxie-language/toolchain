@@ -311,40 +311,9 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      * result, or a local - and this occurrence is a use of it. The declaration site is
      * covered by isParameter; this is the body, where a parameter is still scoped.
      */
-    private static boolean isScopedReference(PsiElement element, String name) {
-        PsiElement func = element.getParent();
-        while (func != null && (func.getNode() == null
-                || (func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL
-                && func.getNode().getElementType() != MoxieElementTypes.FUNC_LIT))) {
-            func = func.getParent();
-        }
-        if (func == null) {
-            return false;
-        }
-        int at = element.getTextRange().getStartOffset();
-        for (PsiElement d : PsiTreeUtil.findChildrenOfType(func, PsiElement.class)) {
-            if (d.getNode() == null || d.getNode().getElementType() != MoxieElementTypes.NAME_DECL
-                    || !name.equals(d.getText()) || d.getTextRange().getStartOffset() >= at) {
-                continue;
-            }
-            for (PsiElement p = d.getParent(); p != null && !p.equals(func); p = p.getParent()) {
-                if (p.getNode() == null) {
-                    break;
-                }
-                IElementType t = p.getNode().getElementType();
-                if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
-                        || t == MoxieElementTypes.SHORT_VAR_DECL || t == MoxieElementTypes.VAR_DECL) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     /**
-     * A function's own result must be named: `(err error)`, not `(error)`. A func
-     * TYPE may leave it unnamed - `func(a ...Stringer) (string)` is how the stdlib
-     * writes callbacks - so the check stops when the path leaves the declaration.
+     * A function's own result must be named: `(err error)`, not `(error)`. A func TYPE
+     * may leave results unnamed, so the check stops at TYPE_EXPR and FUNC_LIT.
      */
     private static void checkNamedResult(PsiElement result, AnnotationHolder holder) {
         for (PsiElement c = result.getFirstChild(); c != null; c = c.getNextSibling()) {
@@ -368,6 +337,54 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 return;
             }
         }
+    }
+
+    private static boolean isScopedReference(PsiElement element, String name) {
+        PsiElement func = element.getParent();
+        while (func != null && (func.getNode() == null
+                || (func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL
+                && func.getNode().getElementType() != MoxieElementTypes.FUNC_LIT))) {
+            func = func.getParent();
+        }
+        if (func == null) {
+            return false;
+        }
+        Integer declared = scopedNames(func).get(name);
+        return declared != null && declared <= element.getTextRange().getStartOffset();
+    }
+
+    /**
+     * Every name the function declares, mapped to where its declaration starts. Cached
+     * on the function: walking its whole subtree for every identifier made the annotator
+     * quadratic in the size of a body, which is what made the editor crawl.
+     */
+    private static java.util.Map<String, Integer> scopedNames(PsiElement func) {
+        Key<CachedValue<java.util.Map<String, Integer>>> key = Key.create("moxie.scopedNames");
+        return CachedValuesManager.getCachedValue(func, key, () -> {
+            java.util.Map<String, Integer> names = new java.util.HashMap<>();
+            for (PsiElement d : PsiTreeUtil.findChildrenOfType(func, PsiElement.class)) {
+                if (d.getNode() == null || d.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
+                    continue;
+                }
+                boolean scoped = false;
+                for (PsiElement p = d.getParent(); p != null && !p.equals(func); p = p.getParent()) {
+                    if (p.getNode() == null) {
+                        break;
+                    }
+                    IElementType t = p.getNode().getElementType();
+                    if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
+                            || t == MoxieElementTypes.SHORT_VAR_DECL || t == MoxieElementTypes.VAR_DECL
+                            || t == MoxieElementTypes.ASSIGN_STMT) {
+                        scoped = true;
+                        break;
+                    }
+                }
+                if (scoped) {
+                    names.putIfAbsent(d.getText(), d.getTextRange().getStartOffset());
+                }
+            }
+            return CachedValueProvider.Result.create(names, func);
+        });
     }
 
     /** True for a parameter's name: it sits inside a PARAM node. */

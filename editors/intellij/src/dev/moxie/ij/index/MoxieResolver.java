@@ -19,6 +19,11 @@ import java.util.List;
  * answers null and the caller keeps whatever syntactic rule it had.
  */
 public final class MoxieResolver {
+    private static final java.util.Map<String, java.util.regex.Pattern> LOCAL_TYPE_PATTERN =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, java.util.regex.Pattern> ASSIGN_PATTERN =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static boolean SPRINT_LOGGED = false;
     private final MoxieSourceIndex index;
 
     public MoxieResolver(MoxieSourceIndex index) {
@@ -44,6 +49,11 @@ public final class MoxieResolver {
             return null;
         }
         PsiElement prev = prevSignificant(element);
+        if ("Sprint".equals(name) && !SPRINT_LOGGED) {
+            SPRINT_LOGGED = true;
+            System.err.println("DBG-sprint prev=" + (prev == null ? "null" : "'" + prev.getText() + "'")
+                    + " index=" + (index == null ? "null" : "set"));
+        }
         if (prev != null && ".".equals(prev.getText())) {
             PsiElement qualifier = prevSignificant(prev);
             if (qualifier == null) {
@@ -179,9 +189,10 @@ public final class MoxieResolver {
 
     /** `l := &Log{}` inside a body: the declared type is the identifier after `&`. */
     private static @Nullable String localTypeFromAssignment(PsiFile file, PsiElement element, String name) {
-        java.util.regex.Matcher m = java.util.regex.Pattern
-                .compile("\\b" + java.util.regex.Pattern.quote(name) + "\\s*:=\\s*(?:&|\\*)?\\s*"
-                        + "([A-Za-z_][A-Za-z0-9_]*)")
+        java.util.regex.Matcher m = ASSIGN_PATTERN
+                .computeIfAbsent(name, n -> java.util.regex.Pattern.compile(
+                        "\\b" + java.util.regex.Pattern.quote(n) + "\\s*:=\\s*(?:&|\\*)?\\s*"
+                                + "([A-Za-z_][A-Za-z0-9_]*)"))
                 .matcher(file.getText());
         while (m.find()) {
             if (m.start() < element.getTextRange().getStartOffset()) {
