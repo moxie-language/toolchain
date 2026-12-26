@@ -56,7 +56,6 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
 
     @Override
     public @Nullable PsiFile collectInformation(@NotNull PsiFile file) {
-        System.err.println("DBG-check collect " + file.getName());
         return file;
     }
 
@@ -98,7 +97,6 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         if (cached != null && cached.stamp == stamp) {
             return cached.diagnostics;
         }
-        System.err.println("DBG-check run binary=" + binary + " dir=" + dir);
         GeneralCommandLine command = new GeneralCommandLine(binary, "check", ".");
         // The IDE's own environment is whatever launched it, which on a machine with a
         // second Go installation is a GOROOT the checker was not built with - and the
@@ -153,19 +151,15 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                 }
             }
         } catch (Exception e) {
-            System.err.println("DBG-check threw " + e);
             return null;
         }
         CACHE.put(key, new Cached(stamp, out));
-        System.err.println("DBG-check diags=" + out.size());
         return out;
     }
 
     @Override
     public void apply(@NotNull PsiFile file, @Nullable List<Diag> diagnostics,
                       @NotNull AnnotationHolder holder) {
-        System.err.println("DBG-check apply " + file.getName() + " n="
-                + (diagnostics == null ? -1 : diagnostics.size()));
         if (diagnostics == null || diagnostics.isEmpty() || file.getVirtualFile() == null) {
             return;
         }
