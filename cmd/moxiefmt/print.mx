@@ -41,8 +41,11 @@ type printer struct{
 	cmtLine uint32
 	lines int32
 	sub *printer
-	subIn bool
+	subIn, inlineOps bool
 }
+
+// inlineOps renders a logical chain on one line, so a trial cannot re-enter the
+// wrap branch and recurse for ever.
 
 // lines counts the newlines this printer has emitted. An inline trial may not
 // emit one: a statement that itself wraps is not a one-line block, and
@@ -433,7 +436,8 @@ func (p *printer) decls(list []syntax.Decl) {
 	for i < int32(len(list)) {
 		d := list[i]
 		line := d.Pos().Line()
-		binding := d.KindOf() == syntax.DeclConst || d.KindOf() == syntax.DeclVar
+		binding := d.KindOf() == syntax.DeclConst ||
+			d.KindOf() == syntax.DeclVar
 		// A run of package-scope bindings is one block: a blank line between
 		// every one of them turns a table of constants into a wall of single
 		// lines. The blank is kept when the author put one in the source, so
@@ -441,9 +445,10 @@ func (p *printer) decls(list []syntax.Decl) {
 		// A comment above a binding is its own heading; two blank lines are a
 		// deliberate break. A single blank line is not, so a clump stays
 		// clumped.
-		contiguous := binding && prevBinding && line <= prevLine + 2 && !p.hasNextComment(
-			d.Pos(),
-		)
+		contiguous := binding &&
+			prevBinding &&
+			line <= prevLine + 2 &&
+			!p.hasNextComment(d.Pos())
 		if !contiguous { p.newline() }
 		g := groupOf(d)
 		if g == nil {
@@ -471,8 +476,9 @@ func (p *printer) declGroup(list []syntax.Decl) {
 		// An import block keeps its blank lines: they separate the standard
 		// library from the module's own packages, which is the only structure
 		// the list has.
-		if i > 0 && list[0].KindOf() == syntax.DeclImport && list[i].Pos().Line(
-		) > list[i - 1].Pos().Line() + 1 { p.newline() }
+		if i > 0 &&
+			list[0].KindOf() == syntax.DeclImport &&
+			list[i].Pos().Line() > list[i - 1].Pos().Line() + 1 { p.newline() }
 		p.indentTo(p.indent)
 		p.spec(list[i])
 		p.trailingComment(list[i].Pos().Line())
@@ -689,8 +695,7 @@ func (p *printer) expr(e syntax.Expr) {
 			// The programmer wrote a size literal, not this call.
 			if int32(len(v.ArgList)) == 2 &&
 				v.ArgList[0].KindOf() == syntax.ExprChanType {
-				if lit, ok := syntax.AsBasicLit(v.ArgList[1]);
-					ok &&
+				if lit, ok := syntax.AsBasicLit(v.ArgList[1]); ok &&
 					lit.Value == "1" {
 					// A one-slot channel is written with empty braces.
 					p.expr(v.ArgList[0])
@@ -743,6 +748,51 @@ func (p *printer) expr(e syntax.Expr) {
 		if v.Y.IsNil() {
 			p.out([]byte(v.Op.String()))
 			p.expr(v.X)
+			return
+		}
+		// A conjunction that does not fit is one term per line, with the
+		// operator at the end of the line it continues from - `Off < Fatal &&`
+		// then the next term indented one level. Comparison operators stay
+		// inline: breaking `a < b` at the operator reads worse than a long
+		// line.
+		op := v.Op.String()
+		if op == "&&" || op == "||" {
+			if p.inlineOps {
+				p.expr(v.X)
+				p.out([]byte(" " | op | " "))
+				p.expr(v.Y)
+				return
+			}
+			q := newSub(p)
+			q.inlineOps = true
+			q.expr(e)
+			if q.col <= maxWidth && q.next == p.next && q.lines == p.lines {
+				p.out(q.buf.Bytes())
+				p.releaseSub(q)
+				return
+			}
+			p.releaseSub(q)
+			terms := syntax.Expr{}
+			parts := []syntax.Expr{}
+			cur := e
+			for  {
+				o, ok := syntax.AsOperation(cur)
+				if !ok || o.Y.IsNil() || o.Op.String() != op {
+					terms = cur
+					break
+				}
+				push(parts, o.Y)
+				cur = o.X
+			}
+			p.expr(terms)
+			for i := int32(len(parts)) - 1; i >= 0; i-- {
+				p.out([]byte(" " | op))
+				p.newline()
+				p.indent++
+				p.indentTo(p.indent)
+				p.expr(parts[i])
+				p.indent--
+			}
 			return
 		}
 		p.expr(v.X)
@@ -885,10 +935,8 @@ func (p *printer) structBody(
 			if i > 0 { q.out([]byte("; ")) }
 			if !iface && tags == nil {
 				j := i
-				for j + 1 < int32(len(list)) && p.sameFieldType(
-					list[i],
-					list[j + 1],
-				) { j++ }
+				for j + 1 < int32(len(list)) &&
+					p.sameFieldType(list[i], list[j + 1]) { j++ }
 				if j > i {
 					for k := i; k <= j; k++ {
 						if k > i { q.out([]byte(", ")) }
@@ -998,10 +1046,8 @@ func (p *printer) fieldList(
 		// breaks where the margin is rather than at an arbitrary field.
 		if !iface && tags == nil {
 			j := i
-			for j + 1 < int32(len(list)) && p.sameFieldType(
-				list[i],
-				list[j + 1],
-			) {
+			for j + 1 < int32(len(list)) &&
+				p.sameFieldType(list[i], list[j + 1]) {
 				q := newSub(p)
 				q.col = p.indent * tabWidth
 				for k := i; k <= j + 1; k++ {
