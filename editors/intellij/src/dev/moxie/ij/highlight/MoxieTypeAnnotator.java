@@ -137,6 +137,14 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     return;
             }
         }
+        // A qualifier is a name, never a type: `time` in `time.Time` sits inside a
+        // TYPE_EXPR like its neighbour, and the type-position rule was painting it
+        // gold. The name before a dot is always the qualifier.
+        PsiElement qualifierNext = nextSignificant(element);
+        if (qualifierNext != null && qualifierNext.getNode() != null
+                && ".".equals(qualifierNext.getText())) {
+            return;
+        }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
