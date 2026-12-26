@@ -80,7 +80,7 @@ public final class MoxieInterfaceAssertion implements Annotator {
         holder.newAnnotation(HighlightSeverity.ERROR, text).range(element).create();
     }
 
-    /** Methods the named interface requires, or null when it cannot be resolved. */
+    /** Methods the named interface requires, embedded interfaces included. */
     private static @Nullable Set<String> interfaceMethods(PsiFile file, String iface) {
         String pkg = null;
         String typeName = iface;
@@ -102,27 +102,75 @@ public final class MoxieInterfaceAssertion implements Annotator {
             return null;
         }
         Set<String> methods = new LinkedHashSet<>();
-        for (PsiFile f : packageFiles(file, dir)) {
+        collectInterface(file, dir, typeName, methods, new LinkedHashSet<>());
+        return methods;
+    }
+
+    /**
+     * Adds the methods of one interface, recursing into what it embeds.
+     *
+     * <p>An embedded field has no NAME_DECL - `JSON` and `io.Reader` are types, not
+     * method names - and its methods are part of the interface, so a check that
+     * stopped at the named fields would pass a type that is missing the embedded
+     * interface's methods entirely. `visited` keeps a cycle from looping.
+     */
+    private static void collectInterface(PsiFile context, File dir, String typeName,
+                                         Set<String> out, Set<String> visited) {
+        String key = dir.getPath() + "#" + typeName;
+        if (!visited.add(key)) {
+            return;
+        }
+        for (PsiFile f : packageFiles(context, dir)) {
             for (PsiElement decl : PsiTreeUtil.findChildrenOfType(f, PsiElement.class)) {
                 if (!isType(decl, MoxieElementTypes.TYPE_DECL)) {
                     continue;
                 }
-                PsiElement name = directChild(decl, MoxieElementTypes.NAME_DECL);
-                if (name == null || !typeName.equals(name.getText())) {
+                if (!typeName.equals(nameOf(decl))) {
                     continue;
                 }
                 for (PsiElement field : PsiTreeUtil.findChildrenOfType(decl, PsiElement.class)) {
                     if (!isType(field, MoxieElementTypes.FIELD)) {
                         continue;
                     }
-                    PsiElement m = directChild(field, MoxieElementTypes.NAME_DECL);
+                    String m = nameOf(field);
                     if (m != null) {
-                        methods.add(m.getText());
+                        out.add(m);
+                    } else {
+                        embed(f, field, out, visited);
                     }
                 }
             }
         }
-        return methods;
+    }
+
+    /** Follows one embedded field into the interface or type it names. */
+    private static void embed(PsiFile context, PsiElement field, Set<String> out, Set<String> visited) {
+        PsiElement type = directChild(field, MoxieElementTypes.TYPE_EXPR);
+        if (type == null) {
+            return;
+        }
+        String text = stripPointer(type.getText().trim());
+        if (text.isEmpty()) {
+            return;
+        }
+        int dot = text.lastIndexOf('.');
+        if (dot < 0) {
+            VirtualFile vf = context.getVirtualFile();
+            VirtualFile parent = vf == null ? null : vf.getParent();
+            if (parent != null) {
+                collectInterface(context, new File(parent.getPath()), text, out, visited);
+            }
+            return;
+        }
+        File dir = importedPackageDir(context, text.substring(0, dot));
+        if (dir != null) {
+            collectInterface(context, dir, text.substring(dot + 1), out, visited);
+        }
+    }
+
+    private static @Nullable String nameOf(PsiElement parent) {
+        PsiElement n = directChild(parent, MoxieElementTypes.NAME_DECL);
+        return n == null ? null : n.getText();
     }
 
     /** Method names the local type declares, or null when no file mentions it. */
