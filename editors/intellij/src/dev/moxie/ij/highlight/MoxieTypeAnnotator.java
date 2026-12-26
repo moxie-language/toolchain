@@ -46,6 +46,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
     private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
 
+    private static boolean NOIDX_LOGGED = false;
+
     @Override
     public void annotate(@NotNull PsiElement element, @NotNull AnnotationHolder holder) {
         if (element.getNode() == null || !isIdentifier(element)) {
@@ -107,9 +109,14 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         }
         // A resolved name is coloured by what it declares, which is the only rule
         // that can tell a type from a function from a binding in another package.
+        dev.moxie.ij.index.MoxieSourceIndex idx0 =
+                dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+        if (idx0 == null && !NOIDX_LOGGED) {
+            NOIDX_LOGGED = true;
+            System.err.println("DBG-noidx the MoxieSourceIndex service is not registered");
+        }
         dev.moxie.ij.index.MoxieDecl decl =
-                new dev.moxie.ij.index.MoxieResolver(
-                        dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject())).resolve(element);
+                new dev.moxie.ij.index.MoxieResolver(idx0).resolve(element);
         if (decl != null) {
             switch (decl.kind) {
                 case TYPE:

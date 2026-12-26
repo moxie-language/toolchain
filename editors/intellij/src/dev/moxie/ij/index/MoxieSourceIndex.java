@@ -525,32 +525,49 @@ public final class MoxieSourceIndex implements DumbAware {
      */
     /** Builds the package-name table; called from the startup activity. */
     public void warmUp() {
-        qualifierDirs();
+        if (!building.compareAndSet(false, true)) {
+            return;
+        }
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            long started = System.currentTimeMillis();
+            Map<String, String> built = new HashMap<>();
+            for (String root : roots()) {
+                for (String sub : new String[]{"/src", "/pkg", ""}) {
+                    walk(new File(root + sub), built, 0);
+                }
+            }
+            qualifierIndex = built;
+            System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt")
+                    + " ms=" + (System.currentTimeMillis() - started));
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
+                if (project != null) {
+                    com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
+                            com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
+                    if (analyzer != null) {
+                        analyzer.restart();
+                    }
+                }
+            });
+        });
     }
 
-    private synchronized Map<String, String> qualifierDirs() {
+    private final java.util.concurrent.atomic.AtomicBoolean building =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private Map<String, String> qualifierDirs() {
         Map<String, String> known = qualifierIndex;
-        if (known != null) {
-            return known;
+        if (known == null) {
+            warmUp();
+            return java.util.Collections.emptyMap();
         }
-        long started = System.currentTimeMillis();
-        Map<String, String> built = new HashMap<>();
-        for (String root : roots()) {
-            for (String sub : new String[]{"/src", "/pkg", ""}) {
-                walk(new File(root + sub), built, 0);
-            }
-        }
-        qualifierIndex = built;
-        System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt")
-                + " ms=" + (System.currentTimeMillis() - started));
-        return built;
+        return known;
     }
     private static boolean isTree(File dir) {
         return new File(dir, "src").isDirectory() || new File(dir, "MANIFEST").isFile();
     }
 
     /** Guards the walk: a root that is far too large is abandoned, not indexed. */
-    private static final int MAX_DIRS = 20000;
+    private static final int MAX_DIRS = 2000;
 
     private static void walk(File dir, Map<String, String> into, int depth) {
         if (dir == null || depth > 6 || !dir.isDirectory()) {
