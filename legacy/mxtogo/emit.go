@@ -5042,13 +5042,22 @@ func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.
 	if at == nil {
 		return nil
 	}
-	switch at.Underlying().(type) {
-	case *types.Slice, *types.Array:
+	switch u := at.Underlying().(type) {
+	case *types.Slice:
+		if isTextType(at) || isByteSlice(at) {
+			return nil
+		}
+		return &ast.CallExpr{Fun: sel("AsStringerSlice"), Args: []ast.Expr{e}}
+	case *types.Array:
 		return &ast.CallExpr{Fun: sel("AsStringerSlice"), Args: []ast.Expr{e}}
 	case *types.Map:
 		return &ast.CallExpr{Fun: sel("AsStringerMap"), Args: []ast.Expr{e}}
+	case *types.Interface:
+		// Already a Stringer or some other interface: nothing to render.
+		_ = u
+		return nil
 	}
-	return nil
+	return &ast.CallExpr{Fun: sel("AsStringerAny"), Args: []ast.Expr{e}}
 }
 
 // wrapFmtComposites renders the composite arguments of a fmt call, skipping the format

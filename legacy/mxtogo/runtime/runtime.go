@@ -107,6 +107,12 @@ func (t TextString) String() string { return string(t) }
 // AsStringer wraps text or a kept Go string as a fmt.Stringer.
 func AsStringer[T ~[]byte | ~string](v T) TextString { return TextString(v) }
 
+// AsStringerAny renders any value the way fmt.Sprint does. Every Moxie type prints, so this
+// is the widget of last resort: numbers and text have their own adapters with Moxie's exact
+// formatting, composites have theirs, and anything else - a struct, a pointer, a named type
+// without a String of its own - prints through Go's own formatting.
+func AsStringerAny[T any](v T) TextString { return TextString(fmt.Sprint(v)) }
+
 // Element rendering for the composite stringers. A Moxie string is a []byte in the
 // generated Go, so it prints as text; an interface prints through its String method; anything
 // else falls back to Go's own formatting.
