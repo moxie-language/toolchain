@@ -5065,15 +5065,25 @@ func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.
 // and the generated Go has no method on either.
 func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
 	for i := 1; i < len(n.Args); i++ {
-		composite := false
-		switch e.info.TypeOf(n.Args[i]).Underlying().(type) {
-		case *types.Slice, *types.Array, *types.Map:
-			composite = true
+		at := e.info.TypeOf(n.Args[i])
+		if at == nil {
+			// The synthetic test main and generated declarations have no entry for every
+			// expression; a variable still names its own type.
+			if id, ok := n.Args[i].(*ast.Ident); ok {
+				if v, ok := e.info.ObjectOf(id).(*types.Var); ok {
+					at = v.Type()
+				}
+			}
 		}
-		if !composite {
+		if at == nil {
 			continue
 		}
-		if w := compositeStringer(e.runSel, n.Args[i], e.info.TypeOf(n.Args[i])); w != nil {
+		switch at.Underlying().(type) {
+		case *types.Slice, *types.Array, *types.Map:
+		default:
+			continue
+		}
+		if w := compositeStringer(e.runSel, n.Args[i], at); w != nil {
 			n.Args[i] = w
 			e.usesRun = true
 		}
