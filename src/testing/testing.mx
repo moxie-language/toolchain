@@ -11,7 +11,7 @@ import (
 // SkipNow marks the test skipped and returns, so a test that skips must
 // `return` right after it.
 // A panicking test body is fatal for the whole run.
-type T struct{ name string; failed bool; skipped bool }
+type T struct{ name string; failed, skipped bool }
 
 // run executes one test body. A test that panics is FATAL: Moxie has no
 // recover, so FailNow and SkipNow cannot unwind the body the way Go's do.
@@ -67,6 +67,20 @@ func (t *T) Logf(format string, args ...fmt.Stringer) {
 	fmt.Println()
 }
 
+// Run runs f as a subtest called name and reports whether it passed. The
+// subtest shares nothing with its parent but the failure flag: a failing
+// subtest fails the test that ran it, and its name carries the parent's, the
+// way Go reports TestX/sub.
+func (t *T) Run(name string, f func(*T)) (ok bool) {
+	sub := &T{name: t.name | "/" | name}
+	f(sub)
+	if sub.failed {
+		t.failed = true
+		fmt.Println("--- FAIL:", sub.name)
+	}
+	return !sub.failed
+}
+
 func (t *T) Name() (out string) { return t.name }
 
 func (t *T) Failed() (out bool) { return t.failed }
@@ -89,8 +103,7 @@ func (t *T) Skipf(format string, args ...fmt.Stringer) {
 	t.SkipNow()
 }
 
-func (t *T) Helper() {
-}
+func (t *T) Helper() {}
 
 // Short reports whether the test run asked for the short form. Moxie's test
 // runner has no -short flag, so it is always false; the function exists so
@@ -120,7 +133,15 @@ func Main(tests []InternalTest) {
 	}
 	fmt.Println()
 	if failed > 0 {
-		fmt.Println("FAIL:", passed, "passed,", failed, "failed,", skipped, "skipped")
+		fmt.Println(
+			"FAIL:",
+			passed,
+			"passed,",
+			failed,
+			"failed,",
+			skipped,
+			"skipped",
+		)
 		panic("testing: run failed")
 	}
 	fmt.Println("PASS:", passed, "passed,", skipped, "skipped")
