@@ -2146,10 +2146,6 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 							n.Args[i] = w
 							e.usesRun = true
 						}
-						if w := compositeStringer(e.runSel, a, at); w != nil {
-							n.Args[i] = w
-							e.usesRun = true
-						}
 					}
 				}
 			}
@@ -2185,15 +2181,12 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 				e.usesRun = true
 				continue
 			}
-			if w := compositeStringer(e.runSel, a, at); w != nil {
-				n.Args[i] = w
-				e.usesRun = true
-				continue
-			}
-			if w := compositeStringer(e.runSel, a, at); w != nil {
-				n.Args[i] = w
-				e.usesRun = true
-				continue
+			if m := iface.Method(0); m.Name() == "String" && m.Type().(*types.Signature).Params().Len() == 0 {
+				if w := compositeStringer(e.runSel, a, at); w != nil {
+					n.Args[i] = w
+					e.usesRun = true
+					continue
+				}
 			}
 		}
 		if isTextType(pt) || isByteSlice(pt) {
