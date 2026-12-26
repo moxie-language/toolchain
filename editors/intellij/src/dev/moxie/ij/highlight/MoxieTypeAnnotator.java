@@ -135,7 +135,15 @@ public final class MoxieTypeAnnotator implements Annotator {
      * a function and uses elsewhere (`GetPrinter`).
      */
     private static boolean isFunction(PsiElement element, PsiFile file) {
-        return isCall(element) || isSelectorMember(element) || declaredFunctions(file).contains(element.getText());
+        // A member of a VALUE's selector (`l.F.Chk`) is a field until a type
+        // checker says otherwise, and `F` is a struct field in that file, not a
+        // function. Only a called name, or a name this package declares as a
+        // function, is coloured here; a member of a package qualifier
+        // (`fmt.Sprint`) is decided by the resolver.
+        if (isSelectorMember(element)) {
+            return false;
+        }
+        return isCall(element) || declaredFunctions(file).contains(element.getText());
     }
 
     /** True when the name is the member of a selector: the dot is to its left. */
