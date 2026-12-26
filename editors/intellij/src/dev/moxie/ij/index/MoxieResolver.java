@@ -116,7 +116,7 @@ public final class MoxieResolver {
         if (declared != null) {
             return stripPointer(declared);
         }
-        return localType(element, name);
+        return localTypeCached(element, name);
     }
 
     private static String stripPointer(String type) {
@@ -128,6 +128,33 @@ public final class MoxieResolver {
      * A text scan of one file is enough here and avoids parsing every statement
      * list; a name with no such declaration answers null.
      */
+    /**
+     * The local-type answer, cached per file and name. The underlying lookup walks the
+     * enclosing function and, failing that, scans the file text; without a cache that is
+     * a full file scan per identifier, which is where the CPU went.
+     */
+    private static @Nullable String localTypeCached(PsiElement element, String name) {
+        PsiFile file = element.getContainingFile();
+        if (file == null) {
+            return null;
+        }
+        java.util.Map<String, String> table =
+                com.intellij.psi.util.CachedValuesManager.getCachedValue(file, LOCALS, () ->
+                        com.intellij.psi.util.CachedValueProvider.Result
+                                .create(new java.util.HashMap<String, String>(), file));
+        if (table.containsKey(name)) {
+            String cached = table.get(name);
+            return cached.isEmpty() ? null : cached;
+        }
+        String found = localType(element, name);
+        table.put(name, found == null ? "" : found);
+        return found;
+    }
+
+    private static final com.intellij.openapi.util.Key<
+            com.intellij.psi.util.CachedValue<java.util.Map<String, String>>> LOCALS =
+            com.intellij.openapi.util.Key.create("moxie.localTypes");
+
     private static @Nullable String localType(PsiElement element, String name) {
         PsiFile file = element.getContainingFile();
         if (file == null) {
@@ -206,8 +233,22 @@ public final class MoxieResolver {
         return null;
     }
 
-    /** Every import of a file as {local name, path}. */
+    private static final com.intellij.openapi.util.Key<
+            com.intellij.psi.util.CachedValue<List<String[]>>> IMPORT_TABLE =
+            com.intellij.openapi.util.Key.create("moxie.importTable");
+
+    /**
+     * Every import of a file as {local name, path}, cached on the file.
+     *
+     * <p>Uncached this walked the whole file's PSI per qualifier, which for a member
+     * expression is once per identifier: the cost that made the editor busy.
+     */
     public static List<String[]> imports(PsiFile file) {
+        return com.intellij.psi.util.CachedValuesManager.getCachedValue(file, IMPORT_TABLE,
+                () -> com.intellij.psi.util.CachedValueProvider.Result.create(scanImports(file), file));
+    }
+
+    private static List<String[]> scanImports(PsiFile file) {
         List<String[]> out = new ArrayList<>();
         for (PsiElement spec : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
             if (spec.getNode() == null

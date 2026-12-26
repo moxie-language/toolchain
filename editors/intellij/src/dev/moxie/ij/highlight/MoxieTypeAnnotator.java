@@ -45,6 +45,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
     private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
     private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
+    private static final Key<CachedValue<java.util.Map<String, Integer>>> SCOPED_NAMES =
+            Key.create("moxie.scopedNames");
 
     private static boolean NOIDX_LOGGED = false;
 
@@ -359,8 +361,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      * quadratic in the size of a body, which is what made the editor crawl.
      */
     private static java.util.Map<String, Integer> scopedNames(PsiElement func) {
-        Key<CachedValue<java.util.Map<String, Integer>>> key = Key.create("moxie.scopedNames");
-        return CachedValuesManager.getCachedValue(func, key, () -> {
+        return CachedValuesManager.getCachedValue(func, SCOPED_NAMES, () -> {
             java.util.Map<String, Integer> names = new java.util.HashMap<>();
             for (PsiElement d : PsiTreeUtil.findChildrenOfType(func, PsiElement.class)) {
                 if (d.getNode() == null || d.getNode().getElementType() != MoxieElementTypes.NAME_DECL) {
