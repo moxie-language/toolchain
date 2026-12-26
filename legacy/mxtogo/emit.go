@@ -2075,6 +2075,10 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "fmt" {
 			switch sel.Sel.Name {
 			case "Printf", "Sprintf", "Fprintf", "Errorf", "Appendf":
+				// The fmt shim takes ...any so a %d verb gets the number itself, but a
+				// composite still has to arrive as something printable: Moxie has no
+				// reflection to walk one, so it is rendered here.
+				e.wrapFmtComposites(n)
 				return
 			}
 		}
@@ -2082,6 +2086,7 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 	if fn, ok := obj.(*types.Func); ok && fn.Pkg() != nil && fn.Pkg().Path() == "fmt" {
 		switch fn.Name() {
 		case "Printf", "Sprintf", "Fprintf", "Errorf", "Appendf":
+			e.wrapFmtComposites(n)
 			return
 		}
 	}
@@ -5044,4 +5049,24 @@ func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.
 		return &ast.CallExpr{Fun: sel("AsStringerMap"), Args: []ast.Expr{e}}
 	}
 	return nil
+}
+
+// wrapFmtComposites renders the composite arguments of a fmt call, skipping the format
+// string. A slice of text, a slice of anything and a map all print through Stringer in Moxie,
+// and the generated Go has no method on either.
+func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
+	for i := 1; i < len(n.Args); i++ {
+		composite := false
+		switch e.info.TypeOf(n.Args[i]).Underlying().(type) {
+		case *types.Slice, *types.Array, *types.Map:
+			composite = true
+		}
+		if !composite {
+			continue
+		}
+		if w := compositeStringer(e.runSel, n.Args[i], e.info.TypeOf(n.Args[i])); w != nil {
+			n.Args[i] = w
+			e.usesRun = true
+		}
+	}
 }
