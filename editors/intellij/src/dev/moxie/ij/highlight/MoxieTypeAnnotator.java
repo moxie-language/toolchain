@@ -169,6 +169,22 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 && element.getParent().getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
             return false;
         }
+        // Only a CALLED name is judged. A parameter inside a func type, a field, a label
+        // and a bare reference are all shapes this tree parses without a declaration node
+        // to hang them on, and a check that guesses at them produces squiggles on names
+        // that are defined. A call to a name nothing defines is the case that matters and
+        // the one that can be decided without a parse the plugin does not have.
+        if (!isCall(element)) {
+            return false;
+        }
+        for (PsiElement up = element.getParent(); up != null; up = up.getParent()) {
+            if (up.getNode() == null) {
+                break;
+            }
+            if (up.getNode().getElementType() == MoxieElementTypes.TYPE_EXPR) {
+                return false;
+            }
+        }
         PsiElement prev = element.getPrevSibling();
         while (prev != null && prev.getText().isBlank()) {
             prev = prev.getPrevSibling();
