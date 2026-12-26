@@ -35,6 +35,14 @@ type opts struct{
 // printed the correct text on the Go host (whose arenas are never reused) and
 // garbage on the native backend.
 func main() {
+	// A batch formatter still takes the shutdown arm at entry: a run over a
+	// tree can be interrupted, and a program that cannot be told to stop has to
+	// be killed.
+	select {
+	case <-shutdown:
+		return
+	default:
+	}
 	o := parseArgs()
 	o.arena = runtime.ArenaNew(16 * 1024 * 1024)
 	if len(o.files) == 0 {
@@ -52,10 +60,10 @@ func main() {
 			if o.write || o.list || o.diff {
 				die("'-' reads standard input: there is no path to rewrite, list or diff")
 			}
-			src := readStdin()
-			out, perr := format(src, "<stdin>", o.arena)
-			if perr != nil { die("parse <stdin>: " | perr.Error()) }
-			writeOut(1, out)
+			inSrc := readStdin()
+			inOut, inErr := format(inSrc, "<stdin>", o.arena)
+			if inErr != nil { die("parse <stdin>: " | inErr.Error()) }
+			writeOut(1, inOut)
 			continue
 		}
 		src, err := os.ReadFile(path)
@@ -83,10 +91,10 @@ func main() {
 			// Write beside the target and rename, so a crash mid-write leaves
 			// the original in place instead of a truncated file.
 			tmp := path | ".moxiefmt.tmp"
-			if err := os.WriteFile(tmp, out, 0o644); err != nil {
+			if werr := os.WriteFile(tmp, out, 0o644); werr != nil {
 				die("write " | tmp)
 			}
-			if err := os.Rename(tmp, path); err != nil {
+			if rerr := os.Rename(tmp, path); rerr != nil {
 				die("rename " | tmp | " to " | path)
 			}
 			continue
