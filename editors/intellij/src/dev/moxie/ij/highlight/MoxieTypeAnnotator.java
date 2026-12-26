@@ -74,6 +74,21 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             after++;
         }
         if (after < document.length() && document.charAt(after) == ':') {
+            // A key in a composite literal is plain unless its FIELD's type is a
+            // function: `c = &Check{F: l.F.Chk}` names Check.F, and Check.F is a
+            // field of function type, so the key takes the function colour.
+            dev.moxie.ij.index.MoxieSourceIndex idx =
+                    dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+            if (idx != null) {
+                idx.decls(idx.dirOf(file.getVirtualFile()));
+                String literalType = literalTypeAt(document, element.getTextRange().getStartOffset());
+                if (idx.isFuncType(idx.fieldType(literalType, text))) {
+                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                            .range(element.getTextRange())
+                            .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
+                            .create();
+                }
+            }
             return;
         }
         // A resolved name is coloured by what it declares, which is the only rule
@@ -146,6 +161,40 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      * selector's member (`L.F.Chk`, `fmt.Sprint`), or a name this file declares as
      * a function and uses elsewhere (`GetPrinter`).
      */
+    /**
+     * The type named before the brace that opens the literal this offset sits in:
+     * for `c = &Check{F: ...}` and an offset at `F`, that is `Check`.
+     */
+    private static @Nullable String literalTypeAt(CharSequence document, int offset) {
+        int depth = 0;
+        int i = Math.min(offset, document.length()) - 1;
+        while (i >= 0) {
+            char c = document.charAt(i);
+            if (c == '}') {
+                depth++;
+            } else if (c == '{') {
+                if (depth == 0) {
+                    int k = i - 1;
+                    while (k >= 0 && (Character.isWhitespace(document.charAt(k)) || document.charAt(k) == '&')) {
+                        k--;
+                    }
+                    int end = k + 1;
+                    while (k >= 0 && (Character.isLetterOrDigit(document.charAt(k))
+                            || document.charAt(k) == '_' || document.charAt(k) == '.')) {
+                        k--;
+                    }
+                    if (end > k + 1) {
+                        return document.subSequence(k + 1, end).toString();
+                    }
+                    return null;
+                }
+                depth--;
+            }
+            i--;
+        }
+        return null;
+    }
+
     /** True for an imported package used as a qualifier: `fmt` in `fmt.X`. */
     private static boolean isPackageQualifier(PsiElement element, PsiFile file) {
         PsiElement next = nextSignificant(element);
@@ -165,9 +214,14 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // function: in `l.F.Chk` the field `F` has a struct type and stays plain,
         // while `Chk` names a field whose type is the function type `Chk`.
         if (isSelectorMember(element)) {
-            dev.moxie.ij.index.MoxieResolver r = new dev.moxie.ij.index.MoxieResolver(
-                    dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject()));
-            return r.index().isFuncType(r.memberType(element));
+            dev.moxie.ij.index.MoxieSourceIndex idx =
+                    dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+            if (idx == null) {
+                return false;
+            }
+            // The struct tables are filled by scanning the file's own package.
+            idx.decls(idx.dirOf(file.getVirtualFile()));
+            return idx.isFuncType(new dev.moxie.ij.index.MoxieResolver(idx).memberType(element));
         }
         return isCall(element) || declaredFunctions(file).contains(element.getText());
     }

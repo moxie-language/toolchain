@@ -132,9 +132,12 @@ public final class MoxieResolver {
                 .compile("\\b" + java.util.regex.Pattern.quote(name)
                         + "\\s*(?::=|=|,)?\\s*(?:\\*)?&?\\s*([A-Za-z_][A-Za-z0-9_]*)")
                 .matcher(file.getText());
-        if (m.find()) {
+        // Every match: the first `l` in the file may be a parameter in a signature
+        // rather than the declaration that introduces the value being read.
+        while (m.find()) {
             String type = m.group(1);
-            if (!type.equals("func") && !type.equals("var") && !type.equals("return")) {
+            if (!type.equals("func") && !type.equals("var") && !type.equals("return")
+                    && !type.equals("if") && !type.equals("for") && !type.equals("range")) {
                 return type;
             }
         }
