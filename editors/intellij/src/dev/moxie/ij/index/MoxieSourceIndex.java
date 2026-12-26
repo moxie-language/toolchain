@@ -121,16 +121,26 @@ public final class MoxieSourceIndex implements DumbAware {
             return null;
         }
         for (String root : roots()) {
-            String candidate;
+            // The toolchain keeps its stdlib under src/, its own packages under
+            // pkg/, and `moxielang.dev/x` names one of those directly. A
+            // repository import path is the whole path under the root.
+            List<String> candidates = new ArrayList<>();
             if (importPath.startsWith("moxielang.dev/")) {
-                candidate = root + "/" + importPath.substring("moxielang.dev/".length());
+                String rest = importPath.substring("moxielang.dev/".length());
+                candidates.add(root + "/" + rest);
+                candidates.add(root + "/pkg/" + rest);
+                candidates.add(root + "/src/" + rest);
             } else {
-                candidate = root + "/" + importPath;
+                candidates.add(root + "/" + importPath);
+                candidates.add(root + "/src/" + importPath);
+                candidates.add(root + "/pkg/" + importPath);
             }
-            File dir = new File(candidate);
-            if (dir.isDirectory()) {
-                importDirs.put(importPath, dir.getPath());
-                return dir.getPath();
+            for (String candidate : candidates) {
+                File dir = new File(candidate);
+                if (dir.isDirectory()) {
+                    importDirs.put(importPath, dir.getPath());
+                    return dir.getPath();
+                }
             }
         }
         missing.put(importPath, Boolean.TRUE);
