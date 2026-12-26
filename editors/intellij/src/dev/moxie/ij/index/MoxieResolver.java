@@ -44,12 +44,17 @@ public final class MoxieResolver {
                 return null;
             }
             String importPath = importPathFor(file, qualifier.getText());
-            if (importPath == null) {
-                // A field or method of a value: this needs the value's type, which
-                // is a job for a type checker, not an index of names.
+            String dir = importPath == null ? null : index.resolveImportPath(importPath);
+            if (dir == null) {
+                // A bare qualifier: this tree writes `fmt.Sprint` and
+                // `codec.Envelope` without importing them.
+                dir = index.dirForQualifier(qualifier.getText());
+            }
+            if (dir == null) {
+                // Then it is a field or method of a value, which needs the value's
+                // type - a type checker's job, not an index of names.
                 return null;
             }
-            String dir = index.resolveImportPath(importPath);
             return index.find(dir, name);
         }
         return index.find(index.dirOf(file.getVirtualFile()), name);

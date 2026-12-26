@@ -44,6 +44,9 @@ public final class MoxieSourceIndex implements DumbAware {
     /** Import paths known NOT to exist, so the filesystem is asked once. */
     private final Map<String, Boolean> missing = new ConcurrentHashMap<>();
 
+    /** Package directories keyed by their own name, built on first use. */
+    private volatile Map<String, String> qualifierIndex;
+
     public static MoxieSourceIndex getInstance(Project project) {
         return project.getService(MoxieSourceIndex.class);
     }
@@ -66,6 +69,7 @@ public final class MoxieSourceIndex implements DumbAware {
                         byDir.clear();
                         importDirs.clear();
                         missing.clear();
+                        qualifierIndex = null;
                         return;
                     }
                 }
@@ -152,8 +156,9 @@ public final class MoxieSourceIndex implements DumbAware {
         // The setting lives in an Application service, which does not exist when
         // this class is exercised outside the IDE; the environment is then the
         // whole answer.
-        if (com.intellij.openapi.application.ApplicationManager.getApplication() != null) {
-            MoxieSettings.Settings s = MoxieSettings.getInstance().getState();
+        MoxieSettings settings = MoxieSettings.getInstance();
+        if (settings != null) {
+            MoxieSettings.Settings s = settings.getState();
             if (s.moxieRoot != null && !s.moxieRoot.isBlank()) {
                 roots.add(s.moxieRoot);
             }
@@ -356,6 +361,73 @@ public final class MoxieSourceIndex implements DumbAware {
             i++;
         }
         return n;
+    }
+
+    /**
+     * The directory whose package name is `name`, for a qualifier with no import.
+     *
+     * <p>Moxie code in this tree writes `fmt.Sprint` and `codec.Envelope` without
+     * importing them - the qualifier is the package's own name. So a qualifier
+     * that is not in the file's imports is looked up by walking the roots once and
+     * keying every directory that holds .mx files by its last path segment.
+     */
+    public @Nullable String dirForQualifier(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        Map<String, String> known = qualifierDirs();
+        return known.get(name);
+    }
+
+    private Map<String, String> qualifierDirs() {
+        Map<String, String> known = qualifierIndex;
+        if (known != null) {
+            return known;
+        }
+        Map<String, String> built = new HashMap<>();
+        for (String root : roots()) {
+            // src/ and pkg/ first: a name found there is the one the compiler
+            // links. Then the root, which covers a repository checkout.
+            for (String sub : new String[]{"/src", "/pkg", ""}) {
+                walk(new File(root + sub), built, 0);
+            }
+        }
+        qualifierIndex = built;
+        return built;
+    }
+
+    private static void walk(File dir, Map<String, String> into, int depth) {
+        if (dir == null || depth > 6 || !dir.isDirectory()) {
+            return;
+        }
+        String base = dir.getName();
+        // legacy/ is the Go bootstrap compiler's own stdlib copy - `fmt` there is
+        // Go's, not Moxie's - and a build tree holds stale copies of everything.
+        if (depth > 0 && (base.equals("legacy") || base.equals("editors") || base.equals("docs")
+                || base.equals("tests") || base.equals("vendor") || base.startsWith("."))) {
+            return;
+        }
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        boolean hasSource = false;
+        for (File f : files) {
+            if (f.getName().endsWith(".mx")) {
+                hasSource = true;
+                break;
+            }
+        }
+        if (hasSource) {
+            // The first directory with a given name wins: roots are ordered
+            // toolchain-first, which is the resolution order the compiler uses.
+            into.putIfAbsent(dir.getName(), dir.getPath());
+        }
+        for (File f : files) {
+            if (f.isDirectory() && !f.getName().startsWith(".")) {
+                walk(f, into, depth + 1);
+            }
+        }
     }
 
     /** Convenience for callers holding a VirtualFile. */

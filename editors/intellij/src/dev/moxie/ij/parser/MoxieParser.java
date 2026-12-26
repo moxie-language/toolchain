@@ -60,7 +60,6 @@ public final class MoxieParser implements PsiParser {
             } else {
                 // Stray token at top level: consume it as an error so the next
                 // declaration still parses.
-                System.err.println("DBG-stray " + b.getCurrentOffset() + " " + b.getTokenText());
                 b.advanceLexer();
             }
         }
@@ -72,7 +71,6 @@ public final class MoxieParser implements PsiParser {
      * a type position, and leaving it unparsed made it plain text.
      */
     private void parseBinding(PsiBuilder b) {
-        System.err.println("DBG-bind " + b.getCurrentOffset());
         PsiBuilder.Marker m = b.mark();
         PsiBuilder.Marker n = b.mark();
         b.advanceLexer();
