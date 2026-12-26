@@ -42,6 +42,7 @@ public final class MoxieTypeAnnotator implements Annotator {
 
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
     private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
+    private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
 
     @Override
     public void annotate(@NotNull PsiElement element, @NotNull AnnotationHolder holder) {
@@ -56,23 +57,62 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
-        if (isCall(element)) {
-            // A called name is a function: the builtin colour, upright. The
-            // scheme's predefined-symbol attribute is italic, which is right for a
-            // type keyword and wrong for every call in the file.
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .enforcedTextAttributes(functionAttributes())
-                    .create();
-            return;
-        }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
                     .textAttributes(TYPE_NAME)
                     .create();
+            return;
         }
+        if (isFunction(element, file)) {
+            // A call or a reference to a function takes the builtin colour,
+            // upright: the scheme's predefined-symbol attribute is italic, which
+            // suits a type keyword and not every call in a file.
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                    .range(element.getTextRange())
+                    .enforcedTextAttributes(functionAttributes())
+                    .create();
+        }
+    }
+
+    /**
+     * True for a call or a reference to a function: a name followed by `(`, a
+     * selector's member (`L.F.Chk`, `fmt.Sprint`), or a name this file declares as
+     * a function and uses elsewhere (`GetPrinter`).
+     */
+    private static boolean isFunction(PsiElement element, PsiFile file) {
+        return isCall(element) || isSelectorMember(element) || declaredFunctions(file).contains(element.getText());
+    }
+
+    /** True when the name is the member of a selector: the dot is to its left. */
+    private static boolean isSelectorMember(PsiElement element) {
+        PsiElement prev = prevSignificant(element);
+        return prev != null && prev.getNode() != null
+                && ".".equals(prev.getText());
+    }
+
+    /** Names this file declares with `func`, methods included. */
+    private static Set<String> declaredFunctions(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, FUNCS, () -> {
+            Set<String> names = new HashSet<>();
+            for (PsiElement decl : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
+                if (decl.getNode() == null
+                        || decl.getNode().getElementType() != MoxieElementTypes.FUNC_DECL) {
+                    continue;
+                }
+                PsiElement child = decl.getFirstChild();
+                while (child != null) {
+                    if (child.getNode() != null
+                            && child.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+                        names.add(child.getText());
+                        break;
+                    }
+                    child = child.getNextSibling();
+                }
+            }
+            return CachedValueProvider.Result.create(names, file);
+        });
     }
 
     /** True for a name that is being called: `f(`, `L.F.Chk(`. */
