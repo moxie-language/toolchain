@@ -101,15 +101,19 @@ scripts/moxbox.sh go build -o /tmp/mxc-legacy ./legacy
   not a binary the compiler produced, not a test, not a soak, not `go build`, not
   a shell one-liner that happens to allocate. If a step needs to run a program,
   it runs in the box.
-- **The compiler checks its own cgroup and refuses to run outside it** (`inMemoryBox`
-  in `_mxc_stage4/main.mx`: `/proc/self/cgroup` must name `mxbuild`, else
-  `mxc: refusing to run outside the memory box` and exit 2). The rule used to be
-  enforced by remembering to type `scripts/moxbox.sh`, and the first time a build
-  was easier to run directly it ran with the whole machine available and hid the
-  defect the cap exists to expose. There is no flag, environment variable or
-  exception. The ONE thing that runs unboxed is `legacy/moxie`, the Go bootstrap
-  compiler: it is the tool that builds the boxed compiler, it is not a Moxie
-  program, and it cannot check its own cgroup.
+- **The cap is not enforced by the compiler any more - type `scripts/moxbox.sh`
+  yourself.** The cgroup refusal (`inMemoryBox` in `_mxc_stage4/main.mx`, which
+  exited 2 with `mxc: refusing to run outside the memory box`) was removed on
+  2026-12-26: a compiler that refuses to run anywhere but one scope cannot be
+  the binary a tool invokes on a package, and `moxie check` - the check-only
+  front end the editor plugin runs - is exactly such a tool. `inMemoryBox` and
+  `scripts/moxbox.sh` both remain, and the refusal comes back with the stage4
+  resource work, where the box is the subject again rather than an obstacle.
+  Until then the discipline is unchanged for builds that can exhaust the
+  machine: every such build and run still belongs in `scripts/moxbox.sh`, and a
+  1 GB kill is still a finding rather than an inconvenience. Editor-invoked
+  `check` runs unboxed by design - it type-checks and generates nothing, and a
+  box that spawns a scope per keystroke is worse than the risk it guards.
 - **A 1 GB kill is a finding, not an inconvenience.** Record the command, the
   input and the peak, then fix what grew. Do not raise the cap to get past it;
   the cap exists because raising it is what took the machine down.
@@ -635,6 +639,24 @@ Each argument's `.String()` method is called directly:
 n := int32(42)
 msg := "count: " | n.String() | " items"
 ```
+
+### Assignment, range and push: the three places the checker had to be told
+
+These are Moxie rules, implemented in `legacy/build/patch-gotypes.go` because the legacy
+compiler is a patched `go/types`. `go/types` does the opposite of all three, so each is a
+patch, and stage4 must agree or the bootstrap will disagree with the checker.
+
+- **A range key is an `int32`.** Over a slice, array or string, `for i := range xs` gives an
+  `int32`, the same width `len()` and indexing return. `go/types` gives `int`, which does not
+  exist here, and the key then fails against every function taking an `int32`.
+- **`push` onto a string takes a string or a byte.** A string is a `[]byte`, so the element
+  type is byte and `push(s, ",")` was rejected as "a string is not one byte". Both are valid
+  elements; one signature cannot say so, hence the explicit check.
+- **A named type over a builtin is transparent for assignment.** `Level = level` where
+  `Level LogLevel` and `level int32` is the same 32-bit integer, and a range key may be
+  passed to a `LogLevel` parameter. The name is a width, not an invariant - there is no `int`
+  in the language, so a distinct-type rule would only force conversions between widths that
+  already agree.
 
 ## Named Types Over Slices and Maps
 
