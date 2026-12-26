@@ -60,6 +60,7 @@ public final class MoxieParser implements PsiParser {
             } else {
                 // Stray token at top level: consume it as an error so the next
                 // declaration still parses.
+                System.err.println("DBG-stray " + b.getCurrentOffset() + " " + b.getTokenText());
                 b.advanceLexer();
             }
         }
@@ -71,6 +72,7 @@ public final class MoxieParser implements PsiParser {
      * a type position, and leaving it unparsed made it plain text.
      */
     private void parseBinding(PsiBuilder b) {
+        System.err.println("DBG-bind " + b.getCurrentOffset());
         PsiBuilder.Marker m = b.mark();
         PsiBuilder.Marker n = b.mark();
         b.advanceLexer();
@@ -79,7 +81,7 @@ public final class MoxieParser implements PsiParser {
             b.advanceLexer();
             parseValueType(b);
         }
-        while (!b.eof() && !newlineAhead(b, 1) && b.getTokenType() != SEMI) {
+        while (!b.eof() && b.getTokenType() != SEMI && !lineBreakBefore(b)) {
             b.advanceLexer();
         }
         m.done(MoxieElementTypes.VALUE_SPEC);
@@ -166,13 +168,16 @@ public final class MoxieParser implements PsiParser {
                     // A plain parenthesised value: `(1 << 4)`. Not a type.
                     skipBalanced(b, LPAREN, RPAREN);
                 }
-            } else if (isTypeStart(b.getTokenType())) {
-                parseType(b);
             }
+            // A bare value is not a type: `Writer io.Writer = os.Stderr` had
+            // `os.Stderr` marked as a TYPE_EXPR because any type-shaped token was
+            // parsed as the value's type, and the qualifier then drew as a type.
+            // Only the conversion form `(T)(v)` has a type in the value, and that
+            // branch is above.
         }
         // Consume whatever is left on the line so the next declaration starts
         // clean.
-        while (!b.eof() && !newlineAhead(b, 1) && b.getTokenType() != SEMI) {
+        while (!b.eof() && b.getTokenType() != SEMI && !lineBreakBefore(b)) {
             b.advanceLexer();
         }
         m.done(MoxieElementTypes.VALUE_SPEC);
@@ -518,6 +523,22 @@ public final class MoxieParser implements PsiParser {
      * types are identical in both, and the only thing that separates them is the
      * line break.
      */
+    /**
+     * True when the current token is the first on its line, which is where a
+     * one-line declaration ends. Looking forward cannot answer this: at `B` in
+     * `A int32` / `B = 1` the newline is BEHIND the cursor.
+     */
+    private boolean lineBreakBefore(PsiBuilder b) {
+        if (b.rawLookup(-1) != com.intellij.psi.TokenType.WHITE_SPACE) return false;
+        int start = b.rawTokenTypeStart(-1);
+        int end = b.rawTokenTypeStart(0);
+        CharSequence text = b.getOriginalText();
+        for (int k = start; k < end && k < text.length(); k++) {
+            if (text.charAt(k) == '\n') return true;
+        }
+        return false;
+    }
+
     private boolean newlineAhead(PsiBuilder b, int n) {
         CharSequence text = b.getOriginalText();
         int seen = 0;
