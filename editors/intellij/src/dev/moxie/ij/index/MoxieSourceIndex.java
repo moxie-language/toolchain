@@ -38,6 +38,27 @@ import java.util.concurrent.ConcurrentHashMap;
  * file's own imports.
  */
 public final class MoxieSourceIndex implements DumbAware {
+    /**
+     * Counts completed scans. A colouring model cached on a file must die when the index
+     * grows, or the file keeps the answer it was given while the directory was still
+     * unscanned - which is why a resolved name stayed plain until the file was edited.
+     */
+    public static final class IndexTracker implements com.intellij.openapi.util.ModificationTracker {
+        private final java.util.concurrent.atomic.AtomicLong version =
+                new java.util.concurrent.atomic.AtomicLong();
+
+        @Override
+        public long getModificationCount() {
+            return version.get();
+        }
+
+        void bump() {
+            version.incrementAndGet();
+        }
+    }
+
+    public static final IndexTracker TRACKER = new IndexTracker();
+
     /** Directories scanned so far, keyed by absolute path. */
     private final Project project;
     private final Map<String, Map<String, MoxieDecl>> byDir = new ConcurrentHashMap<>();
@@ -109,6 +130,7 @@ public final class MoxieSourceIndex implements DumbAware {
                     }
                 }
                 byDir.put(dir, scanned);
+                TRACKER.bump();
                 restartDaemon();
             });
         }
@@ -560,6 +582,7 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
             }
             qualifierIndex = built;
+            TRACKER.bump();
             System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt")
                     + " ms=" + (System.currentTimeMillis() - started));
             com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {

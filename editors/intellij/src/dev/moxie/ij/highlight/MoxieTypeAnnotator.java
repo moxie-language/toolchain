@@ -114,7 +114,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      */
     private static java.util.Map<Integer, TextAttributesKey> colours(PsiFile file) {
         return CachedValuesManager.getCachedValue(file, COLOURS, () ->
-                CachedValueProvider.Result.create(buildColours(file), file));
+                CachedValueProvider.Result.create(buildColours(file), file,
+                        dev.moxie.ij.index.MoxieSourceIndex.TRACKER));
     }
 
     private static java.util.Map<Integer, TextAttributesKey> buildColours(PsiFile file) {
