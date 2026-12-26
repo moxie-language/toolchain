@@ -656,7 +656,7 @@ func readManifestPins(buildDir, root string) map[string]string {
 		if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line == "require (" {
+		if line == "repo (" {
 			inBlock = true
 			continue
 		}
@@ -674,8 +674,15 @@ func readManifestPins(buildDir, root string) map[string]string {
 			// "source".
 			continue
 		}
-		if strings.HasPrefix(line, "require ") {
-			line = strings.TrimSpace(strings.TrimPrefix(line, "require"))
+		if strings.HasPrefix(line, "require") && (line == "require" ||
+			strings.HasPrefix(line, "require ") || strings.HasPrefix(line, "require (")) {
+			// The pin keyword is `repo`; say so rather than silently resolving
+			// no pins at all.
+			fmt.Fprintf(os.Stderr, "MANIFEST: `require` is now `repo`, in %s\n", filepath.Join(buildDir, "MANIFEST"))
+			continue
+		}
+		if strings.HasPrefix(line, "repo ") {
+			line = strings.TrimSpace(strings.TrimPrefix(line, "repo"))
 		} else if !inBlock {
 			continue
 		}

@@ -1588,8 +1588,8 @@ func fieldsOf(s string) (out strlist) {
 	return []string(out)
 }
 
-// readManifest returns the pins in ./MANIFEST: a `require ( repo ref )` block
-// and single `require repo ref` lines. A missing MANIFEST is empty, which means
+// readManifest returns the pins in ./MANIFEST: a `repo ( path ref )` block and
+// single `repo path ref` lines. A missing MANIFEST is empty, which means
 // "whatever is checked out".
 func readManifest() (entries []manifestEntry) {
 	data, ok := mxutil.ReadFile(manifestFilePath())
@@ -1597,9 +1597,10 @@ func readManifest() (entries []manifestEntry) {
 	return parseManifestText(string(data))
 }
 
-// parseManifestText parses a MANIFEST body: a `require ( repo ref )` block and
-// single `require repo ref` lines. A line is a pin, nothing more: no module
-// graph, no version solving, no checksums.
+// parseManifestText parses a MANIFEST body: a `repo ( path ref )` block and
+// single `repo path ref` lines, plus the `source` line that names the git-http
+// server. A line is a pin, nothing more: no module graph, no version solving, no
+// checksums.
 func parseManifestText(data string) (entries []manifestEntry) {
 	inBlock := false
 	for _, raw := range mxutil.SplitLines(data) {
@@ -1607,7 +1608,7 @@ func parseManifestText(data string) (entries []manifestEntry) {
 		if line == "" ||
 			mxutil.HasPrefix(line, "//") ||
 			mxutil.HasPrefix(line, "#") { continue }
-		if line == "require (" {
+		if line == "repo (" {
 			inBlock = true
 			continue
 		}
@@ -1620,8 +1621,17 @@ func parseManifestText(data string) (entries []manifestEntry) {
 			// here so it is never read as a repository called "source".
 			continue
 		}
-		if mxutil.HasPrefix(line, "require ") {
-			line = mxutil.TrimSpace(line[8:])
+		if mxutil.HasPrefix(line, "require") &&
+			(mxutil.HasPrefix(line, "require ") || line == "require" ||
+				mxutil.HasPrefix(line, "require (")) {
+			// Refused rather than ignored: a MANIFEST that used the old keyword
+			// would otherwise resolve to zero pins and build whatever happened to
+			// be checked out, which is the silent fallback this file exists to
+			// prevent.
+			fatal("MANIFEST: `require` is now `repo` - rewrite the line as `repo <path> <ref>`")
+		}
+		if mxutil.HasPrefix(line, "repo ") {
+			line = mxutil.TrimSpace(line[5:])
 		} else if !inBlock { continue }
 		f := fieldsOf(line)
 		if len(f) == 0 { continue }
@@ -1647,8 +1657,8 @@ func writeManifestEntry(repo string, ref string) {
 		growManifestEntries(&entries, manifestEntry{repo: repo, ref: ref})
 	}
 	var lines strlist
-	lines.add("# MANIFEST - repository refs this build pins. Run `moxie get`")
-	lines.add("require (")
+	lines.add("# MANIFEST - repositories this build pins. Run `moxie get`")
+	lines.add("repo (")
 	for _, e := range entries { lines.add("	" | e.repo | " " | e.ref) }
 	lines.add(")")
 	writeFile(manifestFilePath(), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
