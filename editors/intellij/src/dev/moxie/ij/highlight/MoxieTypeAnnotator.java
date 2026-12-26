@@ -133,6 +133,13 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     .create();
             return;
         }
+        if (isScopedReference(element, text)) {
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                    .range(element.getTextRange())
+                    .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
+                    .create();
+            return;
+        }
         if (isParameter(element)) {
             // Parameters and package-scope bindings are the Go scheme's rust red,
             // and in Moxie that is every package identifier that is not a
@@ -270,6 +277,40 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         PsiElement next = nextSignificant(element);
         return next != null && next.getNode() != null
                 && next.getNode().getElementType() == MoxieTokens.LPAREN;
+    }
+
+    /**
+     * True when the name is declared in the enclosing function - a parameter, a named
+     * result, or a local - and this occurrence is a use of it. The declaration site is
+     * covered by isParameter; this is the body, where a parameter is still scoped.
+     */
+    private static boolean isScopedReference(PsiElement element, String name) {
+        PsiElement func = element.getParent();
+        while (func != null && (func.getNode() == null
+                || func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL)) {
+            func = func.getParent();
+        }
+        if (func == null) {
+            return false;
+        }
+        int at = element.getTextRange().getStartOffset();
+        for (PsiElement d : PsiTreeUtil.findChildrenOfType(func, PsiElement.class)) {
+            if (d.getNode() == null || d.getNode().getElementType() != MoxieElementTypes.NAME_DECL
+                    || !name.equals(d.getText()) || d.getTextRange().getStartOffset() >= at) {
+                continue;
+            }
+            for (PsiElement p = d.getParent(); p != null && !p.equals(func); p = p.getParent()) {
+                if (p.getNode() == null) {
+                    break;
+                }
+                IElementType t = p.getNode().getElementType();
+                if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
+                        || t == MoxieElementTypes.SHORT_VAR_DECL || t == MoxieElementTypes.VAR_DECL) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** True for a parameter's name: it sits inside a PARAM node. */
