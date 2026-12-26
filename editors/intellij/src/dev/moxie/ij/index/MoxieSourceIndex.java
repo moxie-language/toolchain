@@ -46,6 +46,8 @@ public final class MoxieSourceIndex implements DumbAware {
 
     /** Package directories keyed by their own name, built on first use. */
     private volatile Map<String, String> qualifierIndex;
+    private final java.util.concurrent.atomic.AtomicBoolean walking =
+            new java.util.concurrent.atomic.AtomicBoolean();
 
     public static MoxieSourceIndex getInstance(Project project) {
         return project.getService(MoxieSourceIndex.class);
@@ -379,21 +381,34 @@ public final class MoxieSourceIndex implements DumbAware {
         return known.get(name);
     }
 
+    /**
+     * The package-name table, or an empty map while the walk runs. The walk touches
+     * thousands of directories, so it never runs on the annotator thread: the
+     * annotator asks, gets nothing, paints with its syntactic rules, and a later
+     * pass has the table.
+     */
     private Map<String, String> qualifierDirs() {
         Map<String, String> known = qualifierIndex;
-        if (known != null) {
-            return known;
-        }
-        Map<String, String> built = new HashMap<>();
-        for (String root : roots()) {
-            // src/ and pkg/ first: a name found there is the one the compiler
-            // links. Then the root, which covers a repository checkout.
-            for (String sub : new String[]{"/src", "/pkg", ""}) {
-                walk(new File(root + sub), built, 0);
+        return known == null ? java.util.Collections.emptyMap() : known;
+    }
+
+    /** Builds the package-name table and the daemon's attention when it lands. */
+    public void warmUp() {
+        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            if (!walking.compareAndSet(false, true)) {
+                return;
             }
-        }
-        qualifierIndex = built;
-        return built;
+            long started = System.currentTimeMillis();
+            Map<String, String> built = new HashMap<>();
+            for (String root : roots()) {
+                for (String sub : new String[]{"/src", "/pkg", ""}) {
+                    walk(new File(root + sub), built, 0);
+                }
+            }
+            qualifierIndex = built;
+            System.err.println("DBG-index dirs=" + built.size()
+                    + " ms=" + (System.currentTimeMillis() - started));
+        });
     }
 
     private static void walk(File dir, Map<String, String> into, int depth) {
