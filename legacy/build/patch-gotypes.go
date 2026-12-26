@@ -262,9 +262,36 @@ func patchExpr(dir string) {
 	// Patch 4: Untyped string → []byte implicit conversion.
 	// For constants, return Typ[String] (not []byte) because slices aren't
 	// valid constant types. The assignableTo patch handles string→[]byte.
-	src = mustReplace(f, src,
-		"\tswitch u := under(target).(type) {\n\tcase *Basic:\n\t\tif x.mode == constant_ {",
-		"\t// Moxie: untyped string → []byte implicit conversion (string=[]byte unification).\n\t// For constants, return Typ[String] because slices aren't valid constant types.\n\tif x.typ.(*Basic).kind == UntypedString && isByteSlice(target) {\n\t\tif x.mode == constant_ {\n\t\t\treturn Typ[String], x.val, 0\n\t\t}\n\t\treturn target, nil, 0\n\t}\n\n\tswitch u := under(target).(type) {\n\tcase *Basic:\n\t\tif x.mode == constant_ {")
+	// Go 1.27 moved this into implicitTypeAndValue and switched operand accessors to
+	// methods; the 1.25 spelling is kept as a fallback so a build against either
+	// toolchain patches the same behaviour.
+	mxInsert := "\t// Moxie: untyped string → []byte implicit conversion (string=[]byte unification).\n" +
+		"\t// For constants, return Typ[String] because slices aren't valid constant types.\n" +
+		"\tif b, ok := x.typ().(*Basic); ok && b.kind == UntypedString && isByteSlice(target) {\n" +
+		"\t\tif x.mode() == constant_ {\n" +
+		"\t\t\treturn Typ[String], x.val, 0\n" +
+		"\t\t}\n" +
+		"\t\treturn target, nil, 0\n" +
+		"\t}\n\n"
+	src = mustReplaceAlt(f, src,
+		[]string{
+			// go1.27
+			"\tswitch u := target.Underlying().(type) {\n\tcase *Basic:\n\t\tif x.mode() == constant_ {",
+			// go1.25 and earlier
+			"\tswitch u := under(target).(type) {\n\tcase *Basic:\n\t\tif x.mode == constant_ {",
+		},
+		[]string{
+			mxInsert + "\tswitch u := target.Underlying().(type) {\n\tcase *Basic:\n\t\tif x.mode() == constant_ {",
+			"\t// Moxie: untyped string → []byte implicit conversion (string=[]byte unification).\n" +
+				"\t// For constants, return Typ[String] because slices aren't valid constant types.\n" +
+				"\tif x.typ.(*Basic).kind == UntypedString && isByteSlice(target) {\n" +
+				"\t\tif x.mode == constant_ {\n" +
+				"\t\t\treturn Typ[String], x.val, 0\n" +
+				"\t\t}\n" +
+				"\t\treturn target, nil, 0\n" +
+				"\t}\n\n" +
+				"\tswitch u := under(target).(type) {\n\tcase *Basic:\n\t\tif x.mode == constant_ {",
+		})
 
 	// Patch 7: Allow | on matching slice types (slice concatenation).
 	// Also allow | when either operand is a string (string=[]byte unification).
@@ -999,4 +1026,17 @@ func patchPutBuiltin(dir string) {
 	src = mustRead(f)
 	src = mustReplace(f, src, "\tcase _Push:", "\tcase _Push, _Put:")
 	mustWrite(f, src)
+}
+
+// mustReplaceAlt replaces the first of several spellings that is present. A patch that
+// tracks go/types has to survive the source moving between releases, and a build against a
+// different toolchain should patch the same behaviour rather than fail.
+func mustReplaceAlt(path, src string, olds, news []string) string {
+	for i := range olds {
+		if strings.Contains(src, olds[i]) {
+			return strings.Replace(src, olds[i], news[i], 1)
+		}
+	}
+	fatal("patch target not found in %s (tried %d spellings):\n---\n%s\n---", path, len(olds), olds[0])
+	return src
 }
