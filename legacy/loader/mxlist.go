@@ -374,6 +374,11 @@ func (r *resolver) walk(importPath string, srcDir string) error {
 
 	dir, err := r.resolveDir(importPath, srcDir)
 	if err != nil {
+		// A toolchain-root failure is not fixable by installing a package: the package
+		// is part of the toolchain. Only the generic miss earns the install hint.
+		if strings.Contains(err.Error(), "not in the toolchain at") {
+			return fmt.Errorf("resolving %q: %w", importPath, err)
+		}
 		return fmt.Errorf("resolving %q: %w\n\thint: run `moxie install %s` to cache this package", importPath, err, importPath)
 	}
 
@@ -531,12 +536,21 @@ func (r *resolver) resolveDir(importPath string, srcDir string) (string, error) 
 	// (e.g. mxutil), so they must resolve for any module, not just the moxie
 	// module itself.
 	if strings.HasPrefix(importPath, "moxielang.dev/pkg/") {
-		if root := goenv.Get("MOXIEROOT"); root != "" {
+		root := goenv.Get("MOXIEROOT")
+		if root != "" {
 			rel := strings.TrimPrefix(importPath, "moxielang.dev/")
 			dir := filepath.Join(root, rel)
 			if isDir(dir) {
 				return dir, nil
 			}
+			// The toolchain's own packages live under <root>/pkg. A root without one
+			// is an installed release that shipped no pkg tree, or a MOXIEROOT pointing
+			// at a source tree that is not this one - both are worth naming, because
+			// "not found" without the root it searched sends the reader to `moxie
+			// install` for a package that is part of the toolchain.
+			return "", fmt.Errorf("%q is not in the toolchain at %s (looked for %s); "+
+				"point MOXIEROOT at a source tree or write it with `moxie setroot`",
+				importPath, root, dir)
 		}
 	}
 
