@@ -562,7 +562,15 @@ public final class MoxieParser implements PsiParser {
                     break;
                 }
             }
-            if (b.getTokenType() != RBRACE && b.getTokenType() != STRING_LITERAL) {
+            if (b.getTokenType() == LPAREN) {
+                // An interface method is a name followed by a signature:
+                // `MarshWrite(w io.Writer) (err error)`. Parsed as a type the
+                // whole parameter list became one parenthesised type, so the
+                // parameter and result names inside it were inside a TYPE_EXPR
+                // and drew as types.
+                parseParams(b);
+                parseResults(b);
+            } else if (b.getTokenType() != RBRACE && b.getTokenType() != STRING_LITERAL) {
                 parseType(b);
             }
             if (b.getTokenType() == STRING_LITERAL) b.advanceLexer(); // struct tag
