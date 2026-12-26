@@ -531,6 +531,7 @@ public final class MoxieSourceIndex implements DumbAware {
         com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
             long started = System.currentTimeMillis();
             Map<String, String> built = new HashMap<>();
+            visited = 0;
             for (String root : roots()) {
                 for (String sub : new String[]{"/src", "/pkg", ""}) {
                     walk(new File(root + sub), built, 0);
@@ -569,7 +570,10 @@ public final class MoxieSourceIndex implements DumbAware {
     /** Guards the walk: a root that is far too large is abandoned, not indexed. */
     private static final int MAX_DIRS = 2000;
 
-    private static void walk(File dir, Map<String, String> into, int depth) {
+    /** Directories visited by one walk; the cap that keeps a large root bounded. */
+    private int visited;
+
+    private void walk(File dir, Map<String, String> into, int depth) {
         if (dir == null || depth > 6 || !dir.isDirectory()) {
             return;
         }
@@ -580,7 +584,10 @@ public final class MoxieSourceIndex implements DumbAware {
                 || base.equals("tests") || base.equals("vendor") || base.startsWith("."))) {
             return;
         }
-        if (into.size() > MAX_DIRS) {
+        // Count VISITS, not hits: a tree with no .mx files until its leaves would
+        // otherwise never reach the cap and the walk would run over a whole home
+        // directory. That is what stalled the builder and left every qualifier null.
+        if (++visited > MAX_DIRS * 10) {
             return;
         }
         File[] files = dir.listFiles();

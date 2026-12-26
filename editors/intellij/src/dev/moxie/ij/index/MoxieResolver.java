@@ -23,7 +23,6 @@ public final class MoxieResolver {
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.Map<String, java.util.regex.Pattern> ASSIGN_PATTERN =
             new java.util.concurrent.ConcurrentHashMap<>();
-    private static boolean SPRINT_LOGGED = false;
     private final MoxieSourceIndex index;
 
     public MoxieResolver(MoxieSourceIndex index) {
@@ -49,11 +48,6 @@ public final class MoxieResolver {
             return null;
         }
         PsiElement prev = prevSignificant(element);
-        if ("Sprint".equals(name) && !SPRINT_LOGGED) {
-            SPRINT_LOGGED = true;
-            System.err.println("DBG-sprint prev=" + (prev == null ? "null" : "'" + prev.getText() + "'")
-                    + " index=" + (index == null ? "null" : "set"));
-        }
         if (prev != null && ".".equals(prev.getText())) {
             PsiElement qualifier = prevSignificant(prev);
             if (qualifier == null) {
