@@ -39,6 +39,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class MoxieSourceIndex implements DumbAware {
     /** Directories scanned so far, keyed by absolute path. */
+    private final Project project;
     private final Map<String, Map<String, MoxieDecl>> byDir = new ConcurrentHashMap<>();
     /** Import path to directory, once located. */
     private final Map<String, String> importDirs = new ConcurrentHashMap<>();
@@ -61,11 +62,13 @@ public final class MoxieSourceIndex implements DumbAware {
     }
 
     public MoxieSourceIndex(Project project) {
+        this.project = project;
         subscribe(project);
     }
 
     /** For tests: no project, no change subscription. */
     public MoxieSourceIndex() {
+        this.project = null;
     }
 
     private void subscribe(Project project) {
@@ -160,7 +163,7 @@ public final class MoxieSourceIndex implements DumbAware {
         return null;
     }
 
-    private static List<String> roots() {
+    private List<String> roots() {
         List<String> roots = new ArrayList<>();
         // The setting lives in an Application service, which does not exist when
         // this class is exercised outside the IDE; the environment is then the
@@ -170,6 +173,17 @@ public final class MoxieSourceIndex implements DumbAware {
             MoxieSettings.Settings s = settings.getState();
             if (s.moxieRoot != null && !s.moxieRoot.isBlank()) {
                 roots.add(s.moxieRoot);
+            }
+        }
+        // The IDE process usually has none of the toolchain's environment, so the
+        // project's own location is the only hint about where the tree lives: walk up
+        // from it, which reaches sibling checkouts (moxie, morly, nostr) and the
+        // toolchain itself.
+        if (project != null && project.getBasePath() != null) {
+            File dir = new File(project.getBasePath());
+            for (int i = 0; i < 4 && dir != null; i++) {
+                roots.add(dir.getPath());
+                dir = dir.getParentFile();
             }
         }
         for (String env : new String[]{"MOXIEROOT", "MOXIEPATH"}) {

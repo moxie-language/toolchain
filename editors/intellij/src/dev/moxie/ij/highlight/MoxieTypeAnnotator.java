@@ -121,8 +121,15 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                             .create();
                     return;
                 case BINDING:
-                    // A package-scope binding is plain: rust is for parameters, which
-                    // are scoped, not for names that live for the whole package.
+                    // A package-scope binding is plain, except where it is CALLED: a
+                    // binding whose value is a function (`msgCol = fmt.Sprint`) is a
+                    // function at its call sites.
+                    if (isCall(element)) {
+                        holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                                .range(element.getTextRange())
+                                .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
+                                .create();
+                    }
                     return;
             }
         }
