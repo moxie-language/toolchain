@@ -93,22 +93,44 @@ public final class MoxieSourceIndex implements DumbAware {
         if (known != null) {
             return known;
         }
-        Map<String, MoxieDecl> scanned = new HashMap<>();
-        File[] files = new File(dir).listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (!f.getName().endsWith(".mx")) {
-                    continue;
+        if (dir != null && pending.add(dir)) {
+            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                Map<String, MoxieDecl> scanned = new HashMap<>();
+                File[] files = new File(dir).listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (!f.getName().endsWith(".mx")) {
+                            continue;
+                        }
+                        String text = read(f);
+                        if (text != null) {
+                            scan(f.getPath(), text, scanned);
+                        }
+                    }
                 }
-                String text = read(f);
-                if (text != null) {
-                    scan(f.getPath(), text, scanned);
-                }
-            }
+                byDir.put(dir, scanned);
+                restartDaemon();
+            });
         }
-        byDir.put(dir, scanned);
-        return scanned;
+        return java.util.Collections.emptyMap();
     }
+
+    private final java.util.Set<String> pending = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** A pass is needed to paint what the scan just learned. */
+    private void restartDaemon() {
+        if (project == null) {
+            return;
+        }
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
+            com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
+                    com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
+            if (analyzer != null) {
+                analyzer.restart();
+            }
+        });
+    }
+
 
     /** One declaration by name in a directory, or null. */
     public @Nullable MoxieDecl find(String dir, String name) {
