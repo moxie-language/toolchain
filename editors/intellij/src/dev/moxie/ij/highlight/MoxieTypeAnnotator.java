@@ -77,20 +77,72 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
 
     @Override
     public void annotate(@NotNull PsiElement element, @NotNull AnnotationHolder holder) {
-        if (element.getNode() == null || !isIdentifier(element)) {
+        if (element.getNode() == null) {
+            return;
+        }
+        if (element.getNode().getElementType() == MoxieElementTypes.RESULT) {
+            checkNamedResult(element, holder);
+            return;
+        }
+        if (!isIdentifier(element)) {
             return;
         }
         PsiFile file = element.getContainingFile();
         if (file == null) {
             return;
         }
-        String text = element.getText();
-        if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
+        TextAttributesKey key = colours(file).get(element.getTextRange().getStartOffset());
+        if (key == null) {
             return;
         }
-        if (element.getNode().getElementType() == MoxieElementTypes.RESULT) {
-            checkNamedResult(element, holder);
-            return;
+        holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                .range(element.getTextRange())
+                .textAttributes(key)
+                .create();
+    }
+
+    private static final Key<CachedValue<java.util.Map<Integer, TextAttributesKey>>> COLOURS =
+            Key.create("moxie.colours");
+
+    /**
+     * Every colour in the file, computed once per PSI change.
+     *
+     * <p>The rules decide one identifier at a time, so running them from the annotator
+     * means the whole chain executes for every leaf on every pass, and the daemon re-runs
+     * a pass on every keystroke. One walk fills a map and the annotator turns a lookup
+     * into an annotation; the map is dropped when the file's PSI changes.
+     */
+    private static java.util.Map<Integer, TextAttributesKey> colours(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, COLOURS, () ->
+                CachedValueProvider.Result.create(buildColours(file), file));
+    }
+
+    private static java.util.Map<Integer, TextAttributesKey> buildColours(PsiFile file) {
+        java.util.Map<Integer, TextAttributesKey> colours = new java.util.HashMap<>();
+        for (PsiElement element : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
+            if (element.getNode() == null || !isIdentifier(element)) {
+                continue;
+            }
+            TextAttributesKey key = decide(element);
+            if (key != null) {
+                colours.put(element.getTextRange().getStartOffset(), key);
+            }
+        }
+        return colours;
+    }
+
+    /** The colour an identifier takes, or null for plain. */
+    private static TextAttributesKey decide(@NotNull PsiElement element) {
+        if (element.getNode() == null || !isIdentifier(element)) {
+            return null;
+        }
+        PsiFile file = element.getContainingFile();
+        if (file == null) {
+            return null;
+        }
+        String text = element.getText();
+        if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
+            return null;
         }
         // A field's own name is plain. Without this, `F` in
         // `F, E, W, I, D, T LevelPrinter` resolved to the TYPE `F` and drew as a type
@@ -100,7 +152,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 && fieldName.getNode().getElementType() == MoxieElementTypes.NAME_DECL
                 && fieldName.getParent() != null && fieldName.getParent().getNode() != null
                 && fieldName.getParent().getNode().getElementType() == MoxieElementTypes.FIELD) {
-            return;
+            return null;
         }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
         // function or a type: the colon decides it, before any other rule. The
@@ -108,7 +160,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // not reliably a PSI sibling of the name inside a statement.
         CharSequence document = textOf(file);
         if (document == null) {
-            return;
+            return null;
         }
         int after = element.getTextRange().getEndOffset();
         while (after < document.length() && Character.isWhitespace(document.charAt(after))) {
@@ -124,13 +176,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 idx.decls(dirOf(file));
                 String literalType = literalTypeAt(document, element.getTextRange().getStartOffset());
                 if (idx.isFuncType(idx.fieldType(literalType, text))) {
-                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                            .range(element.getTextRange())
-                            .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
-                            .create();
+                    return MoxieSyntaxHighlighter.FUNCTION;
                 }
             }
-            return;
+            return null;
         }
         // A resolved name is coloured by what it declares, which is the only rule
         // that can tell a type from a function from a binding in another package.
@@ -143,28 +192,17 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (decl != null) {
             switch (decl.kind) {
                 case TYPE:
-                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                            .range(element.getTextRange())
-                            .textAttributes(TYPE_NAME)
-                            .create();
-                    return;
+                    return TYPE_NAME;
                 case FUNC:
-                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                            .range(element.getTextRange())
-                            .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
-                            .create();
-                    return;
+                    return MoxieSyntaxHighlighter.FUNCTION;
                 case BINDING:
                     // A package-scope binding is plain, except where it is CALLED: a
                     // binding whose value is a function (`msgCol = fmt.Sprint`) is a
                     // function at its call sites.
                     if (isCall(element)) {
-                        holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                                .range(element.getTextRange())
-                                .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
-                                .create();
+                        return MoxieSyntaxHighlighter.FUNCTION;
                     }
-                    return;
+                    return null;
             }
         }
         // A qualifier is a name, never a type: `time` in `time.Time` sits inside a
@@ -173,48 +211,35 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         PsiElement qualifierNext = nextSignificant(element);
         if (qualifierNext != null && qualifierNext.getNode() != null
                 && ".".equals(qualifierNext.getText())) {
-            return;
+            return null;
         }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .textAttributes(TYPE_NAME)
-                    .create();
-            return;
+            return TYPE_NAME;
         }
         if (isPackageQualifier(element, file)) {
             // A package name is plain: it is a name like any other global, and the Go
             // scheme's choice to draw it as a type is not a reason to.
-            return;
+            return null;
         }
         if (isScopedReference(element, text)) {
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
-                    .create();
-            return;
+            return MoxieSyntaxHighlighter.CONSTANT;
         }
         if (isParameter(element)) {
             // Parameters and package-scope bindings are the Go scheme's rust red,
             // and in Moxie that is every package identifier that is not a
             // function or a type.
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
-                    .create();
-            return;
+            return MoxieSyntaxHighlighter.CONSTANT;
         }
         if (isFunction(element, file)) {
             // A call or a reference to a function takes the builtin colour,
             // upright: the scheme's predefined-symbol attribute is italic, which
             // suits a type keyword and not every call in a file.
-            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                    .range(element.getTextRange())
-                    .textAttributes(MoxieSyntaxHighlighter.FUNCTION)
-                    .create();
+            return MoxieSyntaxHighlighter.FUNCTION;
         }
-    }
+        return null;
+        }
+
 
     /**
      * True for a call or a reference to a function: a name followed by `(`, a
