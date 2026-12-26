@@ -145,6 +145,26 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return null;
         }
+        // A member of an enum block is a package constant: plain, and never a type even
+        // when its name matches one.
+        for (PsiElement up = element.getParent(); up != null; up = up.getParent()) {
+            if (up.getNode() == null) {
+                break;
+            }
+            IElementType t = up.getNode().getElementType();
+            if (t == MoxieElementTypes.ENUM_DECL) {
+                return null;
+            }
+            if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.BLOCK) {
+                break;
+            }
+        }
+        // A called name is a function whatever the receiver's type is: `t.Error(` is a
+        // method of a parameter whose type lives in another package, and no field table
+        // covers it.
+        if (isCall(element)) {
+            return MoxieSyntaxHighlighter.FUNCTION;
+        }
         // A field's own name is plain. Without this, `F` in
         // `F, E, W, I, D, T LevelPrinter` resolved to the TYPE `F` and drew as a type
         // while the five names beside it stayed plain.
