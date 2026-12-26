@@ -67,7 +67,9 @@ func (e *irEmitter) emitMakeInterface(m *SSAMakeInterface) {
 		return
 	}
 	var valPtr string
-	if valType == "ptr" { valPtr = val } else if e.ifaceInlineSize((m.X).SSAType()) > 0 {
+	if valType == "ptr" { valPtr = val } else if e.ifaceInlineSize(
+		(m.X).SSAType(),
+	) > 0 {
 		// A value whose store size fits in a pointer is stored INLINE in the
 		// value slot - scalars as a bitcast of the word, small aggregates as
 		// packed bytes. The shared codec (codecEncodeValue KindInterface) and
@@ -415,7 +417,8 @@ func (e *irEmitter) typeIDHash(t types.Type) (s string) {
 	if t == nil { return e.intptrType() | " 0" }
 	tail := e.typeDescName(t)
 	if types.AsTCInterface(t) == nil { e.collectTypeDesc(t) }
-	return "ptrtoint (ptr " | irQuoteName("reflect/types.type:" | tail) | " to " | e.intptrType() | ")"
+	return "ptrtoint (ptr " | irQuoteName("reflect/types.type:" | tail) | " to " | e.intptrType(
+	) | ")"
 }
 
 // typeIDHashI64 returns the type-ID as an intptr-typed operand.
@@ -606,9 +609,9 @@ func (e *irEmitter) sigMatchesIfaceMethod(
 	if cand.Params != nil { cn = int32(cand.Params.Len()) }
 	if cn != in { return false }
 	for pi := int32(0); pi < in; pi++ {
-		if e.llvmType(sig.Params.At(pi).Typ) != e.llvmType(cand.Params.At(pi).Typ) {
-			return false
-		}
+		if e.llvmType(sig.Params.At(pi).Typ) != e.llvmType(
+			cand.Params.At(pi).Typ,
+		) { return false }
 	}
 	return true
 }
@@ -685,11 +688,13 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 			// boxed as *T. Without this arm the dispatch falls through to "no
 			// impl for EncodeTo". The cross-package scan below adds the same
 			// arm for imported types.
-			impls.add(ifaceImpl{
-				fn: fn,
-				recvType: types.NewPointer(tn.Typ).Type(),
-				ptrRecv: false,
-			})
+			impls.add(
+				ifaceImpl{
+					fn: fn,
+					recvType: types.NewPointer(tn.Typ).Type(),
+					ptrRecv: false,
+				},
+			)
 		} else {
 			// Moxie bans value receivers, so pkg/types keeps a pointer-receiver
 			// method in T's method set as well as *T's. A value boxed as T
@@ -713,46 +718,57 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		chain, fn, embedT := e.findEmbedMethod(tn2.Typ, methodName, 0)
 		if fn != nil {
 			isPtrRecv := fn.object != nil && fn.object.PtrRecv
-			impls.add(ifaceImpl{
-				fn: fn,
-				recvType: types.NewPointer(tn2.Typ).Type(),
-				ptrRecv: isPtrRecv,
-				embedField: chain[0],
-				embedType: embedT,
-				embedChain: chain,
-			})
+			impls.add(
+				ifaceImpl{
+					fn: fn,
+					recvType: types.NewPointer(tn2.Typ).Type(),
+					ptrRecv: isPtrRecv,
+					embedField: chain[0],
+					embedType: embedT,
+					embedChain: chain,
+				},
+			)
 			// The value form is in T's method set either way (pkg/types keeps
 			// pointer-receiver methods there too), and materializeIfaceValue
 			// hands emitEmbedChainGEP a pointer to a copy of T.
-			impls.add(ifaceImpl{
-				fn: fn,
-				recvType: tn2.Typ,
-				ptrRecv: false,
-				embedField: chain[0],
-				embedType: embedT,
-				embedChain: chain,
-			})
+			impls.add(
+				ifaceImpl{
+					fn: fn,
+					recvType: tn2.Typ,
+					ptrRecv: false,
+					embedField: chain[0],
+					embedType: embedT,
+					embedChain: chain,
+				},
+			)
 			hasType.Set(sname, 1)
-		} else if chain2, ifaceT2, isig2 := findEmbedIfaceMethod(tn2.Typ, methodName, 0);
-			isig2 != nil {
-			impls.add(ifaceImpl{
-				recvType: types.NewPointer(tn2.Typ).Type(),
-				ptrRecv: true,
-				embedField: chain2[0],
-				embedType: ifaceT2.Type(),
-				embedChain: chain2,
-				embedIface: true,
-				extSig: isig2,
-			})
-			impls.add(ifaceImpl{
-				recvType: tn2.Typ,
-				ptrRecv: false,
-				embedField: chain2[0],
-				embedType: ifaceT2.Type(),
-				embedChain: chain2,
-				embedIface: true,
-				extSig: isig2,
-			})
+		} else if chain2, ifaceT2, isig2 := findEmbedIfaceMethod(
+			tn2.Typ,
+			methodName,
+			0,
+		); isig2 != nil {
+			impls.add(
+				ifaceImpl{
+					recvType: types.NewPointer(tn2.Typ).Type(),
+					ptrRecv: true,
+					embedField: chain2[0],
+					embedType: ifaceT2.Type(),
+					embedChain: chain2,
+					embedIface: true,
+					extSig: isig2,
+				},
+			)
+			impls.add(
+				ifaceImpl{
+					recvType: tn2.Typ,
+					ptrRecv: false,
+					embedField: chain2[0],
+					embedType: ifaceT2.Type(),
+					embedChain: chain2,
+					embedIface: true,
+					extSig: isig2,
+				},
+			)
 			hasType.Set(sname, 1)
 		}
 	}
@@ -822,9 +838,9 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 		// A package whose mxh was indexed records its method count under the
 		// bare key; without it "no such method" and "never indexed" would look
 		// the same, and the unindexed case must fall through to the graph.
-		if _, indexed := cctx.dispMethodsByPkg.Get(rPath);
-			indexed &&
-			!cctx.dispMethodsByPkg.Has(dispKey(rPath, methodName)) { continue }
+		if _, indexed := cctx.dispMethodsByPkg.Get(rPath); indexed && !cctx.dispMethodsByPkg.Has(
+			dispKey(rPath, methodName),
+		) { continue }
 		regPaths.add(rPath)
 	}
 	types.SortStrings([]string(regPaths))
@@ -887,85 +903,106 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 				// low half of its own address. A value-receiver method is also
 				// in *T's set (Go promotion), and the compiler boxes &v for the
 				// Codec interface's EncodeTo.
-				impls.add(ifaceImpl{
-					recvType: types.NewPointer(tn3.Typ).Type(),
-					ptrRecv: isPR,
-					extSymbol: sym,
-					extTypeID: ptid,
-					extSig: msig,
-				})
+				impls.add(
+					ifaceImpl{
+						recvType: types.NewPointer(tn3.Typ).Type(),
+						ptrRecv: isPR,
+						extSymbol: sym,
+						extTypeID: ptid,
+						extSig: msig,
+					},
+				)
 				// The value form. In T's set for a value-receiver method by
 				// Go's rules; for a pointer-receiver method because Moxie bans
 				// value receivers, so pkg/types keeps the method in the value's
 				// set too. The value slot then holds an inline scalar and the
 				// callee runs on the copy materializeIfaceValue makes.
-				impls.add(ifaceImpl{
-					recvType: tn3.Typ,
-					ptrRecv: false,
-					extSymbol: sym,
-					extTypeID: vtid,
-					extSig: msig,
-				})
+				impls.add(
+					ifaceImpl{
+						recvType: tn3.Typ,
+						ptrRecv: false,
+						extSymbol: sym,
+						extTypeID: vtid,
+						extSig: msig,
+					},
+				)
 				found = true
 			}
 			if !found {
 				// The promoted method is looked up through the type's own
 				// package: an alias's embed chain lives in the target type.
-				chain, embedSym, embedSig, embedT := findExtEmbedMethod(named3, normalizePkgPath(defPath), defName, methodName, 0)
+				chain, embedSym, embedSig, embedT := findExtEmbedMethod(
+					named3,
+					normalizePkgPath(defPath),
+					defName,
+					methodName,
+					0,
+				)
 				if embedSym != "" {
 					normDef := normalizePkgPath(defPath)
 					ptid := "reflect/types.type:pointer:named:" | normDef | "." | defName
 					vid := "reflect/types.type:named:" | normDef | "." | defName
-					impls.add(ifaceImpl{
-						recvType: types.NewPointer(tn3.Typ).Type(),
-						ptrRecv: true,
-						extSymbol: embedSym,
-						extTypeID: ptid,
-						extSig: embedSig,
-						embedField: chain[0],
-						embedType: embedT,
-						embedChain: chain,
-					})
+					impls.add(
+						ifaceImpl{
+							recvType: types.NewPointer(tn3.Typ).Type(),
+							ptrRecv: true,
+							extSymbol: embedSym,
+							extTypeID: ptid,
+							extSig: embedSig,
+							embedField: chain[0],
+							embedType: embedT,
+							embedChain: chain,
+						},
+					)
 					// The promoted method is in T's set as well (see above);
 					// the value-form box dispatches on a copy of T.
-					impls.add(ifaceImpl{
-						recvType: tn3.Typ,
-						ptrRecv: false,
-						extSymbol: embedSym,
-						extTypeID: vid,
-						extSig: embedSig,
-						embedField: chain[0],
-						embedType: embedT,
-						embedChain: chain,
-					})
-				} else if chain2, ifaceT2, isig2 := findEmbedIfaceMethod(tn3.Typ, methodName, 0);
-					isig2 != nil {
+					impls.add(
+						ifaceImpl{
+							recvType: tn3.Typ,
+							ptrRecv: false,
+							extSymbol: embedSym,
+							extTypeID: vid,
+							extSig: embedSig,
+							embedField: chain[0],
+							embedType: embedT,
+							embedChain: chain,
+						},
+					)
+				} else if chain2, ifaceT2, isig2 := findEmbedIfaceMethod(
+					tn3.Typ,
+					methodName,
+					0,
+				); isig2 != nil {
 					// Promoted from an embedded INTERFACE field: no symbol
 					// exists to call, so the arm re-dispatches on the interface
 					// value stored in the field.
 					normDef := normalizePkgPath(defPath)
 					ptid := "reflect/types.type:pointer:named:" | normDef | "." | defName
 					vid := "reflect/types.type:named:" | normDef | "." | defName
-					impls.add(ifaceImpl{
-						recvType: types.NewPointer(tn3.Typ).Type(),
-						ptrRecv: true,
-						extTypeID: ptid,
-						extSig: isig2,
-						embedField: chain2[0],
-						embedType: ifaceT2.Type(),
-						embedChain: chain2,
-						embedIface: true,
-					})
-					impls.add(ifaceImpl{
-						recvType: tn3.Typ,
-						ptrRecv: false,
-						extTypeID: vid,
-						extSig: isig2,
-						embedField: chain2[0],
-						embedType: ifaceT2.Type(),
-						embedChain: chain2,
-						embedIface: true,
-					})
+					impls.add(
+						ifaceImpl{
+							recvType: types.NewPointer(tn3.Typ).Type(),
+							ptrRecv: true,
+							extTypeID: ptid,
+							extSig: isig2,
+							embedField: chain2[0],
+							embedType: ifaceT2.Type(),
+							embedChain: chain2,
+							embedIface: true,
+						},
+					)
+					impls.add(
+						ifaceImpl{
+							recvType: tn3.Typ,
+							ptrRecv: false,
+							extTypeID: vid,
+							extSig: isig2,
+							embedField: chain2[0],
+							embedType: ifaceT2.Type(),
+							embedChain: chain2,
+							embedIface: true,
+						},
+					)
 				}
 			}
 		}
@@ -985,11 +1022,13 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 			e.collectTypeDesc(bt)
 			// A value-receiver method is in both T's and *T's method set.
 			impls.add(ifaceImpl{recvType: bt, extSymbol: sym, extSig: sig})
-			impls.add(ifaceImpl{
-				recvType: types.NewPointer(bt).Type(),
-				extSymbol: sym,
-				extSig: sig,
-			})
+			impls.add(
+				ifaceImpl{
+					recvType: types.NewPointer(bt).Type(),
+					extSymbol: sym,
+					extSig: sig,
+				},
+			)
 		}
 	}
 	// Without the tag (the wasm target) the runtime carries no builtin String()
@@ -1024,20 +1063,21 @@ func (e *irEmitter) findIfaceImpls(methodName string) (ss []ifaceImpl) {
 					e.collectTypeDesc(btBasic)
 				}
 			}
-			impls.add(ifaceImpl{
-				recvType: types.Typ[types.TCString].Type(),
-				ptrRecv: true,
-				extSymbol: bsym,
-				extTypeID: "reflect/types.type:basic:" | bt,
-				strong: true,
-			})
+			impls.add(
+				ifaceImpl{
+					recvType: types.Typ[types.TCString].Type(),
+					ptrRecv: true,
+					extSymbol: bsym,
+					extTypeID: "reflect/types.type:basic:" | bt,
+					strong: true,
+				},
+			)
 		}
 	}
 	for i := 1; i < len(impls); i++ {
-		for j := i;
-			j > 0 &&
-			types.TypeString(impls[j].recvType) < types.TypeString(impls[j - 1].recvType);
-			j-- { impls[j], impls[j - 1] = impls[j - 1], impls[j] }
+		for j := i; j > 0 && types.TypeString(impls[j].recvType) < types.TypeString(
+			impls[j - 1].recvType,
+		); j-- { impls[j], impls[j - 1] = impls[j - 1], impls[j] }
 	}
 	if !e.fingerprintOnly { e.dispCache.set(methodName, impls) }
 	return impls
@@ -1070,9 +1110,9 @@ func (e *irEmitter) pkgDispFingerprint() (s string) {
 			instrs := fn.Blocks[bi].Instrs
 			for ii := 0; ii < len(instrs); ii++ {
 				inv := (*SSAInvoke)(asInvoke(instrs[ii]))
-				if inv == nil ||
-					inv.MethodName == "" ||
-					seen.Has(inv.MethodName) { continue }
+				if inv == nil || inv.MethodName == "" || seen.Has(
+					inv.MethodName,
+				) { continue }
 				seen.Set(inv.MethodName, 1)
 				methods.add(inv.MethodName)
 			}
@@ -1105,7 +1145,10 @@ func (e *irEmitter) dispFingerprintForMethods(methods []string) (s string) {
 		impls := e.findIfaceImpls(methods[mi])
 		var ids []string
 		for ii := 0; ii < len(impls); ii++ {
-			growStrings(&ids, e.implTypeID(impls[ii]) | " " | e.implFuncSym(impls[ii]))
+			growStrings(
+				&ids,
+				e.implTypeID(impls[ii]) | " " | e.implFuncSym(impls[ii]),
+			)
 		}
 		types.SortStrings(ids)
 		hs.add("|")
@@ -1153,7 +1196,9 @@ func (e *irEmitter) findEmbedMethod(
 		fn2 := (*SSAFunction)(e.pkg.Members.funcOf(embedMName))
 		fok := fn2 != nil
 		if !fok {
-			fn2 = (*SSAFunction)(e.pkg.Members.funcOf(embedName | "." | methodName))
+			fn2 = (*SSAFunction)(
+				e.pkg.Members.funcOf(embedName | "." | methodName),
+			)
 			fok = fn2 != nil
 		}
 		if fok { return []int32{fi}, fn2, embedType }
@@ -1263,8 +1308,9 @@ func findExtEmbedMethod(
 		if !f.Anonymous { continue }
 		embedType := f.Typ
 		var embedNamed *types.Named
-		if en := types.AsNamed(embedType); en != nil { embedNamed = en } else if p := types.AsPointer(embedType);
-			p != nil {
+		if en := types.AsNamed(embedType); en != nil { embedNamed = en } else if p := types.AsPointer(
+			embedType,
+		); p != nil {
 			if en2 := types.AsNamed(p.Base); en2 != nil { embedNamed = en2 }
 		}
 		if embedNamed == nil || embedNamed.Obj == nil { continue }
@@ -1277,7 +1323,13 @@ func findExtEmbedMethod(
 			sym2 := embedPkg | ".(*" | embedName | ")." | methodName
 			return []int32{fi}, sym2, m.Signature(), embedType
 		}
-		sub, sym3, sig2, eT := findExtEmbedMethod(embedNamed, embedPkg, embedName, methodName, depth + 1)
+		sub, sym3, sig2, eT := findExtEmbedMethod(
+			embedNamed,
+			embedPkg,
+			embedName,
+			methodName,
+			depth + 1,
+		)
 		if sym3 != "" { return []int32{fi} | sub, sym3, sig2, eT }
 	}
 	return nil, "", nil, nil
@@ -1392,10 +1444,10 @@ func (e *irEmitter) declareExtInvoke(impl ifaceImpl, inv *SSAInvoke) {
 	if useSret { declRet = "void" }
 	linkage := "extern_weak "
 	if impl.strong { linkage = "" }
-	growEmitKVs(&e.pendExtDecls, emitKV{
-		sym,
-		linkage | declRet | " " | sym | "(" | params | ")",
-	})
+	growEmitKVs(
+		&e.pendExtDecls,
+		emitKV{sym, linkage | declRet | " " | sym | "(" | params | ")"},
+	)
 }
 
 func (e *irEmitter) emitExtInvokeCall(
@@ -1419,7 +1471,12 @@ func (e *irEmitter) emitExtInvokeCall(
 		if argT == "void" { argT = "ptr" }
 		argVal := e.operand(arg)
 		if sig != nil && sig.Params != nil && i < sig.Params.Len() {
-			argT, argVal = e.boxConcreteToIfaceParam(sig.Params.At(i).Typ, arg, argT, argVal)
+			argT, argVal = e.boxConcreteToIfaceParam(
+				sig.Params.At(i).Typ,
+				arg,
+				argT,
+				argVal,
+			)
 			pt := e.llvmType(sig.Params.At(i).Typ)
 			if pt == "void" { pt = "ptr" }
 			if pt != argT && pt != "" {
@@ -1473,7 +1530,8 @@ func (e *irEmitter) implTypeID(impl ifaceImpl) (s string) {
 		if mxutil.HasPrefix(impl.extTypeID, "reflect/types.type:") {
 			tail := impl.extTypeID[len("reflect/types.type:"):]
 			e.collectTypeDescFromTail(tail)
-			return "ptrtoint (ptr " | irQuoteName("reflect/types.type:" | tail) | " to " | e.intptrType() | ")"
+			return "ptrtoint (ptr " | irQuoteName("reflect/types.type:" | tail) | " to " | e.intptrType(
+			) | ")"
 		}
 		return e.intptrType() | " 0"
 	}
@@ -1535,9 +1593,9 @@ func (e *irEmitter) emitIfaceAssertOK(
 					cand = impls[ii].extSig
 				}
 				if cand != nil {
-					if e.llvmType(msigs[mi].Results.Type()) != e.llvmType(cand.Results.Type()) {
-						continue
-					}
+					if e.llvmType(msigs[mi].Results.Type()) != e.llvmType(
+						cand.Results.Type(),
+					) { continue }
 					ifaceParams := int32(0)
 					if msigs[mi].Params != nil {
 						ifaceParams = int32(msigs[mi].Params.Len())
@@ -1549,7 +1607,9 @@ func (e *irEmitter) emitIfaceAssertOK(
 					if ifaceParams != implParams { continue }
 					bad := false
 					for pi := int32(0); pi < ifaceParams; pi++ {
-						if e.llvmType(msigs[mi].Params.At(pi).Typ) != e.llvmType(cand.Params.At(pi).Typ) {
+						if e.llvmType(msigs[mi].Params.At(pi).Typ) != e.llvmType(
+							cand.Params.At(pi).Typ,
+						) {
 							bad = true
 							break
 						}
@@ -1583,10 +1643,16 @@ func (e *irEmitter) emitIfaceAssertOK(
 	for oi := 0; oi < len(order); oi++ {
 		base := order[oi]
 		if ac2, _ := allCount.Get(base); ac2 == n {
-			tids.add("ptrtoint (ptr " | irQuoteName(pfx | "pointer:" | base[len(pfx):]) | " to " | e.intptrType() | ")")
+			tids.add(
+				"ptrtoint (ptr " | irQuoteName(
+					pfx | "pointer:" | base[len(pfx):],
+				) | " to " | e.intptrType() | ")",
+			)
 		}
 		if vc2, _ := valCount.Get(base); vc2 == n {
-			tids.add("ptrtoint (ptr " | irQuoteName(base) | " to " | e.intptrType() | ")")
+			tids.add(
+				"ptrtoint (ptr " | irQuoteName(base) | " to " | e.intptrType() | ")",
+			)
 		}
 	}
 	ok := ""
@@ -1683,8 +1749,9 @@ func collectIfaceMethodInfo(
 			growSignatures(&sigList, ifaceT.ExplicitMethod(i).Sig)
 		}
 		for i := int32(0); i < ifaceT.NumEmbeddeds(); i++ {
-			if em := types.AsTCInterface(types.SafeUnderlying(ifaceT.EmbeddedType(i)));
-				em != nil {
+			if em := types.AsTCInterface(
+				types.SafeUnderlying(ifaceT.EmbeddedType(i)),
+			); em != nil {
 				en, es := collectIfaceMethodInfo(em, depth + 1)
 				names = names | strlist(en)
 				sigList = sigList | es
@@ -1711,7 +1778,9 @@ func (e *irEmitter) implBaseTypeName(impl ifaceImpl) (s string) {
 	if impl.extTypeID != "" {
 		name := impl.extTypeID
 		if mxutil.HasPrefix(name, "reflect/types.type:pointer:") {
-			name = "reflect/types.type:" | name[len("reflect/types.type:pointer:"):]
+			name = "reflect/types.type:" | name[len(
+				"reflect/types.type:pointer:",
+			):]
 		}
 		return name
 	}
@@ -1789,13 +1858,16 @@ func (e *irEmitter) prepareInvokeArgs(
 		if argT == "void" { argT = "ptr" }
 		argV := e.operand(arg)
 		if sig != nil && sig.Params != nil && i < sig.Params.Len() {
-			argT, argV = e.boxConcreteToIfaceParam(sig.Params.At(i).Typ, arg, argT, argV)
+			argT, argV = e.boxConcreteToIfaceParam(
+				sig.Params.At(i).Typ,
+				arg,
+				argT,
+				argV,
+			)
 			pt := e.llvmType(sig.Params.At(i).Typ)
-			if pt != "void" &&
-				pt != "ptr" &&
-				pt != "" &&
-				pt != argT &&
-				len(pt) > len(argT) {
+			if pt != "void" && pt != "ptr" && pt != "" && pt != argT && len(pt) > len(
+				argT,
+			) {
 				e.nextReg++
 				tmp := "%icast" | irItoa(e.nextReg)
 				e.w("  ")
@@ -2049,7 +2121,9 @@ func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
 				if int32(ifaceSig.Params.Len()) != implParams { continue }
 				bad := false
 				for pi := int32(0); pi < implParams; pi++ {
-					if e.llvmType(ifaceSig.Params.At(pi).Typ) != e.llvmType(impl.fn.Signature.Params.At(pi).Typ) {
+					if e.llvmType(ifaceSig.Params.At(pi).Typ) != e.llvmType(
+						impl.fn.Signature.Params.At(pi).Typ,
+					) {
 						bad = true
 						break
 					}
@@ -2069,7 +2143,9 @@ func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
 				if int32(ifaceSig.Params.Len()) != implParams { continue }
 				badExt := false
 				for pi := int32(0); pi < implParams; pi++ {
-					if e.llvmType(ifaceSig.Params.At(pi).Typ) != e.llvmType(impl.extSig.Params.At(pi).Typ) {
+					if e.llvmType(ifaceSig.Params.At(pi).Typ) != e.llvmType(
+						impl.extSig.Params.At(pi).Typ,
+					) {
 						badExt = true
 						break
 					}
@@ -2079,8 +2155,11 @@ func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
 		}
 		// A candidate that does not implement the static interface cannot be
 		// the value's dynamic type; emitting it only lengthens the chain.
-		if inv.IfaceType != nil &&
-			!e.implCoversIface(impl, inv.IfaceType, inv.MethodName) { continue }
+		if inv.IfaceType != nil && !e.implCoversIface(
+			impl,
+			inv.IfaceType,
+			inv.MethodName,
+		) { continue }
 		impls.add(impl)
 	}
 	for _, impl := range impls { e.declareExtInvoke(impl, inv) }
@@ -2088,7 +2167,17 @@ func (e *irEmitter) emitInvoke(inv *SSAInvoke) {
 	// the interface value the field holds, so its single arm still needs the
 	// chain's merge block to define the result.
 	forceChain := len(impls) == 1 && impls[0].embedIface
-	mergeLabel := e.emitIfaceChain(inv, impls, tidPtr, valPtr, retType, isVoid, reg, forceChain, false)
+	mergeLabel := e.emitIfaceChain(
+		inv,
+		impls,
+		tidPtr,
+		valPtr,
+		retType,
+		isVoid,
+		reg,
+		forceChain,
+		false,
+	)
 	if mergeLabel != "" {
 		if blk := e.currentEmitBlock; blk != nil {
 			e.blockExitLabel.set(blk.Index, "%" | mergeLabel)
@@ -2164,7 +2253,16 @@ func (e *irEmitter) emitIfaceChain(
 		recvLLVM := "ptr"
 		recv := callRecv
 		if impl.extSymbol != "" {
-			e.emitExtInvokeCall(reg, retType, e.implFuncSym(impl), recvLLVM, recv, inv, isVoid, impl)
+			e.emitExtInvokeCall(
+				reg,
+				retType,
+				e.implFuncSym(impl),
+				recvLLVM,
+				recv,
+				inv,
+				isVoid,
+				impl,
+			)
 		} else {
 			prepArgs := e.prepareInvokeArgs(inv, impl)
 			prefix := "  "
@@ -2263,7 +2361,17 @@ func (e *irEmitter) emitIfaceChain(
 			e.w(", 1\n")
 			creg := ""
 			if !isVoid { creg = callRegs[i] }
-			sub := e.emitIfaceChain(inv, e.innerIfaceImpls(impls, impl), itid, ivp, retType, isVoid, creg, true, true)
+			sub := e.emitIfaceChain(
+				inv,
+				e.innerIfaceImpls(impls, impl),
+				itid,
+				ivp,
+				retType,
+				isVoid,
+				creg,
+				true,
+				true,
+			)
 			if sub != "" { phiLabels[i] = sub }
 		} else if impl.extSymbol != "" && !impl.strong {
 			// For extern_weak symbols, check the function pointer is non-null
@@ -2290,7 +2398,16 @@ func (e *irEmitter) emitIfaceChain(
 			phiLabels[i] = callLabel
 			creg := ""
 			if !isVoid { creg = callRegs[i] }
-			e.emitExtInvokeCall(creg, retType, e.implFuncSym(impl), recvLLVM, recv, inv, isVoid, impl)
+			e.emitExtInvokeCall(
+				creg,
+				retType,
+				e.implFuncSym(impl),
+				recvLLVM,
+				recv,
+				inv,
+				isVoid,
+				impl,
+			)
 		} else {
 			prepArgs := e.prepareInvokeArgs(inv, impl)
 			prefix := "  "
@@ -2320,7 +2437,9 @@ func (e *irEmitter) emitIfaceChain(
 		// dispatched - and those need different fixes. The full list is
 		// unbounded (268 entries for String in the compiler itself), so the
 		// count is what the message carries.
-		msg := "interface dispatch: no impl for " | inv.MethodName | " (" | irItoa(int32(len(impls))) | " impl(s), none matches)"
+		msg := "interface dispatch: no impl for " | inv.MethodName | " (" | irItoa(
+			int32(len(impls)),
+		) | " impl(s), none matches)"
 		idx := e.addStringConst(msg)
 		ipt := e.intptrType()
 		slen := irItoa64(int64(len(msg)))
@@ -2453,9 +2572,8 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 	// any type in the link set whose method set covers the interface (same scan
 	// invoke dispatch uses).
 	var ifaceT *types.TCInterface
-	if it := types.AsTCInterface(types.SafeUnderlying(t.AssertedType));
-		it != nil &&
-		(assertedType == e.ifaceType()) { ifaceT = it }
+	if it := types.AsTCInterface(types.SafeUnderlying(t.AssertedType)); it != nil && (assertedType == e.ifaceType(
+	)) { ifaceT = it }
 	isIfaceAssert := ifaceT != nil
 	if t.CommaOk {
 		var ok string
@@ -2514,7 +2632,9 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 			agg0 := e.nextReg2("ta")
 			e.w("  ")
 			e.w(agg0)
-			e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ")
+			e.w(
+				" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ",
+			)
 			e.w(selTid)
 			e.w(", 0\n")
 			loaded = e.nextReg2("ta")
@@ -2727,7 +2847,9 @@ func (e *irEmitter) emitTypeAssert(t *SSATypeAssert) {
 			agg0 := e.nextReg2("ta")
 			e.w("  ")
 			e.w(agg0)
-			e.w(" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ")
+			e.w(
+				" = insertvalue " | e.ifaceType() | " undef, " | e.intptrType() | " ",
+			)
 			e.w(tidOut)
 			e.w(", 0\n")
 			e.w("  ")

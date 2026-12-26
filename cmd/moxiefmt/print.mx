@@ -441,7 +441,9 @@ func (p *printer) decls(list []syntax.Decl) {
 		// A comment above a binding is its own heading; two blank lines are a
 		// deliberate break. A single blank line is not, so a clump stays
 		// clumped.
-		contiguous := binding && prevBinding && line <= prevLine + 2 && !p.hasNextComment(d.Pos())
+		contiguous := binding && prevBinding && line <= prevLine + 2 && !p.hasNextComment(
+			d.Pos(),
+		)
 		if !contiguous { p.newline() }
 		g := groupOf(d)
 		if g == nil {
@@ -469,9 +471,8 @@ func (p *printer) declGroup(list []syntax.Decl) {
 		// An import block keeps its blank lines: they separate the standard
 		// library from the module's own packages, which is the only structure
 		// the list has.
-		if i > 0 &&
-			list[0].KindOf() == syntax.DeclImport &&
-			list[i].Pos().Line() > list[i - 1].Pos().Line() + 1 { p.newline() }
+		if i > 0 && list[0].KindOf() == syntax.DeclImport && list[i].Pos().Line(
+		) > list[i - 1].Pos().Line() + 1 { p.newline() }
 		p.indentTo(p.indent)
 		p.spec(list[i])
 		p.trailingComment(list[i].Pos().Line())
@@ -707,13 +708,35 @@ func (p *printer) expr(e syntax.Expr) {
 			p.out([]byte{'}'})
 			return
 		}
+		// Same rule as a composite literal: one line when the whole call fits,
+		// one argument per line when it does not.
+		q := newSub(p)
+		q.expr(v.Fun)
+		q.out([]byte{'('})
+		for i := int32(0); i < int32(len(v.ArgList)); i++ {
+			if i > 0 { q.out([]byte(", ")) }
+			q.expr(v.ArgList[i])
+		}
+		if v.HasDots { q.out([]byte("...")) }
+		q.out([]byte{')'})
+		if q.col <= maxWidth && q.lines == p.lines && q.next == p.next {
+			p.out(q.buf.Bytes())
+			p.releaseSub(q)
+			return
+		}
+		p.releaseSub(q)
 		p.expr(v.Fun)
 		p.out([]byte{'('})
+		p.newline()
+		p.indent++
 		for i := int32(0); i < int32(len(v.ArgList)); i++ {
-			if i > 0 { p.out([]byte(", ")) }
+			p.indentTo(p.indent)
 			p.expr(v.ArgList[i])
+			p.out([]byte{','})
+			p.newline()
 		}
-		if v.HasDots { p.out([]byte("...")) }
+		p.indent--
+		p.indentTo(p.indent)
 		p.out([]byte{')'})
 	case syntax.ExprOperation:
 		v, _ := syntax.AsOperation(e)
@@ -954,9 +977,10 @@ func (p *printer) fieldList(
 		// breaks where the margin is rather than at an arbitrary field.
 		if !iface && tags == nil {
 			j := i
-			for 
-				j + 1 < int32(len(list)) &&
-				p.sameFieldType(list[i], list[j + 1]) {
+			for j + 1 < int32(len(list)) && p.sameFieldType(
+				list[i],
+				list[j + 1],
+			) {
 				q := newSub(p)
 				q.col = p.indent * tabWidth
 				for k := i; k <= j + 1; k++ {

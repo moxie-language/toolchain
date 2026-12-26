@@ -40,7 +40,15 @@ func rootStrMap(out *strStrGrow) {
 // one allocation names where it lives - the same rule as rootPkgMap. The value
 // is an int32 (0 clear, 1 busy) so the existing pathIdx serves it unchanged.
 func rootFlagMap(out *pathIdx) {
-	out.ents = unsafe.Slice((*pathIdxEnt)(runtime.ArenaAlloc(runtime.RootArena(), uintptr(pkgTabCap) * unsafe.Sizeof(pathIdxEnt{}))), pkgTabCap)
+	out.ents = unsafe.Slice(
+		(*pathIdxEnt)(
+			runtime.ArenaAlloc(
+				runtime.RootArena(),
+				uintptr(pkgTabCap) * unsafe.Sizeof(pathIdxEnt{}),
+			),
+		),
+		pkgTabCap,
+	)
 	out.n = 0
 }
 
@@ -150,7 +158,15 @@ func (t *pkgTab) len() (n int32) { return t.n }
 // the frame that fills it, so the one allocation it needs names where it lives;
 // it never grows, so no other allocation can escape that frame.
 func rootPkgMap(out *pkgTab, n int32) {
-	out.ents = unsafe.Slice((*pkgEnt)(runtime.ArenaAlloc(runtime.RootArena(), uintptr(n) * unsafe.Sizeof(pkgEnt{}))), n)
+	out.ents = unsafe.Slice(
+		(*pkgEnt)(
+			runtime.ArenaAlloc(
+				runtime.RootArena(),
+				uintptr(n) * unsafe.Sizeof(pkgEnt{}),
+			),
+		),
+		n,
+	)
 	out.n = 0
 }
 
@@ -632,11 +648,9 @@ func toolVersion(tool string) (s string) {
 	dir := pkgCacheDir()
 	mkdirAll(dir, 0755)
 	tmp := mxutil.JoinPath(dir, "ver-" | simpleItoa(os.Getpid()) | ".tmp")
-	ok := run([]string{
-		"sh",
-		"-c",
-		tool | " --version > '" | tmp | "' 2>/dev/null",
-	}) == 0
+	ok := run(
+		[]string{"sh", "-c", tool | " --version > '" | tmp | "' 2>/dev/null"},
+	) == 0
 	data, read := mxutil.ReadFile(tmp)
 	os.Remove(tmp)
 	if !ok || !read { return "" }
@@ -786,7 +800,12 @@ func objFiles(clang string, triple string, bcFiles []string) (objs strlist) {
 	}
 	if len(todo) == 0 { return []string(objs) }
 	objParallel := objectJobs(int32(len(todo)))
-	mxutil.WriteStr(2, "  objects: " | simpleItoa(len(todo)) | " files, " | simpleItoa(objParallel) | " parallel\n")
+	mxutil.WriteStr(
+		2,
+		"  objects: " | simpleItoa(len(todo)) | " files, " | simpleItoa(
+			objParallel,
+		) | " parallel\n",
+	)
 	if !runPool(todo, objParallel) { fatal("object compile failed") }
 	for _, o := range todoObj { objPublish(o, stamp) }
 	return []string(objs)
@@ -883,7 +902,10 @@ func exitNow(code int32) {
 	// spawned domain would count it there and read 0 here. The compiler is
 	// single-threaded today; if a pass is ever parallelised, this must move.
 	if n := runtime.CodecEscapeCount(); n > 0 {
-		mxutil.WriteStr(2, "mxc: " | mxutil.SimpleItoa(n) | " codec arena escape(s) during this build;" | " a pointer into a transient frame arena was preserved instead of copied," | " so that frame is leaked for the pointer's lifetime. Fix the producer" | " (return the bytes or take a caller scratch), do not ignore this.\n")
+		mxutil.WriteStr(
+			2,
+			"mxc: " | mxutil.SimpleItoa(n) | " codec arena escape(s) during this build;" | " a pointer into a transient frame arena was preserved instead of copied," | " so that frame is leaked for the pointer's lifetime. Fix the producer" | " (return the bytes or take a caller scratch), do not ignore this.\n",
+		)
 		if code == 0 { code = 1 }
 	}
 	os.Exit(code)
@@ -1036,7 +1058,10 @@ func emitWasmHost(outpath string) {
 	// So the build keeps an app-supplied host and says so.
 	host := mxutil.JoinPath(dir, stem | "-wasm-host.mjs")
 	if mxutil.FileExists(host) {
-		mxutil.WriteStr(2, "  host " | host | " (kept: the app supplies this bundle's host)\n")
+		mxutil.WriteStr(
+			2,
+			"  host " | host | " (kept: the app supplies this bundle's host)\n",
+		)
 	} else {
 		mxutil.WriteFile(host, []byte(wasmHostModule(stem, moduleName)), 420)
 	}
@@ -1057,17 +1082,23 @@ func emitWasmHost(outpath string) {
 		// --allow-closure-captures style: not fatal, because an app may
 		// deliberately carry its own, but never silent.
 		if appBC, appOK := mxutil.ReadFile(bcPath); appOK {
-			if rtBC, rtOK := mxutil.ReadFile(mxutil.JoinPath(jsdir, "bridge-common.mjs"));
-				rtOK {
+			if rtBC, rtOK := mxutil.ReadFile(
+				mxutil.JoinPath(jsdir, "bridge-common.mjs"),
+			); rtOK {
 				if string(appBC) != string(rtBC) {
-					mxutil.WriteStr(2, "  warning: bridge-common.mjs differs from jsruntime/bridge-common.mjs; the app's copy wins and may be stale\n")
+					mxutil.WriteStr(
+						2,
+						"  warning: bridge-common.mjs differs from jsruntime/bridge-common.mjs; the app's copy wins and may be stale\n",
+					)
 				}
 			}
 		}
 	} else {
 		bc, bcOK := mxutil.ReadFile(mxutil.JoinPath(jsdir, "bridge-common.mjs"))
 		if !bcOK {
-			fatal("jsruntime/bridge-common.mjs is missing, so the Worker hosts cannot be staged")
+			fatal(
+				"jsruntime/bridge-common.mjs is missing, so the Worker hosts cannot be staged",
+			)
 		}
 		mxutil.WriteFile(bcPath, bc, 420)
 	}
@@ -1078,7 +1109,9 @@ func emitWasmHost(outpath string) {
 	mxutil.MkdirAll(swDir, 493)
 	swHost, hostOK := mxutil.ReadFile(mxutil.JoinPath(jsdir, "sw-host.mjs"))
 	if !hostOK {
-		fatal("jsruntime/sw-host.mjs is missing, so the service worker cannot be staged")
+		fatal(
+			"jsruntime/sw-host.mjs is missing, so the service worker cannot be staged",
+		)
 	}
 	mxutil.WriteFile(mxutil.JoinPath(swDir, "wasm-host-sw.mjs"), swHost, 420)
 	// Same rule as the bootstrap above: an app that ships its own registration
@@ -1087,13 +1120,20 @@ func emitWasmHost(outpath string) {
 	if mxutil.FileExists(swRegPath) {
 		mxutil.WriteStr(2, "  sw-register.js (kept: the app supplies it)\n")
 	} else {
-		swReg, regOK := mxutil.ReadFile(mxutil.JoinPath(jsdir, "sw-register.js"))
+		swReg, regOK := mxutil.ReadFile(
+			mxutil.JoinPath(jsdir, "sw-register.js"),
+		)
 		if !regOK {
-			fatal("jsruntime/sw-register.js is missing, so service worker registration cannot be staged")
+			fatal(
+				"jsruntime/sw-register.js is missing, so service worker registration cannot be staged",
+			)
 		}
 		mxutil.WriteFile(swRegPath, swReg, 420)
 	}
-	mxutil.WriteStr(2, "  host " | host | " ($runtime: " | mxutil.SimpleItoa(int32(len(names))) | " modules, $sw + sw-register.js)\n")
+	mxutil.WriteStr(
+		2,
+		"  host " | host | " ($runtime: " | mxutil.SimpleItoa(int32(len(names))) | " modules, $sw + sw-register.js)\n",
+	)
 }
 
 // wasmHostModule is the page bootstrap for one bundle. It is deliberately
@@ -1113,7 +1153,9 @@ func moxieRoot() (s string) {
 	// "cannot resolve type of short var" errors instead of naming the root it
 	// looked in.
 	if !dirExists(mxutil.JoinPath(root, "src")) {
-		fatal("MOXIEROOT resolves to " | root | ", which has no src/ directory; set MOXIEROOT to your moxie checkout")
+		fatal(
+			"MOXIEROOT resolves to " | root | ", which has no src/ directory; set MOXIEROOT to your moxie checkout",
+		)
 	}
 	return root
 }
@@ -1261,7 +1303,11 @@ func compilerBuildID() (s string) {
 // unrepresentable instead of merely unlikely. The running binary's build ID is
 // in the directory too: a stale binary must not seed the next compiler's cache.
 func moxieCacheDir() (s string) {
-	return mxutil.JoinPath(mxutil.JoinPath(getMoxiePath(), "cache"), "mxc-" | mxcVersion() | "-" | compilerHash() | "-" | selfBinaryHash() | "-" | mxutil.TargetOS() | "-" | mxutil.TargetArch())
+	return mxutil.JoinPath(
+		mxutil.JoinPath(getMoxiePath(), "cache"),
+		"mxc-" | mxcVersion() | "-" | compilerHash() | "-" | selfBinaryHash() | "-" | mxutil.TargetOS(
+		) | "-" | mxutil.TargetArch(),
+	)
 }
 
 // selfBinaryHash is the hash of the RUNNING binary, always, with no build-time
@@ -1289,11 +1335,10 @@ func selfBinaryHash() (s string) {
 // isDirPath reports whether a target names a directory on disk (./pkg, an
 // absolute path, or a bare relative dir like pkg) rather than an import path.
 func isDirPath(pkgPath string) (ok bool) {
-	if pkgPath == "." ||
-		pkgPath == ".." ||
-		mxutil.HasPrefix(pkgPath, "./") ||
-		mxutil.HasPrefix(pkgPath, "../") ||
-		mxutil.HasPrefix(pkgPath, "/") { return true }
+	if pkgPath == "." || pkgPath == ".." || mxutil.HasPrefix(pkgPath, "./") || mxutil.HasPrefix(
+		pkgPath,
+		"../",
+	) || mxutil.HasPrefix(pkgPath, "/") { return true }
 	if pkgPath == "" { return false }
 	return len(listFiles(pkgPath, ".mx")) > 0
 }
@@ -1307,9 +1352,10 @@ func isDirPath(pkgPath string) (ok bool) {
 // targetPkgPath, compilePath - sees the same spelling.
 func normalizeTarget(pkgPath string) (out string) {
 	if pkgPath == "" || pkgPath == "." || pkgPath == ".." { return pkgPath }
-	if mxutil.HasPrefix(pkgPath, "/") ||
-		mxutil.HasPrefix(pkgPath, "./") ||
-		mxutil.HasPrefix(pkgPath, "../") { return pkgPath }
+	if mxutil.HasPrefix(pkgPath, "/") || mxutil.HasPrefix(pkgPath, "./") || mxutil.HasPrefix(
+		pkgPath,
+		"../",
+	) { return pkgPath }
 	if isDirPath(pkgPath) { return "./" | pkgPath }
 	return pkgPath
 }
@@ -1507,7 +1553,9 @@ func autoFetchRepo(pkgPath string, version string) (s string) {
 			// the build keeps going with a package it never resolved. Flaky
 			// networks and an offline machine are exactly when this fires, so
 			// say what happened and stop.
-			fatal("auto-fetch failed: git clone " | url | " for " | pkgPath | " - the package is not vendored and the network did not answer")
+			fatal(
+				"auto-fetch failed: git clone " | url | " for " | pkgPath | " - the package is not vendored and the network did not answer",
+			)
 		}
 	}
 	if version != "" && version != "v0.0.0" {
@@ -1587,9 +1635,10 @@ func parseManifestText(data string) (entries []manifestEntry) {
 	inBlock := false
 	for _, raw := range mxutil.SplitLines(data) {
 		line := mxutil.TrimSpace(raw)
-		if line == "" ||
-			mxutil.HasPrefix(line, "//") ||
-			mxutil.HasPrefix(line, "#") { continue }
+		if line == "" || mxutil.HasPrefix(line, "//") || mxutil.HasPrefix(
+			line,
+			"#",
+		) { continue }
 		if line == "require (" {
 			inBlock = true
 			continue
@@ -1635,7 +1684,11 @@ func writeManifestEntry(repo string, ref string) {
 	lines.add("require (")
 	for _, e := range entries { lines.add("	" | e.repo | " " | e.ref) }
 	lines.add(")")
-	writeFile(manifestFilePath(), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
+	writeFile(
+		manifestFilePath(),
+		[]byte(joinStrings([]string(lines), "\n") | "\n"),
+		0644,
+	)
 }
 
 // waitRepoLock takes a repository's exclusive lock, waiting rather than dying:
@@ -1657,12 +1710,20 @@ func waitRepoLock(mpath string, repo string) {
 		// release) is not broken out from under.
 		if tries == 5 {
 			if !processAlive(cstate.lastHolder) {
-				mxutil.WriteStr(2, "  breaking stale lock: " | repo | " (pid " | cstate.lastHolder | " is gone)\n")
+				mxutil.WriteStr(
+					2,
+					"  breaking stale lock: " | repo | " (pid " | cstate.lastHolder | " is gone)\n",
+				)
 				os.Remove(repoLockPath(mpath, repo))
 			}
 		}
 		if tries > 900 {
-			fatal("repo locked for over three minutes: " | repo | " (held by pid " | cstate.lastHolder | ", " | repoLockPath(mpath, repo) | ")")
+			fatal(
+				"repo locked for over three minutes: " | repo | " (held by pid " | cstate.lastHolder | ", " | repoLockPath(
+					mpath,
+					repo,
+				) | ")",
+			)
 		}
 	}
 }
@@ -1728,11 +1789,23 @@ func migrateModuleFile(root string) (migrated bool) {
 	lines.add("require (")
 	for _, e := range pins { lines.add("	" | e.repo | " " | e.ref) }
 	lines.add(")")
-	writeFile(mxutil.JoinPath(root, "MANIFEST"), []byte(joinStrings([]string(lines), "\n") | "\n"), 0644)
+	writeFile(
+		mxutil.JoinPath(root, "MANIFEST"),
+		[]byte(joinStrings([]string(lines), "\n") | "\n"),
+		0644,
+	)
 	os.Remove(modPath)
-	mxutil.WriteStr(2, "  MANIFEST written from " | baseName(modPath) | " (" | simpleItoa(int32(len(pins))) | " pins); module file removed\n")
+	mxutil.WriteStr(
+		2,
+		"  MANIFEST written from " | baseName(modPath) | " (" | simpleItoa(
+			int32(len(pins)),
+		) | " pins); module file removed\n",
+	)
 	if droppedReplace {
-		mxutil.WriteStr(2, "  note: a local `replace` was dropped - the layout rules resolve sibling checkouts\n")
+		mxutil.WriteStr(
+			2,
+			"  note: a local `replace` was dropped - the layout rules resolve sibling checkouts\n",
+		)
 	}
 	return true
 }
@@ -1827,7 +1900,13 @@ func resolvePinnedRepo(pkgPath string, repo string, ref string) (dir string) {
 	// pkgExportKeyMemo's key in this file.
 	var kRepo, kCommit string
 	keepStrInto(&kRepo, repo)
-	keepStrInto(&kCommit, gitCapture([]string{"-C", wt, "rev-parse", "HEAD"}, mxutil.JoinPath(mpath, "cache/pin")))
+	keepStrInto(
+		&kCommit,
+		gitCapture(
+			[]string{"-C", wt, "rev-parse", "HEAD"},
+			mxutil.JoinPath(mpath, "cache/pin"),
+		),
+	)
 	bst.manifestCommits.set(kRepo, kCommit)
 	if len(pkgPath) <= len(repo) { return wt }
 	return mxutil.JoinPath(wt, pkgPath[len(repo) + 1:])
@@ -1852,7 +1931,10 @@ func resolveRemotePkg(pkgPath string) (dir string) {
 		// different copy of the code being edited.
 		if pkgPath == root { return buildDirNow() }
 		if mxutil.HasPrefix(pkgPath, root | "/") {
-			self := mxutil.JoinPath(buildDirNow(), pkgPath[int32(len(root)) + 1:])
+			self := mxutil.JoinPath(
+				buildDirNow(),
+				pkgPath[int32(len(root)) + 1:],
+			)
 			if len(listFiles(self, ".mx")) > 0 { return self }
 		}
 	}
@@ -1899,7 +1981,9 @@ func validateManifest() {
 		return
 	}
 	if manifestRepoRootIn(wd) == "" {
-		fatal("MANIFEST has no `repo <repository path>` line - it names the path this tree is imported as, and every package under it resolves inside this filesystem")
+		fatal(
+			"MANIFEST has no `repo <repository path>` line - it names the path this tree is imported as, and every package under it resolves inside this filesystem",
+		)
 	}
 }
 
@@ -2030,46 +2114,35 @@ func materialiseRef(
 	_, exists := mxutil.ReadFile(mxutil.JoinPath(wt, ".git"))
 	if exists && force {
 		mxutil.WriteStr(2, "  drop worktree " | ref | "\n")
-		runQuiet([]string{
-			"git",
-			"-C",
-			checkout,
-			"worktree",
-			"remove",
-			"--force",
-			wt,
-		})
+		runQuiet(
+			[]string{"git", "-C", checkout, "worktree", "remove", "--force", wt},
+		)
 		os.RemoveAll(wt)
 		exists = false
 	}
 	if exists { return wt }
 	mkdirAll(pathDir(wt), 0755)
 	mxutil.WriteStr(2, "  worktree " | repo | "@" | ref | " -> " | wt | "\n")
-	if runQuiet([]string{
-		"git",
-		"-C",
-		checkout,
-		"worktree",
-		"add",
-		"--detach",
-		wt,
-		ref,
-	}) != 0 {
+	if runQuiet(
+		[]string{"git", "-C", checkout, "worktree", "add", "--detach", wt, ref},
+	) != 0 {
 		// The ref may be newer than the checkout, and a worktree directory
 		// removed by hand leaves a registration behind that blocks the next
 		// add. Prune and refresh once, then retry.
 		runQuiet([]string{"git", "-C", checkout, "worktree", "prune"})
 		runQuiet([]string{"git", "-C", checkout, "fetch", "--tags", "--prune"})
-		if runQuiet([]string{
-			"git",
-			"-C",
-			checkout,
-			"worktree",
-			"add",
-			"--detach",
-			wt,
-			ref,
-		}) != 0 { return "" }
+		if runQuiet(
+			[]string{
+				"git",
+				"-C",
+				checkout,
+				"worktree",
+				"add",
+				"--detach",
+				wt,
+				ref,
+			},
+		) != 0 { return "" }
 	}
 	return wt
 }
@@ -2139,7 +2212,9 @@ func attrValue(tag string, key string) (v string) {
 func pathHasPrefix(importPath string, prefix string) (ok bool) {
 	if prefix == "" { return false }
 	if importPath == prefix { return true }
-	return mxutil.HasPrefix(importPath, prefix) && int32(len(importPath)) > int32(len(prefix)) && importPath[int32(len(prefix))] == '/'
+	return mxutil.HasPrefix(importPath, prefix) && int32(len(importPath)) > int32(
+		len(prefix),
+	) && importPath[int32(len(prefix))] == '/'
 }
 
 // parseGoImport reads the discovery document's go-import meta tag. The content
@@ -2173,10 +2248,9 @@ func parseGoImport(
 					vcs = rest[:sp2]
 					url = rest[sp2 + 1:]
 				}
-				if vcs == "git" &&
-					url != "" &&
-					pathHasPrefix(importPath, pre) &&
-					int32(len(pre)) > int32(len(prefix)) {
+				if vcs == "git" && url != "" && pathHasPrefix(importPath, pre) && int32(
+					len(pre),
+				) > int32(len(prefix)) {
 					prefix = pre
 					repoURL = url
 				}
@@ -2210,7 +2284,10 @@ func isURLSpec(s string) (ok bool) {
 func curlCapture(url string) (out string) {
 	mpath := getMoxiePath()
 	mkdirAll(mxutil.JoinPath(mpath, "cache"), 0755)
-	tmp := mxutil.JoinPath(mxutil.JoinPath(mpath, "cache"), "discover-" | simpleItoa(os.Getpid()) | ".html")
+	tmp := mxutil.JoinPath(
+		mxutil.JoinPath(mpath, "cache"),
+		"discover-" | simpleItoa(os.Getpid()) | ".html",
+	)
 	cmd := "curl -fsSL --max-time 30 -H 'Accept: text/html' '" | url | "' > '" | tmp | "' 2>/dev/null"
 	if run([]string{"sh", "-c", cmd}) != 0 {
 		os.Remove(tmp)
@@ -2257,7 +2334,9 @@ func getRepo(
 		// when the module is not already checked out: the discovery document
 		// names the module root, which need not be host-plus-one-segment, and
 		// the URL to clone from.
-		_, have := mxutil.ReadFile(mxutil.JoinPath(mxutil.JoinPath(mpath, repo), ".git/HEAD"))
+		_, have := mxutil.ReadFile(
+			mxutil.JoinPath(mxutil.JoinPath(mpath, repo), ".git/HEAD"),
+		)
 		if !have {
 			if pre, url := discoverImport(pkgPath); url != "" {
 				repo = pre
@@ -2274,7 +2353,10 @@ func getRepo(
 	if ref == "" {
 		dir = mxutil.JoinPath(mpath, pkgPath)
 		if pin {
-			commit := gitCapture([]string{"-C", checkout, "rev-parse", "HEAD"}, mxutil.JoinPath(mpath, "cache/pin"))
+			commit := gitCapture(
+				[]string{"-C", checkout, "rev-parse", "HEAD"},
+				mxutil.JoinPath(mpath, "cache/pin"),
+			)
 			if commit == "" {
 				releaseRepoLock(mpath, repo)
 				return ""
@@ -2293,18 +2375,23 @@ func getRepo(
 	if pin {
 		// A tag names one commit and stays as written; a branch or a bare
 		// commit is frozen to the commit it resolved to.
-		isTag := gitOK([]string{
-			"git",
-			"-C",
-			checkout,
-			"rev-parse",
-			"--verify",
-			"--quiet",
-			"refs/tags/" | ref,
-		})
+		isTag := gitOK(
+			[]string{
+				"git",
+				"-C",
+				checkout,
+				"rev-parse",
+				"--verify",
+				"--quiet",
+				"refs/tags/" | ref,
+			},
+		)
 		pinRef := ref
 		if !isTag {
-			pinRef = gitCapture([]string{"-C", dir, "rev-parse", "HEAD"}, mxutil.JoinPath(mpath, "cache/pin"))
+			pinRef = gitCapture(
+				[]string{"-C", dir, "rev-parse", "HEAD"},
+				mxutil.JoinPath(mpath, "cache/pin"),
+			)
 			if pinRef == "" {
 				releaseRepoLock(mpath, repo)
 				return ""
@@ -2371,10 +2458,21 @@ func cmdGet(args []string) {
 			specs.add(e.repo | "@" | e.ref)
 		}
 		if len(specs) == 0 {
-			mxutil.WriteStr(2, "get: no arguments and no MANIFEST entries in " | manifestFilePath() | "\n")
+			mxutil.WriteStr(
+				2,
+				"get: no arguments and no MANIFEST entries in " | manifestFilePath(
+				) | "\n",
+			)
 			exitNow(1)
 		}
-		mxutil.WriteStr(2, "  MANIFEST: " | simpleItoa(len(specs)) | " entr" | plural(len(specs), "y", "ies") | "\n")
+		mxutil.WriteStr(
+			2,
+			"  MANIFEST: " | simpleItoa(len(specs)) | " entr" | plural(
+				len(specs),
+				"y",
+				"ies",
+			) | "\n",
+		)
 	}
 	failed := false
 	for _, spec := range specs {
@@ -2510,28 +2608,34 @@ func cmdFetch(url string) {
 			run([]string{"git", "-C", dest, "fetch", "origin"})
 			// older clones lack the origin/HEAD symbolic ref; resolve it from
 			// the remote before resetting to it
-			run([]string{
-				"git",
-				"-C",
-				dest,
-				"remote",
-				"set-head",
-				"origin",
-				"-a",
-			})
-			if run([]string{"git", "-C", dest, "reset", "--hard", "origin/HEAD"}) != 0 {
+			run(
+				[]string{
+					"git",
+					"-C",
+					dest,
+					"remote",
+					"set-head",
+					"origin",
+					"-a",
+				},
+			)
+			if run(
+				[]string{"git", "-C", dest, "reset", "--hard", "origin/HEAD"},
+			) != 0 {
 				// server advertises no HEAD (default branch unset); fall back
 				// to the upstream of the current branch
 				br := currentBranch(dest)
 				if br != "" {
-					run([]string{
-						"git",
-						"-C",
-						dest,
-						"reset",
-						"--hard",
-						"origin/" | br,
-					})
+					run(
+						[]string{
+							"git",
+							"-C",
+							dest,
+							"reset",
+							"--hard",
+							"origin/" | br,
+						},
+					)
 				}
 			}
 		} else {
@@ -2795,7 +2899,14 @@ func pkgHash(p *pkgInfo) (s string) {
 			fp = f
 			if fp == "" { fp = "empty" }
 		}
-		mxutil.WriteStr(2, "  DIAG acc " | p.path | " ck=" | pkgCacheKey(p.dir, p.files) | " ls=" | bst.linkSetKey | " fp=" | fp | " caps=" | boolStr(bst.allowCaptures) | " nm=" | boolStr(bst.noMainArena) | " ns=" | boolStr(bst.noSov) | " cov=" | boolStr(bst.cover) | "\n")
+		mxutil.WriteStr(
+			2,
+			"  DIAG acc " | p.path | " ck=" | pkgCacheKey(p.dir, p.files) | " ls=" | bst.linkSetKey | " fp=" | fp | " caps=" | boolStr(
+				bst.allowCaptures,
+			) | " nm=" | boolStr(bst.noMainArena) | " ns=" | boolStr(bst.noSov) | " cov=" | boolStr(
+				bst.cover,
+			) | "\n",
+		)
 	}
 	var hv string
 	keepStrInto(&hv, fnvHash(acc))
@@ -2899,7 +3010,10 @@ func cachedBcPath(
 		// step consumes is the text, not bitcode.
 		ext = ".ll"
 	}
-	return mxutil.JoinPath(mxutil.JoinPath(cacheBase, safeName(pkgPath)), versionedCacheName(hash, version, ext))
+	return mxutil.JoinPath(
+		mxutil.JoinPath(cacheBase, safeName(pkgPath)),
+		versionedCacheName(hash, version, ext),
+	)
 }
 
 // setLlSubDir names the scratch subdirectory that holds this build's .ll files.
@@ -2925,7 +3039,10 @@ func stableLlPath(tmpdir string, pkgPath string) (s string) {
 }
 
 func isStdlib(path string) (ok bool) {
-	return !mxutil.HasPrefix(path, "/") && !mxutil.HasPrefix(path, "./") && !mxutil.HasPrefix(path, "../")
+	return !mxutil.HasPrefix(path, "/") && !mxutil.HasPrefix(path, "./") && !mxutil.HasPrefix(
+		path,
+		"../",
+	)
 }
 
 func isBuiltinOnly(path string) (ok bool) {
@@ -3171,7 +3288,12 @@ func scanFileRegions(
 		}
 		// Classify the line's CODE, never its comments: the package clause and
 		// imports are matched against the first non-comment byte.
-		cs, inComment := firstCodeOnLine(data, lineStart, lineEnd, inBlockComment)
+		cs, inComment := firstCodeOnLine(
+			data,
+			lineStart,
+			lineEnd,
+			inBlockComment,
+		)
 		inBlockComment = inComment
 		le := lineEnd
 		for 
@@ -3236,9 +3358,9 @@ func scanFileRegions(
 			importsDone = true
 			continue
 		}
-		if len(trimmed) >= 7 &&
-			string(trimmed[:7]) == "import " &&
-			(len(trimmed) < 8 || trimmed[7] != '(') {
+		if len(trimmed) >= 7 && string(trimmed[:7]) == "import " && (len(
+			trimmed,
+		) < 8 || trimmed[7] != '(') {
 			spec := string(trimmed[7:])
 			fimps.add(spec)
 			lineNum++
@@ -3369,10 +3491,16 @@ func copyFileBody(
 // Without it: a []byte encode at 0x100000, the bad-pointer floor.
 func CopySegSpecs(a *runtime.Arena, specs []string) (out []string) {
 	n := len(specs)
-	out = unsafe.Slice((*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))), n)
+	out = unsafe.Slice(
+		(*string)(runtime.ArenaAlloc(a, uintptr(n) * unsafe.Sizeof(""))),
+		n,
+	)
 	for i := int32(0); i < n; i++ {
 		sp := specs[i]
-		b := unsafe.Slice((*byte)(runtime.ArenaAlloc(a, uintptr(len(sp)))), len(sp))
+		b := unsafe.Slice(
+			(*byte)(runtime.ArenaAlloc(a, uintptr(len(sp)))),
+			len(sp),
+		)
 		copy(b, sp)
 		out[i] = string(b)
 	}
@@ -3399,14 +3527,17 @@ func concatSources(dir string, files []string) (buf []byte) {
 		if bs < 0 { continue }
 		for _, spec := range fimps { imports.Set(spec, 1) }
 		if pkgName == "" { pkgName = name }
-		growFileSpans(&spans, fileSpan{
-			path: p,
-			name: f,
-			size: size,
-			bodyStart: bs,
-			bodyLine: bl,
-			fimps: fimps,
-		})
+		growFileSpans(
+			&spans,
+			fileSpan{
+				path: p,
+				name: f,
+				size: size,
+				bodyStart: bs,
+				bodyLine: bl,
+				fimps: fimps,
+			},
+		)
 		if size > bs { bodyLen += size - bs + 1 } else { bodyLen++ }
 	}
 	impKeys := strlist{:0:imports.Len()}
@@ -3459,15 +3590,16 @@ func concatSources(dir string, files []string) (buf []byte) {
 		// garbage span and a SIGSEGV while rendering a parse error.
 		segArena := runtime.CurrentArena()
 		runtime.SetCurrentArena(runtime.RootArena())
-		growSrcSpans(&cctx.concatSourceMap, srcSpan{
-			file: sp.name,
-			outStart: outLine,
-			srcLine: sp.bodyLine,
-		})
-		mxutil.AppendConcatImportSeg(mxutil.ImportSeg{
-			OutStart: outLine,
-			Specs: CopySegSpecs(runtime.RootArena(), sp.fimps),
-		})
+		growSrcSpans(
+			&cctx.concatSourceMap,
+			srcSpan{file: sp.name, outStart: outLine, srcLine: sp.bodyLine},
+		)
+		mxutil.AppendConcatImportSeg(
+			mxutil.ImportSeg{
+				OutStart: outLine,
+				Specs: CopySegSpecs(runtime.RootArena(), sp.fimps),
+			},
+		)
 		runtime.SetCurrentArena(segArena)
 		n := copyFileBody(out, w, sp.path, sp.size, sp.bodyStart)
 		out[w + n] = '\n'
@@ -3556,8 +3688,10 @@ func collectAsmFiles(dir string) (ss strlist) {
 				}
 				if skip { continue }
 			} else {
-				if fileContainsPart(base, "arm64") ||
-					fileContainsPart(base, "386") { continue }
+				if fileContainsPart(base, "arm64") || fileContainsPart(
+					base,
+					"386",
+				) { continue }
 				if mxutil.HasSuffix(base, "_wasm") { continue }
 			}
 			ss.add(f)
@@ -3881,7 +4015,10 @@ func coverSiteName(i int32) (s string) {
 func rootCopyString(a *runtime.Arena, s string) (r string) {
 	n := len(s)
 	if n == 0 { return "" }
-	b := unsafe.Slice((*byte)(unsafe.Pointer(runtime.ArenaAlloc(a, uintptr(n)))), n)
+	b := unsafe.Slice(
+		(*byte)(unsafe.Pointer(runtime.ArenaAlloc(a, uintptr(n)))),
+		n,
+	)
 	copy(b, s)
 	return string(b)
 }
@@ -4019,17 +4156,17 @@ type pkgInfo struct{
 func discoverPkg(pkgPath string, root string) (p *pkgInfo) {
 	bst.emptyPkg = ""
 	var dir string
-	if pkgPath == "." ||
-		pkgPath == ".." ||
-		mxutil.HasPrefix(pkgPath, "/") ||
-		mxutil.HasPrefix(pkgPath, "./") ||
-		mxutil.HasPrefix(pkgPath, "../") { dir = pkgPath }
+	if pkgPath == "." || pkgPath == ".." || mxutil.HasPrefix(pkgPath, "/") || mxutil.HasPrefix(
+		pkgPath,
+		"./",
+	) || mxutil.HasPrefix(pkgPath, "../") { dir = pkgPath }
 	if dir == "" && bst.globalModPrefix != "" && pkgPath == bst.globalModPrefix {
 		dir = bst.globalModDir
 	}
-	if dir == "" &&
-		bst.globalModPrefix != "" &&
-		mxutil.HasPrefix(pkgPath, bst.globalModPrefix | "/") {
+	if dir == "" && bst.globalModPrefix != "" && mxutil.HasPrefix(
+		pkgPath,
+		bst.globalModPrefix | "/",
+	) {
 		rel := pkgPath[len(bst.globalModPrefix) + 1:]
 		dir = mxutil.JoinPath(bst.globalModDir, rel)
 	}
@@ -4039,10 +4176,9 @@ func discoverPkg(pkgPath string, root string) (p *pkgInfo) {
 		// the remote branch below materialises it.
 		candidate := mxutil.JoinPath(getMoxiePath(), pkgPath)
 		mxF := listFiles(candidate, ".mx")
-		if len(mxF) > 0 &&
-			(!isRemotePath(pkgPath) || manifestRef(repoRootOf(pkgPath)) == "") {
-			dir = candidate
-		}
+		if len(mxF) > 0 && (!isRemotePath(pkgPath) || manifestRef(
+			repoRootOf(pkgPath),
+		) == "") { dir = candidate }
 	}
 	if dir == "" {
 		// The standard library owns its import paths. Resolve them before the
@@ -4247,48 +4383,232 @@ func registerBuiltins() {
 	cctx.universe.Registry.Clear()
 	// unsafe - compiler builtin, no source
 	unsafePkg := types.NewTCPackage("unsafe", "unsafe")
-	unsafePkg.Scope.Insert(types.NewTypeName(unsafePkg, "Pointer", types.Typ[types.UnsafePointer].Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "Sizeof", parseSignatureDesc("__any->int32").Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "Offsetof", parseSignatureDesc("__any->int32").Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "Alignof", parseSignatureDesc("__any->int32").Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "Slice", parseSignatureDesc("ptr,int32->[]uint8").Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "SliceData", parseSignatureDesc("[]uint8->ptr").Type()).Object())
-	unsafePkg.Scope.Insert(types.NewTCFunc(unsafePkg, "TypeOf", parseSignatureDesc("__any->ptr").Type()).Object())
+	unsafePkg.Scope.Insert(
+		types.NewTypeName(
+			unsafePkg,
+			"Pointer",
+			types.Typ[types.UnsafePointer].Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"Sizeof",
+			parseSignatureDesc("__any->int32").Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"Offsetof",
+			parseSignatureDesc("__any->int32").Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"Alignof",
+			parseSignatureDesc("__any->int32").Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"Slice",
+			parseSignatureDesc("ptr,int32->[]uint8").Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"SliceData",
+			parseSignatureDesc("[]uint8->ptr").Type(),
+		).Object(
+		),
+	)
+	unsafePkg.Scope.Insert(
+		types.NewTCFunc(
+			unsafePkg,
+			"TypeOf",
+			parseSignatureDesc("__any->ptr").Type(),
+		).Object(
+		),
+	)
 	cctx.universe.Registry.Set("unsafe", unsafePkg)
 	// runtime - assembly + C, pre-compiled in runtime.bc
 	rtPkg := types.NewTCPackage("runtime", "runtime")
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "InitCShared", parseSignatureDesc("").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "LockOSThread", parseSignatureDesc("").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "UnlockOSThread", parseSignatureDesc("").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "KeepAlive", parseSignatureDesc("__any").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "GOROOT", parseSignatureDesc("->string").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "Gosched", parseSignatureDesc("").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCFunc(rtPkg, "Version", parseSignatureDesc("->string").Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCVar(rtPkg, "GOOS", types.Typ[types.TCString].Type()).Object())
-	rtPkg.Scope.Insert(types.NewTCVar(rtPkg, "GOARCH", types.Typ[types.TCString].Type()).Object())
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "InitCShared", parseSignatureDesc("").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "LockOSThread", parseSignatureDesc("").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "UnlockOSThread", parseSignatureDesc("").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "KeepAlive", parseSignatureDesc("__any").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "GOROOT", parseSignatureDesc("->string").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "Gosched", parseSignatureDesc("").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCFunc(rtPkg, "Version", parseSignatureDesc("->string").Type()).Object(
+		),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCVar(rtPkg, "GOOS", types.Typ[types.TCString].Type()).Object(),
+	)
+	rtPkg.Scope.Insert(
+		types.NewTCVar(rtPkg, "GOARCH", types.Typ[types.TCString].Type()).Object(
+		),
+	)
 	rtPkg.Synthetic = true
 	cctx.universe.Registry.Set("runtime", rtPkg)
 	// os - builtinOnly: type info for globals/functions used from source
 	osPkg := types.NewTCPackage("os", "os")
-	osPkg.Scope.Insert(types.NewTCVar(osPkg, "Args", types.NewSlice(types.Typ[types.TCString].Type()).Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Exit", parseSignatureDesc("int32").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Getenv", parseSignatureDesc("string->string").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Setenv", parseSignatureDesc("string,string->int32").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Getuid", parseSignatureDesc("->int32").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Getpid", parseSignatureDesc("->int32").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Open", parseSignatureDesc("string->__any,error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Create", parseSignatureDesc("string->__any,error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "ReadFile", parseSignatureDesc("string->string,error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "WriteFile", parseSignatureDesc("string,string,uint32->error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "MkdirAll", parseSignatureDesc("string,uint32->error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Remove", parseSignatureDesc("string->error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Rename", parseSignatureDesc("string,string->error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stat", parseSignatureDesc("string->__any,error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Getwd", parseSignatureDesc("->string,error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Chdir", parseSignatureDesc("string->error").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stdin", parseSignatureDesc("->__any").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stdout", parseSignatureDesc("->__any").Type()).Object())
-	osPkg.Scope.Insert(types.NewTCFunc(osPkg, "Stderr", parseSignatureDesc("->__any").Type()).Object())
+	osPkg.Scope.Insert(
+		types.NewTCVar(
+			osPkg,
+			"Args",
+			types.NewSlice(types.Typ[types.TCString].Type()).Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Exit", parseSignatureDesc("int32").Type()).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Getenv",
+			parseSignatureDesc("string->string").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Setenv",
+			parseSignatureDesc("string,string->int32").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Getuid", parseSignatureDesc("->int32").Type()).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Getpid", parseSignatureDesc("->int32").Type()).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Open",
+			parseSignatureDesc("string->__any,error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Create",
+			parseSignatureDesc("string->__any,error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"ReadFile",
+			parseSignatureDesc("string->string,error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"WriteFile",
+			parseSignatureDesc("string,string,uint32->error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"MkdirAll",
+			parseSignatureDesc("string,uint32->error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Remove",
+			parseSignatureDesc("string->error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Rename",
+			parseSignatureDesc("string,string->error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Stat",
+			parseSignatureDesc("string->__any,error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Getwd",
+			parseSignatureDesc("->string,error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(
+			osPkg,
+			"Chdir",
+			parseSignatureDesc("string->error").Type(),
+		).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Stdin", parseSignatureDesc("->__any").Type()).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Stdout", parseSignatureDesc("->__any").Type()).Object(
+		),
+	)
+	osPkg.Scope.Insert(
+		types.NewTCFunc(osPkg, "Stderr", parseSignatureDesc("->__any").Type()).Object(
+		),
+	)
 	osPkg.Synthetic = true
 	cctx.universe.Registry.Set("os", osPkg)
 }
@@ -4863,7 +5183,10 @@ func parseMxhTParams(raw string) (name string, tparams []*types.TypeParam) {
 	for _, p := range parts {
 		if len(p) > 1 && p[0] == '$' {
 			tpn := p[1:]
-			growTypeParams(&tparams, types.NewTypeParam(types.NewTypeName(nil, tpn, nil), nil))
+			growTypeParams(
+				&tparams,
+				types.NewTypeParam(types.NewTypeName(nil, tpn, nil), nil),
+			)
 		}
 	}
 	return name, tparams
@@ -5030,7 +5353,8 @@ func mxhParseConstInt(s string) (c types.ConstVal) {
 			Kind: types.ConstIntKind,
 			V: int64(u),
 			Unsigned: true,
-		}).Const()
+		}).Const(
+		)
 	}
 	return (&types.ConstInt{Kind: types.ConstIntKind, V: int64(u)}).Const()
 }
@@ -5051,7 +5375,10 @@ func loadMxhData(data []byte) (ok bool) {
 func loadMxhInto(data []byte) (ok bool) {
 	key := mxhPkgKey(data)
 	if key == "" { return loadMxhData(data) }
-	return loadMxhDataIn(data, (*runtime.Arena)(unsafe.Pointer(graphArenaFor(key, int32(len(data))))))
+	return loadMxhDataIn(
+		data,
+		(*runtime.Arena)(unsafe.Pointer(graphArenaFor(key, int32(len(data))))),
+	)
 }
 
 // mxhPkgKey returns the package path from an mxh text header ("package <path>
@@ -5125,11 +5452,17 @@ func ensurePkgLoaded(key string, byPath *pkgTab, cacheBase string) {
 	if pi == nil { return }
 	data, ok := mxutil.ReadFile(cachedMxhPath(cacheBase, pi))
 	if !ok { return }
-	if !loadMxhDataIn(data, (*runtime.Arena)(unsafe.Pointer(graphArenaFor(key, int32(len(data)))))) {
+	if !loadMxhDataIn(
+		data,
+		(*runtime.Arena)(unsafe.Pointer(graphArenaFor(key, int32(len(data))))),
+	) {
 		// A file that exists and still does not parse is corruption, not a
 		// cache miss: say which package and how big, because the alternative is
 		// a silent `undefined: <name>` three packages later.
-		mxutil.WriteStr(2, "  mxh-UNPARSEABLE " | key | " len=" | simpleItoa(int32(len(data))) | "\n")
+		mxutil.WriteStr(
+			2,
+			"  mxh-UNPARSEABLE " | key | " len=" | simpleItoa(int32(len(data))) | "\n",
+		)
 	}
 }
 
@@ -5202,7 +5535,12 @@ func regTrace(op string, path string, p *types.TCPackage) {
 			cur = int64(uintptr(unsafe.Pointer(e)))
 		}
 	}
-	mxutil.WriteStr(2, "REGTRACE " | op | " " | path | " @" | mxutil.SimpleItoa64(ptr) | " reg=@" | mxutil.SimpleItoa64(cur) | "\n")
+	mxutil.WriteStr(
+		2,
+		"REGTRACE " | op | " " | path | " @" | mxutil.SimpleItoa64(ptr) | " reg=@" | mxutil.SimpleItoa64(
+			cur,
+		) | "\n",
+	)
 }
 
 func retainGraphsOnly(needed []string) {
@@ -5229,7 +5567,14 @@ func retainGraphsOnly(needed []string) {
 // lets each mxh resolve its imports' names while it parses.
 func graphNeedsInit(pkgs []*pkgInfo) {
 	if cctx.pkgNeeds.len() == 0 { computeGraphNeeds(pkgs) }
-	mxutil.WriteStr(2, "  gni pkgs=" | simpleItoa(int32(len(pkgs))) | " needs=" | simpleItoa(cctx.pkgNeeds.len()) | " bypath=" | simpleItoa(int32(cctx.pkgByPath.len())) | " lastuse=" | simpleItoa(cctx.dispLastUse.Len()) | " arenas=" | simpleItoa(cctx.dispTier2Arena.len()) | "\n")
+	mxutil.WriteStr(
+		2,
+		"  gni pkgs=" | simpleItoa(int32(len(pkgs))) | " needs=" | simpleItoa(
+			cctx.pkgNeeds.len(),
+		) | " bypath=" | simpleItoa(int32(cctx.pkgByPath.len())) | " lastuse=" | simpleItoa(
+			cctx.dispLastUse.Len(),
+		) | " arenas=" | simpleItoa(cctx.dispTier2Arena.len()) | "\n",
+	)
 	retainGraphsOnly(nil)
 	resetParseScope()
 }
@@ -5438,11 +5783,15 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 			if ss < se {
 				sig := parseSignatureDesc(string(d[ss:se]))
 				sig.TargetDeclared = target
-				pkg.Scope.Insert(types.NewTCFunc(pkg, fname, sig.Type()).Object())
+				pkg.Scope.Insert(
+					types.NewTCFunc(pkg, fname, sig.Type()).Object(),
+				)
 			} else {
 				sig := parseSignatureDesc("")
 				sig.TargetDeclared = target
-				pkg.Scope.Insert(types.NewTCFunc(pkg, fname, sig.Type()).Object())
+				pkg.Scope.Insert(
+					types.NewTCFunc(pkg, fname, sig.Type()).Object(),
+				)
 			}
 		} else if mxhHasPrefix(d, ls2, le2, "var ") {
 			ws2, we2 := mxhNextWord(d, ls2 + 4, le2)
@@ -5497,7 +5846,8 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 				isb := b != nil
 				if isb &&
 					(b.Kind == types.TCString || b.Kind == types.UntypedString) {
-					val = (&types.ConstStr{Kind: types.ConstStrKind, S: cval}).Const()
+					val = (&types.ConstStr{Kind: types.ConstStrKind, S: cval}).Const(
+					)
 				} else if isb &&
 					(b.Kind == types.Float32 || b.Kind == types.Float64 || b.Kind == types.UntypedFloat) {
 					// The text is the exporter's exact spelling ("num/den" for
@@ -5509,12 +5859,15 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 							Kind: types.ConstFloatKind,
 							V: ex.Float64(),
 							Exact: ex,
-						}).Const()
+						}).Const(
+						)
 					} else {
-						val = (&types.ConstFloat{Kind: types.ConstFloatKind}).Const()
+						val = (&types.ConstFloat{Kind: types.ConstFloatKind}).Const(
+						)
 					}
 				} else if isNum { val = mxhParseConstInt(cval) } else {
-					val = (&types.ConstInt{Kind: types.ConstIntKind, V: 0}).Const()
+					val = (&types.ConstInt{Kind: types.ConstIntKind, V: 0}).Const(
+					)
 				}
 			} else {
 				val = (&types.ConstInt{Kind: types.ConstIntKind, V: 0}).Const()
@@ -5549,7 +5902,12 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 			sig := parseSignatureDesc(sigDesc)
 			var recvType types.Type = named.Type()
 			if ptrRecv { recvType = types.NewPointer(named.Type()).Type() }
-			sig = types.NewSignature(types.NewTCVar(pkg, "", recvType), sig.Params, sig.Results, sig.Variadic)
+			sig = types.NewSignature(
+				types.NewTCVar(pkg, "", recvType),
+				sig.Params,
+				sig.Results,
+				sig.Variadic,
+			)
 			fn := types.NewTCFunc(pkg, methodName, sig.Type())
 			fn.PtrRecv = ptrRecv
 			named.AddMethod(fn)
@@ -5577,7 +5935,10 @@ func loadMxhDataIn(data []byte, arena *runtime.Arena) (ok bool) {
 // exists only after measurement - so the pre-pass and the compile phase
 // disagreed about the name and a cold cache generation lost the blob.
 func cachedMxhPath(cacheBase string, p *pkgInfo) (s string) {
-	return mxutil.JoinPath(mxutil.JoinPath(cacheBase, safeName(p.path)), versionedCacheName(pkgExportHash(p), p.version, ".mxh"))
+	return mxutil.JoinPath(
+		mxutil.JoinPath(cacheBase, safeName(p.path)),
+		versionedCacheName(pkgExportHash(p), p.version, ".mxh"),
+	)
 }
 
 // removeAll removes a whole tree. It used to list one level and os.Remove each
@@ -5639,7 +6000,10 @@ func cmdCacheWarm() {
 		if isBuiltinOnly(pkgPath) { continue }
 		pkg := discoverPkg(pkgPath, root)
 		if pkg == nil {
-			mxutil.WriteStr(2, "  FAIL: " | pkgPath | " (cannot find package)\n")
+			mxutil.WriteStr(
+				2,
+				"  FAIL: " | pkgPath | " (cannot find package)\n",
+			)
 			failed++
 			continue
 		}
@@ -5653,9 +6017,10 @@ func cmdCacheWarm() {
 			continue
 		}
 		compilePath := pkg.path
-		if mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+		if mxutil.HasPrefix(compilePath, "/") || mxutil.HasPrefix(
+			compilePath,
+			"./",
+		) || mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
 		src := concatSources(pkg.dir, pkg.files)
 		ir := compileSource(src, compilePath, triple, pkg.dir)
 		llFile := stableLlPath(tmpdir, pkg.path)
@@ -5666,18 +6031,20 @@ func cmdCacheWarm() {
 			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
 			writeFile(bcFile, []byte(ir), 0644)
 		} else {
-			rc := run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				"-Wno-everything",
-				"-Xclang",
-				"-disable-O0-optnone",
-				llFile,
-				"-o",
-				bcFile,
-			})
+			rc := run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					"-Wno-everything",
+					"-Xclang",
+					"-disable-O0-optnone",
+					llFile,
+					"-o",
+					bcFile,
+				},
+			)
 			if rc != 0 {
 				mxutil.WriteStr(2, "  FAIL: " | pkg.path | "\n")
 				failed++
@@ -5694,7 +6061,10 @@ func cmdCacheWarm() {
 			// missing, and every dependent recompiles it from source. net/http
 			// was the only package in the cache in that state and nothing said
 			// so. Name the file instead of guessing next time.
-			mxutil.WriteStr(2, "mxc: no bitcode to cache for " | pkg.path | ": " | bcFile | "\n")
+			mxutil.WriteStr(
+				2,
+				"mxc: no bitcode to cache for " | pkg.path | ": " | bcFile | "\n",
+			)
 		}
 		if len(cctx.lastMxhData) > 0 {
 			cacheWrite(cachedMxh, []byte(cctx.lastMxhData))
@@ -5703,7 +6073,12 @@ func cmdCacheWarm() {
 		compiled++
 		mxutil.WriteStr(2, "  " | pkg.path | "\n")
 	}
-	mxutil.WriteStr(2, "warm done: " | simpleItoa(compiled) | " compiled, " | simpleItoa(skipped) | " cached, " | simpleItoa(failed) | " failed\n")
+	mxutil.WriteStr(
+		2,
+		"warm done: " | simpleItoa(compiled) | " compiled, " | simpleItoa(
+			skipped,
+		) | " cached, " | simpleItoa(failed) | " failed\n",
+	)
 }
 
 func printHelp() {
@@ -5719,9 +6094,15 @@ func printHelp() {
 	mxutil.WriteStr(1, "  install: fetch and cache a package\n")
 	mxutil.WriteStr(1, "  version: print version information\n")
 	mxutil.WriteStr(1, "  env:     print environment information\n")
-	mxutil.WriteStr(1, "  get:     fetch a repository and materialise a ref (see MANIFEST)\n")
+	mxutil.WriteStr(
+		1,
+		"  get:     fetch a repository and materialise a ref (see MANIFEST)\n",
+	)
 	mxutil.WriteStr(1, "  get:     clone and pin a repository in MANIFEST\n")
-	mxutil.WriteStr(1, "  cache:   manage the install cache (subcommands: list, clean, warm)\n")
+	mxutil.WriteStr(
+		1,
+		"  cache:   manage the install cache (subcommands: list, clean, warm)\n",
+	)
 	mxutil.WriteStr(1, "  update:  rebuild cached packages\n")
 	mxutil.WriteStr(1, "  build-runtime: build the standalone runtime\n")
 	mxutil.WriteStr(1, "  help:    print this help text\n")
@@ -5742,7 +6123,10 @@ func printEnv() {
 	mxutil.WriteStr(1, "MANIFEST=\"" | manifestFilePath() | "\"\n")
 	for _, e := range entries {
 		dir := mxutil.JoinPath(getMoxiePath(), e.repo)
-		ref := gitCapture([]string{"-C", dir, "rev-parse", "--short", "HEAD"}, mxutil.JoinPath(moxieCacheDir(), "env"))
+		ref := gitCapture(
+			[]string{"-C", dir, "rev-parse", "--short", "HEAD"},
+			mxutil.JoinPath(moxieCacheDir(), "env"),
+		)
 		state := "no checkout"
 		if ref != "" { state = ref }
 		if e.ref != "" { state = e.ref | " (" | state | ")" }
@@ -5889,11 +6273,13 @@ func cmdHeader(pkgName string, outdir string) {
 	if pkg == nil { fatal("header: package not found: " | pkgName) }
 	src := concatSources(pkg.dir, pkg.files)
 	compilePath := pkg.path
-	if compilePath == "." ||
-		compilePath == ".." ||
-		mxutil.HasPrefix(compilePath, "/") ||
-		mxutil.HasPrefix(compilePath, "./") ||
-		mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+	if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+		compilePath,
+		"/",
+	) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+		compilePath,
+		"../",
+	) { compilePath = pkg.name }
 	TypeCheckOnly(src, compilePath, "", pkg.dir)
 	tpkg := cctx.universe.Registry.Get(compilePath)
 	if tpkg == nil || tpkg.Scope == nil {
@@ -5921,7 +6307,9 @@ func cmdHeader(pkgName string, outdir string) {
 			for _, f := range st.Fields {
 				if !f.Exported() { continue }
 				if tcIsVarLen(f.Typ) {
-					fatal("header: variable-length field " | name | "." | f.Name | " cannot appear in .mxh struct layout")
+					fatal(
+						"header: variable-length field " | name | "." | f.Name | " cannot appear in .mxh struct layout",
+					)
 				}
 				body = body | "\t" | f.Name | " " | tcTypeStr(f.Typ) | "\n"
 			}
@@ -5966,11 +6354,13 @@ func cmdInstall(pkgName string) {
 	pkg := discoverPkg(pkgName, ".")
 	if pkg == nil { fatal("install: package not found: " | pkgName) }
 	compilePath := pkg.path
-	if compilePath == "." ||
-		compilePath == ".." ||
-		mxutil.HasPrefix(compilePath, "/") ||
-		mxutil.HasPrefix(compilePath, "./") ||
-		mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+	if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+		compilePath,
+		"/",
+	) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+		compilePath,
+		"../",
+	) { compilePath = pkg.name }
 	src := concatSources(pkg.dir, pkg.files)
 	TypeCheckOnly(src, compilePath, "", pkg.dir)
 	mxutil.WriteStr(2, "install: " | compilePath | " cached\n")
@@ -6019,7 +6409,10 @@ func cacheClean() {
 	}
 	n := pruneCacheGenerations()
 	if n > 0 {
-		mxutil.WriteStr(2, "  pruned " | simpleItoa(n) | " stale generation(s)\n")
+		mxutil.WriteStr(
+			2,
+			"  pruned " | simpleItoa(n) | " stale generation(s)\n",
+		)
 	}
 	mxutil.WriteStr(2, "  done\n")
 }
@@ -6031,11 +6424,10 @@ func cacheClean() {
 // defines.
 func dispPkgKey(pkg *pkgInfo) (s string) {
 	s = pkg.path
-	if s == "." ||
-		s == ".." ||
-		mxutil.HasPrefix(s, "/") ||
-		mxutil.HasPrefix(s, "./") ||
-		mxutil.HasPrefix(s, "../") { s = pkg.name }
+	if s == "." || s == ".." || mxutil.HasPrefix(s, "/") || mxutil.HasPrefix(
+		s,
+		"./",
+	) || mxutil.HasPrefix(s, "../") { s = pkg.name }
 	return s
 }
 
@@ -6163,7 +6555,14 @@ func dispIndexCheck(
 			if badCount <= 6 {
 				regN := int32(0)
 				if reg != nil { regN = reg.len() }
-				mxutil.WriteStr(1, "  mismatch " | name | ": reg=" | simpleItoa(regN) | " idx=" | simpleItoa(idx.len()) | " missing=" | simpleItoa(missing) | " extra=" | simpleItoa(extra) | "\n")
+				mxutil.WriteStr(
+					1,
+					"  mismatch " | name | ": reg=" | simpleItoa(regN) | " idx=" | simpleItoa(
+						idx.len(),
+					) | " missing=" | simpleItoa(missing) | " extra=" | simpleItoa(
+						extra,
+					) | "\n",
+				)
 				shown := int32(0)
 				for si3 := int32(0); si3 < int32(len(idx.keys)); si3++ {
 					if idx.used[si3] == 0 { continue }
@@ -6176,7 +6575,14 @@ func dispIndexCheck(
 			}
 		}
 	}
-	mxutil.WriteStr(1, "dispindex-check: ifaceMethods=" | simpleItoa(ifaceMethods.Len()) | " match=" | simpleItoa(okCount) | " mismatch=" | simpleItoa(badCount) | " mxhLoaded=" | simpleItoa(loaded) | "\n")
+	mxutil.WriteStr(
+		1,
+		"dispindex-check: ifaceMethods=" | simpleItoa(ifaceMethods.Len()) | " match=" | simpleItoa(
+			okCount,
+		) | " mismatch=" | simpleItoa(badCount) | " mxhLoaded=" | simpleItoa(
+			loaded,
+		) | "\n",
+	)
 	// Release: drop every entry this call materialised, then the arena. The
 	// maps filled from that text (mxhGenerics and friends) are not consulted
 	// after this point.
@@ -6288,7 +6694,16 @@ func cmdDispIndex() {
 		if ifaceMethods.Has(name) { hitPkgs.Set(pkgKey, 1) }
 	}
 	relevant := hitPkgs.Len()
-	mxutil.WriteStr(1, "dispindex: packages=" | simpleItoa(len(pkgs)) | " mxh=" | simpleItoa(scanned) | " methodLines=" | simpleItoa(methodLines) | " methods=" | simpleItoa(methodPackages.Len()) | " ifaceMethods=" | simpleItoa(ifaceMethods.Len()) | " dispatchRelevantPkgs=" | simpleItoa(relevant) | "\n")
+	mxutil.WriteStr(
+		1,
+		"dispindex: packages=" | simpleItoa(len(pkgs)) | " mxh=" | simpleItoa(
+			scanned,
+		) | " methodLines=" | simpleItoa(methodLines) | " methods=" | simpleItoa(
+			methodPackages.Len(),
+		) | " ifaceMethods=" | simpleItoa(ifaceMethods.Len()) | " dispatchRelevantPkgs=" | simpleItoa(
+			relevant,
+		) | "\n",
+	)
 	for _, name := range []string{
 		"String",
 		"Error",
@@ -6336,7 +6751,12 @@ func cmdDispIndex() {
 	for _, pkg := range pkgs {
 		if tier1(dispPkgKey(pkg), &ifaceMethods, &pkgMethods) { tier1N++ }
 	}
-	mxutil.WriteStr(1, "dispindex-plan: tier1=" | simpleItoa(tier1N) | " tier2=" | simpleItoa(int32(len(pkgs)) - tier1N) | " peakTier2Live=" | simpleItoa(peakLive) | "\n")
+	mxutil.WriteStr(
+		1,
+		"dispindex-plan: tier1=" | simpleItoa(tier1N) | " tier2=" | simpleItoa(
+			int32(len(pkgs)) - tier1N,
+		) | " peakTier2Live=" | simpleItoa(peakLive) | "\n",
+	)
 	// The simpler loader shape: before compiling Q, load Q's transitive tier-2
 	// closure and release it after Q. Its peak is max over Q of |closure(Q)|,
 	// which decides whether the last-use rule is needed at all.
@@ -6355,7 +6775,10 @@ func cmdDispIndex() {
 		dispTier2Closure(pkg, &byPath, &ifaceMethods, &pkgMethods, &seen, &out)
 		if out.Len() > peakPerCompile { peakPerCompile = out.Len() }
 	}
-	mxutil.WriteStr(1, "dispindex-plan2: peakPerCompileTier2=" | simpleItoa(peakPerCompile) | "\n")
+	mxutil.WriteStr(
+		1,
+		"dispindex-plan2: peakPerCompileTier2=" | simpleItoa(peakPerCompile) | "\n",
+	)
 }
 
 // dispTier2Closure collects the tier-2 packages in pkg's transitive import
@@ -6475,11 +6898,13 @@ func cmdUpdate(rebuildAll bool) {
 	for _, pkg := range pkgs {
 		mxutil.WriteStr(2, "  rebuild " | pkg.path | "\n")
 		compilePath := pkg.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = pkg.name }
 		src := concatSources(pkg.dir, pkg.files)
 		ir := compileSource(src, compilePath, triple, pkg.dir)
 		llFile := stableLlPath(tmpdir, pkg.path)
@@ -6490,18 +6915,20 @@ func cmdUpdate(rebuildAll bool) {
 			bcFile = mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".ll")
 			writeFile(bcFile, []byte(ir), 0644)
 		} else {
-			rc := run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				"-Wno-everything",
-				"-Xclang",
-				"-disable-O0-optnone",
-				llFile,
-				"-o",
-				bcFile,
-			})
+			rc := run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					"-Wno-everything",
+					"-Xclang",
+					"-disable-O0-optnone",
+					llFile,
+					"-o",
+					bcFile,
+				},
+			)
 			if rc != 0 {
 				mxutil.WriteStr(2, "    FAIL: clang for " | pkg.path | "\n")
 				continue
@@ -6519,7 +6946,10 @@ func cmdUpdate(rebuildAll bool) {
 			// missing, and every dependent recompiles it from source. net/http
 			// was the only package in the cache in that state and nothing said
 			// so. Name the file instead of guessing next time.
-			mxutil.WriteStr(2, "mxc: no bitcode to cache for " | pkg.path | ": " | bcFile | "\n")
+			mxutil.WriteStr(
+				2,
+				"mxc: no bitcode to cache for " | pkg.path | ": " | bcFile | "\n",
+			)
 		}
 		if len(cctx.lastMxhData) > 0 {
 			cachedMxh := cachedMxhPath(cacheBase, pkg)
@@ -6598,7 +7028,9 @@ func cmdTest(args []string) {
 				// optimization is designed; its driver path is kept below and
 				// in git, but the switch no longer selects it. Re-enabling is
 				// removing this branch (docs/plan-amd64-backend.md, round 101).
-				fatal("-codegen=mxc is disabled: the direct amd64 backend is paused")
+				fatal(
+					"-codegen=mxc is disabled: the direct amd64 backend is paused",
+				)
 			}
 			if cg != "llvm" { fatal("-codegen must be llvm, not '" | cg | "'") }
 			bst.codegen = cg
@@ -6646,11 +7078,10 @@ func cmdTest(args []string) {
 	if isDirPath(pkgPath) { ensureModuleRoot(pkgPath) }
 	registerBuiltins()
 	var testPkgDir string
-	if pkgPath == "." ||
-		pkgPath == ".." ||
-		mxutil.HasPrefix(pkgPath, "/") ||
-		mxutil.HasPrefix(pkgPath, "./") ||
-		mxutil.HasPrefix(pkgPath, "../") { testPkgDir = pkgPath } else {
+	if pkgPath == "." || pkgPath == ".." || mxutil.HasPrefix(pkgPath, "/") || mxutil.HasPrefix(
+		pkgPath,
+		"./",
+	) || mxutil.HasPrefix(pkgPath, "../") { testPkgDir = pkgPath } else {
 		testPkgDir = mxutil.JoinPath(root, mxutil.JoinPath("src", pkgPath))
 	}
 	testFiles := listFiles(testPkgDir, "_test.mx")
@@ -6695,11 +7126,10 @@ func cmdTest(args []string) {
 	// fresh user `main` (restrictPath). set before the dispatch index runs:
 	// that pass type-checks the package first.
 	testPath := pkg.path
-	if testPath == "." ||
-		testPath == ".." ||
-		mxutil.HasPrefix(testPath, "/") ||
-		mxutil.HasPrefix(testPath, "./") ||
-		mxutil.HasPrefix(testPath, "../") { testPath = pkg.name }
+	if testPath == "." || testPath == ".." || mxutil.HasPrefix(testPath, "/") || mxutil.HasPrefix(
+		testPath,
+		"./",
+	) || mxutil.HasPrefix(testPath, "../") { testPath = pkg.name }
 	bst.testSrcPkgPath = testPath
 	pkg.name = "main"
 	if !hasImportStr(pkg.imports, "testing") {
@@ -6735,11 +7165,13 @@ func cmdTest(args []string) {
 	testMxh := ""
 	for _, dp := range pkgs {
 		compilePath := dp.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dp.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dp.name }
 		if dp == pkg { compilePath = "main" }
 		cachedMxh := cachedMxhPath(cacheBase, dp)
 		if mxhOk := mxhValid(cachedMxh); mxhOk && !forceRebuild && dp != pkg {
@@ -6794,11 +7226,13 @@ func cmdTest(args []string) {
 	for _, dp := range pkgs {
 		if dp.path == "runtime" { hasRuntimePkg = true }
 		compilePath := dp.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dp.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dp.name }
 		if dp == pkg { compilePath = "main" }
 		hash := pkgHash(dp)
 		cached := cachedBcPath(cacheBase, dp.path, hash, dp.version)
@@ -6812,16 +7246,21 @@ func cmdTest(args []string) {
 				allBcFiles.add(cached)
 				for _, cf := range dp.cfiles {
 					cPath := mxutil.JoinPath(dp.dir, cf)
-					cbcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | cf | ".bc")
-					crc := run([]string{
-						clang,
-						"--target=" | triple,
-						"-emit-llvm",
-						"-c",
-						cPath,
-						"-o",
-						cbcFile,
-					})
+					cbcFile := mxutil.JoinPath(
+						tmpdir,
+						safeName(dp.path) | "_" | cf | ".bc",
+					)
+					crc := run(
+						[]string{
+							clang,
+							"--target=" | triple,
+							"-emit-llvm",
+							"-c",
+							cPath,
+							"-o",
+							cbcFile,
+						},
+					)
 					if crc == 0 { allBcFiles.add(cbcFile) }
 				}
 				for _, bf := range dp.bcfiles {
@@ -6866,23 +7305,28 @@ func cmdTest(args []string) {
 		if bst.codegen == "mxc" {
 			// The backend consumes the emitted IR directly: no clang, no opt,
 			// and the object step's input is the text under a .ll name.
-			bcFile = mxutil.JoinPath(tmpdir, safeName(dp.path) | objSuffix | ".ll")
+			bcFile = mxutil.JoinPath(
+				tmpdir,
+				safeName(dp.path) | objSuffix | ".ll",
+			)
 			writeFile(bcFile, []byte(ir), 0644)
 		}
 		drc := 0
 		if bst.codegen != "mxc" {
-			drc = run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				"-Wno-everything",
-				"-Xclang",
-				"-disable-O0-optnone",
-				llFile,
-				"-o",
-				bcFile,
-			})
+			drc = run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					"-Wno-everything",
+					"-Xclang",
+					"-disable-O0-optnone",
+					llFile,
+					"-o",
+					bcFile,
+				},
+			)
 		}
 		if drc != 0 {
 			// A clang rejection names a LINE of the emitted module, and the
@@ -6908,16 +7352,21 @@ func cmdTest(args []string) {
 		allBcFiles.add(bcFile)
 		for _, cf := range dp.cfiles {
 			cPath := mxutil.JoinPath(dp.dir, cf)
-			cbcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | cf | ".bc")
-			drc = run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				cPath,
-				"-o",
-				cbcFile,
-			})
+			cbcFile := mxutil.JoinPath(
+				tmpdir,
+				safeName(dp.path) | "_" | cf | ".bc",
+			)
+			drc = run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					cPath,
+					"-o",
+					cbcFile,
+				},
+			)
 			if drc != 0 { fatal("clang failed for " | cf) }
 			allBcFiles.add(cbcFile)
 		}
@@ -6933,7 +7382,10 @@ func cmdTest(args []string) {
 	if muslDir == "" { muslDir = mxutil.JoinPath(sysroot, "musl") }
 	comprtLib := getenv("COMPRT_LIB")
 	if comprtLib == "" {
-		comprtLib = mxutil.JoinPath(mxutil.JoinPath(sysroot, "compiler-rt"), "lib.a")
+		comprtLib = mxutil.JoinPath(
+			mxutil.JoinPath(sysroot, "compiler-rt"),
+			"lib.a",
+		)
 	}
 	muslLib := getenv("MUSL_LIB")
 	if muslLib == "" {
@@ -6954,11 +7406,13 @@ func cmdTest(args []string) {
 	var initCalls string
 	for _, dp := range pkgs {
 		compilePath := dp.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dp.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dp.name }
 		if dp == pkg { continue }
 		initSym := irGlobalSymbol(compilePath, "main")
 		syms.add(initSym)
@@ -6985,15 +7439,17 @@ func cmdTest(args []string) {
 	initAllFile := mxutil.JoinPath(tmpdir, "initall.ll")
 	writeFile(initAllFile, []byte(initAllIR), 0644)
 	initAllBc := mxutil.JoinPath(tmpdir, "initall.bc")
-	rc := run([]string{
-		clang,
-		"--target=" | triple,
-		"-emit-llvm",
-		"-c",
-		initAllFile,
-		"-o",
-		initAllBc,
-	})
+	rc := run(
+		[]string{
+			clang,
+			"--target=" | triple,
+			"-emit-llvm",
+			"-c",
+			initAllFile,
+			"-o",
+			initAllBc,
+		},
+	)
 	if rc != 0 { fatal("clang failed for initall") }
 	mxutil.WriteStr(2, "  compile objects\n")
 	var objList strlist
@@ -7015,7 +7471,9 @@ func cmdTest(args []string) {
 	objEntries := listFiles(objDir, ".bc")
 	if objEntries != nil {
 		for _, e := range objEntries {
-			objList.add(clangCompileToObj(clang, triple, mxutil.JoinPath(objDir, e)))
+			objList.add(
+				clangCompileToObj(clang, triple, mxutil.JoinPath(objDir, e)),
+			)
 		}
 	}
 	oEntries := listFiles(objDir, ".o")
@@ -7058,7 +7516,11 @@ func cmdTest(args []string) {
 		// The harness owns both halves of a -cover run (it wrote the site table
 		// and it started the instrumented binary), so it prints the report
 		// itself instead of leaving the join to an external tool.
-		rep, coverErr := mxcover.Report(outpath | ".cover_sites.json", countsPath, prefix)
+		rep, coverErr := mxcover.Report(
+			outpath | ".cover_sites.json",
+			countsPath,
+			prefix,
+		)
 		if coverErr != "" { mxutil.WriteStr(2, "coverage: " | coverErr | "\n") } else {
 			mxutil.WriteStr(1, rep)
 		}
@@ -7091,7 +7553,9 @@ func renamePkgMain(src string) (out string) {
 	for i, line := range lines {
 		trimmed := mxutil.TrimSpace(line)
 		if mxutil.HasPrefix(trimmed, "func main(") {
-			lines[i] = "func __moxie_pkg_main(" | trimmed[int32(len("func main(")):]
+			lines[i] = "func __moxie_pkg_main(" | trimmed[int32(
+				len("func main("),
+			):]
 			changed = true
 		}
 	}
@@ -7148,8 +7612,10 @@ func concatTestSources(
 				}
 				continue
 			}
-			if mxutil.HasPrefix(line, "import ") &&
-				!mxutil.HasPrefix(line, "import (") {
+			if mxutil.HasPrefix(line, "import ") && !mxutil.HasPrefix(
+				line,
+				"import (",
+			) {
 				imp := line[7:]
 				imports.Set(imp, 1)
 				growStrings(&fimps, imp)
@@ -7191,8 +7657,10 @@ func concatTestSources(
 				}
 				continue
 			}
-			if mxutil.HasPrefix(line, "import ") &&
-				!mxutil.HasPrefix(line, "import (") {
+			if mxutil.HasPrefix(line, "import ") && !mxutil.HasPrefix(
+				line,
+				"import (",
+			) {
 				imp := line[7:]
 				imports.Set(imp, 1)
 				growStrings(&fimps, imp)
@@ -7233,17 +7701,22 @@ func concatTestSources(
 		if out[j] == '\n' { outLine++ }
 	}
 	for i, b := range bodies {
-		growSrcSpans(&cctx.concatSourceMap, srcSpan{
-			file: bodyFiles[i],
-			outStart: outLine,
-			srcLine: bodyStartLines[i],
-		})
+		growSrcSpans(
+			&cctx.concatSourceMap,
+			srcSpan{
+				file: bodyFiles[i],
+				outStart: outLine,
+				srcLine: bodyStartLines[i],
+			},
+		)
 		segArena := runtime.CurrentArena()
 		runtime.SetCurrentArena(runtime.RootArena())
-		mxutil.AppendConcatImportSeg(mxutil.ImportSeg{
-			OutStart: outLine,
-			Specs: CopySegSpecs(runtime.RootArena(), bodyImports[i]),
-		})
+		mxutil.AppendConcatImportSeg(
+			mxutil.ImportSeg{
+				OutStart: outLine,
+				Specs: CopySegSpecs(runtime.RootArena(), bodyImports[i]),
+			},
+		)
 		runtime.SetCurrentArena(segArena)
 		for j := int32(0); j < int32(len(b)); j++ {
 			if b[j] == '\n' { outLine++ }
@@ -7308,11 +7781,13 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 	for pi, pkg := range pkgs {
 		if pkg.baked || pkg == skip { continue }
 		compilePath := pkg.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = pkg.name }
 		cachedMxh := cachedMxhPath(cacheBase, pkg)
 		// -a ignores the cache on READ, so an mxh left by an earlier run must
 		// not decide whether this run typechecks the package: the file exists
@@ -7348,8 +7823,20 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		for _, nk := range needs {
 			ensurePkgLoaded(nk, &cctx.pkgByPath, cacheBase)
 		}
-		mxutil.WriteStr(2, "  pre " | pkg.path | " needs=" | simpleItoa(int32(len(needs))) | " reg " | simpleItoa(before) | "->" | simpleItoa(cctx.universe.Registry.Len()) | "\n")
-		typeCheckPkgSource(cacheBase, pkg.dir, pkg.files, pkg.path, compilePath, cachedMxh)
+		mxutil.WriteStr(
+			2,
+			"  pre " | pkg.path | " needs=" | simpleItoa(int32(len(needs))) | " reg " | simpleItoa(
+				before,
+			) | "->" | simpleItoa(cctx.universe.Registry.Len()) | "\n",
+		)
+		typeCheckPkgSource(
+			cacheBase,
+			pkg.dir,
+			pkg.files,
+			pkg.path,
+			compilePath,
+			cachedMxh,
+		)
 	}
 	cctx.dispIfaceMethods.Clear()
 	cctx.dispMethodsByPkg.Clear()
@@ -7385,10 +7872,10 @@ func prepareDispatchIndex(pkgs []*pkgInfo, cacheBase string, skip *pkgInfo) {
 		if !hit {
 			idx = int32(len(cctx.dispProviders))
 			cctx.dispProvIndex.Set(name, idx)
-			growDispProviders(&cctx.dispProviders, dispProvider{
-				method: name,
-				pkgs: nil,
-			})
+			growDispProviders(
+				&cctx.dispProviders,
+				dispProvider{method: name, pkgs: nil},
+			)
 		}
 		ps := cctx.dispProviders[idx]
 		growStrings(&ps.pkgs, key)
@@ -7779,7 +8266,10 @@ func main() {
 		if mb > 0 { runtime.ArmAllocStackProbe(uint64(mb) << 20) }
 	}
 	if !inMemoryBox() && !tracerAttached() {
-		mxutil.WriteStr(2, "mxc: refusing to run outside the memory box\n" | "  every build and every run belongs in scripts/moxbox.sh (1 GB, two CPUs);\n" | "  this process is not in the mxbuild cgroup.\n")
+		mxutil.WriteStr(
+			2,
+			"mxc: refusing to run outside the memory box\n" | "  every build and every run belongs in scripts/moxbox.sh (1 GB, two CPUs);\n" | "  this process is not in the mxbuild cgroup.\n",
+		)
 		os.Exit(2)
 	}
 	// Termination: the compiler is a batch program, so the entry checks the
@@ -7846,12 +8336,18 @@ func main() {
 	bst.builtinOnly = keepStrs([]string{"unsafe"})
 	args := os.Args
 	if len(args) < 2 {
-		mxutil.WriteStr(2, "usage: mxc <build|test|version|cache|get|update> ...\n")
+		mxutil.WriteStr(
+			2,
+			"usage: mxc <build|test|version|cache|get|update> ...\n",
+		)
 		exitNow(1)
 	}
 	cmd := args[1]
 	if cmd == "version" {
-		mxutil.WriteStr(1, "mxc " | mxcVersion() | " (" | compilerHash() | ")\n")
+		mxutil.WriteStr(
+			1,
+			"mxc " | mxcVersion() | " (" | compilerHash() | ")\n",
+		)
 		return
 	}
 	if cmd == "help" {
@@ -7947,7 +8443,10 @@ func main() {
 		return
 	}
 	if cmd != "build" && cmd != "run" {
-		mxutil.WriteStr(2, "usage: mxc <build|run|test|version|cache|get|update|build-runtime> ...\n")
+		mxutil.WriteStr(
+			2,
+			"usage: mxc <build|run|test|version|cache|get|update|build-runtime> ...\n",
+		)
 		exitNow(1)
 	}
 	validateManifest()
@@ -8014,7 +8513,9 @@ func main() {
 				// optimization is designed; its driver path is kept below and
 				// in git, but the switch no longer selects it. Re-enabling is
 				// removing this branch (docs/plan-amd64-backend.md, round 101).
-				fatal("-codegen=mxc is disabled: the direct amd64 backend is paused")
+				fatal(
+					"-codegen=mxc is disabled: the direct amd64 backend is paused",
+				)
 			}
 			if cg != "llvm" { fatal("-codegen must be llvm, not '" | cg | "'") }
 			bst.codegen = cg
@@ -8070,11 +8571,15 @@ func main() {
 	}
 	if buildMode != "" && buildMode != "default" {
 		if buildMode != "c-shared" {
-			fatal("invalid buildmode option '" | buildMode | "': valid values are default, c-shared")
+			fatal(
+				"invalid buildmode option '" | buildMode | "': valid values are default, c-shared",
+			)
 		}
 		// Legacy implements c-shared by building PIC libc, compiler-rt and
 		// runtime objects, which this compiler has no path to produce.
-		fatal("buildmode c-shared is not implemented by this compiler; only the legacy bootstrap compiler builds shared libraries")
+		fatal(
+			"buildmode c-shared is not implemented by this compiler; only the legacy bootstrap compiler builds shared libraries",
+		)
 	}
 	if mxutil.AllocSitesEnabled() || bst.cover {
 		// The site table is built while packages are emitted, so a package
@@ -8112,9 +8617,10 @@ func main() {
 	for _, tp := range pkgs {
 		if tp.path != pkgPath { continue }
 		cp := tp.path
-		if mxutil.HasPrefix(cp, "/") ||
-			mxutil.HasPrefix(cp, "./") ||
-			mxutil.HasPrefix(cp, "../") { cp = tp.name }
+		if mxutil.HasPrefix(cp, "/") || mxutil.HasPrefix(cp, "./") || mxutil.HasPrefix(
+			cp,
+			"../",
+		) { cp = tp.name }
 		bst.targetPkgPath = cp
 	}
 	// Drop duplicate package paths, keeping the resolver's order.
@@ -8187,13 +8693,13 @@ func main() {
 				if baked.Has(p.path) {
 					mxutil.WriteStr(2, "  baked " | p.path | "\n")
 					compilePath := p.path
-					if compilePath == "." ||
-						compilePath == ".." ||
-						mxutil.HasPrefix(compilePath, "/") ||
-						mxutil.HasPrefix(compilePath, "./") ||
-						mxutil.HasPrefix(compilePath, "../") {
-						compilePath = p.name
-					}
+					if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+						compilePath,
+						"/",
+					) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+						compilePath,
+						"../",
+					) { compilePath = p.name }
 					src := concatSources(p.dir, p.files)
 					cachedMxh := cachedMxhPath(cacheBase, p)
 					cdir := mxutil.JoinPath(cacheBase, safeName(p.path))
@@ -8215,7 +8721,10 @@ func main() {
 	// TLS probe: if this binary's globals aren't thread_local, the parallel
 	// path would corrupt shared state. Fall back to serial.
 	if bst.buildJobs > 1 && cDetectTLS() == 0 {
-		mxutil.WriteStr(2, "  note: globals not TLS-isolated, forcing -j 1 (rebuild with self-compiled mxc for parallel)\n")
+		mxutil.WriteStr(
+			2,
+			"  note: globals not TLS-isolated, forcing -j 1 (rebuild with self-compiled mxc for parallel)\n",
+		)
 		bst.tlsFailed = true
 		bst.buildJobs = 1
 	}
@@ -8233,7 +8742,14 @@ func main() {
 	// was the second `tc-out` in every cold-build log and the third parse of
 	// every package.
 	if getenv("MOXIE_TYPEDB_STATS") != "" && cctx.typeDB != nil {
-		mxutil.WriteStr(2, "typedb: facts=" | simpleItoa(typeDBFactCount(cctx.typeDB)) | " methods=" | simpleItoa(typeDBMethodCount(cctx.typeDB)) | " convs=" | simpleItoa(typeDBConvCount(cctx.typeDB)) | " ifaces=" | simpleItoa(typeDBEdgeCount(cctx.typeDB, EdgeImplements, "")) | "\n")
+		mxutil.WriteStr(
+			2,
+			"typedb: facts=" | simpleItoa(typeDBFactCount(cctx.typeDB)) | " methods=" | simpleItoa(
+				typeDBMethodCount(cctx.typeDB),
+			) | " convs=" | simpleItoa(typeDBConvCount(cctx.typeDB)) | " ifaces=" | simpleItoa(
+				typeDBEdgeCount(cctx.typeDB, EdgeImplements, ""),
+			) | "\n",
+		)
 	}
 	// With the site pass complete, every package's dispatch arms can be
 	// measured - and the measurement must happen before the first pkgHash.
@@ -8256,11 +8772,27 @@ func main() {
 	// failed for errors". Until the metadata carries it, the backend builds
 	// serially, where the choice is visible.
 	if bst.buildJobs > 1 && bst.codegen != "mxc" {
-		a, h := buildPkgsParallel(pkgs, triple, clang, tmpdir, cacheBase, forceRebuild, bst.buildJobs)
+		a, h := buildPkgsParallel(
+			pkgs,
+			triple,
+			clang,
+			tmpdir,
+			cacheBase,
+			forceRebuild,
+			bst.buildJobs,
+		)
 		allBcFiles = a
 		hasRuntimePkg = h
 	} else {
-		a, h := buildPkgsSerial(pkgs, triple, clang, tmpdir, cacheBase, forceRebuild, printIR)
+		a, h := buildPkgsSerial(
+			pkgs,
+			triple,
+			clang,
+			tmpdir,
+			cacheBase,
+			forceRebuild,
+			printIR,
+		)
 		allBcFiles = a
 		hasRuntimePkg = h
 	}
@@ -8281,15 +8813,13 @@ func main() {
 		}
 		for _, af := range collectAsmFiles(dp.dir) {
 			aPath := mxutil.JoinPath(dp.dir, af)
-			aoFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | af | ".o")
-			arc := run([]string{
-				clang,
-				"--target=" | triple,
-				"-c",
-				aPath,
-				"-o",
-				aoFile,
-			})
+			aoFile := mxutil.JoinPath(
+				tmpdir,
+				safeName(dp.path) | "_" | af | ".o",
+			)
+			arc := run(
+				[]string{clang, "--target=" | triple, "-c", aPath, "-o", aoFile},
+			)
 			if arc == 0 { asmObjs.add(aoFile) }
 		}
 	}
@@ -8313,7 +8843,10 @@ func main() {
 		if muslDir == "" { muslDir = mxutil.JoinPath(sysroot, "musl") }
 		comprtLib = getenv("COMPRT_LIB")
 		if comprtLib == "" {
-			comprtLib = mxutil.JoinPath(mxutil.JoinPath(sysroot, "compiler-rt"), "lib.a")
+			comprtLib = mxutil.JoinPath(
+				mxutil.JoinPath(sysroot, "compiler-rt"),
+				"lib.a",
+			)
 		}
 		muslLib = getenv("MUSL_LIB")
 		if muslLib == "" {
@@ -8321,7 +8854,12 @@ func main() {
 		}
 	}
 	if compileOnly {
-		mxutil.WriteStr(2, "  cache filled: " | simpleItoa(int32(len(pkgs))) | " packages, " | simpleItoa(int32(len(allBcFiles))) | " objects\n")
+		mxutil.WriteStr(
+			2,
+			"  cache filled: " | simpleItoa(int32(len(pkgs))) | " packages, " | simpleItoa(
+				int32(len(allBcFiles)),
+			) | " objects\n",
+		)
 		return
 	}
 	mxutil.WriteStr(2, "  generate initAll\n")
@@ -8331,11 +8869,13 @@ func main() {
 	var syms strlist
 	for _, pkg := range pkgs {
 		compilePath := pkg.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = pkg.name }
 		if compilePath == "main" { continue }
 		initSym := irGlobalSymbol(compilePath, "main")
 		syms.add(initSym)
@@ -8364,15 +8904,17 @@ func main() {
 	writeFile(initAllFile, []byte(initAllIR), 0644)
 	memLine("  initall-pre")
 	initAllBc := mxutil.JoinPath(tmpdir, "initall.bc")
-	rc := run([]string{
-		clang,
-		"--target=" | triple,
-		"-emit-llvm",
-		"-c",
-		initAllFile,
-		"-o",
-		initAllBc,
-	})
+	rc := run(
+		[]string{
+			clang,
+			"--target=" | triple,
+			"-emit-llvm",
+			"-c",
+			initAllFile,
+			"-o",
+			initAllBc,
+		},
+	)
 	if rc != 0 { fatal("clang failed for initall") }
 	if isWasm {
 		// wasm: compile each .bc to .o individually, then wasm-ld
@@ -8393,7 +8935,11 @@ func main() {
 			stubSS = "declare ptr @llvm.stacksave.p0()\n" | "define ptr @runtime.stacksave(ptr %_ctx) {\n" | "  %1 = call ptr @llvm.stacksave.p0()\n" | "  ret ptr %1\n" | "}\n"
 		}
 		wasiStubs := mxutil.JoinPath(tmpdir, "wasi_stubs.ll")
-		writeFile(wasiStubs, "target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\"\n" | "target triple = \"wasm32-unknown-wasi\"\n" | stubSS | "define void @moxie_longjmp(ptr %0, ptr %1) {\n" | "  call void @llvm.trap()\n" | "  unreachable\n" | "}\n" | "define i32 @\"time.timezoneOffsetMinutes\"(ptr %_ctx) {\n" | "  ret i32 0\n" | "}\n" | "declare ptr @runtime.alloc(i32, ptr, ptr, ptr)\n" | "define ptr @malloc(i32 %size) {\n" | "  %p = call ptr @runtime.alloc(i32 %size, ptr null, ptr null, ptr null)\n" | "  ret ptr %p\n" | "}\n" | "define i32 @strlen(ptr %s) {\n" | "entry:\n" | "  br label %loop\n" | "loop:\n" | "  %i = phi i32 [0, %entry], [%i1, %next]\n" | "  %cp = getelementptr i8, ptr %s, i32 %i\n" | "  %c = load i8, ptr %cp\n" | "  %z = icmp eq i8 %c, 0\n" | "  br i1 %z, label %done, label %next\n" | "next:\n" | "  %i1 = add i32 %i, 1\n" | "  br label %loop\n" | "done:\n" | "  ret i32 %i\n" | "}\n" | "declare void @llvm.trap()\n", 0644)
+		writeFile(
+			wasiStubs,
+			"target datalayout = \"e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-n32:64-S128-ni:1:10:20\"\n" | "target triple = \"wasm32-unknown-wasi\"\n" | stubSS | "define void @moxie_longjmp(ptr %0, ptr %1) {\n" | "  call void @llvm.trap()\n" | "  unreachable\n" | "}\n" | "define i32 @\"time.timezoneOffsetMinutes\"(ptr %_ctx) {\n" | "  ret i32 0\n" | "}\n" | "declare ptr @runtime.alloc(i32, ptr, ptr, ptr)\n" | "define ptr @malloc(i32 %size) {\n" | "  %p = call ptr @runtime.alloc(i32 %size, ptr null, ptr null, ptr null)\n" | "  ret ptr %p\n" | "}\n" | "define i32 @strlen(ptr %s) {\n" | "entry:\n" | "  br label %loop\n" | "loop:\n" | "  %i = phi i32 [0, %entry], [%i1, %next]\n" | "  %cp = getelementptr i8, ptr %s, i32 %i\n" | "  %c = load i8, ptr %cp\n" | "  %z = icmp eq i8 %c, 0\n" | "  br i1 %z, label %done, label %next\n" | "next:\n" | "  %i1 = add i32 %i, 1\n" | "  br label %loop\n" | "done:\n" | "  ret i32 %i\n" | "}\n" | "declare void @llvm.trap()\n",
+			0644,
+		)
 		objList.add(clangCompileToObj(clang, wasmTriple, wasiStubs))
 		mxutil.WriteStr(2, "  link\n")
 		ldArgs := strlist{
@@ -8432,7 +8978,10 @@ func main() {
 		objEntries := listFiles(objDir, ".bc")
 		if objEntries != nil {
 			for _, e := range objEntries {
-				growStrings(&objList, clangCompileToObj(clang, triple, mxutil.JoinPath(objDir, e)))
+				growStrings(
+					&objList,
+					clangCompileToObj(clang, triple, mxutil.JoinPath(objDir, e)),
+				)
 			}
 		}
 		oEntries := listFiles(objDir, ".o")
@@ -8609,7 +9158,28 @@ func memLine(tag string) {
 	if runtime.LiveArenaCount() > 20000 {
 		mxutil.WriteStr(2, "  scope " | string(runtime.ArenaScopeReport()))
 	}
-	mxutil.WriteStr(2, "  mem " | tag | " dt=" | simpleItoa64(dtms) | "ms rss=" | simpleItoa(int32(rssKB() / 1024)) | "MB maps=" | simpleItoa(maps) | " mapMB=" | simpleItoa(int32(mapKB / 1024)) | " root=" | simpleItoa(int32(rnreg)) | "/" | simpleItoa(int32(ralloc / 1048576)) | "MB cau=" | simpleItoa(cau) | "MB cac=" | simpleItoa(cac) | "MB net=" | simpleItoa(int32(net / 1048576)) | " acap=" | simpleItoa(int32(acap / 1048576)) | " narena=" | simpleItoa(runtime.LiveArenaCount()) | " lrep=" | simpleItoa(int32(runtime.LiveWalkRepeats())) | " dfgap=" | simpleItoa(int32(gap / 1048576)) | " glive=" | simpleItoa(int32(glive / 1048576)) | " gcap=" | simpleItoa(int32(gcap / 1048576)) | " reg=" | simpleItoa(reg) | " byname=" | simpleItoa(byname) | " mxhg=" | simpleItoa(mxhg) | " scang=" | simpleItoa(scang) | " genS=" | simpleItoa(genS) | " genF=" | simpleItoa(genF) | " genM=" | simpleItoa(genM) | " iren=" | simpleItoa(iren) | "\n")
+	mxutil.WriteStr(
+		2,
+		"  mem " | tag | " dt=" | simpleItoa64(dtms) | "ms rss=" | simpleItoa(
+			int32(rssKB() / 1024),
+		) | "MB maps=" | simpleItoa(maps) | " mapMB=" | simpleItoa(
+			int32(mapKB / 1024),
+		) | " root=" | simpleItoa(int32(rnreg)) | "/" | simpleItoa(
+			int32(ralloc / 1048576),
+		) | "MB cau=" | simpleItoa(cau) | "MB cac=" | simpleItoa(cac) | "MB net=" | simpleItoa(
+			int32(net / 1048576),
+		) | " acap=" | simpleItoa(int32(acap / 1048576)) | " narena=" | simpleItoa(
+			runtime.LiveArenaCount(),
+		) | " lrep=" | simpleItoa(int32(runtime.LiveWalkRepeats())) | " dfgap=" | simpleItoa(
+			int32(gap / 1048576),
+		) | " glive=" | simpleItoa(int32(glive / 1048576)) | " gcap=" | simpleItoa(
+			int32(gcap / 1048576),
+		) | " reg=" | simpleItoa(reg) | " byname=" | simpleItoa(byname) | " mxhg=" | simpleItoa(
+			mxhg,
+		) | " scang=" | simpleItoa(scang) | " genS=" | simpleItoa(genS) | " genF=" | simpleItoa(
+			genF,
+		) | " genM=" | simpleItoa(genM) | " iren=" | simpleItoa(iren) | "\n",
+	)
 }
 
 // buildPkgsSerial type-checks and compiles each package in dependency order in
@@ -8678,7 +9248,12 @@ func buildPkgsSerial(
 		// scoped measurements removed. MOXIE_ARENA_CHECK makes that loud.
 		if getenv("MOXIE_ARENA_CHECK") != "" && cctx.buildArena != nil {
 			used := runtime.ArenaUsed(cctx.buildArena)
-			mxutil.WriteStr(2, "  arena pkg=" | pkg.path | " used=" | simpleItoa(int32(used / (1024 * 1024))) | "MB\n")
+			mxutil.WriteStr(
+				2,
+				"  arena pkg=" | pkg.path | " used=" | simpleItoa(
+					int32(used / (1024 * 1024)),
+				) | "MB\n",
+			)
 		}
 		// The working set is exactly this package's import closure, and
 		// releasing outside it cannot dangle a type: see retainGraphsOnly.
@@ -8721,9 +9296,16 @@ func buildPkgsSerial(
 					miss = miss | " " | nk
 				}
 			}
-			mxutil.WriteStr(2, "  ws " | pkg.path | " need=" | simpleItoa(int32(len(needs))) | " missing=" | miss | "\n")
+			mxutil.WriteStr(
+				2,
+				"  ws " | pkg.path | " need=" | simpleItoa(int32(len(needs))) | " missing=" | miss | "\n",
+			)
 		}
-		isTier2 := !tier1(pkgKey, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg)
+		isTier2 := !tier1(
+			pkgKey,
+			&cctx.dispIfaceMethods,
+			&cctx.dispMethodsByPkg,
+		)
 		// Lazily materialise the tier-2 packages this one names, each in its
 		// own arena, and give this package's own graph a transient arena too if
 		// it is tier 2. Released below once their last user has been emitted.
@@ -8732,8 +9314,9 @@ func buildPkgsSerial(
 				ip := byPathT2.find(imp)
 				if ip == nil || ip.baked { continue }
 				ik := dispPkgKey(ip)
-				if cctx.dispTier2Arena.get(ik) != nil ||
-					cctx.universe.Registry.Get(ik) != nil { continue }
+				if cctx.dispTier2Arena.get(ik) != nil || cctx.universe.Registry.Get(
+					ik,
+				) != nil { continue }
 				if tier1(ik, &cctx.dispIfaceMethods, &cctx.dispMethodsByPkg) {
 					continue
 				}
@@ -8757,7 +9340,10 @@ func buildPkgsSerial(
 				// Leaving it set would direct every later load into an arena
 				// that is freed when this package's last user passes, leaving
 				// dangling registry entries behind.
-				cctx.dispTier2Arena.set(pkgKey, runtime.ArenaNew(4 * 1024 * 1024))
+				cctx.dispTier2Arena.set(
+					pkgKey,
+					runtime.ArenaNew(4 * 1024 * 1024),
+				)
 			}
 		}
 		// Baked packages: types already loaded into the registry by the
@@ -8767,11 +9353,13 @@ func buildPkgsSerial(
 			if !isWasmTarget { hasRT = true }
 		}
 		compilePath := pkg.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = pkg.name }
 		hash := pkgHash(pkg)
 		cached := cachedBcPath(cacheBase, pkg.path, hash, pkg.version)
 		cachedMxh := cachedMxhPath(cacheBase, pkg)
@@ -8786,16 +9374,21 @@ func buildPkgsSerial(
 			bcs.add(cached)
 			for _, cf := range pkg.cfiles {
 				cPath := mxutil.JoinPath(pkg.dir, cf)
-				cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
-				crc := run([]string{
-					clang,
-					"--target=" | triple,
-					"-emit-llvm",
-					"-c",
-					cPath,
-					"-o",
-					cbcFile,
-				})
+				cbcFile := mxutil.JoinPath(
+					tmpdir,
+					safeName(pkg.path) | "_" | cf | ".bc",
+				)
+				crc := run(
+					[]string{
+						clang,
+						"--target=" | triple,
+						"-emit-llvm",
+						"-c",
+						cPath,
+						"-o",
+						cbcFile,
+					},
+				)
 				if crc == 0 { bcs.add(cbcFile) }
 			}
 			for _, bf := range pkg.bcfiles {
@@ -8806,7 +9399,14 @@ func buildPkgsSerial(
 		if isStdlib(pkg.path) && bcOk && !forceRebuild {
 			mxutil.WriteStr(2, "  cached " | pkg.path | "\n")
 			cctx.loadArena = cctx.dispTier2Arena.get(pkgKey)
-			typeCheckPkgSource(cacheBase, pkg.dir, pkg.files, pkg.path, compilePath, cachedMxh)
+			typeCheckPkgSource(
+				cacheBase,
+				pkg.dir,
+				pkg.files,
+				pkg.path,
+				compilePath,
+				cachedMxh,
+			)
 			cctx.loadArena = nil
 			if cctx.compileArena != nil {
 				runtime.ArenaFree(cctx.compileArena)
@@ -8831,13 +9431,17 @@ func buildPkgsSerial(
 		}
 		// The streaming path above never materialises the module in memory, so
 		// the keeper has to copy the file rather than the buffer.
-		if keep := getenv("MOXIE_KEEP_IR");
-			keep != "" &&
-			(keep == pkg.path || mxutil.HasSuffix(pkg.path, keep)) {
+		if keep := getenv("MOXIE_KEEP_IR"); keep != "" && (keep == pkg.path || mxutil.HasSuffix(
+			pkg.path,
+			keep,
+		)) {
 			if data, rok2 := mxutil.ReadFile(llFile); rok2 {
 				kept := "keep-" | safeName(pkg.path) | ".ll"
 				writeFile(kept, data, 0644)
-				mxutil.WriteStr(2, "mxc: kept the IR of " | pkg.path | " in " | kept | "\n")
+				mxutil.WriteStr(
+					2,
+					"mxc: kept the IR of " | pkg.path | " in " | kept | "\n",
+				)
 			}
 		}
 		bcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc")
@@ -8853,18 +9457,21 @@ func buildPkgsSerial(
 		} else {
 			// Defer clang call - collect for parallel execution after all IR
 			// emitted.
-			growStrLists(&deferredClang, []string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				"-Wno-everything",
-				"-Xclang",
-				"-disable-O0-optnone",
-				llFile,
-				"-o",
-				bcFile,
-			})
+			growStrLists(
+				&deferredClang,
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					"-Wno-everything",
+					"-Xclang",
+					"-disable-O0-optnone",
+					llFile,
+					"-o",
+					bcFile,
+				},
+			)
 		}
 		// mxh written inside CompileToIR's arena before it dies.
 		if len(cctx.lastMxhData) > 0 {
@@ -8876,16 +9483,22 @@ func buildPkgsSerial(
 		bcs.add(bcFile)
 		for _, cf := range pkg.cfiles {
 			cPath := mxutil.JoinPath(pkg.dir, cf)
-			cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
-			growStrLists(&deferredClang, []string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				cPath,
-				"-o",
-				cbcFile,
-			})
+			cbcFile := mxutil.JoinPath(
+				tmpdir,
+				safeName(pkg.path) | "_" | cf | ".bc",
+			)
+			growStrLists(
+				&deferredClang,
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					cPath,
+					"-o",
+					cbcFile,
+				},
+			)
 			// rc = run(...) -- deferred
 			if false { fatal("clang failed for " | cf) }
 			bcs.add(cbcFile)
@@ -8893,7 +9506,14 @@ func buildPkgsSerial(
 		for _, bf := range pkg.bcfiles { bcs.add(mxutil.JoinPath(pkg.dir, bf)) }
 	}
 	if getenv("MOXIE_TYPEDB_STATS") != "" && cctx.typeDB != nil {
-		mxutil.WriteStr(2, "typedb: facts=" | simpleItoa(typeDBFactCount(cctx.typeDB)) | " methods=" | simpleItoa(typeDBMethodCount(cctx.typeDB)) | " convs=" | simpleItoa(typeDBConvCount(cctx.typeDB)) | " stringer=" | simpleItoa(typeDBImplCount(cctx.typeDB, "fmt|Stringer")) | "\n")
+		mxutil.WriteStr(
+			2,
+			"typedb: facts=" | simpleItoa(typeDBFactCount(cctx.typeDB)) | " methods=" | simpleItoa(
+				typeDBMethodCount(cctx.typeDB),
+			) | " convs=" | simpleItoa(typeDBConvCount(cctx.typeDB)) | " stringer=" | simpleItoa(
+				typeDBImplCount(cctx.typeDB, "fmt|Stringer"),
+			) | "\n",
+		)
 	}
 	// Run all deferred clang calls in parallel.
 	if len(deferredClang) > 0 {
@@ -8906,7 +9526,12 @@ func buildPkgsSerial(
 			nproc = int32(len(deferredClang))
 		}
 		memLine("  loop-end")
-		mxutil.WriteStr(2, "  bitcode: " | simpleItoa(len(deferredClang)) | " files, " | simpleItoa(nproc) | " parallel\n")
+		mxutil.WriteStr(
+			2,
+			"  bitcode: " | simpleItoa(len(deferredClang)) | " files, " | simpleItoa(
+				nproc,
+			) | " parallel\n",
+		)
 		if !runPool(deferredClang, nproc) { fatal("object compile failed") }
 	}
 	// Cache every package's module. This ran only when a clang batch existed,
@@ -9299,7 +9924,12 @@ func deserializePkgMeta(data []byte, m *workerMeta) {
 // Without it a worker domain reads zero for every package variable - pkgTabCap
 // was the first to bite, as "pkgTab: declared capacity exceeded".
 func pkgVarInit() {
-	mxutil.WriteStr(2, "  pkgVarInit cap=" | simpleItoa(pkgTabCap) | " big=" | simpleItoa(int32(bigAggregateElems)) | "\n")
+	mxutil.WriteStr(
+		2,
+		"  pkgVarInit cap=" | simpleItoa(pkgTabCap) | " big=" | simpleItoa(
+			int32(bigAggregateElems),
+		) | "\n",
+	)
 }
 
 // --- Worker entry (runs in a new thread) --- Receives metadata via ringA, then
@@ -9332,7 +9962,12 @@ func workerEntryExport(arg unsafe.Pointer) {
 	if !metaOk { return }
 	meta := &workerMeta{}
 	deserializePkgMeta(metaData, meta)
-	mxutil.WriteStr(2, "  worker meta bytes=" | simpleItoa(int32(len(metaData))) | " pkgs=" | simpleItoa(int32(len(meta.pkgs))) | "\n")
+	mxutil.WriteStr(
+		2,
+		"  worker meta bytes=" | simpleItoa(int32(len(metaData))) | " pkgs=" | simpleItoa(
+			int32(len(meta.pkgs)),
+		) | "\n",
+	)
 	metaData = nil
 	// Set up module context from metadata
 	bst.globalModPrefix = meta.modPrefix
@@ -9408,7 +10043,12 @@ func workerEntryExport(arg unsafe.Pointer) {
 			break // ring closed, shutdown
 		}
 		if idx < 0 || idx >= int32(len(meta.pkgs)) {
-			mxutil.WriteStr(2, "  worker idx=" | simpleItoa(idx) | " pkgs=" | simpleItoa(int32(len(meta.pkgs))) | "\n")
+			mxutil.WriteStr(
+				2,
+				"  worker idx=" | simpleItoa(idx) | " pkgs=" | simpleItoa(
+					int32(len(meta.pkgs)),
+				) | "\n",
+			)
 			workerSendResult(ringB, idx, "invalid package index")
 			continue
 		}
@@ -9450,11 +10090,13 @@ func workerLoadDeps(
 		if !ok { continue }
 		dep := meta.pkgs[di]
 		compilePath := dep.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dep.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dep.name }
 		if existing := cctx.universe.Registry.Get(compilePath);
 			existing != nil &&
 			!existing.Synthetic { continue }
@@ -9482,11 +10124,13 @@ func workerLoadLinkSet(meta *workerMeta) (errMsg string) {
 	for i := int32(0); i < int32(len(meta.pkgs)); i++ {
 		dep := meta.pkgs[i]
 		compilePath := dep.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dep.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dep.name }
 		if existing := cctx.universe.Registry.Get(compilePath);
 			existing != nil &&
 			!existing.Synthetic { continue }
@@ -9518,11 +10162,13 @@ func workerCompilePkg(
 		return loadErr
 	}
 	compilePath := pkg.path
-	if compilePath == "." ||
-		compilePath == ".." ||
-		mxutil.HasPrefix(compilePath, "/") ||
-		mxutil.HasPrefix(compilePath, "./") ||
-		mxutil.HasPrefix(compilePath, "../") { compilePath = pkg.name }
+	if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+		compilePath,
+		"/",
+	) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+		compilePath,
+		"../",
+	) { compilePath = pkg.name }
 	mxutil.WriteStr(2, "  compile " | pkg.path | "\n")
 	src := concatSources(pkg.dir, pkg.files)
 	cctx.compilePkgDir = pkg.dir
@@ -9533,18 +10179,20 @@ func workerCompilePkg(
 	writeFile(llFile, []byte(ir), 0644)
 	keepIRFor(pkg.path, []byte(ir))
 	bcFile := mxutil.JoinPath(meta.tmpdir, safeName(pkg.path) | ".bc")
-	rc := run([]string{
-		meta.clang,
-		"--target=" | meta.triple,
-		"-emit-llvm",
-		"-c",
-		"-Wno-everything",
-		"-Xclang",
-		"-disable-O0-optnone",
-		llFile,
-		"-o",
-		bcFile,
-	})
+	rc := run(
+		[]string{
+			meta.clang,
+			"--target=" | meta.triple,
+			"-emit-llvm",
+			"-c",
+			"-Wno-everything",
+			"-Xclang",
+			"-disable-O0-optnone",
+			llFile,
+			"-o",
+			bcFile,
+		},
+	)
 	if rc != 0 {
 		// Keep the module: clang names a LINE of it, and the scratch dir takes
 		// it away before anyone can look.
@@ -9559,7 +10207,10 @@ func workerCompilePkg(
 	mkdirAll(cacheDir, 0755)
 	cached := cachedBcPath(meta.cacheBase, pkg.path, hash, pkg.version)
 	if cacheDiagOn() {
-		mxutil.WriteStr(2, "  DIAG wrote " | pkg.path | " " | hash | " " | cached | "\n")
+		mxutil.WriteStr(
+			2,
+			"  DIAG wrote " | pkg.path | " " | hash | " " | cached | "\n",
+		)
 	}
 	bcData, rok := mxutil.ReadFile(bcFile)
 	if rok { cacheWrite(cached, bcData) }
@@ -9572,16 +10223,21 @@ func workerCompilePkg(
 	// Compile C files
 	for _, cf := range pkg.cfiles {
 		cPath := mxutil.JoinPath(pkg.dir, cf)
-		cbcFile := mxutil.JoinPath(meta.tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
-		rc = run([]string{
-			meta.clang,
-			"--target=" | meta.triple,
-			"-emit-llvm",
-			"-c",
-			cPath,
-			"-o",
-			cbcFile,
-		})
+		cbcFile := mxutil.JoinPath(
+			meta.tmpdir,
+			safeName(pkg.path) | "_" | cf | ".bc",
+		)
+		rc = run(
+			[]string{
+				meta.clang,
+				"--target=" | meta.triple,
+				"-emit-llvm",
+				"-c",
+				cPath,
+				"-o",
+				cbcFile,
+			},
+		)
 		if rc != 0 { return "clang failed for " | cf }
 	}
 	return ""
@@ -9635,7 +10291,12 @@ func buildPkgsParallel(
 		bcOk := mxutil.FileExists(cached)
 		mxhOk := mxhValid(cachedMxh)
 		if cacheDiagOn() {
-			mxutil.WriteStr(2, "  DIAG look " | pkg.path | " " | hash | " bc=" | boolStr(bcOk) | " mxh=" | boolStr(mxhOk) | " " | cached | "\n")
+			mxutil.WriteStr(
+				2,
+				"  DIAG look " | pkg.path | " " | hash | " bc=" | boolStr(bcOk) | " mxh=" | boolStr(
+					mxhOk,
+				) | " " | cached | "\n",
+			)
 		}
 		if bcOk && mxhOk && !forceRebuild {
 			done[i] = true
@@ -9672,7 +10333,18 @@ func buildPkgsParallel(
 	}
 	// Phase 2: serialize metadata and spawn workers
 	root := moxieRoot()
-	meta := serializePkgMeta(pkgs, triple, clang, tmpdir, cacheBase, root, bst.globalModPrefix, bst.globalModDir, bst.rootModPrefix, bst.targetPkgPath)
+	meta := serializePkgMeta(
+		pkgs,
+		triple,
+		clang,
+		tmpdir,
+		cacheBase,
+		root,
+		bst.globalModPrefix,
+		bst.globalModDir,
+		bst.rootModPrefix,
+		bst.targetPkgPath,
+	)
 	workers := []*workerInfo{:jobs}
 	for wi := int32(0); wi < jobs; wi++ {
 		w := &workerInfo{}
@@ -9683,7 +10355,11 @@ func buildPkgsParallel(
 		}
 		// Pack rings into arg struct (lives until thread reads it)
 		wr := &workerRings{ringA: w.ringA, ringB: w.ringB}
-		rc := cSpawnWorker(unsafe.Pointer(wr), unsafe.Pointer(&w.handle), unsafe.Pointer(&w.status))
+		rc := cSpawnWorker(
+			unsafe.Pointer(wr),
+			unsafe.Pointer(&w.handle),
+			unsafe.Pointer(&w.status),
+		)
 		if rc != 0 { fatal("spawn_worker failed for worker " | simpleItoa(wi)) }
 		// Send metadata to worker via ringA
 		if !ringSend(w.ringA, meta) {
@@ -9741,9 +10417,15 @@ func buildPkgsParallel(
 				alive := cThreadAlive(unsafe.Pointer(&w.status))
 				if alive < 0 {
 					if w.busy {
-						mxutil.WriteStr(2, "  CRASHED worker " | simpleItoa(wi) | " compiling " | pkgs[w.busyIdx].path | "\n")
+						mxutil.WriteStr(
+							2,
+							"  CRASHED worker " | simpleItoa(wi) | " compiling " | pkgs[w.busyIdx].path | "\n",
+						)
 					} else {
-						mxutil.WriteStr(2, "  CRASHED worker " | simpleItoa(wi) | "\n")
+						mxutil.WriteStr(
+							2,
+							"  CRASHED worker " | simpleItoa(wi) | "\n",
+						)
 					}
 					failed = true
 					workers[wi] = nil
@@ -9784,7 +10466,10 @@ func buildPkgsParallel(
 					if di < 0 { continue }
 					// Dispatch
 					if !ringSendInt32(w.ringA, di) {
-						mxutil.WriteStr(2, "  dispatch failed for " | pkgs[di].path | "\n")
+						mxutil.WriteStr(
+							2,
+							"  dispatch failed for " | pkgs[di].path | "\n",
+						)
 						failed = true
 						break
 					}
@@ -9802,23 +10487,36 @@ func buildPkgsParallel(
 			rd, rok := ringRecvNonblock(w.ringB)
 			if rd == nil {
 				if !rok {
-					mxutil.WriteStr(2, "  worker " | simpleItoa(wi) | " ringB closed\n")
+					mxutil.WriteStr(
+						2,
+						"  worker " | simpleItoa(wi) | " ringB closed\n",
+					)
 					failed = true
 				}
 				continue
 			}
 			if len(rd) < 8 { continue }
-			ridx := int32(rd[0]) << 24 | int32(rd[1]) << 16 | int32(rd[2]) << 8 | int32(rd[3])
-			elen := int32(rd[4]) << 24 | int32(rd[5]) << 16 | int32(rd[6]) << 8 | int32(rd[7])
+			ridx := int32(rd[0]) << 24 | int32(rd[1]) << 16 | int32(rd[2]) << 8 | int32(
+				rd[3],
+			)
+			elen := int32(rd[4]) << 24 | int32(rd[5]) << 16 | int32(rd[6]) << 8 | int32(
+				rd[7],
+			)
 			w.busy = false
 			progress = true
 			if elen > 0 && int32(len(rd)) >= 8 + elen {
 				errText := string(rd[8:8 + elen])
 				mxutil.WriteStr(2, errText)
-				mxutil.WriteStr(2, "mxc: compile error for " | pkgs[ridx].path | "\n")
+				mxutil.WriteStr(
+					2,
+					"mxc: compile error for " | pkgs[ridx].path | "\n",
+				)
 				failed = true
 			} else if elen > 0 {
-				mxutil.WriteStr(2, "mxc: compile error for " | pkgs[ridx].path | "\n")
+				mxutil.WriteStr(
+					2,
+					"mxc: compile error for " | pkgs[ridx].path | "\n",
+				)
 				failed = true
 			} else { done[ridx] = true }
 		}
@@ -9835,7 +10533,10 @@ func buildPkgsParallel(
 				for i := int32(0); i < n; i++ {
 					if done[i] { dn++ }
 				}
-				mxutil.WriteStr(2, simpleItoa(dn) | "/" | simpleItoa(n) | " busy:")
+				mxutil.WriteStr(
+					2,
+					simpleItoa(dn) | "/" | simpleItoa(n) | " busy:",
+				)
 				for wi := int32(0); wi < int32(len(workers)); wi++ {
 					if workers[wi] != nil && workers[wi].busy {
 						mxutil.WriteStr(2, " " | simpleItoa(wi))
@@ -9853,7 +10554,10 @@ func buildPkgsParallel(
 				if failed { mxutil.WriteStr(2, "yes") } else {
 					mxutil.WriteStr(2, "no")
 				}
-				mxutil.WriteStr(2, " workers=" | simpleItoa(int32(len(workers))) | " live=")
+				mxutil.WriteStr(
+					2,
+					" workers=" | simpleItoa(int32(len(workers))) | " live=",
+				)
 				for wi := int32(0); wi < int32(len(workers)); wi++ {
 					if workers[wi] == nil { mxutil.WriteStr(2, "nil ") } else if workers[wi].busy {
 						mxutil.WriteStr(2, "busy ")
@@ -9909,23 +10613,33 @@ func buildPkgsParallel(
 		if needBuild[i] {
 			bcs.add(mxutil.JoinPath(tmpdir, safeName(pkg.path) | ".bc"))
 			for _, cf := range pkg.cfiles {
-				bcs.add(mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc"))
+				bcs.add(
+					mxutil.JoinPath(
+						tmpdir,
+						safeName(pkg.path) | "_" | cf | ".bc",
+					),
+				)
 			}
 		} else {
 			hash := pkgHash(pkg)
 			bcs.add(cachedBcPath(cacheBase, pkg.path, hash, pkg.version))
 			for _, cf := range pkg.cfiles {
 				cPath := mxutil.JoinPath(pkg.dir, cf)
-				cbcFile := mxutil.JoinPath(tmpdir, safeName(pkg.path) | "_" | cf | ".bc")
-				rc := run([]string{
-					clang,
-					"--target=" | triple,
-					"-emit-llvm",
-					"-c",
-					cPath,
-					"-o",
-					cbcFile,
-				})
+				cbcFile := mxutil.JoinPath(
+					tmpdir,
+					safeName(pkg.path) | "_" | cf | ".bc",
+				)
+				rc := run(
+					[]string{
+						clang,
+						"--target=" | triple,
+						"-emit-llvm",
+						"-c",
+						cPath,
+						"-o",
+						cbcFile,
+					},
+				)
 				if rc == 0 { bcs.add(cbcFile) }
 			}
 		}
@@ -9983,14 +10697,21 @@ func cmdBuildRuntime() {
 		}
 		for _, dp := range all {
 			compilePath := dp.path
-			if compilePath == "." ||
-				compilePath == ".." ||
-				mxutil.HasPrefix(compilePath, "/") ||
-				mxutil.HasPrefix(compilePath, "./") ||
-				mxutil.HasPrefix(compilePath, "../") { compilePath = dp.name }
+			if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+				compilePath,
+				"/",
+			) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+				compilePath,
+				"../",
+			) { compilePath = dp.name }
 			src := concatSources(dp.dir, dp.files)
 			mkdirAll(mxutil.JoinPath(cacheBase, safeName(dp.path)), 0755)
-			TypeCheckOnly(src, compilePath, cachedMxhPath(cacheBase, dp), dp.dir)
+			TypeCheckOnly(
+				src,
+				compilePath,
+				cachedMxhPath(cacheBase, dp),
+				dp.dir,
+			)
 			byPath.set(dp.path, dp)
 			growPkgInfos(&rtClosure, dp)
 		}
@@ -9998,11 +10719,13 @@ func cmdBuildRuntime() {
 	for _, dp := range rtClosure {
 		mxutil.WriteStr(2, "  compile " | dp.path | "\n")
 		compilePath := dp.path
-		if compilePath == "." ||
-			compilePath == ".." ||
-			mxutil.HasPrefix(compilePath, "/") ||
-			mxutil.HasPrefix(compilePath, "./") ||
-			mxutil.HasPrefix(compilePath, "../") { compilePath = dp.name }
+		if compilePath == "." || compilePath == ".." || mxutil.HasPrefix(
+			compilePath,
+			"/",
+		) || mxutil.HasPrefix(compilePath, "./") || mxutil.HasPrefix(
+			compilePath,
+			"../",
+		) { compilePath = dp.name }
 		for _, imp := range dp.imports {
 			ensurePkgLoaded(imp, &byPath, cacheBase)
 		}
@@ -10021,18 +10744,20 @@ func cmdBuildRuntime() {
 		}
 		rc := 0
 		if bst.codegen != "mxc" {
-			rc = run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				"-Wno-everything",
-				"-Xclang",
-				"-disable-O0-optnone",
-				llFile,
-				"-o",
-				bcFile,
-			})
+			rc = run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					"-Wno-everything",
+					"-Xclang",
+					"-disable-O0-optnone",
+					llFile,
+					"-o",
+					bcFile,
+				},
+			)
 		}
 		if rc != 0 {
 			// Keep the module: clang names a LINE of it, and the scratch dir
@@ -10046,16 +10771,21 @@ func cmdBuildRuntime() {
 		bcFiles.add(bcFile)
 		for _, cf := range dp.cfiles {
 			cPath := mxutil.JoinPath(dp.dir, cf)
-			cbcFile := mxutil.JoinPath(tmpdir, safeName(dp.path) | "_" | cf | ".bc")
-			crc := run([]string{
-				clang,
-				"--target=" | triple,
-				"-emit-llvm",
-				"-c",
-				cPath,
-				"-o",
-				cbcFile,
-			})
+			cbcFile := mxutil.JoinPath(
+				tmpdir,
+				safeName(dp.path) | "_" | cf | ".bc",
+			)
+			crc := run(
+				[]string{
+					clang,
+					"--target=" | triple,
+					"-emit-llvm",
+					"-c",
+					cPath,
+					"-o",
+					cbcFile,
+				},
+			)
 			if crc == 0 { bcFiles.add(cbcFile) }
 		}
 		for _, bf := range dp.bcfiles {
@@ -10069,17 +10799,25 @@ func cmdBuildRuntime() {
 	// declare+define of the same function in one .ll file.
 	{
 		ssFile := mxutil.JoinPath(tmpdir, "rt_stacksave.ll")
-		writeFile(ssFile, []byte("declare ptr @llvm.stacksave.p0()\n" | "define ptr @runtime.stacksave(ptr %_ctx) {\n" | "  %1 = call ptr @llvm.stacksave.p0()\n" | "  ret ptr %1\n" | "}\n"), 0644)
-		ssBc := mxutil.JoinPath(tmpdir, "rt_stacksave.bc")
-		rc := run([]string{
-			clang,
-			"--target=" | triple,
-			"-emit-llvm",
-			"-c",
+		writeFile(
 			ssFile,
-			"-o",
-			ssBc,
-		})
+			[]byte(
+				"declare ptr @llvm.stacksave.p0()\n" | "define ptr @runtime.stacksave(ptr %_ctx) {\n" | "  %1 = call ptr @llvm.stacksave.p0()\n" | "  ret ptr %1\n" | "}\n",
+			),
+			0644,
+		)
+		ssBc := mxutil.JoinPath(tmpdir, "rt_stacksave.bc")
+		rc := run(
+			[]string{
+				clang,
+				"--target=" | triple,
+				"-emit-llvm",
+				"-c",
+				ssFile,
+				"-o",
+				ssBc,
+			},
+		)
 		if rc != 0 { fatal("clang failed for rt_stacksave") }
 		bcFiles.add(ssBc)
 	}

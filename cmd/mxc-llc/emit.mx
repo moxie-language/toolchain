@@ -200,7 +200,12 @@ func (e *Emitter) storeReg(base int32, disp int32, reg int32, size int32) {
 	// mechanism left that produces a fault at address 0 with a plausible stack
 	// pointer. Off by default; `-check` sweeps a whole closure with it.
 	if emitOpts.check && base == regRBP && (disp >= 0 || disp <= -e.frame) {
-		e.bad("store at rbp" | itoa32(disp) | " is outside the frame (" | itoa32(-e.frame) | ")", 0)
+		e.bad(
+			"store at rbp" | itoa32(disp) | " is outside the frame (" | itoa32(
+				-e.frame,
+			) | ")",
+			0,
+		)
 	}
 	if size == 8 {
 		e.rex(1, reg, base)
@@ -516,12 +521,18 @@ func (e *Emitter) loadVal(vid int32, reg int32, signed bool) {
 	}
 	v := m.vals[vid]
 	if v.ty < 0 {
-		e.bad("value %" | spanText(e.src, v.off, v.len) | " has no type", e.line)
+		e.bad(
+			"value %" | spanText(e.src, v.off, v.len) | " has no type",
+			e.line,
+		)
 		return
 	}
 	k := e.tt.kind(v.ty)
 	if k == tkStruct || k == tkArray {
-		e.bad("value %" | spanText(e.src, v.off, v.len) | ": aggregate values move by memory, not through a register", e.line)
+		e.bad(
+			"value %" | spanText(e.src, v.off, v.len) | ": aggregate values move by memory, not through a register",
+			e.line,
+		)
 		return
 	}
 	// A float copied through a GPR is a bit copy; the same width is stored on
@@ -562,11 +573,9 @@ func (e *Emitter) evalConstExpr(o Operand) (v int64, ok bool) {
 	sp.advance()
 	if !sp.atWord("getelementptr") { return 0, false }
 	sp.advance()
-	for 
-		sp.tok.kind == kWord &&
-		(sp.atWord("inbounds") || sp.atWord("nuw") || sp.atWord("nusw") || sp.atWord("nneg")) {
-		sp.advance()
-	}
+	for sp.tok.kind == kWord && (sp.atWord("inbounds") || sp.atWord("nuw") || sp.atWord(
+		"nusw",
+	) || sp.atWord("nneg")) { sp.advance() }
 	if !sp.atPunct('(') { return 0, false }
 	sp.advance()
 	ty := sp.parseType()
@@ -674,13 +683,16 @@ func (e *Emitter) emitGlobalAddr(o Operand, reg int32) {
 		if (reg & 7) == 4 { e.b(0x24 | byte(reg & 7)) }
 		at2 := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{
-			at: at2,
-			nameOff: o.off,
-			nameLen: o.len,
-			addend: 0,
-			typ: rX86Tpoff32,
-		})
+		e.rel = push(
+			e.rel,
+			Reloc{
+				at: at2,
+				nameOff: o.off,
+				nameLen: o.len,
+				addend: 0,
+				typ: rX86Tpoff32,
+			},
+		)
 		return
 	}
 	e.rex(1, reg, 0)
@@ -688,13 +700,10 @@ func (e *Emitter) emitGlobalAddr(o Operand, reg int32) {
 	e.b(0x05 | byte((reg & 7) << 3)) // reg field names the destination
 	at := int32(len(e.code))
 	e.i32(0)
-	e.rel = push(e.rel, Reloc{
-		at: at,
-		nameOff: o.off,
-		nameLen: o.len,
-		addend: -4,
-		typ: rX86Pc32,
-	})
+	e.rel = push(
+		e.rel,
+		Reloc{at: at, nameOff: o.off, nameLen: o.len, addend: -4, typ: rX86Pc32},
+	)
 }
 
 func (e *Emitter) loadOp(o Operand, reg int32, signed bool) {
@@ -782,7 +791,13 @@ func (e *Emitter) emitPhiCopies(fromBlk int32, toBlk int32) {
 				e.bad("phi incoming aggregate is not a value", in.line)
 				return
 			}
-			e.copyMem(regRBP, -e.phiTmp[pi], regRBP, -m.vals[int32(o.val)].slot, size)
+			e.copyMem(
+				regRBP,
+				-e.phiTmp[pi],
+				regRBP,
+				-m.vals[int32(o.val)].slot,
+				size,
+			)
 			continue
 		}
 		e.loadOp(o, regRAX, false)
@@ -795,7 +810,13 @@ func (e *Emitter) emitPhiCopies(fromBlk int32, toBlk int32) {
 		if in.op != opPhi { break }
 		pi := e.phiIndex(i)
 		if e.isAgg(in.ty) {
-			e.copyMem(regRBP, -m.vals[in.res].slot, regRBP, -e.phiTmp[pi], e.tt.size(in.ty))
+			e.copyMem(
+				regRBP,
+				-m.vals[in.res].slot,
+				regRBP,
+				-e.phiTmp[pi],
+				e.tt.size(in.ty),
+			)
 			continue
 		}
 		e.loadReg(regRAX, regRBP, -e.phiTmp[pi], 8, false)
@@ -866,7 +887,10 @@ func (e *Emitter) fillAggAt(ty int32, base int32, lx *Lexer, top bool) {
 	v := lx.next()
 	size := e.valSize(ty)
 	if v.kind == kGlobal {
-		e.emitGlobalAddr(Operand{kind: okGlobal, off: v.off, len: v.len}, regRAX)
+		e.emitGlobalAddr(
+			Operand{kind: okGlobal, off: v.off, len: v.len},
+			regRAX,
+		)
 		e.storeReg(regRBP, base, regRAX, 8)
 		return
 	}
@@ -885,8 +909,17 @@ func (e *Emitter) fillAggAt(ty int32, base int32, lx *Lexer, top bool) {
 		e.storeReg(regRBP, base, regRAX, size)
 		return
 	}
-	if v.kind == kWord &&
-		(spanEq(e.src, v.off, v.len, "null") || spanEq(e.src, v.off, v.len, "undef") || spanEq(e.src, v.off, v.len, "poison") || spanEq(e.src, v.off, v.len, "zeroinitializer")) {
+	if v.kind == kWord && (spanEq(e.src, v.off, v.len, "null") || spanEq(
+		e.src,
+		v.off,
+		v.len,
+		"undef",
+	) || spanEq(e.src, v.off, v.len, "poison") || spanEq(
+		e.src,
+		v.off,
+		v.len,
+		"zeroinitializer",
+	)) {
 		e.movRegImm64(regRAX, 0)
 		e.storeReg(regRBP, base, regRAX, size)
 		return
@@ -1264,10 +1297,22 @@ func (e *Emitter) emitCall(in *Instr) {
 					continue
 				}
 				if intN < 6 {
-					e.loadReg(intArgReg[intN], regRBP, -cbase + lf.off, e.valSize(lf.ty), false)
+					e.loadReg(
+						intArgReg[intN],
+						regRBP,
+						-cbase + lf.off,
+						e.valSize(lf.ty),
+						false,
+					)
 					intN++
 				} else {
-					e.loadReg(regRAX, regRBP, -cbase + lf.off, e.valSize(lf.ty), false)
+					e.loadReg(
+						regRAX,
+						regRBP,
+						-cbase + lf.off,
+						e.valSize(lf.ty),
+						false,
+					)
 					e.storeReg(regRSP, stackK * 8, regRAX, 8)
 					stackK++
 				}
@@ -1296,10 +1341,22 @@ func (e *Emitter) emitCall(in *Instr) {
 				continue
 			}
 			if intN < 6 {
-				e.loadReg(intArgReg[intN], regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				e.loadReg(
+					intArgReg[intN],
+					regRBP,
+					-base + lf.off,
+					e.valSize(lf.ty),
+					false,
+				)
 				intN++
 			} else {
-				e.loadReg(regRAX, regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				e.loadReg(
+					regRAX,
+					regRBP,
+					-base + lf.off,
+					e.valSize(lf.ty),
+					false,
+				)
 				e.storeReg(regRSP, stackK * 8, regRAX, 8)
 				stackK++
 			}
@@ -1315,13 +1372,16 @@ func (e *Emitter) emitCall(in *Instr) {
 		e.b(0xe8)
 		at := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{
-			at: at,
-			nameOff: callee.off,
-			nameLen: callee.len,
-			addend: -4,
-			typ: rX86Plt32,
-		})
+		e.rel = push(
+			e.rel,
+			Reloc{
+				at: at,
+				nameOff: callee.off,
+				nameLen: callee.len,
+				addend: -4,
+				typ: rX86Plt32,
+			},
+		)
 	}
 	if stackBytes > 0 {
 		e.b(0x48)
@@ -1342,7 +1402,12 @@ func (e *Emitter) emitCall(in *Instr) {
 					return
 				}
 				if dxi < 2 {
-					e.movsMemXmm(regRBP, -m.vals[in.res].slot + lf.off, dxi, e.isDouble(lf.ty))
+					e.movsMemXmm(
+						regRBP,
+						-m.vals[in.res].slot + lf.off,
+						dxi,
+						e.isDouble(lf.ty),
+					)
 				} else { e.fstplMem(regRBP, -m.vals[in.res].slot + lf.off) }
 				dxi++
 				continue
@@ -1525,12 +1590,10 @@ func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
 		e.b(0xe8)
 		at := int32(len(e.code))
 		e.i32(0)
-		e.rel = push(e.rel, Reloc{
-			at: at,
-			addend: -4,
-			typ: rX86Plt32,
-			name: libc,
-		})
+		e.rel = push(
+			e.rel,
+			Reloc{at: at, addend: -4, typ: rX86Plt32, name: libc},
+		)
 		if in.res >= 0 { e.storeResF(in, 0, dbl) }
 		return true
 	}
@@ -1547,7 +1610,13 @@ func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
 		}
 		e.loadOpF(m.ops[in.first + 1], 0, dbl)
 		if m.ops[in.first + 2].kind == okLocal {
-			e.xmmArith(op, 0, regRBP, -m.vals[int32(m.ops[in.first + 2].val)].slot, dbl)
+			e.xmmArith(
+				op,
+				0,
+				regRBP,
+				-m.vals[int32(m.ops[in.first + 2].val)].slot,
+				dbl,
+			)
 		} else {
 			e.loadOpF(m.ops[in.first + 2], 1, dbl)
 			if dbl { e.b(0xf2) } else { e.b(0xf3) }
@@ -1612,11 +1681,15 @@ func (e *Emitter) emitIntrinsic(in *Instr, nm string) (handled bool) {
 func (e *Emitter) libcFloatCall(in *Instr, nm string) (handled bool) {
 	base := ""
 	dbl := false
-	if strHasPrefix(nm, "llvm.floor.f") { base = "floor" } else if strHasPrefix(nm, "llvm.ceil.f") {
-		base = "ceil"
-	} else if strHasPrefix(nm, "llvm.trunc.f") { base = "trunc" } else if strHasPrefix(nm, "llvm.rint.f") {
-		base = "rint"
-	} else if strHasPrefix(nm, "llvm.round.f") { base = "round" } else if strHasPrefix(nm, "llvm.nearbyint.f") {
+	if strHasPrefix(nm, "llvm.floor.f") { base = "floor" } else if strHasPrefix(
+		nm,
+		"llvm.ceil.f",
+	) { base = "ceil" } else if strHasPrefix(nm, "llvm.trunc.f") {
+		base = "trunc"
+	} else if strHasPrefix(nm, "llvm.rint.f") { base = "rint" } else if strHasPrefix(
+		nm,
+		"llvm.round.f",
+	) { base = "round" } else if strHasPrefix(nm, "llvm.nearbyint.f") {
 		base = "nearbyint"
 	} else { return false }
 	if strHasSuffix(nm, "f64") { dbl = true } else if strHasSuffix(nm, "f32") {
@@ -1648,7 +1721,13 @@ func (e *Emitter) emitInstr(idx int32) {
 			op = 0x5e
 		}
 		if m.ops[in.first + 1].kind == okLocal {
-			e.xmmArith(op, 0, regRBP, -m.vals[int32(m.ops[in.first + 1].val)].slot, dbl)
+			e.xmmArith(
+				op,
+				0,
+				regRBP,
+				-m.vals[int32(m.ops[in.first + 1].val)].slot,
+				dbl,
+			)
 		} else {
 			// A literal operand: materialise it into xmm1 and use the register
 			// form.
@@ -1663,7 +1742,12 @@ func (e *Emitter) emitInstr(idx int32) {
 		dbl := e.isDouble(in.ty)
 		e.loadOpF(m.ops[in.first], 0, dbl)
 		if m.ops[in.first + 1].kind == okLocal {
-			e.ucomis(0, regRBP, -m.vals[int32(m.ops[in.first + 1].val)].slot, dbl)
+			e.ucomis(
+				0,
+				regRBP,
+				-m.vals[int32(m.ops[in.first + 1].val)].slot,
+				dbl,
+			)
 		} else {
 			e.loadOpF(m.ops[in.first + 1], 1, dbl)
 			if dbl { e.b(0x66) }
@@ -1818,7 +1902,13 @@ func (e *Emitter) emitInstr(idx int32) {
 				e.movRegImm64(regRAX, o.val)
 			}
 		} else if o.kind == okLocal {
-			e.loadReg(regRAX, regRBP, -m.vals[int32(o.val)].slot, srcSize, signed)
+			e.loadReg(
+				regRAX,
+				regRBP,
+				-m.vals[int32(o.val)].slot,
+				srcSize,
+				signed,
+			)
 		} else {
 			e.bad("unsupported integer operand for float conversion", in.line)
 			return
@@ -1936,12 +2026,19 @@ func (e *Emitter) emitInstr(idx int32) {
 				return
 			}
 			if m.ops[in.first].kind != okLocal {
-				e.bad("store of an aggregate constant is not supported yet", in.line)
+				e.bad(
+					"store of an aggregate constant is not supported yet",
+					in.line,
+				)
 				return
 			}
 			e.loadOp(m.ops[in.first + 1], regRAX, false)
 			e.movRegReg(regR10, regRAX, 1)
-			e.leaRegDisp(regR11, regRBP, -m.vals[int32(m.ops[in.first].val)].slot)
+			e.leaRegDisp(
+				regR11,
+				regRBP,
+				-m.vals[int32(m.ops[in.first].val)].slot,
+			)
 			e.copyMem(regR10, 0, regR11, 0, e.tt.size(in.ty))
 			return
 		}
@@ -2072,7 +2169,13 @@ func (e *Emitter) emitInstr(idx int32) {
 		resDisp := -m.vals[in.res].slot
 		base := m.ops[in.first]
 		if base.kind == okLocal {
-			e.copyMem(regRBP, resDisp, regRBP, -m.vals[int32(base.val)].slot, e.tt.size(in.ty))
+			e.copyMem(
+				regRBP,
+				resDisp,
+				regRBP,
+				-m.vals[int32(base.val)].slot,
+				e.tt.size(in.ty),
+			)
 		} else if base.kind == okAgg {
 			e.materializeAgg(base, -e.constTmp)
 			e.copyMem(regRBP, resDisp, regRBP, -e.constTmp, e.tt.size(in.ty))
@@ -2087,10 +2190,22 @@ func (e *Emitter) emitInstr(idx int32) {
 		elt := m.ops[in.first + 1]
 		if e.isAgg(fty) {
 			if elt.kind == okLocal {
-				e.copyMem(regRBP, resDisp + off, regRBP, -m.vals[int32(elt.val)].slot, e.tt.size(fty))
+				e.copyMem(
+					regRBP,
+					resDisp + off,
+					regRBP,
+					-m.vals[int32(elt.val)].slot,
+					e.tt.size(fty),
+				)
 			} else if elt.kind == okAgg {
 				e.materializeAgg(elt, -e.constTmp)
-				e.copyMem(regRBP, resDisp + off, regRBP, -e.constTmp, e.tt.size(fty))
+				e.copyMem(
+					regRBP,
+					resDisp + off,
+					regRBP,
+					-e.constTmp,
+					e.tt.size(fty),
+				)
 			} else if elt.kind == okInt {
 				e.zeroMem(regRBP, resDisp + off, e.tt.size(fty))
 			} else { e.bad("insertvalue element is not a value", in.line) }
@@ -2162,9 +2277,13 @@ func (e *Emitter) emitInstr(idx int32) {
 			// invalid IR, and emitting the pointer into RAX would return a
 			// value the caller reads as a boolean.
 			if ty >= 0 && e.tt.kind(e.fn.retTy) != tkVoid {
-				if e.tt.kind(ty) != e.tt.kind(e.fn.retTy) ||
-					e.tt.size(ty) != e.tt.size(e.fn.retTy) {
-					e.bad("return operand type does not match the function result type", in.line)
+				if e.tt.kind(ty) != e.tt.kind(e.fn.retTy) || e.tt.size(ty) != e.tt.size(
+					e.fn.retTy,
+				) {
+					e.bad(
+						"return operand type does not match the function result type",
+						in.line,
+					)
 					return
 				}
 			}
@@ -2191,7 +2310,9 @@ func (e *Emitter) emitInstr(idx int32) {
 				return
 			}
 			base := int32(0)
-			if o.kind == okLocal { base = m.vals[int32(o.val)].slot } else if e.isAgg(ty) {
+			if o.kind == okLocal { base = m.vals[int32(o.val)].slot } else if e.isAgg(
+				ty,
+			) {
 				if o.kind == okAgg { e.materializeAgg(o, -e.constTmp) } else if o.kind == okInt {
 					e.zeroMem(regRBP, -e.constTmp, e.tt.size(ty))
 				} else {
@@ -2226,7 +2347,12 @@ func (e *Emitter) emitInstr(idx int32) {
 						return
 					}
 					if dxi < 2 {
-						e.movsXmmMem(dxi, regRBP, -base + lf.off, e.isDouble(lf.ty))
+						e.movsXmmMem(
+							dxi,
+							regRBP,
+							-base + lf.off,
+							e.isDouble(lf.ty),
+						)
 					} else { e.fldlMem(regRBP, -base + lf.off) }
 					dxi++
 					continue
@@ -2235,7 +2361,13 @@ func (e *Emitter) emitInstr(idx int32) {
 					e.bad("too many INTEGER return leaves", in.line)
 					return
 				}
-				e.loadReg(retIntReg[di], regRBP, -base + lf.off, e.valSize(lf.ty), false)
+				e.loadReg(
+					retIntReg[di],
+					regRBP,
+					-base + lf.off,
+					e.valSize(lf.ty),
+					false,
+				)
 				di++
 			}
 		}
