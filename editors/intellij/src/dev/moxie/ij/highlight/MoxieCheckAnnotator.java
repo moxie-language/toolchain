@@ -70,6 +70,14 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             return null;
         }
         GeneralCommandLine command = new GeneralCommandLine(binary, "check", ".");
+        // The IDE's own environment is whatever launched it, which on a machine with a
+        // second Go installation is a GOROOT the checker was not built with - and the
+        // failure mode is that every package is refused and nothing is reported. The
+        // values the toolchain was installed with are read directly.
+        String goroot = environmentValue("GOROOT");
+        if (goroot != null) {
+            command.withEnvironment("GOROOT", goroot);
+        }
         command.setWorkDirectory(dir);
         command.withEnvironment("MOXIEROOT", moxieRoot(project));
         List<Diag> out = new ArrayList<>();
@@ -87,7 +95,23 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                 handler.destroyProcess();
                 return null;
             }
-            for (String line : text.toString().split("\n")) {
+            String output = text.toString();
+            int exit = handler.getExitCode();
+            if (exit != 0 && out.isEmpty()) {
+                // A checker that fails and reports nothing looks exactly like a clean file.
+                // That silence is what hid a stale GOROOT for an hour.
+                String first = output.strip();
+                int nl = first.indexOf('\n');
+                if (nl > 0) {
+                    first = first.substring(0, nl);
+                }
+                if (first.isEmpty()) {
+                    first = "no output";
+                }
+                out.add(new Diag(file.getVirtualFile().getPath(), 0, 0,
+                        "moxie check failed (exit " + exit + "): " + first));
+            }
+            for (String line : output.split("\n")) {
                 Matcher m = DIAG.matcher(line.trim());
                 if (m.matches()) {
                     try {
@@ -117,6 +141,12 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         String path = file.getVirtualFile().getPath();
         for (Diag d : diagnostics) {
             if (!path.equals(d.path)) {
+                continue;
+            }
+            if (d.line == 0) {
+                holder.newAnnotation(HighlightSeverity.WARNING, d.message)
+                        .range(new TextRange(0, Math.min(1, document.getTextLength())))
+                        .create();
                 continue;
             }
             int line = Math.max(1, Math.min(d.line, document.getLineCount()));
@@ -157,7 +187,45 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                 return root;
             }
         }
-        String env = System.getenv("MOXIEROOT");
+        String env = environmentValue("MOXIEROOT");
         return env == null ? "" : env;
+    }
+
+    /**
+     * A toolchain variable, from the environment or from the file the desktop sets it in.
+     *
+     * <p>The IDE inherits the environment of whatever started it, which is not the shell and
+     * not the user systemd environment. {@code ~/.config/environment.d/*.conf} is where the
+     * values actually live on this setup, so it is read as the fallback.
+     */
+    private static @Nullable String environmentValue(String name) {
+        String value = System.getenv(name);
+        if (value != null && !value.isBlank()) {
+            return value;
+        }
+        String home = System.getProperty("user.home");
+        if (home == null) {
+            return null;
+        }
+        File dir = new File(home, ".config/environment.d");
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return null;
+        }
+        java.util.Arrays.sort(files);
+        String found = null;
+        for (File f : files) {
+            try {
+                for (String line : java.nio.file.Files.readAllLines(f.toPath())) {
+                    String trimmed = line.trim();
+                    if (trimmed.startsWith(name + "=")) {
+                        found = trimmed.substring(name.length() + 1).trim();
+                    }
+                }
+            } catch (Exception ignored) {
+                // An unreadable file is skipped; the next one may hold the value.
+            }
+        }
+        return found;
     }
 }
