@@ -53,12 +53,90 @@ public final class MoxieParser implements PsiParser {
                 parseVarLike(b, CONST_DECL);
             } else if (t == ENUM) {
                 parseEnum(b);
+            } else if (b.getTokenType() == IDENTIFIER && typedBindingAhead(b)) {
+                parseTypedBinding(b);
             } else {
                 // Stray token at top level: consume it as an error so the next
                 // declaration still parses.
                 b.advanceLexer();
             }
         }
+    }
+
+    /**
+     * True for `name Type = value` on one line - a package-scope binding that
+     * states its type. `_ codec.Envelope = (*T)(nil)` is the interface assertion
+     * idiom, and it is a binding with a type, not a declaration keyword.
+     */
+    private boolean typedBindingAhead(PsiBuilder b) {
+        IElementType next = lookAhead(b, 1);
+        return b.getTokenType() == IDENTIFIER && isTypeStart(next) && !newlineAhead(b, 1);
+    }
+
+    /**
+     * True when the group at the cursor closes and a second group opens
+     * immediately, which is a conversion: `(*T)(nil)`, `(T)(x)`.
+     */
+    private boolean parenThenParen(PsiBuilder b) {
+        int depth = 0;
+        for (int i = 0; i < 512; i++) {
+            IElementType t = b.rawLookup(i);
+            if (t == null) return false;
+            if (t == com.intellij.psi.TokenType.WHITE_SPACE) continue;
+            if (t == LPAREN) {
+                depth++;
+                continue;
+            }
+            if (t == RPAREN) {
+                depth--;
+                if (depth != 0) continue;
+                for (int j = i + 1; j < 512; j++) {
+                    IElementType u = b.rawLookup(j);
+                    if (u == null) return false;
+                    if (u == com.intellij.psi.TokenType.WHITE_SPACE) continue;
+                    return u == LPAREN;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Parses `name Type = value`, marking the type and, when the value is a
+     * conversion, the type it converts from: `(*T)(nil)` has two type positions
+     * and both are types.
+     */
+    private void parseTypedBinding(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        PsiBuilder.Marker n = b.mark();
+        b.advanceLexer();
+        n.done(NAME_DECL);
+        parseType(b);
+        if (b.getTokenType() == ASSIGN) {
+            b.advanceLexer();
+            if (b.getTokenType() == LPAREN) {
+                if (parenThenParen(b)) {
+                    // `(*T)(nil)`: the first group is a type, the second is the
+                    // converted value.
+                    b.advanceLexer();
+                    parseType(b);
+                    expect(b, RPAREN, "expected ')'");
+                    skipBalanced(b, LPAREN, RPAREN);
+                } else {
+                    // A plain parenthesised value: `(1 << 4)`. Not a type.
+                    skipBalanced(b, LPAREN, RPAREN);
+                }
+            } else if (isTypeStart(b.getTokenType())) {
+                parseType(b);
+            }
+        }
+        // Consume whatever is left on the line so the next declaration starts
+        // clean.
+        while (!b.eof() && !newlineAhead(b, 1) && b.getTokenType() != SEMI) {
+            b.advanceLexer();
+        }
+        m.done(MoxieElementTypes.VALUE_SPEC);
     }
 
     private void parsePackage(PsiBuilder b) {
