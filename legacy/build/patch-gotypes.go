@@ -4,6 +4,7 @@
 package main
 
 import (
+	"regexp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,6 +60,8 @@ func main() {
 		}
 	}
 
+	layout27 = usesAccessors(dstDir)
+
 	// Apply patches.
 	patchPredicates(dstDir)
 	patchOperand(dstDir)
@@ -89,6 +92,10 @@ func main() {
 	patchShutdownBuiltin(dstDir)
 	patchPutBuiltin(dstDir)
 
+	if layout27 {
+		stripRemovedAPI(dstDir)
+	}
+	writeUnderShim(dstDir)
 	fmt.Fprintf(os.Stderr, "patched go/types in %s\n", dstDir)
 }
 
@@ -301,9 +308,22 @@ func patchExpr(dir string) {
 	// After matchTypes + patch 4, an untyped string constant paired with []byte
 	// becomes typed String (not []byte, since constants cannot be slice-typed),
 	// so we must detect slice-ness on either side.
-	src = mustReplace(f, src,
-		"\tif !check.op(binaryOpPredicates, x, op) {\n\t\tx.mode = invalid\n\t\treturn\n\t}",
-		"\t// Moxie: | on matching slice types is concatenation.\n\t_, mxSliceX := under(x.typ).(*Slice)\n\t_, mxSliceY := under(y.typ).(*Slice)\n\tmxSliceConcat := mxSliceX || mxSliceY || isString(x.typ) || isString(y.typ)\n\tif !(op == token.OR && mxSliceConcat) && !check.op(binaryOpPredicates, x, op) {\n\t\tx.mode = invalid\n\t\treturn\n\t}")
+	src = mustReplaceAlt(f, src,
+		[]string{
+			"\tif !check.op(binaryOpPredicates, x, op) {\n\t\tx.invalidate()\n\t\treturn\n\t}",
+			"\tif !check.op(binaryOpPredicates, x, op) {\n\t\tx.mode = invalid\n\t\treturn\n\t}",
+		},
+		[]string{
+			"\t// Moxie: | on matching slice types is concatenation.\n"+
+				"\t_, mxSliceX := x.typ().Underlying().(*Slice)\n"+
+				"\t_, mxSliceY := y.typ().Underlying().(*Slice)\n"+
+				"\tmxSliceConcat := mxSliceX || mxSliceY || isString(x.typ()) || isString(y.typ())\n"+
+				"\tif !(op == token.OR && mxSliceConcat) && !check.op(binaryOpPredicates, x, op) {\n"+
+				"\t\tx.invalidate()\n"+
+				"\t\treturn\n"+
+				"\t}",
+			"\t// Moxie: | on matching slice types is concatenation.\n\t_, mxSliceX := under(x.typ).(*Slice)\n\t_, mxSliceY := under(y.typ).(*Slice)\n\tmxSliceConcat := mxSliceX || mxSliceY || isString(x.typ) || isString(y.typ)\n\tif !(op == token.OR && mxSliceConcat) && !check.op(binaryOpPredicates, x, op) {\n\t\tx.mode = invalid\n\t\treturn\n\t}",
+		})
 
 	// Patch 12: allow untyped string ↔ []byte conversion in matchTypes.mayConvert.
 	// Without this, `"lit" | boundary` (where boundary is []byte) fails because
@@ -741,9 +761,20 @@ func patchRemovePredeclaredTypes(dir string) {
 	// any (empty interface) is not predeclared in Moxie. The alias objects
 	// stay defined (go/types internals reference them for formatting) but are
 	// not inserted into the Universe scope, so "any" resolves as undefined.
-	src = mustReplace(f, src,
-		"\t\tuniverseAnyAlias.setColor(black)\n\t\t_ = NewAlias(universeAnyAlias, universeAnyNoAlias.Type().Underlying()) // Link TypeName and Alias\n\t\tdef(universeAnyAlias)",
-		"\t\tuniverseAnyAlias.setColor(black)\n\t\t_ = NewAlias(universeAnyAlias, universeAnyNoAlias.Type().Underlying()) // Link TypeName and Alias\n\t\t// Moxie: any is not predeclared - undefined")
+	src = mustReplaceAlt(f, src,
+		[]string{
+			"\tuniverseAny = Universe.Lookup(\"any\")\n\tuniverseComparable = Universe.Lookup(\"comparable\")",
+			"\t\tuniverseAnyAlias.setColor(black)\n\t\t_ = NewAlias(universeAnyAlias, universeAnyNoAlias.Type().Underlying()) // Link TypeName and Alias\n\t\tdef(universeAnyAlias)",
+		},
+		[]string{
+			"\tuniverseComparable = Universe.Lookup(\"comparable\")\n" +
+				"\t// Moxie: any is not predeclared - undefined. The universe entry is removed\n" +
+				"\t// rather than left alias-linked, so a program naming it gets the same error as\n" +
+				"\t// any other undefined name.\n" +
+				"\tdelete(Universe.elems, \"any\")\n" +
+				"\tuniverseAny = nil",
+			"\t\tuniverseAnyAlias.setColor(black)\n\t\t_ = NewAlias(universeAnyAlias, universeAnyNoAlias.Type().Underlying()) // Link TypeName and Alias\n\t\t// Moxie: any is not predeclared - undefined",
+		})
 	mustWrite(f, src)
 }
 
@@ -888,6 +919,16 @@ func mustWrite(path string, content string) {
 }
 
 func mustReplace(file, src, old, new string) string {
+	if layout27 {
+		// The anchor may already be in the new spelling while the replacement, authored
+		// against the old one, still needs converting - a patch that inserts code has an
+		// anchor of unchanged text and a body full of operand accesses.
+		if strings.Contains(src, old) {
+			new = to27(file, new)
+		} else if c := to27(file, old); strings.Contains(src, c) {
+			old, new = c, to27(file, new)
+		}
+	}
 	if !strings.Contains(src, old) {
 		fatal("patch target not found in %s:\n---\n%s\n---", file, old)
 	}
@@ -903,9 +944,15 @@ func patchScopeHashPrefix(dir string) {
 	src := mustRead(f)
 
 	// Add stripHash helper before Lookup.
-	src = mustReplace(f, src,
-		"func (s *Scope) Lookup(name string) Object {\n\tobj := resolve(name, s.elems[name])",
-		"// stripHash removes a leading # from a Moxie export-annotated name.\n// #foo and foo are the same identifier; # is an annotation, not part of the name.\nfunc stripHash(name string) string {\n\tif len(name) > 0 && name[0] == '#' {\n\t\treturn name[1:]\n\t}\n\treturn name\n}\n\nfunc (s *Scope) Lookup(name string) Object {\n\tname = stripHash(name)\n\tobj := resolve(name, s.elems[name])")
+	src = mustReplaceAlt(f, src,
+		[]string{
+			"func (s *Scope) Lookup(name string) Object { return resolve(name, s.elems[name]) }",
+			"func (s *Scope) Lookup(name string) Object {\n\tobj := resolve(name, s.elems[name])",
+		},
+		[]string{
+			"// stripHash removes a leading # from a Moxie export-annotated name.\n// #foo and foo are the same identifier; # is an annotation, not part of the name.\nfunc stripHash(name string) string {\n\tif len(name) > 0 && name[0] == '#' {\n\t\treturn name[1:]\n\t}\n\treturn name\n}\n\nfunc (s *Scope) Lookup(name string) Object { return resolve(stripHash(name), s.elems[name]) }",
+			"// stripHash removes a leading # from a Moxie export-annotated name.\n// #foo and foo are the same identifier; # is an annotation, not part of the name.\nfunc stripHash(name string) string {\n\tif len(name) > 0 && name[0] == '#' {\n\t\treturn name[1:]\n\t}\n\treturn name\n}\n\nfunc (s *Scope) Lookup(name string) Object {\n\tname = stripHash(name)\n\tobj := resolve(name, s.elems[name])",
+		})
 
 	// Patch insert to strip # from key.
 	src = mustReplace(f, src,
@@ -1034,13 +1081,17 @@ func patchPutBuiltin(dir string) {
 // mustReplaceAlt replaces the first of several spellings that is present. A patch that
 // tracks go/types has to survive the source moving between releases, and a build against a
 // different toolchain should patch the same behaviour rather than fail.
-func mustReplaceAlt(path, src string, olds, news []string) string {
+func mustReplaceAlt(file, src string, olds, news []string) string {
 	for i := range olds {
 		if strings.Contains(src, olds[i]) {
-			return strings.Replace(src, olds[i], news[i], 1)
+			repl := news[i]
+			if layout27 && i > 0 {
+				repl = to27(file, repl)
+			}
+			return strings.Replace(src, olds[i], repl, 1)
 		}
 	}
-	fatal("patch target not found in %s (tried %d spellings):\n---\n%s\n---", path, len(olds), olds[0])
+	fatal("patch target not found in %s (tried %d spellings):\n---\n%s\n---", file, len(olds), olds[0])
 	return src
 }
 
@@ -1132,4 +1183,116 @@ func patchNamedTypeAssignability(dir string) {
 			"\t\t}\n"+
 			"\t}")
 	mustWrite(f, src)
+}
+
+// layout27 is true when the sources are the post-go1.26 layout: the operand's storage is
+// typ_/mode_ behind accessor methods, and under() no longer exists. The 62 patches are
+// written in the older spelling, so each anchor and each replacement is converted on the
+// way in - the file itself is never rewritten, because a whole-file pass cannot tell an
+// assignment from a comparison and corrupted both.
+var layout27 bool
+
+var (
+	// Assignments: the storage is renamed, so the left side becomes typ_/mode_. The
+	// character after "=" is part of the match so a comparison (==) is never rewritten.
+	mxAssign27 = regexp.MustCompile(`(?:\bx|\by|\ba|args\[[^\]]+\])\.(?:typ|mode) =[^=]`)
+	mxAccess27 = regexp.MustCompile(`((?:\bx|\by|\ba|args\[[^\]]+\])\.(?:typ|mode))\b`)
+	mxUnder27  = regexp.MustCompile(`under\((\w+(?:\[[^\]]*\])?)\)`)
+	mxSetColor27 = regexp.MustCompile(`(^|\n)[ \t]*\w+\.setColor\(black\)`)
+)
+
+// to27 converts patch text from the go1.25 spelling to the go1.26 one.
+//
+// Existing calls are hidden behind a marker while the pass runs, and the accessor rule ends
+// with a word boundary so `typ_` is not treated as `typ`: both were how an earlier attempt
+// produced `x.typ_()` and `x.typ()()`.
+func to27(file, text string) string {
+	if !layout27 || skipConvert(file) {
+		return text
+	}
+	text = strings.ReplaceAll(text, ".typ()", ".mxTypCall")
+	text = strings.ReplaceAll(text, ".mode()", ".mxModeCall")
+	text = mxAssign27.ReplaceAllStringFunc(text, func(m string) string {
+		return strings.Replace(m, " =", "_ =", 1)
+	})
+	text = mxAccess27.ReplaceAllString(text, "${1}()")
+	text = mxUnder27.ReplaceAllString(text, "${1}.Underlying()")
+	text = strings.ReplaceAll(text, ".mxTypCall", ".typ()")
+	text = strings.ReplaceAll(text, ".mxModeCall", ".mode()")
+	// TypeName lost setColor in go1.26; the calls we append are colouring for go/types'
+	// own tests and mean nothing to Moxie.
+	text = mxSetColor27.ReplaceAllString(text, "$1")
+	return text
+}
+
+// skipConvert names files where `x` is not an operand, so the accessor rewrite would corrupt
+// them: typeterm and typetext hold a struct with a `typ Type` field called x.
+func skipConvert(file string) bool {
+	switch filepath.Base(file) {
+	case "typeterm.go", "typetext.go":
+		return true
+	}
+	return false
+}
+
+// usesAccessors reports whether the copied package is the newer layout.
+func usesAccessors(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		if strings.Contains(mustRead(filepath.Join(dir, e.Name())), "func (x *operand) typ() Type") {
+			return true
+		}
+	}
+	return false
+}
+
+// stripRemovedAPI removes calls the patches add that a newer go/types no longer has.
+//
+// `setColor` on a TypeName and the `black` colour constant were part of go/types' own debug
+// colouring; go1.26 dropped them. The ownership types the patch adds do not need colouring,
+// so the calls are removed rather than guarded.
+func stripRemovedAPI(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	re := regexp.MustCompile(`(?m)^[ \t]*\w+\.setColor\(black\)\n`)
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		src := mustRead(path)
+		if out := re.ReplaceAllString(src, ""); out != src {
+			mustWrite(path, out)
+		}
+	}
+}
+
+// writeUnderShim gives the patched package back the `under` helper the patches are written
+// against: go1.26 removed it in favour of Type.Underlying. Skipped when the target still
+// defines under.
+func writeUnderShim(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		if strings.Contains(mustRead(filepath.Join(dir, e.Name())), "func under(") {
+			return
+		}
+	}
+	shim := "package types\n\n// under is the pre-1.26 spelling of Type.Underlying.\nfunc under(t Type) Type {\n\tif t == nil {\n\t\treturn Typ[Invalid]\n\t}\n\treturn t.Underlying()\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "moxie_under.go"), []byte(shim), 0o644); err != nil {
+		fatal("write shim: %v", err)
+	}
 }
