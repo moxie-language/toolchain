@@ -443,10 +443,11 @@ func (p *Package) Check() error {
 		// Normally we'd use goenv.GorootVersionString(), but for compatibility
 		// with Go 1.20 and below we need a version in the form of "go1.12" (no
 		// patch version).
-		major, minor, err := goenv.GetGorootVersion()
-		if err != nil {
-			return err
-		}
+		// The GOROOT on disk can be newer than the go/types inside this binary (the
+		// patched cache is a copy of the source tree it was built from), and a version
+		// above the binary's own makes the checker refuse every package with
+		// "requires newer Go version" instead of type-checking it.
+		major, minor := runtimeVersion()
 		checker.GoVersion = fmt.Sprintf("go%d.%d", major, minor)
 	}
 	initFileVersions(&p.info)
