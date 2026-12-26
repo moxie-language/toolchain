@@ -43,11 +43,11 @@ func checkToolchain() {
 		fmt.Fprintf(os.Stderr, "mxtogo: run legacy/build.sh once to create it\n")
 		os.Exit(2)
 	}
-	if got := runtime.GOROOT(); got != patchedGOROOT {
-		fmt.Fprintf(os.Stderr, "mxtogo: running with GOROOT %s, built against %s\n", got, patchedGOROOT)
-		fmt.Fprintf(os.Stderr, "mxtogo: unset GOROOT, or rebuild with legacy/cmd/mxtogo/build.sh\n")
-		os.Exit(2)
-	}
+	// The runtime GOROOT is NOT compared with the build one: the binary carries its own
+	// patched go/types, and a GOROOT in the environment only matters to code that invokes
+	// the go command, which is not this process. Refusing here made a shell with GOROOT set
+	// unable to run a perfectly good mxtogo.
+	_ = runtime.GOROOT
 }
 
 func usage() {
