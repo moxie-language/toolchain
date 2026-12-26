@@ -80,7 +80,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 case FUNC:
                     holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                             .range(element.getTextRange())
-                            .enforcedTextAttributes(functionAttributes())
+                            .textAttributes(MoxieSyntaxHighlighter.BUILTIN)
                             .create();
                     return;
                 case BINDING:
@@ -124,7 +124,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             // suits a type keyword and not every call in a file.
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
-                    .enforcedTextAttributes(functionAttributes())
+                    .textAttributes(MoxieSyntaxHighlighter.BUILTIN)
                     .create();
         }
     }
@@ -246,18 +246,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             }
             return CachedValueProvider.Result.create(names, file);
         });
-    }
-
-    /** The builtin colour, upright: no italic on every call in the file. */
-    private static com.intellij.openapi.editor.markup.TextAttributes functionAttributes() {
-        com.intellij.openapi.editor.markup.TextAttributes base =
-                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
-                        .getGlobalScheme()
-                        .getAttributes(DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL);
-        com.intellij.openapi.editor.markup.TextAttributes attrs =
-                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
-        attrs.setFontType(java.awt.Font.PLAIN);
-        return attrs;
     }
 
     private static boolean isIdentifier(PsiElement element) {
