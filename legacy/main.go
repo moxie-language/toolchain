@@ -463,6 +463,7 @@ usage: %s <command> [arguments]
 commands:
   build:   compile packages and dependencies
   check:   type-check packages without generating code, printing every diagnostic
+  setroot: print the toolchain root, or write it as the default when given a path
   run:     compile and run immediately
   test:    test packages
   clean:   empty the cache directory (%s)
@@ -762,6 +763,26 @@ func main() {
 		handleCompilerError(err)
 		err = Build(pkgName, outpath, config)
 		printBuildOutput(err, *flagJSON)
+	case "setroot":
+		if flag.NArg() != 1 {
+			fmt.Println(goenv.Get("MOXIEROOT"))
+			return
+		}
+		root, err := filepath.Abs(flag.Arg(0))
+		handleCompilerError(err)
+		if !goenv.IsSourceRoot(root) {
+			fmt.Fprintf(os.Stderr, "error: %s is not a moxie source tree (no src/runtime/internal/sys/zversion.mx)\n", root)
+			exitNow(1)
+		}
+		file, err := goenv.ConfigFile()
+		handleCompilerError(err)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			handleCompilerError(err)
+		}
+		if err := os.WriteFile(file, []byte(root+"\n"), 0o644); err != nil {
+			handleCompilerError(err)
+		}
+		fmt.Println(root)
 	case "check":
 		pkgName := "."
 		if flag.NArg() == 1 {

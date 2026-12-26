@@ -150,6 +150,24 @@ func sourceDir() string {
 		return MOXIEROOT
 	}
 
+	// The configured default. An installed toolchain is not under its own source
+	// tree, so neither the executable path nor the build-time path names one, and
+	// requiring an environment variable means every caller (an editor plugin, a
+	// script, a test) has to be told the same thing again. `moxie setroot` writes
+	// this file.
+	if file, err := configFile(); err == nil {
+		if data, err := os.ReadFile(file); err == nil {
+			root := strings.TrimSpace(string(data))
+			if root != "" {
+				if !isSourceDir(root) {
+					fmt.Fprintf(os.Stderr, "error: %s names %s, which is not a moxie source tree\n", file, root)
+					os.Exit(1)
+				}
+				return root
+			}
+		}
+	}
+
 	// Find root from executable path.
 	path, err := os.Executable()
 	if err != nil {
@@ -167,7 +185,8 @@ func sourceDir() string {
 		return root
 	}
 
-	fmt.Fprintln(os.Stderr, "error: could not autodetect root directory, set the MOXIEROOT environment variable to override")
+	file, _ := configFile()
+	fmt.Fprintf(os.Stderr, "error: could not autodetect the moxie source root; set MOXIEROOT, or write the path to %s\n", file)
 	os.Exit(1)
 	panic("unreachable")
 }
@@ -238,4 +257,22 @@ func ClangResourceDir() string {
 	}
 
 	return ""
+}
+
+// IsSourceRoot reports whether root looks like a moxie source tree.
+func IsSourceRoot(root string) bool { return isSourceDir(root) }
+
+// ConfigFile is the file holding the default toolchain root (`moxie setroot` writes it).
+func ConfigFile() (string, error) { return configFile() }
+
+func configFile() (string, error) {
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "moxie", "root"), nil
 }

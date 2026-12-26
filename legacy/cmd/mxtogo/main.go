@@ -21,6 +21,7 @@ import (
 	"runtime"
 	"strings"
 
+	"moxie/goenv"
 	"moxie/loader"
 	"moxie/mxtogo"
 )
@@ -54,6 +55,7 @@ func checkToolchain() {
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage: %[1]s <command> [flags] <dir>
 
+  setroot  print the toolchain root, or write it as the default when given a path
   check  load the package in <dir> and print every diagnostic, generating nothing
   ast    load the package in <dir> and print its files, or with -src its rewritten source
   emit   transpile the package in <dir> to Go under -o
@@ -106,6 +108,29 @@ func main() {
 	}
 
 	switch cmd {
+	case "setroot":
+		if fs.NArg() != 1 {
+			fmt.Println(goenv.Get("MOXIEROOT"))
+			return
+		}
+		root, err := filepath.Abs(fs.Arg(0))
+		if err != nil {
+			fatal(err)
+		}
+		if !goenv.IsSourceRoot(root) {
+			fatal(errors.New(root + " is not a moxie source tree (no src/runtime/internal/sys/zversion.mx)"))
+		}
+		file, err := goenv.ConfigFile()
+		if err != nil {
+			fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(root+"\n"), 0o644); err != nil {
+			fatal(err)
+		}
+		fmt.Println(root)
 	case "check":
 		if fs.NArg() != 1 {
 			usage()
