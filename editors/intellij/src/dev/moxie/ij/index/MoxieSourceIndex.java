@@ -54,8 +54,6 @@ public final class MoxieSourceIndex implements DumbAware {
     private static final Map<String, String> varTypes = new ConcurrentHashMap<>();
     /** Package directories keyed by their own name, built on first use. */
     private volatile Map<String, String> qualifierIndex;
-    private final java.util.concurrent.atomic.AtomicBoolean walking =
-            new java.util.concurrent.atomic.AtomicBoolean();
 
     public static MoxieSourceIndex getInstance(Project project) {
         return project.getService(MoxieSourceIndex.class);
@@ -516,14 +514,7 @@ public final class MoxieSourceIndex implements DumbAware {
         if (name == null || name.isEmpty()) {
             return null;
         }
-        Map<String, String> known = qualifierDirs();
-        if (known == null) {
-            // Not built yet: start it and answer nothing this pass. The daemon
-            // restarts when it lands, so the file repaints with the answer.
-            buildQualifierIndexAsync();
-            return null;
-        }
-        return known.get(name);
+        return qualifierDirs().get(name);
     }
 
     /**
@@ -532,41 +523,28 @@ public final class MoxieSourceIndex implements DumbAware {
      * annotator asks, gets nothing, paints with its syntactic rules, and a later
      * pass has the table.
      */
-    private Map<String, String> qualifierDirs() {
-        return qualifierIndex;
-    }
-
-    /** Builds the package-name table off the annotator thread, once. */
-    private void buildQualifierIndexAsync() {
-        if (!walking.compareAndSet(false, true)) {
-            return;
-        }
-        com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            Map<String, String> built = new HashMap<>();
-            for (String root : roots()) {
-                for (String sub : new String[]{"/src", "/pkg", ""}) {
-                    walk(new File(root + sub), built, 0);
-                }
-            }
-            qualifierIndex = built;
-            System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt"));
-            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
-                if (project != null) {
-                    com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
-                            com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
-                    if (analyzer != null) {
-                        analyzer.restart();
-                    }
-                }
-            });
-        });
-    }
-
-    /** Builds the package-name table and the daemon's attention when it lands. */
+    /** Builds the package-name table; called from the startup activity. */
     public void warmUp() {
-        buildQualifierIndexAsync();
+        qualifierDirs();
     }
 
+    private synchronized Map<String, String> qualifierDirs() {
+        Map<String, String> known = qualifierIndex;
+        if (known != null) {
+            return known;
+        }
+        long started = System.currentTimeMillis();
+        Map<String, String> built = new HashMap<>();
+        for (String root : roots()) {
+            for (String sub : new String[]{"/src", "/pkg", ""}) {
+                walk(new File(root + sub), built, 0);
+            }
+        }
+        qualifierIndex = built;
+        System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt")
+                + " ms=" + (System.currentTimeMillis() - started));
+        return built;
+    }
     private static boolean isTree(File dir) {
         return new File(dir, "src").isDirectory() || new File(dir, "MANIFEST").isFile();
     }
@@ -585,7 +563,7 @@ public final class MoxieSourceIndex implements DumbAware {
                 || base.equals("tests") || base.equals("vendor") || base.startsWith("."))) {
             return;
         }
-        if (into.size() > MAX_DIRS * 4) {
+        if (into.size() > MAX_DIRS) {
             return;
         }
         File[] files = dir.listFiles();
