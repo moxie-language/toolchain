@@ -7,6 +7,7 @@ import com.intellij.openapi.editor.DefaultLanguageHighlighterColors;
 import com.intellij.openapi.editor.colors.TextAttributesKey;
 import com.intellij.openapi.util.Key;
 import com.intellij.psi.PsiElement;
+import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiFile;
 import com.intellij.psi.tree.IElementType;
 import com.intellij.psi.util.CachedValue;
@@ -59,9 +60,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             return;
         }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
-        // function or a type: the colon decides it, before any other rule.
-        PsiElement colonNext = nextSignificant(element);
-        if (colonNext != null && colonNext.getNode() != null && ":".equals(colonNext.getText())) {
+        // function or a type: the colon decides it, before any other rule. The
+        // character after the name is read from the document, because the colon is
+        // not reliably a PSI sibling of the name inside a statement.
+        CharSequence document = PsiDocumentManager.getInstance(file.getProject()).getDocument(file).getCharsSequence()
+                ; if (document == null) { document = file.getViewProvider().getContents(); }
+        int after = element.getTextRange().getEndOffset();
+        while (after < document.length() && Character.isWhitespace(document.charAt(after))) {
+            after++;
+        }
+        if (after < document.length() && document.charAt(after) == ':') {
             return;
         }
         // A resolved name is coloured by what it declares, which is the only rule
