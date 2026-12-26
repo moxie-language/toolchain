@@ -1348,11 +1348,8 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 			// Every Moxie type has a String, composites included, and fmt takes Stringers.
 			// The generated Go has no method on a slice or a map, so the value is wrapped in
 			// the runtime renderer that walks it.
-			switch at.Underlying().(type) {
-			case *types.Slice, *types.Array:
-				return &ast.CallExpr{Fun: em.runSel("AsStringerSlice"), Args: []ast.Expr{e}}
-			case *types.Map:
-				return &ast.CallExpr{Fun: em.runSel("AsStringerMap"), Args: []ast.Expr{e}}
+			if w := compositeStringer(em.runSel, e, at); w != nil {
+				return w
 			}
 		}
 		if !needsPtr {
@@ -1381,8 +1378,8 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 		if !ok {
 			return true
 		}
-		sig, ok := info.TypeOf(call.Fun).(*types.Signature)
-		if !ok {
+		sig := sigOf(info.TypeOf(call.Fun))
+		if sig == nil {
 			var obj types.Object
 			switch fn := call.Fun.(type) {
 			case *ast.Ident:
@@ -1390,11 +1387,11 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 			case *ast.SelectorExpr:
 				obj = info.ObjectOf(fn.Sel)
 			}
-			if f, ok := obj.(*types.Func); ok {
-				sig, ok = f.Type().(*types.Signature)
+			if obj != nil {
+				sig = sigOf(obj.Type())
 			}
 		}
-		if !ok {
+		if sig == nil {
 			return true
 		}
 		// The fmt shim takes ...any, so a numeric argument must stay a number
@@ -1410,6 +1407,10 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 		}
 		params := sig.Params()
 		for i := range call.Args {
+			if call.Ellipsis.IsValid() && i == len(call.Args)-1 {
+				// A spread passes the elements themselves, not one value to coerce.
+				continue
+			}
 			var want types.Type
 			if sig.Variadic() && i >= params.Len()-1 {
 				slice, ok := params.At(params.Len() - 1).Type().(*types.Slice)
@@ -1432,10 +1433,11 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 		for i := range as.Lhs {
 			want := info.TypeOf(as.Lhs[i])
 			as.Rhs[i] = takeAddr(as.Rhs[i], want)
-			as.Rhs[i] = namedBasicConv(info, as.Rhs[i], want, file.Name.Name)
+
 		}
 		return true
 	})
+
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
 		if !ok || fd.Body == nil || fd.Type.Results == nil {
@@ -1652,6 +1654,13 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 		}
 		return true
 	}, func(c *astutil.Cursor) bool {
+
+	// Statements the rewrite generated (range lowering, statement-form mutations) are only
+	// visible to a pass that runs after it, so these follow the walk.
+	namedBasicConvPass(info, file)
+	namedBasicCompare(info, file)
+	namedBasicRange(info, file)
+	wrapStringerElements(info, file)
 		e.rewrite(c)
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl, *ast.FuncLit:
@@ -2110,7 +2119,7 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		}
 		// A function-typed variable: its signature comes from the expression,
 		// and the callee is emitted code, so text arguments need converting.
-		sig, _ = e.info.TypeOf(callFun(n.Fun)).(*types.Signature)
+		sig = sigOf(e.info.TypeOf(callFun(n.Fun)))
 	}
 	if sig == nil {
 		// A call through a function value - a struct field, a variable, an element of a
@@ -2119,11 +2128,11 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		switch fn := callFun(n.Fun).(type) {
 		case *ast.Ident:
 			if obj := e.info.ObjectOf(fn); obj != nil {
-				sig, _ = obj.Type().(*types.Signature)
+				sig = sigOf(obj.Type())
 			}
 		case *ast.SelectorExpr:
 			if obj := e.info.ObjectOf(fn.Sel); obj != nil {
-				sig, _ = obj.Type().(*types.Signature)
+				sig = sigOf(obj.Type())
 			}
 		}
 	}
@@ -2131,8 +2140,14 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		return
 	}
 	for i, a := range n.Args {
-		if sig.Variadic() && i >= sig.Params().Len()-1 {
-			// The tail element type is what the argument must satisfy.
+		if n.Ellipsis.IsValid() && i == len(n.Args)-1 {
+			// A spread passes the elements themselves, so no per-value conversion applies to
+			// it: the slice is already the parameter's element type.
+			continue
+		}
+		if sig.Variadic() && i >= sig.Params().Len()-1 && !(n.Ellipsis.IsValid() && i == len(n.Args)-1) {
+			// The tail element type is what the argument must satisfy. A spread already
+			// carries the elements, so it is never rendered as one value.
 			if sl, ok := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice); ok {
 				et := sl.Elem()
 				if iface, ok := et.Underlying().(*types.Interface); ok && iface.NumMethods() == 1 {
@@ -2585,8 +2600,8 @@ func (e *emitter) numericArgs(n *ast.CallExpr) {
 			}
 		}
 	}
-	sig, ok := e.info.TypeOf(n.Fun).(*types.Signature)
-	if !ok {
+	sig := sigOf(e.info.TypeOf(n.Fun))
+	if sig == nil {
 		var obj types.Object
 		switch fn := callFun(n.Fun).(type) {
 		case *ast.Ident:
@@ -2594,15 +2609,20 @@ func (e *emitter) numericArgs(n *ast.CallExpr) {
 		case *ast.SelectorExpr:
 			obj = e.info.ObjectOf(fn.Sel)
 		}
-		if fn, ok := obj.(*types.Func); ok {
-			sig, ok = fn.Type().(*types.Signature)
+		if obj != nil {
+			sig = sigOf(obj.Type())
 		}
 	}
-	if !ok || sig == nil {
+	if sig == nil {
 		return
 	}
 	for i, a := range n.Args {
-		if sig.Variadic() && i >= sig.Params().Len()-1 {
+		if n.Ellipsis.IsValid() && i == len(n.Args)-1 {
+			// A spread passes the elements themselves, so no per-value conversion applies to
+			// it: the slice is already the parameter's element type.
+			continue
+		}
+		if sig.Variadic() && i >= sig.Params().Len()-1 && !(n.Ellipsis.IsValid() && i == len(n.Args)-1) {
 			// The tail element type is what the argument must satisfy.
 			if sl, ok := sig.Params().At(sig.Params().Len() - 1).Type().(*types.Slice); ok {
 				et := sl.Elem()
@@ -4315,6 +4335,7 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		return
 	}
 	e.spreadAny(n)
+	e.fmtShimSpread(n)
 	e.textArgs(n)
 	e.numericArgs(n)
 	e.genericInts(n)
@@ -4454,12 +4475,20 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		// A string is a []byte, so push onto a string takes another string: the element
 		// type is byte, and the generic Push would infer byte and reject the whole string.
 		if isTextish(e.info.TypeOf(n.Args[0])) && textishAll(e.info, n.Args[1:]) {
-			n.Fun = e.runSel("PushText")
-			// `push(s, tail...)` means "append these bytes"; PushText takes the bytes, so
+			// `push(s, tail...)` means "append these bytes"; the runtime takes the bytes, so
 			// the spread goes away with the ellipsis that expressed it.
 			n.Ellipsis = token.NoPos
 			for i := 1; i < len(n.Args); i++ {
 				n.Args[i] = e.asBytes(n.Args[i])
+			}
+			// A push statement appends into the variable. The generic path gets its
+			// reassignment from the statement rewrite; this one is emitted as a store through
+			// the variable's address so it needs no rewrite and no result.
+			if _, isStmt := c.Parent().(*ast.ExprStmt); isStmt {
+				n.Fun = e.runSel("PushTextIn")
+				n.Args[0] = &ast.UnaryExpr{Op: token.AND, X: n.Args[0]}
+			} else {
+				n.Fun = e.runSel("PushText")
 			}
 			return
 		}
@@ -5124,7 +5153,9 @@ func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
 // textishAll reports whether every expression is Moxie text.
 func textishAll(info *types.Info, exprs []ast.Expr) bool {
 	for _, e := range exprs {
-		if !isTextish(info.TypeOf(e)) {
+		// A string literal is often rewritten to moxierun.Lit before the push is lowered, and
+		// a call expression has no recorded type; it is still text.
+		if !isTextish(info.TypeOf(e)) && !isLitCall(e) {
 			return false
 		}
 	}
@@ -5217,4 +5248,196 @@ func namedBasicConv(info *types.Info, e ast.Expr, want types.Type, curPkg string
 		return e
 	}
 	return &ast.CallExpr{Fun: t, Args: []ast.Expr{e}}
+}
+
+// fmtShimSpread boxes a spread argument to the fmt shim. The shim takes ...any, and Go will
+// not spread a []Stringer into []any, so the slice is converted.
+func (e *emitter) fmtShimSpread(n *ast.CallExpr) {
+	if !n.Ellipsis.IsValid() || len(n.Args) == 0 {
+		return
+	}
+	sel, ok := n.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	obj, ok := e.info.ObjectOf(sel.Sel).(*types.Func)
+	if !ok || obj.Pkg() == nil || obj.Pkg().Path() != "fmt" {
+		return
+	}
+	last := len(n.Args) - 1
+	t := e.info.TypeOf(n.Args[last])
+	if t == nil {
+		return
+	}
+	sl, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return
+	}
+	if i, isIface := sl.Elem().Underlying().(*types.Interface); isIface && i.NumMethods() == 0 {
+		return
+	}
+	n.Args[last] = &ast.CallExpr{Fun: e.runSel("AnySlice"), Args: []ast.Expr{n.Args[last]}}
+	e.usesRun = true
+}
+
+// namedBasicCompare converts one operand of a comparison between a named type over a basic
+// and its underlying type. Moxie treats the name as transparent; Go requires identical types.
+func namedBasicCompare(info *types.Info, file *ast.File) {
+	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+		be, ok := c.Node().(*ast.BinaryExpr)
+		if !ok {
+			return true
+		}
+		switch be.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+		default:
+			return true
+		}
+		x, y := info.TypeOf(be.X), info.TypeOf(be.Y)
+		if x == nil || y == nil || types.Identical(x, y) {
+			return true
+		}
+		xb, okx := x.Underlying().(*types.Basic)
+		yb, oky := y.Underlying().(*types.Basic)
+		if !okx || !oky || xb.Kind() != yb.Kind() {
+			return true
+		}
+		// The named side is authoritative: the other operand is converted to it.
+		if _, named := x.(*types.Named); named {
+			if t := typeToExpr(x, file.Name.Name, false); t != nil {
+				be.Y = &ast.CallExpr{Fun: t, Args: []ast.Expr{be.Y}}
+			}
+			return true
+		}
+		if _, named := y.(*types.Named); named {
+			if t := typeToExpr(y, file.Name.Name, false); t != nil {
+				be.X = &ast.CallExpr{Fun: t, Args: []ast.Expr{be.X}}
+			}
+		}
+		return true
+	})
+}
+
+// wrapStringerElements renders text elements of a []fmt.Stringer literal. The generated Go has
+// no String method on []byte, so a literal built from strings would not compile.
+func wrapStringerElements(info *types.Info, file *ast.File) {
+	emit := func(e ast.Expr) ast.Expr {
+		t := info.TypeOf(e)
+		if t == nil {
+			if isLitCall(e) {
+				return &ast.CallExpr{
+					Fun:  &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent("AsStringer")},
+					Args: []ast.Expr{e},
+				}
+			}
+			return e
+		}
+		if _, isIface := t.Underlying().(*types.Interface); isIface {
+			return e
+		}
+		if b, ok := t.Underlying().(*types.Basic); ok {
+			if b.Info()&types.IsString != 0 {
+				return &ast.CallExpr{
+					Fun:  &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent("AsStringer")},
+					Args: []ast.Expr{e},
+				}
+			}
+			if fn := stringerFor(b.Kind()); fn != "" {
+				return &ast.CallExpr{
+					Fun:  &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent(fn)},
+					Args: []ast.Expr{e},
+				}
+			}
+		}
+		return e
+	}
+	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+		cl, ok := c.Node().(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		sl, ok := info.TypeOf(cl).Underlying().(*types.Slice)
+		if !ok {
+			return true
+		}
+		iface, ok := sl.Elem().Underlying().(*types.Interface)
+		if !ok || iface.NumMethods() != 1 {
+			return true
+		}
+		if m := iface.Method(0); m.Name() != "String" {
+			return true
+		}
+		for i, elt := range cl.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				kv.Value = emit(kv.Value)
+				cl.Elts[i] = kv
+				continue
+			}
+			cl.Elts[i] = emit(elt)
+		}
+		return true
+	})
+}
+
+// namedBasicRange converts a range key assigned into a named type over a basic.
+//
+// `for lvl = range names` assigns an int32 key into the named type, which Moxie allows and Go
+// does not. An assignment target cannot carry a conversion, so the key lands in a temp and the
+// converted value is assigned at the top of the body. This runs after the main rewrite: adding
+// a statement to a body mid-walk disturbs the traversal that is rewriting the body's other
+// statements.
+func namedBasicRange(info *types.Info, file *ast.File) {
+	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+		rs, ok := c.Node().(*ast.RangeStmt)
+		if !ok || rs.Tok != token.ASSIGN || rs.Key == nil || rs.Value != nil || rs.Body == nil {
+			return true
+		}
+		kt := info.TypeOf(rs.Key)
+		if kt == nil {
+			return true
+		}
+		if _, named := kt.(*types.Named); !named {
+			return true
+		}
+		if b, ok := kt.Underlying().(*types.Basic); !ok || b.Info()&types.IsOrdered == 0 {
+			return true
+		}
+		t := typeToExpr(kt, file.Name.Name, false)
+		if t == nil {
+			return true
+		}
+		tmp := ast.NewIdent("__moxie_rk")
+		conv := &ast.CallExpr{Fun: t, Args: []ast.Expr{tmp}}
+		assign := &ast.AssignStmt{Lhs: []ast.Expr{rs.Key}, Tok: token.ASSIGN, Rhs: []ast.Expr{conv}}
+		rs.Body.List = append([]ast.Stmt{assign}, rs.Body.List...)
+		rs.Key = tmp
+		rs.Tok = token.DEFINE
+		return true
+	})
+}
+
+// sigOf returns the signature under a type, unwrapping a named function type. A Moxie
+// function type declared with a name (type S func(...)) is a *Named, and a bare assertion to
+// *types.Signature misses every call made through one.
+func sigOf(t types.Type) *types.Signature {
+	if t == nil {
+		return nil
+	}
+	s, _ := t.Underlying().(*types.Signature)
+	return s
+}
+
+// namedBasicConvPass applies the named-basic conversion over the finished tree, including the
+// statements the rewrite generated.
+func namedBasicConvPass(info *types.Info, file *ast.File) {
+	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+		as, ok := c.Node().(*ast.AssignStmt)
+		if !ok || len(as.Lhs) != len(as.Rhs) {
+			return true
+		}
+		for i := range as.Lhs {
+			as.Rhs[i] = namedBasicConv(info, as.Rhs[i], info.TypeOf(as.Lhs[i]), file.Name.Name)
+		}
+		return true
+	})
 }

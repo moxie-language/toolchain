@@ -89,6 +89,16 @@ func Resize[T any](s []T, n int32) []T {
 }
 
 // Concat is the `|` operator on text and slices.
+// PushTextIn appends text to the string the pointer names: the statement form of
+// push(s, ", "), where nothing is rebound because the variable's own storage is written.
+func PushTextIn(dst *[]byte, parts ...[]byte) {
+	s := *dst
+	for _, p := range parts {
+		s = append(s, p...)
+	}
+	*dst = s
+}
+
 // AnySlice widens a typed slice for a variadic ...any call.
 func AnySlice[T any](s []T) []any {
 	out := make([]any, len(s))
