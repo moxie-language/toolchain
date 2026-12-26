@@ -35,8 +35,7 @@ tabWidth = int32(4)
 type printer struct{
 	buf *bytes.Buffer
 	arena *runtime.Arena
-	indent int32
-	col int32
+	indent, col int32
 	comments []*syntax.Comment
 	next int32
 	cmtLine uint32
@@ -926,6 +925,20 @@ func (p *printer) ifaceField(f *syntax.Field) {
 	p.expr(f.Type)
 }
 
+// sameFieldType reports whether two struct fields are both named and carry the
+// same type, which is what makes a run of them collapsible to one line.
+func (p *printer) sameFieldType(a *syntax.Field, b *syntax.Field) (yes bool) {
+	if a == nil || b == nil || a.Name == nil || b.Name == nil { return false }
+	q := newSub(p)
+	q.expr(a.Type)
+	r := newSub(p)
+	r.expr(b.Type)
+	yes = bytesEqual(q.buf.Bytes(), r.buf.Bytes())
+	p.releaseSub(r)
+	p.releaseSub(q)
+	return yes
+}
+
 func (p *printer) fieldList(
 	list []*syntax.Field,
 	tags []*syntax.BasicLit,
@@ -935,6 +948,41 @@ func (p *printer) fieldList(
 	p.newline()
 	p.indent++
 	for i := int32(0); i < int32(len(list)); i++ {
+		// A run of fields that share one type is one line while it fits:
+		// `F, E, W, I, D, T LevelPrinter`. Six lines of the same word with one
+		// type after it say nothing the single line does not, and a long run
+		// breaks where the margin is rather than at an arbitrary field.
+		if !iface && tags == nil {
+			j := i
+			for 
+				j + 1 < int32(len(list)) &&
+				p.sameFieldType(list[i], list[j + 1]) {
+				q := newSub(p)
+				q.col = p.indent * tabWidth
+				for k := i; k <= j + 1; k++ {
+					if k > i { q.out([]byte(", ")) }
+					q.name(list[k].Name)
+				}
+				q.out([]byte{' '})
+				q.expr(list[i].Type)
+				fits := q.col <= maxWidth && q.lines == p.lines
+				p.releaseSub(q)
+				if !fits { break }
+				j++
+			}
+			if j > i {
+				p.indentTo(p.indent)
+				for k := i; k <= j; k++ {
+					if k > i { p.out([]byte(", ")) }
+					p.name(list[k].Name)
+				}
+				p.out([]byte{' '})
+				p.expr(list[i].Type)
+				p.newline()
+				i = j
+				continue
+			}
+		}
 		p.indentTo(p.indent)
 		if iface { p.ifaceField(list[i]) } else { p.field(list[i]) }
 		if tags != nil && i < int32(len(tags)) && tags[i] != nil {
