@@ -91,7 +91,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (file == null) {
             return;
         }
-        TextAttributesKey key = colours(file).get(element.getTextRange().getStartOffset());
+        Model model = colours(file);
+        int offset = element.getTextRange().getStartOffset();
+        if (model.undefined.contains(offset)) {
+            holder.newAnnotation(HighlightSeverity.ERROR,
+                            "undefined: " + element.getText())
+                    .range(element.getTextRange())
+                    .create();
+            return;
+        }
+        TextAttributesKey key = model.colours.get(offset);
         if (key == null) {
             return;
         }
@@ -101,8 +110,13 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 .create();
     }
 
-    private static final Key<CachedValue<java.util.Map<Integer, TextAttributesKey>>> COLOURS =
-            Key.create("moxie.colours");
+    private static final Key<CachedValue<Model>> COLOURS = Key.create("moxie.colours");
+
+    /** The colours of a file and the names in it that nothing defines. */
+    private static final class Model {
+        final java.util.Map<Integer, TextAttributesKey> colours = new java.util.HashMap<>();
+        final java.util.Set<Integer> undefined = new java.util.HashSet<>();
+    }
 
     /**
      * Every colour in the file, computed once per PSI change.
@@ -112,24 +126,83 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      * a pass on every keystroke. One walk fills a map and the annotator turns a lookup
      * into an annotation; the map is dropped when the file's PSI changes.
      */
-    private static java.util.Map<Integer, TextAttributesKey> colours(PsiFile file) {
+    private static Model colours(PsiFile file) {
         return CachedValuesManager.getCachedValue(file, COLOURS, () ->
                 CachedValueProvider.Result.create(buildColours(file), file,
                         dev.moxie.ij.index.MoxieSourceIndex.TRACKER));
     }
 
-    private static java.util.Map<Integer, TextAttributesKey> buildColours(PsiFile file) {
-        java.util.Map<Integer, TextAttributesKey> colours = new java.util.HashMap<>();
+    private static Model buildColours(PsiFile file) {
+        Model model = new Model();
         for (PsiElement element : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
             if (element.getNode() == null || !isIdentifier(element)) {
                 continue;
             }
+            int offset = element.getTextRange().getStartOffset();
             TextAttributesKey key = decide(element);
             if (key != null) {
-                colours.put(element.getTextRange().getStartOffset(), key);
+                model.colours.put(offset, key);
+            }
+            if (isUndefined(element)) {
+                model.undefined.add(offset);
             }
         }
-        return colours;
+        return model;
+    }
+
+    /**
+     * True for a name nothing defines.
+     *
+     * <p>Deliberately narrow: a name after a dot is a member of something whose type may
+     * live in another package, a key or label ends in a colon, a declaration is not a use,
+     * and anything the package index knows is defined by definition. What is left is a bare
+     * name - a call, a variable, a type - that is in no scope and in no package, which is
+     * the error a compiler reports.
+     */
+    private static boolean isUndefined(PsiElement element) {
+        String text = element.getText();
+        if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
+            return false;
+        }
+        PsiFile file = element.getContainingFile();
+        if (file == null) {
+            return false;
+        }
+        if (element.getParent() != null && element.getParent().getNode() != null
+                && element.getParent().getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+            return false;
+        }
+        PsiElement prev = element.getPrevSibling();
+        while (prev != null && prev.getText().isBlank()) {
+            prev = prev.getPrevSibling();
+        }
+        if (prev != null && ".".equals(prev.getText())) {
+            return false;
+        }
+        CharSequence document = textOf(file);
+        if (document == null) {
+            return false;
+        }
+        int after = element.getTextRange().getEndOffset();
+        while (after < document.length() && Character.isWhitespace(document.charAt(after))) {
+            after++;
+        }
+        if (after < document.length() && document.charAt(after) == ':') {
+            return false;
+        }
+        if (isScopedReference(element, text) || isParameter(element)) {
+            return false;
+        }
+        dev.moxie.ij.index.MoxieSourceIndex idx =
+                dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+        if (idx == null) {
+            return false;
+        }
+        idx.decls(dirOf(file));
+        if (idx.find(dirOf(file), text) != null) {
+            return false;
+        }
+        return new dev.moxie.ij.index.MoxieResolver(idx).resolve(element) == null;
     }
 
     /** The colour an identifier takes, or null for plain. */

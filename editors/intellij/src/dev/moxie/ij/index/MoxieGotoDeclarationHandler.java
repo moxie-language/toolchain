@@ -35,6 +35,7 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
         MoxieResolver resolver = new MoxieResolver(MoxieSourceIndex.getInstance(project));
         MoxieDecl decl = resolver.resolve(at);
         if (decl == null) {
+            System.err.println("DBG-goto " + at.getText() + "@" + offset + " -> unresolved");
             return null;
         }
         VirtualFile target = LocalFileSystem.getInstance().findFileByPath(decl.path);
@@ -46,6 +47,9 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
             return null;
         }
         PsiElement declaration = targetFile.findElementAt(decl.offset);
+        System.err.println("DBG-goto " + at.getText() + "@" + offset + " -> " + decl.kind + " "
+                + decl.path + "@" + decl.offset + " landed="
+                + (declaration == null ? "null" : "'" + declaration.getText() + "'"));
         if (declaration == null) {
             return null;
         }
