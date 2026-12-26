@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -44,6 +45,12 @@ public final class MoxieSourceIndex implements DumbAware {
     /** Import paths known NOT to exist, so the filesystem is asked once. */
     private final Map<String, Boolean> missing = new ConcurrentHashMap<>();
 
+    /** Struct type name to field name to that field's type name. */
+    private static final Map<String, Map<String, String>> structFields = new ConcurrentHashMap<>();
+    /** Type names whose underlying type is a function. */
+    private static final Set<String> funcTypes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Package-scope bindings and their declared type, where one is written. */
+    private static final Map<String, String> varTypes = new ConcurrentHashMap<>();
     /** Package directories keyed by their own name, built on first use. */
     private volatile Map<String, String> qualifierIndex;
     private final java.util.concurrent.atomic.AtomicBoolean walking =
@@ -229,6 +236,7 @@ public final class MoxieSourceIndex implements DumbAware {
                         if (tj == MoxieTokens.RBRACE) { depth--; continue; }
                         if (depth == 0 && tj == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
                             into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
+                            recordTypeShape(types, texts, texts.get(j), j);
                         }
                     }
                     i = end + 1;
@@ -236,6 +244,7 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
                 if (types.get(i + 1) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
+                    recordTypeShape(types, texts, texts.get(i + 1), i + 1);
                     // Past the type's body, so a struct's fields are not read as
                     // package-scope bindings.
                     i = skipBody(types, i + 2);
@@ -293,12 +302,112 @@ public final class MoxieSourceIndex implements DumbAware {
                     for (int k : names) {
                         into.put(texts.get(k), new MoxieDecl(MoxieDecl.Kind.BINDING, path, starts.get(k)));
                     }
+                    if (j < n && types.get(j) == MoxieTokens.IDENTIFIER && j + 0 < n) {
+                        varTypes.putIfAbsent(texts.get(names.get(0)), texts.get(j));
+                    }
                 }
                 i = Math.max(j, i + 1);
                 continue;
             }
             i++;
         }
+    }
+
+    /**
+     * Records what a declared type's body says: a struct's field names and their
+     * types, or that the type is a function. Field type is what decides whether
+     * `l.F.Chk` names a function: `Chk` is a field of `LevelPrinter` whose type is
+     * the function type `Chk`, while `F` is a field whose type is a struct.
+     */
+    private static void recordTypeShape(java.util.List<IElementType> types, java.util.List<String> texts,
+                                        String typeName, int name) {
+        int n = types.size();
+        if (name + 1 >= n) {
+            return;
+        }
+        IElementType after = types.get(name + 1);
+        if (after == MoxieTokens.FUNC) {
+            funcTypes.add(typeName);
+            return;
+        }
+        if (after != MoxieTokens.STRUCT) {
+            return;
+        }
+        int brace = -1;
+        for (int k = name + 2; k < n; k++) {
+            if (types.get(k) == MoxieTokens.LBRACE) {
+                brace = k;
+                break;
+            }
+            if (types.get(k) == MoxieTokens.SEMI) {
+                return;
+            }
+        }
+        if (brace < 0) {
+            return;
+        }
+        int end = matching(types, brace);
+        Map<String, String> fields = new HashMap<>();
+        int k = brace + 1;
+        while (k < end) {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            while (k < end && types.get(k) == MoxieTokens.IDENTIFIER) {
+                names.add(texts.get(k));
+                k++;
+                if (k < end && types.get(k) == MoxieTokens.COMMA) {
+                    k++;
+                    continue;
+                }
+                break;
+            }
+            if (names.isEmpty()) {
+                k++;
+                continue;
+            }
+            String fieldType = null;
+            while (k < end && types.get(k) != MoxieTokens.SEMI) {
+                if (fieldType == null && types.get(k) == MoxieTokens.IDENTIFIER) {
+                    fieldType = texts.get(k);
+                } else if (fieldType == null && types.get(k) == MoxieTokens.FUNC) {
+                    fieldType = "func";
+                }
+                k++;
+            }
+            if (fieldType == null && names.size() == 1) {
+                // An embedded field: the name is the type.
+                fieldType = names.get(0);
+            }
+            if (fieldType != null) {
+                for (String nm : names) {
+                    fields.put(nm, fieldType);
+                }
+            }
+            if (k < end && types.get(k) == MoxieTokens.SEMI) {
+                k++;
+            }
+        }
+        if (!fields.isEmpty()) {
+            structFields.put(typeName, fields);
+        }
+    }
+
+    /** The declared type of a struct field, or null. */
+    public @Nullable String fieldType(String structType, String field) {
+        if (structType == null || field == null) {
+            return null;
+        }
+        Map<String, String> fields = structFields.get(structType);
+        return fields == null ? null : fields.get(field);
+    }
+
+    /** True when the named type's underlying type is a function. */
+    public boolean isFuncType(String type) {
+        return type != null && (type.equals("func") || funcTypes.contains(type));
+    }
+
+    /** The declared type of a package-scope binding, or null. */
+    public @Nullable String varType(String name) {
+        return name == null ? null : varTypes.get(name);
     }
 
     private static boolean isComment(IElementType t) {

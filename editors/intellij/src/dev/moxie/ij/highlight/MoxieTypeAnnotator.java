@@ -161,11 +161,13 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // function. Only a called name, or a name this package declares as a
         // function, is coloured here; a member of a package qualifier
         // (`fmt.Sprint`) is decided by the resolver.
-        // A member of a value's selector (`l.F.Chk`) is a field until a type checker
-        // resolves the value, so only calls and names this package declares as
-        // functions take the function colour.
+        // A member of a value's selector is a function when the FIELD's type is a
+        // function: in `l.F.Chk` the field `F` has a struct type and stays plain,
+        // while `Chk` names a field whose type is the function type `Chk`.
         if (isSelectorMember(element)) {
-            return false;
+            dev.moxie.ij.index.MoxieResolver r = new dev.moxie.ij.index.MoxieResolver(
+                    dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject()));
+            return r.index().isFuncType(r.memberType(element));
         }
         return isCall(element) || declaredFunctions(file).contains(element.getText());
     }
