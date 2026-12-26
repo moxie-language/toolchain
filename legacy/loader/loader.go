@@ -418,7 +418,24 @@ func (p *Package) Check() error {
 		// Setting the Go version for a module makes sure the type checker
 		// errors out on language features not supported in that particular
 		// version.
-		checker.GoVersion = "go" + p.Module.GoVersion
+		//
+		// Clamped to the version this binary's go/types was built with: a tree that
+		// declares go1.27 cannot be checked by a checker built with go1.25 - go/types
+		// refuses the version outright and returns nothing else, so one version line
+		// hides every real diagnostic in the package. The features that binary does not
+		// know are still reported; what is lost is the refusal itself.
+		major, minor, verr := goenv.GetGorootVersion()
+		if verr == nil {
+			var declared int
+			fmt.Sscanf(p.Module.GoVersion, "%d.%d", new(int), &declared)
+			if declared > minor {
+				checker.GoVersion = fmt.Sprintf("go%d.%d", major, minor)
+			} else {
+				checker.GoVersion = "go" + p.Module.GoVersion
+			}
+		} else {
+			checker.GoVersion = "go" + p.Module.GoVersion
+		}
 	} else {
 		// Version is not known, so use the currently installed Go version.
 		// This is needed for `moxie run` for example.
