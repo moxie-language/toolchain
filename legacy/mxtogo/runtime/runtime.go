@@ -107,6 +107,15 @@ func (t TextString) String() string { return string(t) }
 // AsStringer wraps text or a kept Go string as a fmt.Stringer.
 func AsStringer[T ~[]byte | ~string](v T) TextString { return TextString(v) }
 
+// PushText appends text to a string: push(s, ", ") where s is a string. A string's element
+// type is byte, so the generic Push infers byte and rejects a whole string argument.
+func PushText(s []byte, parts ...[]byte) []byte {
+	for _, p := range parts {
+		s = append(s, p...)
+	}
+	return s
+}
+
 // AsStringerAny renders any value the way fmt.Sprint does. Every Moxie type prints, so this
 // is the widget of last resort: numbers and text have their own adapters with Moxie's exact
 // formatting, composites have theirs, and anything else - a struct, a pointer, a named type

@@ -1430,7 +1430,9 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 			return true
 		}
 		for i := range as.Lhs {
-			as.Rhs[i] = takeAddr(as.Rhs[i], info.TypeOf(as.Lhs[i]))
+			want := info.TypeOf(as.Lhs[i])
+			as.Rhs[i] = takeAddr(as.Rhs[i], want)
+			as.Rhs[i] = namedBasicConv(info, as.Rhs[i], want, file.Name.Name)
 		}
 		return true
 	})
@@ -1456,6 +1458,7 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 			}
 			for i := range ret.Results {
 				ret.Results[i] = takeAddr(ret.Results[i], results[i])
+				ret.Results[i] = namedBasicConv(info, ret.Results[i], results[i], file.Name.Name)
 			}
 			return true
 		})
@@ -1584,6 +1587,10 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 			// A literal's bare return belongs to the literal, not to the
 			// enclosing declaration; nil marks the scope.
 			e.fnStack = append(e.fnStack, nil)
+		case *ast.SelectorExpr:
+			if e.fmtFuncValue(c, n) {
+				return true
+			}
 		case *ast.ForStmt:
 			e.pushLoop(n)
 		case *ast.RangeStmt:
@@ -2104,6 +2111,21 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		// A function-typed variable: its signature comes from the expression,
 		// and the callee is emitted code, so text arguments need converting.
 		sig, _ = e.info.TypeOf(callFun(n.Fun)).(*types.Signature)
+	}
+	if sig == nil {
+		// A call through a function value - a struct field, a variable, an element of a
+		// slice - often has no recorded type for the callee expression, but the object it
+		// names still carries the signature.
+		switch fn := callFun(n.Fun).(type) {
+		case *ast.Ident:
+			if obj := e.info.ObjectOf(fn); obj != nil {
+				sig, _ = obj.Type().(*types.Signature)
+			}
+		case *ast.SelectorExpr:
+			if obj := e.info.ObjectOf(fn.Sel); obj != nil {
+				sig, _ = obj.Type().(*types.Signature)
+			}
+		}
 	}
 	if sig == nil {
 		return
@@ -4429,6 +4451,15 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 	}
 	switch name {
 	case "push":
+		// A string is a []byte, so push onto a string takes another string: the element
+		// type is byte, and the generic Push would infer byte and reject the whole string.
+		if isTextish(e.info.TypeOf(n.Args[0])) && textishAll(e.info, n.Args[1:]) {
+			n.Fun = e.runSel("PushText")
+			for i := 1; i < len(n.Args); i++ {
+				n.Args[i] = e.asBytes(n.Args[i])
+			}
+			return
+		}
 		n.Fun = e.runSel("Push")
 		for i := 1; i < len(n.Args); i++ {
 			n.Args[i] = e.asBytes(n.Args[i])
@@ -5057,6 +5088,10 @@ func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.
 // string. A slice of text, a slice of anything and a map all print through Stringer in Moxie,
 // and the generated Go has no method on either.
 func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
+	if n.Ellipsis.IsValid() {
+		// `f(a...)` passes the elements themselves; there is nothing to render.
+		return
+	}
 	for i := 1; i < len(n.Args); i++ {
 		at := e.info.TypeOf(n.Args[i])
 		if at == nil {
@@ -5081,4 +5116,102 @@ func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
 			e.usesRun = true
 		}
 	}
+}
+
+// textishAll reports whether every expression is Moxie text.
+func textishAll(info *types.Info, exprs []ast.Expr) bool {
+	for _, e := range exprs {
+		if !isTextish(info.TypeOf(e)) {
+			return false
+		}
+	}
+	return true
+}
+
+// fmtFuncValue replaces a fmt print function used as a value - not called - with an adapter
+// carrying the Moxie signature.
+//
+// The fmt shim takes ...any so a verb call can pass a number through to Go's formatter. A
+// Moxie function value of fmt.Sprint is func(a ...fmt.Stringer) []byte, which does not match
+// that, so `S: fmt.Sprint` in a struct literal would not compile.
+func (e *emitter) fmtFuncValue(c *astutil.Cursor, n *ast.SelectorExpr) bool {
+	id, ok := n.X.(*ast.Ident)
+	if !ok || id.Name != "fmt" {
+		return false
+	}
+	if call, ok := c.Parent().(*ast.CallExpr); ok && call.Fun == n {
+		return false
+	}
+	fn, ok := e.info.ObjectOf(n.Sel).(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != "fmt" {
+		return false
+	}
+	src, ok := fmtAdapterSource(n.Sel.Name)
+	if !ok {
+		return false
+	}
+	expr, err := parser.ParseExpr(src)
+	if err != nil {
+		return false
+	}
+	c.Replace(expr)
+	return true
+}
+
+// fmtAdapterSource returns a closure with the Moxie signature of one fmt function, boxed for
+// the shim. Only the functions a program can sensibly store are covered: the rest would be a
+// signature the emitter has to learn anyway, and failing to compile is louder than guessing.
+func fmtAdapterSource(name string) (string, bool) {
+	body := func(call, params, results, pre string, boxed bool) string {
+		conv := ""
+		if boxed {
+			conv = " __a := make([]any, len(a)); for __i := range a { __a[__i] = a[__i].String() };"
+			call = strings.Replace(call, "a...", "__a...", 1)
+		}
+		return "func(" + params + ") " + results + " {" + conv + " " + pre + "return fmt." + call + " }"
+	}
+	switch name {
+	case "Sprint":
+		return body("Sprint(a...)", "a ...fmt.Stringer", "[]byte", "", true), true
+	case "Sprintln":
+		return body("Sprintln(a...)", "a ...fmt.Stringer", "[]byte", "", true), true
+	case "Sprintf":
+		return body("Sprintf(string(format), a...)", "format []byte, a ...fmt.Stringer", "[]byte", "", true), true
+	case "Print":
+		return body("Print(a...)", "a ...fmt.Stringer", "(int32, error)", "", true), true
+	case "Println":
+		return body("Println(a...)", "a ...fmt.Stringer", "(int32, error)", "", true), true
+	case "Printf":
+		return body("Printf(format, a...)", "format []byte, a ...fmt.Stringer", "(int32, error)", "", true), true
+	}
+	return "", false
+}
+
+// namedBasicConv converts a value to a named type over the same basic kind. Moxie treats such
+// a name as transparent - it is a width, not an invariant - so the checker accepts the
+// assignment; the generated Go needs the conversion spelled out.
+func namedBasicConv(info *types.Info, e ast.Expr, want types.Type, curPkg string) ast.Expr {
+	if want == nil || e == nil {
+		return e
+	}
+	if _, named := want.(*types.Named); !named {
+		return e
+	}
+	wb, ok := want.Underlying().(*types.Basic)
+	if !ok {
+		return e
+	}
+	got := info.TypeOf(e)
+	if got == nil || types.Identical(got, want) {
+		return e
+	}
+	gb, ok := got.Underlying().(*types.Basic)
+	if !ok || gb.Kind() != wb.Kind() {
+		return e
+	}
+	t := typeToExpr(want, curPkg, false)
+	if t == nil {
+		return e
+	}
+	return &ast.CallExpr{Fun: t, Args: []ast.Expr{e}}
 }
