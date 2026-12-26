@@ -4455,6 +4455,9 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		// type is byte, and the generic Push would infer byte and reject the whole string.
 		if isTextish(e.info.TypeOf(n.Args[0])) && textishAll(e.info, n.Args[1:]) {
 			n.Fun = e.runSel("PushText")
+			// `push(s, tail...)` means "append these bytes"; PushText takes the bytes, so
+			// the spread goes away with the ellipsis that expressed it.
+			n.Ellipsis = token.NoPos
 			for i := 1; i < len(n.Args); i++ {
 				n.Args[i] = e.asBytes(n.Args[i])
 			}
