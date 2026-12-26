@@ -111,10 +111,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                             .create();
                     return;
                 case BINDING:
-                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
-                            .range(element.getTextRange())
-                            .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
-                            .create();
+                    // A package-scope binding is plain: rust is for parameters, which
+                    // are scoped, not for names that live for the whole package.
                     return;
             }
         }
@@ -135,7 +133,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     .create();
             return;
         }
-        if (isParameter(element) || isPackageBinding(element, file)) {
+        if (isParameter(element)) {
             // Parameters and package-scope bindings are the Go scheme's rust red,
             // and in Moxie that is every package identifier that is not a
             // function or a type.
@@ -220,8 +218,15 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 return false;
             }
             // The struct tables are filled by scanning the file's own package.
-            idx.decls(idx.dirOf(file.getVirtualFile()));
-            return idx.isFuncType(new dev.moxie.ij.index.MoxieResolver(idx).memberType(element));
+            String dir = idx.dirOf(file.getVirtualFile());
+            idx.decls(dir);
+            String mt = new dev.moxie.ij.index.MoxieResolver(idx).memberType(element);
+            if ("Chk".equals(element.getText()) || "Err".equals(element.getText())) {
+                System.err.println("DBG-mem " + element.getText() + "@" + element.getTextRange().getStartOffset()
+                        + " dir=" + dir + " decls=" + (dir == null ? -1 : idx.decls(dir).size())
+                        + " type=" + mt + " isFunc=" + idx.isFuncType(mt));
+            }
+            return idx.isFuncType(mt);
         }
         return isCall(element) || declaredFunctions(file).contains(element.getText());
     }
