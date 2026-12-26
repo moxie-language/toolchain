@@ -10,6 +10,8 @@ package loader
 import (
 	"fmt"
 	"go/build"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,6 +214,33 @@ func (r *resolver) addTestMain(inputPkg string, wd string) ([]*PackageJSON, erro
 	copy(r.sorted[targetIdx:], r.sorted[targetIdx+1:])
 	r.sorted = r.sorted[:len(r.sorted)-1]
 	delete(r.seen, targetPkg.ImportPath)
+
+	// A test file may import packages no regular file does - bytes, errors, and testing
+	// itself are the common ones. The package's import set was resolved from the regular
+	// files before these were merged in, so each new import is walked and recorded here.
+	// Without this the type checker answers "package not imported" for an import that is
+	// plainly in the file.
+	for _, tf := range testFiles {
+		imports, err := testFileImports(filepath.Join(targetPkg.Dir, tf))
+		if err != nil {
+			return nil, err
+		}
+		for _, imp := range imports {
+			if err := r.walk(imp, targetPkg.Dir); err != nil {
+				return nil, fmt.Errorf("walking %s (imported by %s): %w", imp, tf, err)
+			}
+			found := false
+			for _, have := range targetPkg.Imports {
+				if have == imp {
+					found = true
+					break
+				}
+			}
+			if !found {
+				targetPkg.Imports = append(targetPkg.Imports, imp)
+			}
+		}
+	}
 
 	// Walk testing dependency (test files import "testing").
 	if err := r.walk("testing", targetPkg.Dir); err != nil {
@@ -825,4 +854,19 @@ func ParseMoxieModVersion(dir string) string {
 func isDir(path string) bool {
 	fi, err := os.Stat(path)
 	return err == nil && fi.IsDir()
+}
+
+// testFileImports returns the import paths of one source file. The file is Moxie but its
+// grammar is Go's, so the standard parser reads it; ImportsOnly keeps it cheap.
+func testFileImports(path string) ([]string, error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+	if err != nil {
+		return nil, fmt.Errorf("reading imports of %s: %w", path, err)
+	}
+	out := make([]string, 0, len(f.Imports))
+	for _, imp := range f.Imports {
+		out = append(out, strings.Trim(imp.Path.Value, `"`))
+	}
+	return out, nil
 }
