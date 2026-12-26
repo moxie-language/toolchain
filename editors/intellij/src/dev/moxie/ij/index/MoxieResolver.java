@@ -26,7 +26,7 @@ public final class MoxieResolver {
 
     /** The declaration an identifier names, or null. */
     public @Nullable MoxieDecl resolve(PsiElement element) {
-        if (element == null || element.getNode() == null) {
+        if (element == null || element.getNode() == null || index == null) {
             return null;
         }
         PsiFile file = element.getContainingFile();

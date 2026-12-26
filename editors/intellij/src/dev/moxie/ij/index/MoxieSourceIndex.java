@@ -46,23 +46,17 @@ public final class MoxieSourceIndex implements DumbAware {
 
     /** Package directories keyed by their own name, built on first use. */
     private volatile Map<String, String> qualifierIndex;
-    private final java.util.concurrent.atomic.AtomicBoolean buildingQualifiers =
-            new java.util.concurrent.atomic.AtomicBoolean();
-    private final java.util.Set<String> pending = java.util.concurrent.ConcurrentHashMap.newKeySet();
-    private final Project project;
 
     public static MoxieSourceIndex getInstance(Project project) {
         return project.getService(MoxieSourceIndex.class);
     }
 
     public MoxieSourceIndex(Project project) {
-        this.project = project;
         subscribe(project);
     }
 
-    /** For tests: no project, no change subscription, synchronous scanning. */
+    /** For tests: no project, no change subscription. */
     public MoxieSourceIndex() {
-        this.project = null;
     }
 
     private void subscribe(Project project) {
@@ -83,89 +77,30 @@ public final class MoxieSourceIndex implements DumbAware {
         });
     }
 
-    /**
-     * Declarations in one package directory. The first call schedules the scan and
-     * answers empty; the daemon restarts when the scan lands.
-     */
+    /** Declarations in one package directory, scanned on first use. */
     public Map<String, MoxieDecl> decls(String dir) {
         Map<String, MoxieDecl> known = byDir.get(dir);
         if (known != null) {
             return known;
         }
-        if (project == null && dir != null) {
-            // No application to schedule against: used by the headless test.
-            Map<String, MoxieDecl> scanned = new HashMap<>();
-            File[] files = new File(dir).listFiles();
-            if (files != null) {
-                for (File f : files) {
-                    if (!f.getName().endsWith(".mx")) {
-                        continue;
-                    }
-                    String text = read(f);
-                    if (text != null) {
-                        scan(f.getPath(), text, scanned);
-                    }
+        Map<String, MoxieDecl> scanned = new HashMap<>();
+        File[] files = new File(dir).listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (!f.getName().endsWith(".mx")) {
+                    continue;
+                }
+                String text = read(f);
+                if (text != null) {
+                    scan(f.getPath(), text, scanned);
                 }
             }
-            byDir.put(dir, scanned);
-            return scanned;
         }
-        if (dir != null && pending.add(dir)) {
-            pooled(() -> {
-                Map<String, MoxieDecl> scanned = new HashMap<>();
-                File[] files = new File(dir).listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (!f.getName().endsWith(".mx")) {
-                            continue;
-                        }
-                        String text = read(f);
-                        if (text != null) {
-                            scan(f.getPath(), text, scanned);
-                        }
-                    }
-                }
-                byDir.put(dir, scanned);
-                restart();
-            });
-        }
-        return java.util.Collections.emptyMap();
-    }
-
-    private void pooled(Runnable work) {
-        com.intellij.openapi.application.ApplicationManager.getApplication()
-                .executeOnPooledThread(() -> {
-                    try {
-                        work.run();
-                    } catch (RuntimeException e) {
-                        // A failed scan leaves the cache empty rather than lying:
-                        // the next pass schedules it again.
-                        pending.clear();
-                    }
-                });
-    }
-
-    /** Ask the daemon to re-run once the index has grown. */
-    private void restart() {
-        if (project == null) {
-            return;
-        }
-        com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
-                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project);
-        if (analyzer == null) {
-            return;
-        }
-        com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(analyzer::restart);
+        byDir.put(dir, scanned);
+        return scanned;
     }
 
     /** One declaration by name in a directory, or null. */
-    /**
-     * Nothing on this path blocks. A directory or a root that has not been scanned
-     * yet is scheduled and an empty answer is returned for this pass, so the
-     * highlighter paints what it can immediately and the daemon restarts once the
-     * scan lands. This is the difference between colouring that waits for an index
-     * and colouring that improves as one arrives.
-     */
     public @Nullable MoxieDecl find(String dir, String name) {
         if (dir == null || name == null) {
             return null;
@@ -441,9 +376,6 @@ public final class MoxieSourceIndex implements DumbAware {
             return null;
         }
         Map<String, String> known = qualifierDirs();
-        if (known.isEmpty()) {
-            buildQualifiersAsync();
-        }
         return known.get(name);
     }
 
@@ -451,9 +383,6 @@ public final class MoxieSourceIndex implements DumbAware {
         Map<String, String> known = qualifierIndex;
         if (known != null) {
             return known;
-        }
-        if (project != null && !buildingQualifiers.compareAndSet(false, true)) {
-            return java.util.Collections.emptyMap();
         }
         Map<String, String> built = new HashMap<>();
         for (String root : roots()) {
@@ -464,16 +393,7 @@ public final class MoxieSourceIndex implements DumbAware {
             }
         }
         qualifierIndex = built;
-        restart();
         return built;
-    }
-
-    /** The package-name walk, scheduled off the annotator thread. */
-    private void buildQualifiersAsync() {
-        if (qualifierIndex != null || buildingQualifiers.get()) {
-            return;
-        }
-        pooled(this::qualifierDirs);
     }
 
     private static void walk(File dir, Map<String, String> into, int depth) {
