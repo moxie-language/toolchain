@@ -4,6 +4,7 @@
 //	mxtogo emit <dir>    transpile the package in <dir> to Go under -o
 //	mxtogo build [dir]   transpile and compile, like `go build`
 //	mxtogo run [dir]     transpile, compile and run, like `go run`
+//	mxtogo test [dir]    compile the package with its tests and run them
 //
 // build and run keep a transpiled-source cache: emission is deterministic, so
 // unchanged inputs reuse the Go tree from a previous run and only `go build`
@@ -61,17 +62,19 @@ func usage() {
   emit   transpile the package in <dir> to Go under -o
   build  transpile and compile, like go build: -o names the binary
   run    transpile, compile and run: the arguments after <dir> go to the program
+  test   compile <dir> with its _test.mx files and run the result, like go test
 
 common flags:
   -v            print every loaded package
   -x            print the commands as they run
   -target t     host (default), wasm, or a tinygo target name
   -goos, -goarch
-  -test         include _test.mx files and the generated test main
+  -test         include _test.mx files and the generated test main (implied by test)
   -all          emit every loaded package (stdlib sweep)
 
-build and run only:
-  -o file       binary path (build); default is the directory name in the cwd
+build, run and test:
+  -o file       binary path (build, test); default is the directory name in the cwd,
+                or <workdir>/pkg.test for test
   -cache dir    transpiled-source cache (default: $MOXIE_MXTOGO_CACHE, else
                 $XDG_CACHE_HOME/mxtogo, else ~/.cache/mxtogo)
   -a            ignore the cache and transpile everything again
@@ -170,7 +173,12 @@ func main() {
 		if err := mxtogo.Emit(p, *out); err != nil {
 			fatal(err)
 		}
-	case "build", "run":
+	case "build", "run", "test":
+		if cmd == "test" {
+			// A test command that needed -test as well would be a command that silently
+			// tests nothing when the flag is forgotten.
+			*test = true
+		}
 		runBuild(cmd, fs, *out, *verbose, *test, *all, *target, *goos, *goarch, *cacheFlag, *force, *ex)
 	default:
 		usage()
@@ -253,6 +261,13 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	if !hit {
 		p, lerr := load(absDir, goos, goarch, target, test)
 		if lerr != nil {
+			// `go test` on a package with nothing to run is a success, not an error, and a
+			// directory of packages should not fail because one of them has no tests.
+			var noTests loader.NoTestFilesError
+			if cmd == "test" && errors.As(lerr, &noTests) {
+				fmt.Printf("?   %s [no test files]\n", absDir)
+				return
+			}
 			fatal(lerr)
 		}
 		p.EmitAll = all
@@ -280,6 +295,10 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	if cmd == "run" {
 		if bin == "" {
 			bin = filepath.Join(workDir, "prog")
+		}
+	} else if cmd == "test" {
+		if bin == "" {
+			bin = filepath.Join(workDir, "pkg.test")
 		}
 	} else if bin == "" {
 		bin = filepath.Base(absDir)
@@ -310,7 +329,7 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	if ex {
 		fmt.Fprintf(os.Stderr, "+ (cd %s && %s %s)\n", workDir, goTool, strings.Join(buildArgs, " "))
 	}
-	if cmd == "run" && goos != "linux" && goos != "darwin" && goos != "windows" {
+	if (cmd == "run" || cmd == "test") && goos != "linux" && goos != "darwin" && goos != "windows" {
 		fatal(fmt.Errorf("mxtogo run: a %s/%s build cannot be executed here: use build and run it on its own host, or the wasm dev server", goos, goarch))
 	}
 	build := exec.Command(goTool, buildArgs...)
@@ -329,6 +348,9 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 			fmt.Fprintf(os.Stderr, "mxtogo: wrote %s\n", bin)
 		}
 		return
+	}
+	if verbose && cmd == "test" {
+		fmt.Fprintf(os.Stderr, "mxtogo: test binary %s\n", bin)
 	}
 
 	if ex {
