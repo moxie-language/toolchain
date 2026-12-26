@@ -51,15 +51,16 @@ func mxListPackagesImpl(config *compileopts.Config, goroot string, inputPkg stri
 	// what makes an absolute self-import resolve inside the tree instead of
 	// through $MOXIEPATH. It is mandatory for a build root that is not the
 	// toolchain itself.
-	if wd != goenv.Get("MOXIEROOT") {
-		rp := readManifestRepoRoot(wd, goenv.Get("MOXIEROOT"))
-		if rp == "" {
-			return nil, fmt.Errorf("%s has no MANIFEST `repo <path>` line: it names the path this tree is imported as, and every package under it resolves inside this filesystem", wd)
-		}
+	if rp := readManifestRepoRoot(wd, goenv.Get("MOXIEROOT")); rp != "" {
 		if modPath == "" {
 			modPath = rp
 			modDir = wd
 		}
+	} else if _, err := os.Stat(filepath.Join(wd, "MANIFEST")); err == nil {
+		// A MANIFEST that does not say what this tree is imported as is refused:
+		// without the line every self-import resolves through $MOXIEPATH, or not
+		// at all. A tree with no MANIFEST is the toolchain itself.
+		return nil, fmt.Errorf("%s has a MANIFEST with no `repo <path>` line: it names the path this tree is imported as, and every package under it resolves inside this filesystem", wd)
 	}
 
 	// Modules are gone: imports resolve through the layout rules (the repository
