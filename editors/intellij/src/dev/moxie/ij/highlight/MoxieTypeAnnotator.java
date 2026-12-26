@@ -59,6 +59,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
+        if (element.getNode().getElementType() == MoxieElementTypes.RESULT) {
+            checkNamedResult(element, holder);
+            return;
+        }
         // A field's own name is plain. Without this, `F` in
         // `F, E, W, I, D, T LevelPrinter` resolved to the TYPE `F` and drew as a type
         // while the five names beside it stayed plain.
@@ -299,7 +303,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     private static boolean isScopedReference(PsiElement element, String name) {
         PsiElement func = element.getParent();
         while (func != null && (func.getNode() == null
-                || func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL)) {
+                || (func.getNode().getElementType() != MoxieElementTypes.FUNC_DECL
+                && func.getNode().getElementType() != MoxieElementTypes.FUNC_LIT))) {
             func = func.getParent();
         }
         if (func == null) {
@@ -325,6 +330,35 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         return false;
     }
 
+    /**
+     * A function's own result must be named: `(err error)`, not `(error)`. A func
+     * TYPE may leave it unnamed - `func(a ...Stringer) (string)` is how the stdlib
+     * writes callbacks - so the check stops when the path leaves the declaration.
+     */
+    private static void checkNamedResult(PsiElement result, AnnotationHolder holder) {
+        for (PsiElement c = result.getFirstChild(); c != null; c = c.getNextSibling()) {
+            if (c.getNode() != null && c.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+                return;
+            }
+        }
+        for (PsiElement p = result.getParent(); p != null; p = p.getParent()) {
+            if (p.getNode() == null) {
+                return;
+            }
+            IElementType t = p.getNode().getElementType();
+            if (t == MoxieElementTypes.TYPE_EXPR || t == MoxieElementTypes.FUNC_LIT) {
+                return;
+            }
+            if (t == MoxieElementTypes.FUNC_DECL) {
+                holder.newAnnotation(HighlightSeverity.ERROR,
+                                "a return value must be named: `(err error)`, not `(error)`")
+                        .range(result.getTextRange())
+                        .create();
+                return;
+            }
+        }
+    }
+
     /** True for a parameter's name: it sits inside a PARAM node. */
     private static boolean isParameter(PsiElement element) {
         // The annotator is handed the leaf token, never the NAME_DECL node, so the
@@ -338,7 +372,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             if (p.getNode() == null) return false;
             IElementType t = p.getNode().getElementType();
             if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT) return true;
-            if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.BLOCK) return false;
+            if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.FUNC_LIT
+                    || t == MoxieElementTypes.BLOCK) return false;
         }
         return false;
     }

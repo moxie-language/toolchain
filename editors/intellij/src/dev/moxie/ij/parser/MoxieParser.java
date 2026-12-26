@@ -89,6 +89,134 @@ public final class MoxieParser implements PsiParser {
      * Marks the type at the head of a composite literal value - `[]T{a}`, `[N]T{a}`,
      * `map[K]V{a}`, `T{a}` - and leaves the braces and their contents alone.
      */
+    /**
+     * `Type{key: value, ...}` after the type has been parsed.
+     *
+     * <p>A balanced skip used to stand here, which left every key and every func
+     * literal inside a literal as a flat token: a key could only be told from a field
+     * by reading the document, and a parameter of a func literal had no PARAM node.
+     *
+     * <p>The parse is conservative on purpose. Each entry is one recognised shape -
+     * a func literal, a nested literal, a call, or a single token - and anything the
+     * shapes do not cover abandons the rest of the literal to a balanced skip, so an
+     * unfamiliar construct costs the literal's detail rather than the file's parse.
+     */
+    private void parseCompositeLit(PsiBuilder b) {
+        if (b.getTokenType() != LBRACE) {
+            return;
+        }
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        boolean bailed = false;
+        while (!b.eof() && b.getTokenType() != RBRACE) {
+            if (b.getTokenType() == IDENTIFIER && lookAhead(b, 1) == COLON) {
+                PsiBuilder.Marker key = b.mark();
+                b.advanceLexer();
+                key.done(NAME_DECL);
+                b.advanceLexer();
+            }
+            if (!parseLiteralExpr(b)) {
+                bailed = true;
+                break;
+            }
+            if (b.getTokenType() == COMMA) {
+                b.advanceLexer();
+                continue;
+            }
+            if (b.getTokenType() != RBRACE) {
+                bailed = true;
+            }
+            break;
+        }
+        if (bailed) {
+            skipBalanced(b, LBRACE, RBRACE);
+        } else {
+            expect(b, RBRACE, "expected '}'");
+        }
+        m.done(COMPOSITE_LIT);
+    }
+
+    /** One value inside a literal. True when it was consumed and understood. */
+    private boolean parseLiteralExpr(PsiBuilder b) {
+        IElementType t = b.getTokenType();
+        if (t == FUNC) {
+            parseFuncLitExpr(b);
+            return true;
+        }
+        if (t == IDENTIFIER) {
+            if (lookAhead(b, 1) == LBRACE) {
+                parseType(b);
+                parseCompositeLit(b);
+                return true;
+            }
+            if (lookAhead(b, 1) == LPAREN) {
+                b.advanceLexer();
+                skipBalanced(b, LPAREN, RPAREN);
+                return true;
+            }
+            b.advanceLexer();
+            while (b.getTokenType() == DOT) {
+                b.advanceLexer();
+                if (b.getTokenType() == IDENTIFIER) {
+                    b.advanceLexer();
+                }
+            }
+            return true;
+        }
+        if (t == LBRACK || t == MAP || isTypeStart(t)) {
+            if (lookAhead(b, 1) != LBRACE && lookAhead(b, 1) != LBRACK) {
+                return false;
+            }
+            parseType(b);
+            if (b.getTokenType() == LBRACE) {
+                parseCompositeLit(b);
+            }
+            return true;
+        }
+        if (t == LBRACE) {
+            skipBalanced(b, LBRACE, RBRACE);
+            return true;
+        }
+        return false;
+    }
+
+    /** `func(params) results { body }` as a value. */
+    private void parseFuncLitExpr(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        if (b.getTokenType() == LPAREN) {
+            parseParams(b);
+        }
+        if (b.getTokenType() == LPAREN) {
+            parseResults(b);
+        }
+        if (b.getTokenType() == LBRACE) {
+            parseBlock(b);
+        }
+        m.done(FUNC_LIT);
+    }
+
+    /**
+     * `return` and its values. A returned composite literal used to be skipped as a
+     * statement, so its braces hid every key and func literal inside it; the values
+     * are parsed now, with the same conservative shapes as a literal entry.
+     */
+    private void parseReturn(PsiBuilder b) {
+        PsiBuilder.Marker m = b.mark();
+        b.advanceLexer();
+        while (!b.eof() && b.getTokenType() != SEMI && b.getTokenType() != RBRACE) {
+            if (!parseLiteralExpr(b)) {
+                b.advanceLexer();
+            }
+            if (b.getTokenType() == COMMA) {
+                b.advanceLexer();
+                continue;
+            }
+            break;
+        }
+        m.done(RETURN_STMT);
+    }
+
     private void parseValueType(PsiBuilder b) {
         IElementType t = b.getTokenType();
         // `Main = &Logger{}` at package scope: the same addressed-literal shape the
@@ -96,17 +224,17 @@ public final class MoxieParser implements PsiParser {
         if (t == AND && lookAhead(b, 1) == IDENTIFIER && lookAhead(b, 2) == LBRACE) {
             b.advanceLexer();
             parseType(b);
-            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+            parseCompositeLit(b);
             return;
         }
         if (t == LBRACK || t == MAP) {
             parseType(b);
-            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+            parseCompositeLit(b);
             return;
         }
         if (isTypeStart(t) && (lookAhead(b, 1) == LBRACE || lookAhead(b, 1) == LBRACK)) {
             parseType(b);
-            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+            parseCompositeLit(b);
         }
     }
 
@@ -776,7 +904,7 @@ public final class MoxieParser implements PsiParser {
         if (t == FOR) { parseFor(b); return; }
         if (t == SWITCH) { parseSwitch(b, SWITCH_STMT); return; }
         if (t == SELECT) { parseSwitch(b, SELECT_STMT); return; }
-        if (t == RETURN) { statementNode(b, RETURN_STMT); return; }
+        if (t == RETURN) { parseReturn(b); return; }
         if (t == BREAK || t == CONTINUE || t == GOTO) { statementNode(b, BRANCH_STMT); return; }
         if (t == DEFER) { statementNode(b, GO_STMT); return; }
         if (t == VAR) { parseVarLike(b, VAR_DECL); return; }
@@ -860,7 +988,7 @@ public final class MoxieParser implements PsiParser {
             if (t == AND && lookAhead(b, 1) == IDENTIFIER && lookAhead(b, 2) == LBRACE) {
                 b.advanceLexer();
                 parseType(b);
-                if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+                parseCompositeLit(b);
                 continue;
             }
             if (t == LBRACE || t == LPAREN || t == LBRACK) {
