@@ -58,6 +58,12 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
+        // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
+        // function or a type: the colon decides it, before any other rule.
+        PsiElement colonNext = nextSignificant(element);
+        if (colonNext != null && colonNext.getNode() != null && ":".equals(colonNext.getText())) {
+            return;
+        }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
