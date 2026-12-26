@@ -1252,14 +1252,12 @@ func compilerHash() (s string) {
 // systems without it.
 func compilerBuildID() (s string) {
 	if bst.buildID != "" { return bst.buildID }
-	if data, ok := mxutil.ReadFile("/proc/self/exe"); ok && len(data) > 0 {
-		keepStrInto(&s, fnvHash(data))
+	if hashFileInto(&s, "/proc/self/exe") {
 		bst.buildID = s
 		return s
 	}
 	if len(os.Args) > 0 && os.Args[0] != "" {
-		if data, ok := mxutil.ReadFile(os.Args[0]); ok && len(data) > 0 {
-			keepStrInto(&s, fnvHash(data))
+		if hashFileInto(&s, os.Args[0]) {
 			bst.buildID = s
 			return s
 		}
@@ -1289,14 +1287,12 @@ func moxieCacheDir() (s string) {
 // a different cache directory per build, which is the price of never mixing.
 func selfBinaryHash() (s string) {
 	if bst != nil && bst.selfBinary != "" { return bst.selfBinary }
-	if data, ok := mxutil.ReadFile("/proc/self/exe"); ok && len(data) > 0 {
-		keepStrInto(&s, fnvHash(data))
+	if hashFileInto(&s, "/proc/self/exe") {
 		bst.selfBinary = s
 		return s
 	}
 	if len(os.Args) > 0 && os.Args[0] != "" {
-		if data, ok := mxutil.ReadFile(os.Args[0]); ok && len(data) > 0 {
-			keepStrInto(&s, fnvHash(data))
+		if hashFileInto(&s, os.Args[0]) {
 			bst.selfBinary = s
 			return s
 		}
@@ -2592,6 +2588,33 @@ func appendUniq(ss strlist, s string) (ss2 []string) {
 	keepStrInto(&kept, s)
 	ss.add(kept)
 	return []string(ss)
+}
+
+
+// hashFileInto hashes a file without reading it whole. The running binary is
+// around 12 MB, and mxutil.ReadFile returns a slice whose data pointer escapes as
+// a pointer-to-basic, so the codec cannot copy it: the block arrives at the callee
+// as an opaque 12 MB region and dies there ("codec: raw block of N bytes"), which
+// is exactly the size of the executable. Streaming keeps every buffer at one page
+// size and in this frame's arena.
+func hashFileInto(dst *string, path string) (ok bool) {
+	f, err := os.Open(path)
+	if err != nil { return false }
+	defer f.Close()
+	h := uint32(2166136261)
+	buf := []byte{:65536}
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			for i := int32(0); i < n; i++ {
+				h ^= uint32(buf[i])
+				h *= uint32(16777619)
+			}
+		}
+		if rerr != nil || n <= 0 { break }
+	}
+	keepStrInto(dst, fnvHex(h))
+	return true
 }
 
 func fnvHash(data []byte) (s string) {
