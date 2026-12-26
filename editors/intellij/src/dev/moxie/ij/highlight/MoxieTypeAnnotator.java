@@ -80,7 +80,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 case FUNC:
                     holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                             .range(element.getTextRange())
-                            .textAttributes(MoxieSyntaxHighlighter.BUILTIN)
+                            .enforcedTextAttributes(functionAttributes())
                             .create();
                     return;
                 case BINDING:
@@ -124,7 +124,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             // suits a type keyword and not every call in a file.
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
-                    .textAttributes(MoxieSyntaxHighlighter.BUILTIN)
+                    .enforcedTextAttributes(functionAttributes())
                     .create();
         }
     }
@@ -140,10 +140,11 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // function. Only a called name, or a name this package declares as a
         // function, is coloured here; a member of a package qualifier
         // (`fmt.Sprint`) is decided by the resolver.
-        if (isSelectorMember(element)) {
-            return false;
-        }
-        return isCall(element) || declaredFunctions(file).contains(element.getText());
+        // A member of a value's selector (`l.F.Chk`) is a function value until a
+        // type checker says otherwise: a composite literal key is excluded above by
+        // the colon rule, and that is the only member that is never a function.
+        return isCall(element) || isSelectorMember(element)
+                || declaredFunctions(file).contains(element.getText());
     }
 
     /** True when the name is the member of a selector: the dot is to its left. */
@@ -195,6 +196,36 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                         .getAttributes(DefaultLanguageHighlighterColors.CONSTANT);
         com.intellij.openapi.editor.markup.TextAttributes attrs =
                 base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
+        attrs.setFontType(java.awt.Font.PLAIN);
+        return attrs;
+    }
+
+    /**
+     * A function's colour: the scheme's predefined-symbol entry, upright, falling
+     * back down the chain when a theme leaves the entry without a foreground. A
+     * cloned attribute with no foreground paints as plain text, which is why calls
+     * lost their colour when this simply copied the first entry it found.
+     */
+    private static com.intellij.openapi.editor.markup.TextAttributes functionAttributes() {
+        com.intellij.openapi.editor.colors.EditorColorsScheme scheme =
+                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance().getGlobalScheme();
+        com.intellij.openapi.editor.markup.TextAttributes base = null;
+        for (com.intellij.openapi.editor.colors.TextAttributesKey key : new com.intellij.openapi.editor.colors.TextAttributesKey[]{
+                DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL,
+                DefaultLanguageHighlighterColors.FUNCTION_DECLARATION,
+                DefaultLanguageHighlighterColors.STATIC_METHOD,
+                DefaultLanguageHighlighterColors.KEYWORD}) {
+            com.intellij.openapi.editor.markup.TextAttributes candidate = scheme.getAttributes(key);
+            if (candidate != null && candidate.getForegroundColor() != null) {
+                base = candidate;
+                break;
+            }
+        }
+        com.intellij.openapi.editor.markup.TextAttributes attrs =
+                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
+        if (attrs.getForegroundColor() == null) {
+            attrs.setForegroundColor(scheme.getDefaultForeground());
+        }
         attrs.setFontType(java.awt.Font.PLAIN);
         return attrs;
     }
