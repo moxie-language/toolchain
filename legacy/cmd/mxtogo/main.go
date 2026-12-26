@@ -18,10 +18,37 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"moxie/mxtogo"
 )
+
+// patchedGOROOT is stamped in by build.sh. The front end needs the go/types
+// universe of the patched toolchain - push, pop, put, resize and spawn are
+// predeclared there - and a binary built against a stock GOROOT fails much later
+// with "undefined: push" in whichever dependency it reaches first. That message
+// names the wrong thing, so the binary refuses to start instead.
+var patchedGOROOT string
+
+func checkToolchain() {
+	if patchedGOROOT == "" {
+		fmt.Fprintf(os.Stderr, "mxtogo: built without the patched GOROOT (no -ldflags stamp)\n")
+		fmt.Fprintf(os.Stderr, "mxtogo: predeclared names (push, pop, resize, spawn) come from it, so a stock build cannot load any package\n")
+		fmt.Fprintf(os.Stderr, "mxtogo: build it with legacy/cmd/mxtogo/build.sh\n")
+		os.Exit(2)
+	}
+	if _, err := os.Stat(filepath.Join(patchedGOROOT, ".stamp")); err != nil {
+		fmt.Fprintf(os.Stderr, "mxtogo: patched GOROOT %s is missing its .stamp: %v\n", patchedGOROOT, err)
+		fmt.Fprintf(os.Stderr, "mxtogo: run legacy/build.sh once to create it\n")
+		os.Exit(2)
+	}
+	if got := runtime.GOROOT(); got != patchedGOROOT {
+		fmt.Fprintf(os.Stderr, "mxtogo: running with GOROOT %s, built against %s\n", got, patchedGOROOT)
+		fmt.Fprintf(os.Stderr, "mxtogo: unset GOROOT, or rebuild with legacy/cmd/mxtogo/build.sh\n")
+		os.Exit(2)
+	}
+}
 
 func usage() {
 	fmt.Fprintf(os.Stderr, `usage: %[1]s <command> [flags] <dir>
@@ -50,6 +77,7 @@ build and run only:
 }
 
 func main() {
+	checkToolchain()
 	if len(os.Args) < 2 {
 		usage()
 	}

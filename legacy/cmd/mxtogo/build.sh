@@ -20,5 +20,6 @@ if [ ! -f "$goroot/.stamp" ]; then
 fi
 
 cd "$legacy"
-GOROOT=$goroot "$root/scripts/moxbox.sh" "$goroot/bin/go" build -mod=vendor -o "$out" ./cmd/mxtogo
+GOROOT=$goroot "$root/scripts/moxbox.sh" "$goroot/bin/go" build -mod=vendor \
+    -ldflags "-X main.patchedGOROOT=$goroot" -o "$out" ./cmd/mxtogo
 echo "$out"
