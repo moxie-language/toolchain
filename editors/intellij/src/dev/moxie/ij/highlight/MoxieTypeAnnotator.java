@@ -36,7 +36,7 @@ import java.util.Set;
  * name into the declared set, after which every use of that variable turned into
  * a false positive. Type position is evidence; a matching string is not.
  */
-public final class MoxieTypeAnnotator implements Annotator {
+public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi.project.DumbAware {
     public static final TextAttributesKey TYPE_NAME =
             TextAttributesKey.createTextAttributesKey("MOXIE_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
 

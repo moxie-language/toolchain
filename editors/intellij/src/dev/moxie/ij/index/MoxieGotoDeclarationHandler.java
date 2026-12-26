@@ -17,7 +17,7 @@ import org.jetbrains.annotations.Nullable;
  * navigation is answered here instead: the caret's token is resolved to a
  * declaration (file and offset) and the element at that offset is returned.
  */
-public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler {
+public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler, com.intellij.openapi.project.DumbAware {
     @Override
     public PsiElement @Nullable [] getGotoDeclarationTargets(@Nullable PsiElement source, int offset, Editor editor) {
         if (source == null) {
