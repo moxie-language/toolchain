@@ -47,6 +47,31 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
     private static final Key<CachedValue<java.util.Map<String, Integer>>> SCOPED_NAMES =
             Key.create("moxie.scopedNames");
+    private static final Key<CachedValue<CharSequence>> FILE_TEXT = Key.create("moxie.fileText");
+    private static final Key<CachedValue<String>> PACKAGE_DIR = Key.create("moxie.packageDir");
+
+    /** The file's characters, cached: asking the document manager per token is not free. */
+    private static CharSequence textOf(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, FILE_TEXT, () -> {
+            com.intellij.openapi.editor.Document doc =
+                    PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+            CharSequence text = doc != null ? doc.getCharsSequence() : file.getText();
+            return CachedValueProvider.Result.create(text, file);
+        });
+    }
+
+    /** The directory that is the file's package, cached per file. */
+    private static String dirOf(PsiFile file) {
+        return CachedValuesManager.getCachedValue(file, PACKAGE_DIR, () ->
+                CachedValueProvider.Result.create(
+                        file.getVirtualFile() == null ? null
+                                : file.getVirtualFile().getParent() == null ? null
+                                : file.getVirtualFile().getParent().getPath(), file));
+    }
+
+    /** One resolver per project: it holds no per-element state. */
+    private static final java.util.Map<com.intellij.openapi.project.Project, dev.moxie.ij.index.MoxieResolver>
+            RESOLVERS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static boolean NOIDX_LOGGED = false;
 
@@ -81,9 +106,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // function or a type: the colon decides it, before any other rule. The
         // character after the name is read from the document, because the colon is
         // not reliably a PSI sibling of the name inside a statement.
-        com.intellij.openapi.editor.Document doc =
-                PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
-        CharSequence document = doc != null ? doc.getCharsSequence() : file.getText();
+        CharSequence document = textOf(file);
         if (document == null) {
             return;
         }
@@ -98,7 +121,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             dev.moxie.ij.index.MoxieSourceIndex idx =
                     dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
             if (idx != null) {
-                idx.decls(idx.dirOf(file.getVirtualFile()));
+                idx.decls(dirOf(file));
                 String literalType = literalTypeAt(document, element.getTextRange().getStartOffset());
                 if (idx.isFuncType(idx.fieldType(literalType, text))) {
                     holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
@@ -113,12 +136,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // that can tell a type from a function from a binding in another package.
         dev.moxie.ij.index.MoxieSourceIndex idx0 =
                 dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
-        if (idx0 == null && !NOIDX_LOGGED) {
-            NOIDX_LOGGED = true;
-            System.err.println("DBG-noidx the MoxieSourceIndex service is not registered");
-        }
-        dev.moxie.ij.index.MoxieDecl decl =
-                new dev.moxie.ij.index.MoxieResolver(idx0).resolve(element);
+        dev.moxie.ij.index.MoxieResolver resolver = idx0 == null ? null
+                : RESOLVERS.computeIfAbsent(file.getProject(),
+                        p -> new dev.moxie.ij.index.MoxieResolver(idx0));
+        dev.moxie.ij.index.MoxieDecl decl = resolver == null ? null : resolver.resolve(element);
         if (decl != null) {
             switch (decl.kind) {
                 case TYPE:
@@ -259,7 +280,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 return false;
             }
             // The struct tables are filled by scanning the file's own package.
-            String dir = idx.dirOf(file.getVirtualFile());
+            String dir = dirOf(file);
             idx.decls(dir);
             String mt = new dev.moxie.ij.index.MoxieResolver(idx).memberType(element);
             return idx.isFuncType(mt);
