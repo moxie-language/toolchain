@@ -424,15 +424,16 @@ func (p *Package) Check() error {
 		// refuses the version outright and returns nothing else, so one version line
 		// hides every real diagnostic in the package. The features that binary does not
 		// know are still reported; what is lost is the refusal itself.
-		major, minor, verr := goenv.GetGorootVersion()
-		if verr == nil {
-			var declared int
-			fmt.Sscanf(p.Module.GoVersion, "%d.%d", new(int), &declared)
-			if declared > minor {
-				checker.GoVersion = fmt.Sprintf("go%d.%d", major, minor)
-			} else {
-				checker.GoVersion = "go" + p.Module.GoVersion
-			}
+		// The bound is the version THIS BINARY's go/types was built with, which is
+		// runtime.Version(). The GOROOT on disk can be newer (the patched cache is a
+		// copy of whatever source tree it was made from), and clamping to that would
+		// leave the refusal in place.
+		major, minor := runtimeVersion()
+		var declaredMajor, declaredMinor int
+		fmt.Sscanf(p.Module.GoVersion, "%d.%d", &declaredMajor, &declaredMinor)
+		newer := declaredMajor > major || (declaredMajor == major && declaredMinor > minor)
+		if newer {
+			checker.GoVersion = fmt.Sprintf("go%d.%d", major, minor)
 		} else {
 			checker.GoVersion = "go" + p.Module.GoVersion
 		}
@@ -1132,4 +1133,13 @@ func (p *Package) Import(to string) (*types.Package, error) {
 	} else {
 		return nil, errors.New("package not imported: " + to)
 	}
+}
+
+// runtimeVersion is the Go release this binary's go/types belongs to.
+func runtimeVersion() (major, minor int) {
+	v := runtime.Version()
+	v = strings.TrimPrefix(v, "go")
+	v = v[:strings.IndexByte(v+"-", '-')]
+	fmt.Sscanf(v, "%d.%d", &major, &minor)
+	return major, minor
 }
