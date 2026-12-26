@@ -66,7 +66,7 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         }
         Project project = file.getProject();
         File dir = new File(file.getVirtualFile().getParent().getPath());
-        String binary = binary();
+        String binary = binary(project);
         if (binary == null) {
             return null;
         }
@@ -151,7 +151,8 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             }
             if (d.line == 0) {
                 holder.newAnnotation(HighlightSeverity.WARNING, d.message)
-                        .range(new TextRange(0, Math.min(1, document.getTextLength())))
+                        .range(new TextRange(0, Math.min(document.getLineEndOffset(0),
+                                document.getTextLength())))
                         .create();
                 continue;
             }
@@ -166,23 +167,49 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         }
     }
 
-    /** The compiler binary: the toolchain under the configured root, else `moxie`. */
-    private static @Nullable String binary() {
+    /**
+     * The compiler that has a `check` command.
+     *
+     * <p>Order matters: the toolchain under the configured root first, because its
+     * `legacy/moxie` and `mxtogo` are the binaries this work was verified against; then
+     * `mxtogo` from PATH; `moxie` last, because a stage4 build has no `check` subcommand
+     * and prints its usage instead of a diagnostic.
+     */
+    private static @Nullable String binary(Project project) {
         String env = System.getenv("MOXIE_BIN");
         if (env != null && !env.isBlank() && new File(env).canExecute()) {
             return env;
         }
-        MoxieSettings settings = MoxieSettings.getInstance();
-        if (settings != null) {
-            String root = settings.getState().moxieRoot;
-            if (root != null && !root.isBlank()) {
-                File candidate = new File(root, "legacy/moxie");
-                if (candidate.canExecute()) {
-                    return candidate.getPath();
-                }
+        String root = moxieRoot(project);
+        if (root != null && !root.isBlank()) {
+            File legacy = new File(root, "legacy/moxie");
+            if (legacy.canExecute()) {
+                return legacy.getPath();
             }
         }
-        return "moxie";
+        String mxtogo = onPath("mxtogo");
+        if (mxtogo != null) {
+            return mxtogo;
+        }
+        return onPath("moxie") != null ? onPath("moxie") : "moxie";
+    }
+
+    /** Looks a program up on PATH, because the IDE's PATH is not the shell's. */
+    private static @Nullable String onPath(String name) {
+        String path = System.getenv("PATH");
+        if (path == null) {
+            return null;
+        }
+        for (String dir : path.split(File.pathSeparator)) {
+            if (dir.isBlank()) {
+                continue;
+            }
+            File candidate = new File(dir, name);
+            if (candidate.canExecute()) {
+                return candidate.getPath();
+            }
+        }
+        return null;
     }
 
     private static String moxieRoot(Project project) {
