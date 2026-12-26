@@ -82,6 +82,7 @@ func main() {
 	patchBuiltinMethods(dstDir)
 	patchPtrRecvMethodSet(dstDir)
 	patchArrayCapNegative(dstDir)
+	patchRangeIndexType(dstDir)
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
 	patchPutBuiltin(dstDir)
@@ -1039,4 +1040,25 @@ func mustReplaceAlt(path, src string, olds, news []string) string {
 	}
 	fatal("patch target not found in %s (tried %d spellings):\n---\n%s\n---", path, len(olds), olds[0])
 	return src
+}
+
+// patchRangeIndexType makes a range loop's key an int32.
+//
+// Moxie has no int or uint - they are not predeclared, so a name typed as one is a type the
+// language does not have. go/types gives a slice, array or string range a key of Typ[Int],
+// which then fails against every Moxie function taking an int32 (`SetLoggers(i)`), so the key
+// is typed int32 here, matching len() and indexing.
+func patchRangeIndexType(dir string) {
+	f := filepath.Join(dir, "range.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t\tif isString(typ) {\n\t\t\treturn Typ[Int], universeRune, \"\", true // use 'rune' name",
+		"\t\tif isString(typ) {\n\t\t\treturn Typ[Int32], universeRune, \"\", true // use 'rune' name")
+	src = mustReplace(f, src,
+		"\tcase *Array:\n\t\treturn Typ[Int], typ.elem, \"\", true",
+		"\tcase *Array:\n\t\treturn Typ[Int32], typ.elem, \"\", true")
+	src = mustReplace(f, src,
+		"\tcase *Slice:\n\t\treturn Typ[Int], typ.elem, \"\", true",
+		"\tcase *Slice:\n\t\treturn Typ[Int32], typ.elem, \"\", true")
+	mustWrite(f, src)
 }
