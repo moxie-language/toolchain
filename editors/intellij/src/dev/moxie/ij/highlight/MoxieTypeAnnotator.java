@@ -235,6 +235,12 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return null;
         }
+        // A type reached through a package qualifier is gold before anything else looks at
+        // it: `fmt.Stringer` sits in a type expression like its unqualified neighbour, and
+        // the guards below are written for field and key positions.
+        if (isQualifiedType(element)) {
+            return TYPE_NAME;
+        }
         // A member of an enum block is a package constant: plain, and never a type even
         // when its name matches one.
         for (PsiElement up = element.getParent(); up != null; up = up.getParent()) {
@@ -767,5 +773,29 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             }
             return CachedValueProvider.Result.create(names, file);
         });
+    }
+    /** True for a `.Name` whose qualifier package declares a type called Name. */
+    private static boolean isQualifiedType(PsiElement element) {
+        PsiElement prev = element.getPrevSibling();
+        while (prev != null && prev.getText().isBlank()) {
+            prev = prev.getPrevSibling();
+        }
+        if (prev == null || !".".equals(prev.getText())) {
+            return false;
+        }
+        PsiFile file = element.getContainingFile();
+        if (file == null) {
+            return false;
+        }
+        dev.moxie.ij.index.MoxieSourceIndex idx =
+                dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+        if (idx == null) {
+            return false;
+        }
+        dev.moxie.ij.index.MoxieResolver resolver =
+                RESOLVERS.computeIfAbsent(file.getProject(),
+                        p -> new dev.moxie.ij.index.MoxieResolver(idx));
+        dev.moxie.ij.index.MoxieDecl decl = resolver.resolve(element);
+        return decl != null && decl.kind == dev.moxie.ij.index.MoxieDecl.Kind.TYPE;
     }
 }

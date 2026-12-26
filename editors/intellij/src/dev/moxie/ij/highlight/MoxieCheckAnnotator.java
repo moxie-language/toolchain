@@ -11,6 +11,7 @@ import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiDocumentManager;
+import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
 import dev.moxie.ij.run.MoxieSettings;
 import org.jetbrains.annotations.NotNull;
@@ -70,6 +71,17 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         if (binary == null) {
             return null;
         }
+        // The daemon re-runs a pass for reasons other than an edit, and a full package
+        // type check is about a second. The answer for an unchanged document is the same
+        // answer, so it is reused: this is the difference between laggy and calm.
+        com.intellij.openapi.editor.Document doc =
+                PsiDocumentManager.getInstance(project).getDocument(file);
+        long stamp = doc == null ? -1 : doc.getModificationStamp();
+        String key = file.getVirtualFile().getPath();
+        Cached cached = CACHE.get(key);
+        if (cached != null && cached.stamp == stamp) {
+            return cached.diagnostics;
+        }
         System.err.println("DBG-check run binary=" + binary + " dir=" + dir);
         GeneralCommandLine command = new GeneralCommandLine(binary, "check", ".");
         // The IDE's own environment is whatever launched it, which on a machine with a
@@ -128,6 +140,7 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             System.err.println("DBG-check threw " + e);
             return null;
         }
+        CACHE.put(key, new Cached(stamp, out));
         System.err.println("DBG-check diags=" + out.size());
         return out;
     }
@@ -161,9 +174,15 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             int end = document.getLineEndOffset(line - 1);
             int column = Math.min(Math.max(1, d.column), Math.max(1, end - start + 1));
             int at = Math.min(start + column - 1, end);
-            holder.newAnnotation(HighlightSeverity.ERROR, d.message)
-                    .range(new TextRange(at, Math.max(at + 1, Math.min(at + 10, end))))
-                    .create();
+            // Mark the token the compiler pointed at rather than a fixed ten characters:
+            // a range that starts at the column and runs past the line lands on whatever
+            // follows, which is how a squiggle ends up somewhere the reader is not looking.
+            TextRange range = new TextRange(at, Math.min(at + 1, Math.max(at + 1, document.getTextLength())));
+            PsiElement token = file.findElementAt(at);
+            if (token != null) {
+                range = token.getTextRange();
+            }
+            holder.newAnnotation(HighlightSeverity.ERROR, d.message).range(range).create();
         }
     }
 
@@ -260,5 +279,19 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             }
         }
         return found;
+    }
+
+    private static final java.util.Map<String, Cached> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** One file's last diagnostics and the document stamp they were computed for. */
+    private static final class Cached {
+        final long stamp;
+        final List<Diag> diagnostics;
+
+        Cached(long stamp, List<Diag> diagnostics) {
+            this.stamp = stamp;
+            this.diagnostics = diagnostics;
+        }
     }
 }
