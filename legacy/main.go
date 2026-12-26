@@ -462,6 +462,7 @@ usage: %s <command> [arguments]
 
 commands:
   build:   compile packages and dependencies
+  check:   type-check packages without generating code, printing every diagnostic
   run:     compile and run immediately
   test:    test packages
   clean:   empty the cache directory (%s)
@@ -761,6 +762,16 @@ func main() {
 		handleCompilerError(err)
 		err = Build(pkgName, outpath, config)
 		printBuildOutput(err, *flagJSON)
+	case "check":
+		pkgName := "."
+		if flag.NArg() == 1 {
+			pkgName = filepath.ToSlash(flag.Arg(0))
+		}
+		config, err := builder.NewConfig(options)
+		handleCompilerError(err)
+		if err := builder.Check(pkgName, config); err != nil {
+			exitNow(1)
+		}
 	case "run":
 		if flag.NArg() < 1 {
 			fmt.Fprintln(os.Stderr, "No package specified.")
