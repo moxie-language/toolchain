@@ -42,9 +42,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             TextAttributesKey.createTextAttributesKey("MOXIE_TYPE_NAME", DefaultLanguageHighlighterColors.CLASS_NAME);
 
     private static final Key<CachedValue<Set<String>>> PACKAGES = Key.create("moxie.importedPackages");
-    private static final java.util.Map<String, java.util.concurrent.atomic.AtomicInteger> VISITS =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
     private static final Key<CachedValue<Set<String>>> TYPES = Key.create("moxie.declaredTypes");
     private static final Key<CachedValue<Set<String>>> FUNCS = Key.create("moxie.declaredFuncs");
     private static final Key<CachedValue<Set<String>>> BINDINGS = Key.create("moxie.packageBindings");
@@ -61,16 +58,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         String text = element.getText();
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
-        }
-        if (file.getVirtualFile() != null) {
-            java.util.concurrent.atomic.AtomicInteger n =
-                    VISITS.computeIfAbsent(file.getVirtualFile().getPath(),
-                            k -> new java.util.concurrent.atomic.AtomicInteger());
-            int count = n.incrementAndGet();
-            if (count == 1 || count % 200 == 0) {
-                System.err.println("DBG-visit " + file.getVirtualFile().getPath()
-                        + " n=" + count + " at=" + element.getTextRange().getStartOffset());
-            }
         }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
         // function or a type: the colon decides it, before any other rule. The
@@ -111,7 +98,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 case BINDING:
                     holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                             .range(element.getTextRange())
-                            .enforcedTextAttributes(constantAttributes())
+                            .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
                             .create();
                     return;
             }
@@ -139,7 +126,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             // function or a type.
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
                     .range(element.getTextRange())
-                    .enforcedTextAttributes(constantAttributes())
+                    .textAttributes(MoxieSyntaxHighlighter.CONSTANT)
                     .create();
             return;
         }
@@ -159,17 +146,28 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
      * selector's member (`L.F.Chk`, `fmt.Sprint`), or a name this file declares as
      * a function and uses elsewhere (`GetPrinter`).
      */
+    /** True for an imported package used as a qualifier: `fmt` in `fmt.X`. */
+    private static boolean isPackageQualifier(PsiElement element, PsiFile file) {
+        PsiElement next = nextSignificant(element);
+        if (next == null || next.getNode() == null || !".".equals(next.getText())) {
+            return false;
+        }
+        return importedPackages(file).contains(element.getText());
+    }
+
     private static boolean isFunction(PsiElement element, PsiFile file) {
         // A member of a VALUE's selector (`l.F.Chk`) is a field until a type
         // checker says otherwise, and `F` is a struct field in that file, not a
         // function. Only a called name, or a name this package declares as a
         // function, is coloured here; a member of a package qualifier
         // (`fmt.Sprint`) is decided by the resolver.
-        // A member of a value's selector (`l.F.Chk`) is a function value until a
-        // type checker says otherwise: a composite literal key is excluded above by
-        // the colon rule, and that is the only member that is never a function.
-        return isCall(element) || isSelectorMember(element)
-                || declaredFunctions(file).contains(element.getText());
+        // A member of a value's selector (`l.F.Chk`) is a field until a type checker
+        // resolves the value, so only calls and names this package declares as
+        // functions take the function colour.
+        if (isSelectorMember(element)) {
+            return false;
+        }
+        return isCall(element) || declaredFunctions(file).contains(element.getText());
     }
 
     /** True when the name is the member of a selector: the dot is to its left. */
@@ -211,27 +209,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         PsiElement next = nextSignificant(element);
         return next != null && next.getNode() != null
                 && next.getNode().getElementType() == MoxieTokens.LPAREN;
-    }
-
-    /** The Go scheme's constant colour: rust red, upright. */
-    private static com.intellij.openapi.editor.markup.TextAttributes constantAttributes() {
-        com.intellij.openapi.editor.markup.TextAttributes base =
-                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
-                        .getGlobalScheme()
-                        .getAttributes(DefaultLanguageHighlighterColors.CONSTANT);
-        com.intellij.openapi.editor.markup.TextAttributes attrs =
-                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
-        attrs.setFontType(java.awt.Font.PLAIN);
-        return attrs;
-    }
-
-    /** True for an imported package used as a qualifier: `fmt` in `fmt.X`. */
-    private static boolean isPackageQualifier(PsiElement element, PsiFile file) {
-        PsiElement next = nextSignificant(element);
-        if (next == null || next.getNode() == null || !".".equals(next.getText())) {
-            return false;
-        }
-        return importedPackages(file).contains(element.getText());
     }
 
     /** True for a parameter's name: it sits inside a PARAM node. */

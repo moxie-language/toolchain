@@ -164,6 +164,9 @@ public final class MoxieTokens {
                 "close", "panic", "print", "println",
                 "spawn", "shutdown", "closed", "make", "new", "append",
                 "complex", "real", "imag", "any", "error",
+                // The interface every builtin type satisfies; predeclared, not declared
+                // by any package the index sees.
+                "Stringer",
         }) {
             bi(b);
         }
