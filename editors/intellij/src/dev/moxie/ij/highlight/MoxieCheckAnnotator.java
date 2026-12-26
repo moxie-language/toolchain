@@ -78,6 +78,22 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                 PsiDocumentManager.getInstance(project).getDocument(file);
         long stamp = doc == null ? -1 : doc.getModificationStamp();
         String key = file.getVirtualFile().getPath();
+        // The checker reads the file system, so an unsaved buffer is invisible to it and the
+        // diagnostics describe the text as it was last saved. Saving here is what the user
+        // would do anyway, and it is the difference between an editor that keeps up and one
+        // that reports yesterday's edit.
+        if (doc != null && com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+                .isDocumentUnsaved(doc)) {
+            try {
+                com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait(
+                        () -> com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+                                .saveDocument(doc));
+                stamp = doc.getModificationStamp();
+            } catch (Exception ignored) {
+                // A save that cannot run (indexing, a read-only view) leaves the check on
+                // the last saved text rather than failing the pass.
+            }
+        }
         Cached cached = CACHE.get(key);
         if (cached != null && cached.stamp == stamp) {
             return cached.diagnostics;
