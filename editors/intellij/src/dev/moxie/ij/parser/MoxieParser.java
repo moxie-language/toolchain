@@ -93,6 +93,14 @@ public final class MoxieParser implements PsiParser {
      */
     private void parseValueType(PsiBuilder b) {
         IElementType t = b.getTokenType();
+        // `Main = &Logger{}` at package scope: the same addressed-literal shape the
+        // statement path handles, and without it the type drew as plain text.
+        if (t == AND && lookAhead(b, 1) == IDENTIFIER && lookAhead(b, 2) == LBRACE) {
+            b.advanceLexer();
+            parseType(b);
+            if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+            return;
+        }
         if (t == LBRACK || t == MAP) {
             parseType(b);
             if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
