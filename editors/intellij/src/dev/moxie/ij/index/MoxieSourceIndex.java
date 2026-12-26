@@ -1,0 +1,364 @@
+package dev.moxie.ij.index;
+
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.openapi.vfs.VirtualFileManager;
+import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
+import com.intellij.lexer.Lexer;
+import com.intellij.openapi.project.DumbAware;
+import com.intellij.psi.tree.IElementType;
+import dev.moxie.ij.lexer.MoxieLexer;
+import dev.moxie.ij.lexer.MoxieTokens;
+import dev.moxie.ij.run.MoxieSettings;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * A resolver's memory: which names a package directory declares, and where an
+ * import path lives on disk.
+ *
+ * <p>This is a scan of source text, not a platform stub index. It is built lazily
+ * per directory and thrown away wholesale when any file under a root changes, so
+ * there is no incremental bookkeeping to get wrong - a full re-scan of one package
+ * is a few milliseconds and the trees involved are small.
+ *
+ * <p>What it buys the highlighter: a name that is not declared in the file being
+ * looked at can still be known as a type, a function or a binding, and a name in
+ * another package (`os.Stderr`, `codec.Envelope`) can be resolved through the
+ * file's own imports.
+ */
+public final class MoxieSourceIndex implements DumbAware {
+    /** Directories scanned so far, keyed by absolute path. */
+    private final Map<String, Map<String, MoxieDecl>> byDir = new ConcurrentHashMap<>();
+    /** Import path to directory, once located. */
+    private final Map<String, String> importDirs = new ConcurrentHashMap<>();
+    /** Import paths known NOT to exist, so the filesystem is asked once. */
+    private final Map<String, Boolean> missing = new ConcurrentHashMap<>();
+
+    public static MoxieSourceIndex getInstance(Project project) {
+        return project.getService(MoxieSourceIndex.class);
+    }
+
+    public MoxieSourceIndex(Project project) {
+        subscribe(project);
+    }
+
+    /** For tests: no project, no change subscription. */
+    public MoxieSourceIndex() {
+    }
+
+    private void subscribe(Project project) {
+        project.getMessageBus().connect().subscribe(VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+            @Override
+            public void after(@NotNull List<? extends VFileEvent> events) {
+                for (VFileEvent e : events) {
+                    String path = e.getPath();
+                    if (path.endsWith(".mx") || path.endsWith("MANIFEST")) {
+                        byDir.clear();
+                        importDirs.clear();
+                        missing.clear();
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /** Declarations in one package directory, scanned on first use. */
+    public Map<String, MoxieDecl> decls(String dir) {
+        Map<String, MoxieDecl> known = byDir.get(dir);
+        if (known != null) {
+            return known;
+        }
+        Map<String, MoxieDecl> scanned = new HashMap<>();
+        File[] files = new File(dir).listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (!f.getName().endsWith(".mx")) {
+                    continue;
+                }
+                String text = read(f);
+                if (text != null) {
+                    scan(f.getPath(), text, scanned);
+                }
+            }
+        }
+        byDir.put(dir, scanned);
+        return scanned;
+    }
+
+    /** One declaration by name in a directory, or null. */
+    public @Nullable MoxieDecl find(String dir, String name) {
+        if (dir == null || name == null) {
+            return null;
+        }
+        return decls(dir).get(name);
+    }
+
+    /**
+     * The directory an import path names, or null. Resolution order is the same as
+     * the toolchain's: the toolchain's own packages under MOXIEROOT, then the
+     * layout checkout under each MOXIEPATH entry.
+     */
+    public @Nullable String resolveImportPath(String importPath) {
+        if (importPath == null || importPath.isEmpty()) {
+            return null;
+        }
+        String cached = importDirs.get(importPath);
+        if (cached != null) {
+            return cached;
+        }
+        if (missing.containsKey(importPath)) {
+            return null;
+        }
+        for (String root : roots()) {
+            String candidate;
+            if (importPath.startsWith("moxielang.dev/")) {
+                candidate = root + "/" + importPath.substring("moxielang.dev/".length());
+            } else {
+                candidate = root + "/" + importPath;
+            }
+            File dir = new File(candidate);
+            if (dir.isDirectory()) {
+                importDirs.put(importPath, dir.getPath());
+                return dir.getPath();
+            }
+        }
+        missing.put(importPath, Boolean.TRUE);
+        return null;
+    }
+
+    private static List<String> roots() {
+        List<String> roots = new ArrayList<>();
+        // The setting lives in an Application service, which does not exist when
+        // this class is exercised outside the IDE; the environment is then the
+        // whole answer.
+        if (com.intellij.openapi.application.ApplicationManager.getApplication() != null) {
+            MoxieSettings.Settings s = MoxieSettings.getInstance().getState();
+            if (s.moxieRoot != null && !s.moxieRoot.isBlank()) {
+                roots.add(s.moxieRoot);
+            }
+        }
+        for (String env : new String[]{"MOXIEROOT", "MOXIEPATH"}) {
+            String v = System.getenv(env);
+            if (v != null && !v.isBlank()) {
+                for (String part : v.split(File.pathSeparator)) {
+                    if (!part.isBlank()) {
+                        roots.add(part);
+                    }
+                }
+            }
+        }
+        return roots;
+    }
+
+    private static String read(File f) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
+    // ---- the scan ---------------------------------------------------------
+
+    /**
+     * Records every package-scope declaration in one file.
+     *
+     * <p>Entries inside `type (` and `enum (` blocks are line-based: Moxie writes
+     * one entry per line, and a name that begins a line inside such a block is that
+     * block's next entry. That is a weaker rule than a parse and the only one a
+     * token scan can apply, so a one-line group (`type (A int32; B int32)`) is
+     * skipped rather than guessed at.
+     */
+    public static void scan(String path, String text, Map<String, MoxieDecl> into) {
+        List<IElementType> types = new ArrayList<>();
+        List<Integer> starts = new ArrayList<>();
+        List<String> texts = new ArrayList<>();
+        Lexer lexer = new MoxieLexer();
+        lexer.start(text);
+        while (lexer.getTokenType() != null) {
+            IElementType t = lexer.getTokenType();
+            if (t != com.intellij.psi.TokenType.WHITE_SPACE
+                    && !isComment(t)) {
+                types.add(t);
+                starts.add(lexer.getTokenStart());
+                texts.add(text.substring(lexer.getTokenStart(), lexer.getTokenEnd()));
+            }
+            lexer.advance();
+        }
+        int n = types.size();
+        int i = 0;
+        while (i < n) {
+            IElementType t = types.get(i);
+            if (t == MoxieTokens.TYPE && i + 1 < n) {
+                if (types.get(i + 1) == MoxieTokens.LPAREN) {
+                    int end = matching(types, i + 1);
+                    // Only entries at the group's own brace depth: a struct's fields
+                    // are indented the same way and are not type declarations.
+                    int depth = 0;
+                    for (int j = i + 2; j < end && j < n; j++) {
+                        IElementType tj = types.get(j);
+                        if (tj == MoxieTokens.LBRACE) { depth++; continue; }
+                        if (tj == MoxieTokens.RBRACE) { depth--; continue; }
+                        if (depth == 0 && tj == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
+                            into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
+                        }
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                if (types.get(i + 1) == MoxieTokens.IDENTIFIER) {
+                    into.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
+                    // Past the type's body, so a struct's fields are not read as
+                    // package-scope bindings.
+                    i = skipBody(types, i + 2);
+                    continue;
+                }
+            }
+            if (t == MoxieTokens.ENUM && i + 1 < n && types.get(i + 1) == MoxieTokens.LPAREN) {
+                int end = matching(types, i + 1);
+                for (int j = i + 2; j < end && j < n; j++) {
+                    if (types.get(j) == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
+                        into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.BINDING, path, starts.get(j)));
+                    }
+                }
+                i = end + 1;
+                continue;
+            }
+            if (t == MoxieTokens.FUNC && i + 1 < n) {
+                int j = i + 1;
+                if (types.get(j) == MoxieTokens.LPAREN) {
+                    j = matching(types, j) + 1;
+                }
+                if (j < n && types.get(j) == MoxieTokens.IDENTIFIER) {
+                    into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.FUNC, path, starts.get(j)));
+                    j++;
+                }
+                i = skipBody(types, j);
+                continue;
+            }
+            if (t == MoxieTokens.IMPORT && i + 1 < n) {
+                if (types.get(i + 1) == MoxieTokens.LPAREN) {
+                    i = matching(types, i + 1) + 1;
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+            if (t == MoxieTokens.IDENTIFIER && lineStart(text, starts, i)) {
+                // A package-scope binding: `Name [Type] = ...`, `Name Type`, or a
+                // comma-separated run of names before one type.
+                int j = i;
+                List<Integer> names = new ArrayList<>();
+                while (j < n && types.get(j) == MoxieTokens.IDENTIFIER) {
+                    names.add(j);
+                    j++;
+                    if (j < n && types.get(j) == MoxieTokens.COMMA) {
+                        j++;
+                        continue;
+                    }
+                    break;
+                }
+                boolean binding = j < n && (types.get(j) == MoxieTokens.ASSIGN
+                        || types.get(j) == MoxieTokens.IDENTIFIER
+                        || isTypeStart(types.get(j)));
+                if (binding) {
+                    for (int k : names) {
+                        into.put(texts.get(k), new MoxieDecl(MoxieDecl.Kind.BINDING, path, starts.get(k)));
+                    }
+                }
+                i = Math.max(j, i + 1);
+                continue;
+            }
+            i++;
+        }
+    }
+
+    private static boolean isComment(IElementType t) {
+        return t == MoxieTokens.LINE_COMMENT || t == MoxieTokens.BLOCK_COMMENT;
+    }
+
+    private static boolean isTypeStart(IElementType t) {
+        return t == MoxieTokens.LBRACK || t == MoxieTokens.MAP || t == MoxieTokens.CHAN
+                || t == MoxieTokens.STRUCT || t == MoxieTokens.INTERFACE || t == MoxieTokens.FUNC
+                || t == MoxieTokens.MUL || t == MoxieTokens.ARROW;
+    }
+
+    /** True when a newline separates the previous token from this one. */
+    private static boolean lineStart(String text, List<Integer> starts, int i) {
+        if (i == 0) {
+            return true;
+        }
+        int from = Math.min(starts.get(i - 1) + 1, text.length());
+        int to = Math.min(starts.get(i), text.length());
+        for (int k = from; k < to; k++) {
+            if (text.charAt(k) == '\n') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int matching(List<IElementType> types, int open) {
+        IElementType kind = types.get(open);
+        IElementType close = kind == MoxieTokens.LPAREN ? MoxieTokens.RPAREN
+                : kind == MoxieTokens.LBRACE ? MoxieTokens.RBRACE : MoxieTokens.RBRACK;
+        int depth = 0;
+        for (int i = open; i < types.size(); i++) {
+            if (types.get(i) == kind) {
+                depth++;
+            } else if (types.get(i) == close) {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return types.size();
+    }
+
+    /** Index just past a function body, or past its signature when it has none. */
+    private static int skipBody(List<IElementType> types, int from) {
+        int n = types.size();
+        int i = from;
+        while (i < n) {
+            IElementType t = types.get(i);
+            if (t == MoxieTokens.LBRACE) {
+                return matching(types, i) + 1;
+            }
+            if (t == MoxieTokens.SEMI) {
+                return i + 1;
+            }
+            if (t == MoxieTokens.FUNC || t == MoxieTokens.TYPE || t == MoxieTokens.ENUM
+                    || t == MoxieTokens.IMPORT) {
+                return i;
+            }
+            i++;
+        }
+        return n;
+    }
+
+    /** Convenience for callers holding a VirtualFile. */
+    public @Nullable String dirOf(VirtualFile file) {
+        if (file == null || file.getParent() == null) {
+            return null;
+        }
+        return file.getParent().getPath();
+    }
+
+    /** The file's own package directory, as a File the caller may not need. */
+    public static @Nullable File fileFor(String path) {
+        VirtualFile vf = LocalFileSystem.getInstance().findFileByPath(path);
+        return vf == null ? null : new File(vf.getPath());
+    }
+}

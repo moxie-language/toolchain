@@ -1,0 +1,54 @@
+package dev.moxie.ij.index;
+
+import com.intellij.codeInsight.navigation.actions.GotoDeclarationHandler;
+import com.intellij.openapi.editor.Editor;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.vfs.LocalFileSystem;
+import com.intellij.openapi.vfs.VirtualFile;
+import com.intellij.psi.PsiElement;
+import com.intellij.psi.PsiFile;
+import com.intellij.psi.PsiManager;
+import org.jetbrains.annotations.Nullable;
+
+/**
+ * Ctrl-click navigation for names the index can resolve.
+ *
+ * <p>The plugin has no PSI reference graph - our tokens carry no references - so
+ * navigation is answered here instead: the caret's token is resolved to a
+ * declaration (file and offset) and the element at that offset is returned.
+ */
+public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler {
+    @Override
+    public PsiElement @Nullable [] getGotoDeclarationTargets(@Nullable PsiElement source, int offset, Editor editor) {
+        if (source == null) {
+            return null;
+        }
+        PsiFile file = source.getContainingFile();
+        if (file == null) {
+            return null;
+        }
+        PsiElement at = file.findElementAt(offset);
+        if (at == null) {
+            return null;
+        }
+        Project project = file.getProject();
+        MoxieResolver resolver = new MoxieResolver(MoxieSourceIndex.getInstance(project));
+        MoxieDecl decl = resolver.resolve(at);
+        if (decl == null) {
+            return null;
+        }
+        VirtualFile target = LocalFileSystem.getInstance().findFileByPath(decl.path);
+        if (target == null) {
+            return null;
+        }
+        PsiFile targetFile = PsiManager.getInstance(project).findFile(target);
+        if (targetFile == null) {
+            return null;
+        }
+        PsiElement declaration = targetFile.findElementAt(decl.offset);
+        if (declaration == null) {
+            return null;
+        }
+        return new PsiElement[]{declaration};
+    }
+}

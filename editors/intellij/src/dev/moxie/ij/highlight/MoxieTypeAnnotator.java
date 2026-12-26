@@ -64,6 +64,33 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (colonNext != null && colonNext.getNode() != null && ":".equals(colonNext.getText())) {
             return;
         }
+        // A resolved name is coloured by what it declares, which is the only rule
+        // that can tell a type from a function from a binding in another package.
+        dev.moxie.ij.index.MoxieDecl decl =
+                new dev.moxie.ij.index.MoxieResolver(
+                        dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject())).resolve(element);
+        if (decl != null) {
+            switch (decl.kind) {
+                case TYPE:
+                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                            .range(element.getTextRange())
+                            .textAttributes(TYPE_NAME)
+                            .create();
+                    return;
+                case FUNC:
+                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                            .range(element.getTextRange())
+                            .enforcedTextAttributes(functionAttributes())
+                            .create();
+                    return;
+                case BINDING:
+                    holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                            .range(element.getTextRange())
+                            .enforcedTextAttributes(constantAttributes())
+                            .create();
+                    return;
+            }
+        }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
