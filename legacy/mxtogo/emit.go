@@ -1345,6 +1345,15 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 					return &ast.CallExpr{Fun: em.runSel(fn), Args: []ast.Expr{e}}
 				}
 			}
+			// Every Moxie type has a String, composites included, and fmt takes Stringers.
+			// The generated Go has no method on a slice or a map, so the value is wrapped in
+			// the runtime renderer that walks it.
+			switch at.Underlying().(type) {
+			case *types.Slice, *types.Array:
+				return &ast.CallExpr{Fun: em.runSel("AsStringerSlice"), Args: []ast.Expr{e}}
+			case *types.Map:
+				return &ast.CallExpr{Fun: em.runSel("AsStringerMap"), Args: []ast.Expr{e}}
+			}
 		}
 		if !needsPtr {
 			return e
@@ -2128,6 +2137,14 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 								e.usesRun = true
 							}
 						}
+						if w := compositeStringer(e.runSel, a, at); w != nil {
+							n.Args[i] = w
+							e.usesRun = true
+						}
+						if w := compositeStringer(e.runSel, a, at); w != nil {
+							n.Args[i] = w
+							e.usesRun = true
+						}
 					}
 				}
 			}
@@ -2160,6 +2177,16 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 		if iface, ok := pt.Underlying().(*types.Interface); ok && iface.NumMethods() == 1 {
 			if m := iface.Method(0); m.Name() == "String" && m.Type().(*types.Signature).Params().Len() == 0 && (isLitCall(a) || (at != nil && (isTextType(at) || isByteSlice(at)))) {
 				n.Args[i] = &ast.CallExpr{Fun: e.runSel("AsStringer"), Args: []ast.Expr{a}}
+				e.usesRun = true
+				continue
+			}
+			if w := compositeStringer(e.runSel, a, at); w != nil {
+				n.Args[i] = w
+				e.usesRun = true
+				continue
+			}
+			if w := compositeStringer(e.runSel, a, at); w != nil {
+				n.Args[i] = w
 				e.usesRun = true
 				continue
 			}
@@ -2587,6 +2614,10 @@ func (e *emitter) numericArgs(n *ast.CallExpr) {
 								n.Args[i] = &ast.CallExpr{Fun: e.runSel(fn), Args: []ast.Expr{a}}
 								e.usesRun = true
 							}
+						}
+						if w := compositeStringer(e.runSel, a, at); w != nil {
+							n.Args[i] = w
+							e.usesRun = true
 						}
 					}
 				}
@@ -4997,4 +5028,20 @@ func isStringConv(e ast.Expr) bool {
 func isNilIdent(e ast.Expr) bool {
 	id, ok := e.(*ast.Ident)
 	return ok && id.Name == "nil"
+}
+
+// compositeStringer wraps a slice, array or map argument in the runtime renderer when the
+// parameter wants a fmt.Stringer. Every Moxie type prints, but the generated Go has no method
+// on a composite and fmt cannot walk one without reflection.
+func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.Type) ast.Expr {
+	if at == nil {
+		return nil
+	}
+	switch at.Underlying().(type) {
+	case *types.Slice, *types.Array:
+		return &ast.CallExpr{Fun: sel("AsStringerSlice"), Args: []ast.Expr{e}}
+	case *types.Map:
+		return &ast.CallExpr{Fun: sel("AsStringerMap"), Args: []ast.Expr{e}}
+	}
+	return nil
 }

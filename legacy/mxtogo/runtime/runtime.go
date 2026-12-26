@@ -107,6 +107,61 @@ func (t TextString) String() string { return string(t) }
 // AsStringer wraps text or a kept Go string as a fmt.Stringer.
 func AsStringer[T ~[]byte | ~string](v T) TextString { return TextString(v) }
 
+// Element rendering for the composite stringers. A Moxie string is a []byte in the
+// generated Go, so it prints as text; an interface prints through its String method; anything
+// else falls back to Go's own formatting.
+func stringerElem(v any) string {
+	switch t := v.(type) {
+	case []byte:
+		return string(t)
+	case TextString:
+		return string(t)
+	case string:
+		return t
+	case fmt.Stringer:
+		return t.String()
+	}
+	return fmt.Sprint(v)
+}
+
+// AsStringerSlice renders a slice the way Moxie prints one: [a b c], one space between
+// elements.
+func AsStringerSlice[T any](s []T) TextString {
+	out := make([]byte, 0, 2+len(s)*4)
+	out = append(out, '[')
+	for i := range s {
+		if i > 0 {
+			out = append(out, ' ')
+		}
+		out = append(out, stringerElem(s[i])...)
+	}
+	return TextString(append(out, ']'))
+}
+
+// AsStringerMap renders a map the way Moxie prints one: {k: v k: v}, keys sorted by their
+// rendered text so the output is deterministic.
+func AsStringerMap[K comparable, V any](m map[K]V) TextString {
+	keys := make([]string, 0, len(m))
+	byKey := make(map[string]K, len(m))
+	for k := range m {
+		r := stringerElem(k)
+		keys = append(keys, r)
+		byKey[r] = k
+	}
+	sort.Strings(keys)
+	out := make([]byte, 0, 2+len(m)*8)
+	out = append(out, '{')
+	for i, r := range keys {
+		if i > 0 {
+			out = append(out, ' ')
+		}
+		out = append(out, r...)
+		out = append(out, ':', ' ')
+		out = append(out, stringerElem(m[byKey[r]])...)
+	}
+	return TextString(append(out, '}'))
+}
+
 // Basic stringers: every Moxie basic type has a String method, Go basics do not.
 
 func AsStringerInt32[T ~int32 | ~int16 | ~int8 | ~int](v T) TextString {

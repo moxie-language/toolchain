@@ -88,6 +88,7 @@ func main() {
 	patchRangeIndexType(dstDir)
 	patchPushStringElement(dstDir)
 	patchNamedTypeAssignability(dstDir)
+	patchCompositeStringerAssignable(dstDir)
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
 	patchPutBuiltin(dstDir)
@@ -1295,4 +1296,39 @@ func writeUnderShim(dir string) {
 	if err := os.WriteFile(filepath.Join(dir, "moxie_under.go"), []byte(shim), 0o644); err != nil {
 		fatal("write shim: %v", err)
 	}
+}
+
+// patchCompositeStringerAssignable makes a slice, array or map assignable to fmt.Stringer.
+//
+// Moxie's rule is that every type has a String, so a composite can be printed. The generated
+// Go cannot express a method on a slice or a map and there is no reflection to walk one at run
+// time, so the backend renders it; this is what lets the source pass fmt an unlabeled
+// composite in the first place.
+func patchCompositeStringerAssignable(dir string) {
+	f := filepath.Join(dir, "operand.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t// Moxie: a named type over a builtin is transparent for assignment.\n"+
+			"\tif _, okV := under(V).(*Basic); okV {\n"+
+			"\t\tif _, okT := under(T).(*Basic); okT && Identical(under(V), under(T)) {\n"+
+			"\t\t\treturn true, 0\n"+
+			"\t\t}\n"+
+			"\t}",
+		"\t// Moxie: a named type over a builtin is transparent for assignment.\n"+
+			"\tif _, okV := under(V).(*Basic); okV {\n"+
+			"\t\tif _, okT := under(T).(*Basic); okT && Identical(under(V), under(T)) {\n"+
+			"\t\t\treturn true, 0\n"+
+			"\t\t}\n"+
+			"\t}\n"+
+			"\n"+
+			"\t// Moxie: every type has a String, so a composite is assignable to fmt.Stringer.\n"+
+			"\tif mn, ok := T.(*Named); ok {\n"+
+			"\t\tif mo := mn.Obj(); mo != nil && mo.Pkg() != nil && mo.Pkg().Path() == \"fmt\" && mo.Name() == \"Stringer\" {\n"+
+			"\t\t\tswitch under(V).(type) {\n"+
+			"\t\t\tcase *Slice, *Array, *Map:\n"+
+			"\t\t\t\treturn true, 0\n"+
+			"\t\t\t}\n"+
+			"\t\t}\n"+
+			"\t}")
+	mustWrite(f, src)
 }
