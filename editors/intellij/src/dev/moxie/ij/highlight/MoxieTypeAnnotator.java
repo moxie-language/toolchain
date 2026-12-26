@@ -14,6 +14,7 @@ import com.intellij.psi.util.CachedValueProvider;
 import com.intellij.psi.util.CachedValuesManager;
 import com.intellij.psi.util.PsiTreeUtil;
 import dev.moxie.ij.lexer.MoxieTokenType;
+import dev.moxie.ij.lexer.MoxieTokens;
 import dev.moxie.ij.psi.MoxieElementTypes;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -55,6 +56,16 @@ public final class MoxieTypeAnnotator implements Annotator {
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return;
         }
+        if (isCall(element)) {
+            // A called name is a function: the builtin colour, upright. The
+            // scheme's predefined-symbol attribute is italic, which is right for a
+            // type keyword and wrong for every call in the file.
+            holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
+                    .range(element.getTextRange())
+                    .enforcedTextAttributes(functionAttributes())
+                    .create();
+            return;
+        }
         if (inTypePosition(element) || declaredName(element)
                 || qualifiedLiteralType(element, file) || localLiteralType(element, file, text)) {
             holder.newSilentAnnotation(HighlightSeverity.INFORMATION)
@@ -62,6 +73,29 @@ public final class MoxieTypeAnnotator implements Annotator {
                     .textAttributes(TYPE_NAME)
                     .create();
         }
+    }
+
+    /** True for a name that is being called: `f(`, `L.F.Chk(`. */
+    private static boolean isCall(PsiElement element) {
+        if (element.getNode() == null
+                || element.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+            return false;
+        }
+        PsiElement next = nextSignificant(element);
+        return next != null && next.getNode() != null
+                && next.getNode().getElementType() == MoxieTokens.LPAREN;
+    }
+
+    /** The builtin colour, upright: no italic on every call in the file. */
+    private static com.intellij.openapi.editor.markup.TextAttributes functionAttributes() {
+        com.intellij.openapi.editor.markup.TextAttributes base =
+                com.intellij.openapi.editor.colors.EditorColorsManager.getInstance()
+                        .getGlobalScheme()
+                        .getAttributes(DefaultLanguageHighlighterColors.PREDEFINED_SYMBOL);
+        com.intellij.openapi.editor.markup.TextAttributes attrs =
+                base == null ? new com.intellij.openapi.editor.markup.TextAttributes() : base.clone();
+        attrs.setFontType(java.awt.Font.PLAIN);
+        return attrs;
     }
 
     private static boolean isIdentifier(PsiElement element) {

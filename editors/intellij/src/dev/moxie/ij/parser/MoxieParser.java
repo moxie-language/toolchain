@@ -848,6 +848,15 @@ public final class MoxieParser implements PsiParser {
             IElementType t = b.getTokenType();
             if (t == SEMI || t == RBRACE) break;
             if (t == DEFINE) sawDefine = true;
+            // `&T{...}`: the T is a type, so it gets a TYPE_EXPR instead of being
+            // one more expression token. Without it the type of an addressed
+            // composite literal drew as plain text.
+            if (t == AND && lookAhead(b, 1) == IDENTIFIER && lookAhead(b, 2) == LBRACE) {
+                b.advanceLexer();
+                parseType(b);
+                if (b.getTokenType() == LBRACE) { skipBalanced(b, LBRACE, RBRACE); }
+                continue;
+            }
             if (t == LBRACE || t == LPAREN || t == LBRACK) {
                 skipBalanced(b, t, matching(t));
                 continue;
