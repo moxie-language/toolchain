@@ -1616,11 +1616,6 @@ func parseManifestText(data string) (entries []manifestEntry) {
 			inBlock = false
 			continue
 		}
-		if mxutil.HasPrefix(line, "source ") {
-			// Configuration, not a pin: it names the git-http server. Skipped
-			// here so it is never read as a repository called "source".
-			continue
-		}
 		if mxutil.HasPrefix(line, "repo ") {
 			// The repository root of THIS tree: `repo git.smesh.lol/morly` says
 			// packages in this filesystem are addressed under that prefix. It is
@@ -1875,8 +1870,8 @@ func resolveRemotePkg(pkgPath string) (dir string) {
 		// different copy of the code being edited.
 		if pkgPath == root { return buildDirNow() }
 		if mxutil.HasPrefix(pkgPath, root | "/") {
-			dir := mxutil.JoinPath(buildDirNow(), pkgPath[int32(len(root)) + 1:])
-			if len(listFiles(dir, ".mx")) > 0 { return dir }
+			self := mxutil.JoinPath(buildDirNow(), pkgPath[int32(len(root)) + 1:])
+			if len(listFiles(self, ".mx")) > 0 { return self }
 		}
 	}
 	repo := repoRootOf(pkgPath)
@@ -1907,14 +1902,28 @@ func gitCapture(args []string, tmp string) (out string) {
 	return mxutil.TrimSpace(string(data))
 }
 
-// manifestRepoRoot returns the path named by a `repo` line in the build root's
-// MANIFEST, or "" when there is none. It says this tree IS the repository at that
-// path, so a package under it is a path in this filesystem rather than something
-// to fetch: the internal reference a repository makes to its own packages.
-func manifestRepoRoot() (s string) {
-	data, ok := mxutil.ReadFile(manifestFilePath())
+// validateManifest refuses a build root that does not say what repository it is.
+// The toolchain itself is exempt: its root has no MANIFEST and is moxielang.dev
+// by construction.
+func validateManifest() {
+	wd := buildDirNow()
+	root := moxieRoot()
+	if wd == "" || (root != "" && wd == root) { return }
+	data, ok := mxutil.ReadFile(mxutil.JoinPath(wd, "MANIFEST"))
+	if !ok {
+		fatal("MANIFEST missing in " | wd | ": add `repo <repository path>`, the path this tree is imported as")
+	}
+	_ = data
+	if manifestRepoRootIn(wd) == "" {
+		fatal("MANIFEST has no `repo <repository path>` line - it names the path this tree is imported as, and every package under it resolves inside this filesystem")
+	}
+}
+
+// manifestRepoRootIn returns the `repo` line of the MANIFEST in dir.
+func manifestRepoRootIn(dir string) (s string) {
+	data, ok := mxutil.ReadFile(mxutil.JoinPath(dir, "MANIFEST"))
 	if !ok { return "" }
-	for _, raw := range mxutil.SplitLines(data) {
+	for _, raw := range mxutil.SplitLines(string(data)) {
 		line := mxutil.TrimSpace(raw)
 		if !mxutil.HasPrefix(line, "repo ") { continue }
 		path := mxutil.TrimSpace(line[5:])
@@ -1923,21 +1932,12 @@ func manifestRepoRoot() (s string) {
 	return ""
 }
 
-// manifestSourceURL returns the git-http base named by a `source` line in the
-// build root's MANIFEST, or "" when there is none. A build that names its source
-// fetches from it; a repository that is not there is an error, not a silent fall
-// back to the public host, because a build that quietly changes where it fetched
-// from is a build whose provenance is a guess.
-func manifestSourceURL() (s string) {
-	data, ok := mxutil.ReadFile(manifestFilePath())
-	if !ok { return "" }
-	for _, raw := range mxutil.SplitLines(data) {
-		line := mxutil.TrimSpace(raw)
-		if !mxutil.HasPrefix(line, "source ") { continue }
-		url := mxutil.TrimSpace(line[7:])
-		if url != "" { return url }
-	}
-	return ""
+// manifestRepoRoot returns the path named by a `repo` line in the build root's
+// MANIFEST, or "" when there is none. It says this tree IS the repository at that
+// path, so a package under it is a path in this filesystem rather than something
+// to fetch: the internal reference a repository makes to its own packages.
+func manifestRepoRoot() (s string) {
+	return manifestRepoRootIn(buildDirNow())
 }
 
 // repoName is the last element of a repository path: git.smesh.lol/morly -> morly.
@@ -1967,14 +1967,6 @@ func getRemoteURL(repo string, remote string, protocol string) (s string) {
 			return "git@" | repo[:slash] | ":" | repo[slash + 1:] | ".git"
 		}
 		return "git@" | repo | ".git"
-	}
-	src := manifestSourceURL()
-	if src != "" {
-		base := src
-		for int32(len(base)) > 0 && base[int32(len(base)) - 1] == '/' {
-			base = base[:int32(len(base)) - 1]
-		}
-		return base | "/" | repoName(repo) | ".git"
 	}
 	return "https://" | repo
 }
@@ -7933,6 +7925,7 @@ func main() {
 		exitNow(1)
 	}
 	if cmd == "get" {
+		validateManifest()
 		cmdGet(args)
 		return
 	}
@@ -7956,6 +7949,7 @@ func main() {
 		mxutil.WriteStr(2, "usage: mxc <build|run|test|version|cache|get|update|build-runtime> ...\n")
 		exitNow(1)
 	}
+	validateManifest()
 	runAfter := cmd == "run"
 	outpath := ""
 	var runArgs strlist

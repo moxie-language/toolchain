@@ -47,11 +47,16 @@ func mxListPackagesImpl(config *compileopts.Config, goroot string, inputPkg stri
 	if err != nil {
 		return nil, fmt.Errorf("mxlist: %w", err)
 	}
-	if modPath == "" {
-		// No module file: the MANIFEST's `repo` line names this tree's own
-		// repository root, which is what makes an absolute self-import resolve
-		// inside the tree instead of through $MOXIEPATH.
-		if rp := readManifestRepoRoot(wd, goenv.Get("MOXIEROOT")); rp != "" {
+	// The MANIFEST's `repo` line names this tree's own repository root, which is
+	// what makes an absolute self-import resolve inside the tree instead of
+	// through $MOXIEPATH. It is mandatory for a build root that is not the
+	// toolchain itself.
+	if wd != goenv.Get("MOXIEROOT") {
+		rp := readManifestRepoRoot(wd, goenv.Get("MOXIEROOT"))
+		if rp == "" {
+			return nil, fmt.Errorf("%s has no MANIFEST `repo <path>` line: it names the path this tree is imported as, and every package under it resolves inside this filesystem", wd)
+		}
+		if modPath == "" {
 			modPath = rp
 			modDir = wd
 		}
@@ -675,12 +680,6 @@ func readManifestPins(buildDir, root string) map[string]string {
 		}
 		if strings.HasPrefix(line, "source ") {
 			// The git-http source named by the build; configuration, not a pin.
-			continue
-		}
-		if strings.HasPrefix(line, "source ") {
-			// The git-http source a build names for itself: configuration, not
-			// a pin. Reading it as one would invent a repository called
-			// "source".
 			continue
 		}
 		if strings.HasPrefix(line, "repo ") {

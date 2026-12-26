@@ -2052,7 +2052,6 @@ checksums.
 ```
 # MANIFEST - repository refs this build pins. Run `moxie get`
 repo git.smesh.lol/morly
-source http://10.99.0.1:3000
 
 require (
 	git.smesh.lol/nostr main
@@ -2065,14 +2064,14 @@ require git.example.com/somepkg stable
   `<path> <ref>` per line. The path is the canonical repository import path -
   `git.smesh.lol/morly`, the same string an import uses - and the ref is a branch,
   tag or commit, which may be omitted to pin whatever is checked out.
-- `repo <path>` names this tree's own repository root. A package under it is an
+- `repo <path>` is mandatory for a build root that is not the toolchain itself,
+  and it names this tree's own repository root. A package under it is an
   internal reference to a package in this filesystem, resolved in the tree being
   built, never fetched: without it an absolute self-import has to resolve through
   `$MOXIEPATH` like any other repository.
-- `source <base>` names the git-http server repositories are fetched from: the
-  repository is cloned as `<base>/<name>.git`. It is configuration, not a pin.
-  An explicit `moxie get -remote` wins over it, and with no `source` the public
-  host in the repository path is used.
+- A repository is fetched from the `origin` URL its checkout under `$MOXIEPATH`
+  already carries, and from `https://<path>` when there is no checkout yet. An
+  explicit `moxie get -remote <url>` wins over both.
 - `//` and `#` start comments; blank lines are ignored; any other line is ignored
   rather than rejected.
 - A pinned repository is materialised at `$MOXIEPATH/.refs/<repo>/<ref>`, and a
