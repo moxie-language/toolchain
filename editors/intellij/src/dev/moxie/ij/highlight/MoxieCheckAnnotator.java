@@ -97,7 +97,13 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         if (cached != null && cached.stamp == stamp) {
             return cached.diagnostics;
         }
-        GeneralCommandLine command = new GeneralCommandLine(binary, "check", ".");
+        // A _test.mx file is not part of the package unless the check asks for it, so the
+        // test's errors would never be reported. mxtogo is preferred for exactly this: it
+        // has the -test switch.
+        boolean testFile = file.getName().endsWith("_test.mx");
+        GeneralCommandLine command = testFile
+                ? new GeneralCommandLine(binary, "check", "-test", ".")
+                : new GeneralCommandLine(binary, "check", ".");
         // The IDE's own environment is whatever launched it, which on a machine with a
         // second Go installation is a GOROOT the checker was not built with - and the
         // failure mode is that every package is refused and nothing is reported. The
@@ -209,16 +215,18 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         if (env != null && !env.isBlank() && new File(env).canExecute()) {
             return env;
         }
+        // mxtogo first: it is the transpiling compiler this tree builds with, and it is the
+        // one with a -test switch, which a _test.mx file needs.
+        String mxtogo = onPath("mxtogo");
+        if (mxtogo != null) {
+            return mxtogo;
+        }
         String root = moxieRoot(project);
         if (root != null && !root.isBlank()) {
             File legacy = new File(root, "legacy/moxie");
             if (legacy.canExecute()) {
                 return legacy.getPath();
             }
-        }
-        String mxtogo = onPath("mxtogo");
-        if (mxtogo != null) {
-            return mxtogo;
         }
         return onPath("moxie") != null ? onPath("moxie") : "moxie";
     }
