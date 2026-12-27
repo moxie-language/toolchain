@@ -131,20 +131,6 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             }
             String output = text.toString();
             int exit = handler.getExitCode();
-            if (exit != 0 && out.isEmpty()) {
-                // A checker that fails and reports nothing looks exactly like a clean file.
-                // That silence is what hid a stale GOROOT for an hour.
-                String first = output.strip();
-                int nl = first.indexOf('\n');
-                if (nl > 0) {
-                    first = first.substring(0, nl);
-                }
-                if (first.isEmpty()) {
-                    first = "no output";
-                }
-                out.add(new Diag(file.getVirtualFile().getPath(), 0, 0,
-                        "moxie check failed (exit " + exit + "): " + first));
-            }
             for (String line : output.split("\n")) {
                 Matcher m = DIAG.matcher(line.trim());
                 if (m.matches()) {
@@ -155,6 +141,29 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                         // A line that looks like a diagnostic but is not one is left out.
                     }
                 }
+            }
+
+            if (exit != 0 && out.isEmpty()) {
+                // Only when nothing was reported: a checker that fails loudly is not this
+                // case, and adding the banner first meant EVERY failing file carried it, on
+                // top of the real diagnostics, at line one.
+                // IntelliJ's process handler reports the command line as the first
+                // "output" text, so the first line is what the plugin just ran, not what
+                // the checker said. Skip it and report the checker's own words.
+                String first = "";
+                for (String line : output.strip().split("\n")) {
+                    String t = line.trim();
+                    if (t.isEmpty() || t.startsWith(binary) || t.contains(" check ")) {
+                        continue;
+                    }
+                    first = t;
+                    break;
+                }
+                if (first.isEmpty()) {
+                    first = "no output";
+                }
+                out.add(new Diag(file.getVirtualFile().getPath(), 0, 0,
+                        "moxie check failed (exit " + exit + "): " + first));
             }
         } catch (Exception e) {
             return null;
