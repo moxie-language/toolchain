@@ -15,7 +15,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/format"
+	"go/types"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +61,7 @@ func usage() {
 
   setroot  print the toolchain root, or write it as the default when given a path
   check  load the package in <dir> and print every diagnostic, generating nothing
+  symbols  print where each identifier in the package is declared, one use per line
   ast    load the package in <dir> and print its files, or with -src its rewritten source
   emit   transpile the package in <dir> to Go under -o
   build  transpile and compile, like go build: -o names the binary
@@ -104,6 +108,7 @@ func main() {
 	cacheFlag := fs.String("cache", "", "transpiled-source cache directory")
 	force := fs.Bool("a", false, "ignore the transpiled-source cache")
 	ex := fs.Bool("x", false, "print the commands as they run")
+	fileOnly := fs.String("file", "", "symbols: restrict to one source file")
 	fs.Parse(os.Args[2:])
 
 	if *target == "wasm" && *goos == "linux" && *goarch == "amd64" {
@@ -153,6 +158,17 @@ func main() {
 		}
 		fmt.Println(err.Error())
 		os.Exit(1)
+	case "symbols":
+		if fs.NArg() != 1 {
+			usage()
+		}
+		p, err := load(fs.Arg(0), *goos, *goarch, *target, *test)
+		if err != nil {
+			fatal(err)
+		}
+		if err := printSymbols(p, *fileOnly, os.Stdout); err != nil {
+			fatal(err)
+		}
 	case "ast", "emit":
 		if fs.NArg() != 1 {
 			usage()
@@ -394,4 +410,79 @@ func say(verbose bool, format string, args ...any) {
 func fatal(err error) {
 	fmt.Fprintln(os.Stderr, err)
 	os.Exit(1)
+}
+
+// printSymbols prints one line per identifier use in the package, naming the declaration it
+// refers to.
+//
+// The columns are: use offset, use length, kind, declaration file, declaration offset, name -
+// tab separated, offsets in bytes. This is what an editor needs for go-to-declaration and for
+// deciding whether a name is a function, and it comes from the type checker rather than from an
+// index of names, so a member, a local and a field are all answered the same way.
+func printSymbols(p *mxtogo.Program, onlyFile string, w io.Writer) error {
+	if p == nil {
+		return errors.New("symbols: no program loaded")
+	}
+	for _, pkg := range p.Packages() {
+		info := pkg.TypeInfo()
+		if info == nil {
+			continue
+		}
+		for _, f := range pkg.Files {
+			name := p.Fset.Position(f.Pos()).Filename
+			if !strings.HasSuffix(name, ".mx") || (onlyFile != "" && name != onlyFile) {
+				continue
+			}
+			var outErr error
+			ast.Inspect(f, func(n ast.Node) bool {
+				id, ok := n.(*ast.Ident)
+				if !ok || outErr != nil {
+					return outErr == nil
+				}
+				obj := info.ObjectOf(id)
+				if obj == nil || obj.Pkg() == nil || !obj.Pos().IsValid() {
+					return true
+				}
+				use := p.Fset.Position(id.Pos())
+				decl := p.Fset.Position(obj.Pos())
+				if use.Filename == "" || decl.Filename == "" {
+					return true
+				}
+				_, outErr = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%d\t%s\n",
+					use.Offset, len(id.Name), symbolKind(obj), decl.Filename, decl.Offset, obj.Name())
+				return true
+			})
+			if outErr != nil {
+				return outErr
+			}
+		}
+	}
+	return nil
+}
+
+// symbolKind names what kind of object a use refers to. A field whose type is a function is
+// its own kind because that is the distinction an editor colours on.
+func symbolKind(obj types.Object) string {
+	switch o := obj.(type) {
+	case *types.Func:
+		if o.Type() != nil {
+			if sig, ok := o.Type().(*types.Signature); ok && sig.Recv() != nil {
+				return "method"
+			}
+		}
+		return "func"
+	case *types.Var:
+		if o.IsField() {
+			if _, ok := o.Type().Underlying().(*types.Signature); ok {
+				return "fieldfunc"
+			}
+			return "field"
+		}
+		return "var"
+	case *types.TypeName:
+		return "type"
+	case *types.Const:
+		return "const"
+	}
+	return "other"
 }

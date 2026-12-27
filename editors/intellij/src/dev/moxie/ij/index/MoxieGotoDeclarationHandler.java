@@ -44,6 +44,24 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
             }
         }
         Project project = file.getProject();
+        // The compiler's own answer first: it covers members, locals and fields, where the
+        // name index below can only answer for package-level names.
+        dev.moxie.ij.tool.MoxieSymbols.Sym sym =
+                dev.moxie.ij.tool.MoxieSymbols.at(file, at.getTextRange().getStartOffset());
+        if (sym != null && !"other".equals(sym.kind())) {
+            VirtualFile declFile = LocalFileSystem.getInstance().findFileByPath(sym.declPath());
+            if (declFile != null) {
+                PsiFile target = PsiManager.getInstance(project).findFile(declFile);
+                if (target != null) {
+                    PsiElement declaration = target.findElementAt(sym.declOffset());
+                    if (declaration != null) {
+                        System.err.println("DBG-goto " + at.getText() + "@" + offset + " -> symbols "
+                                + sym.kind() + " " + sym.declPath() + "@" + sym.declOffset());
+                        return new PsiElement[]{declaration};
+                    }
+                }
+            }
+        }
         MoxieResolver resolver = new MoxieResolver(MoxieSourceIndex.getInstance(project));
         MoxieDecl decl = resolver.resolve(at);
         if (decl == null) {

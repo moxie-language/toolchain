@@ -1,0 +1,166 @@
+package dev.moxie.ij.tool;
+
+import com.intellij.execution.configurations.GeneralCommandLine;
+import com.intellij.execution.process.OSProcessHandler;
+import com.intellij.execution.process.ProcessEvent;
+import com.intellij.execution.process.ProcessListener;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.editor.Document;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.project.DumbService;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.util.Key;
+import com.intellij.openapi.project.ProjectManager;
+import com.intellij.psi.PsiDocumentManager;
+import com.intellij.psi.PsiFile;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * The compiler's answer to "where is this name declared".
+ *
+ * <p>{@code mxtogo symbols -file <path> .} prints one line per identifier in the file: use
+ * offset, use length, kind, declaration file, declaration offset, name. The kinds are the ones
+ * an editor needs - func, method, fieldfunc for a field of a function type, field, var, type,
+ * const - so colouring and navigation read the same answer, and both come from the type checker
+ * rather than from a scan of the text.
+ *
+ * <p>The command loads and type-checks the package, which is seconds, so it runs on a pooled
+ * thread after a save and the answer is cached against the document's modification stamp. A
+ * miss returns null and the caller falls back; when the map arrives the annotators are
+ * restarted.
+ */
+public final class MoxieSymbols {
+
+    /** Where a name is declared, and what kind of declaration it is. */
+    public record Sym(String kind, String declPath, int declOffset, String name) {
+        public boolean isFunction() {
+            return "func".equals(kind) || "method".equals(kind) || "fieldfunc".equals(kind);
+        }
+    }
+
+    private static final class Entry {
+        final long stamp;
+        final Map<Integer, Sym> byOffset;
+
+        Entry(long stamp, Map<Integer, Sym> byOffset) {
+            this.stamp = stamp;
+            this.byOffset = byOffset;
+        }
+    }
+
+    private static final Map<String, Entry> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Boolean> RUNNING = new ConcurrentHashMap<>();
+    private static final AtomicInteger VERSION = new AtomicInteger();
+
+    private MoxieSymbols() {
+    }
+
+    /** The symbol at an offset, or null while it is being asked for. */
+    public static @Nullable Sym at(PsiFile file, int offset) {
+        String path = file.getVirtualFile() == null ? null : file.getVirtualFile().getPath();
+        if (path == null || !path.endsWith(".mx")) {
+            return null;
+        }
+        long stamp = stampOf(file);
+        Entry e = CACHE.get(path);
+        if (e != null && e.stamp == stamp) {
+            return e.byOffset.get(offset);
+        }
+        request(file, path, stamp);
+        return null;
+    }
+
+    /** A counter that changes when a map arrives, so callers can re-annotate. */
+    public static int version() {
+        return VERSION.get();
+    }
+
+    private static long stampOf(PsiFile file) {
+        Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+        return doc == null ? -1 : doc.getModificationStamp();
+    }
+
+    private static void request(PsiFile file, String path, long stamp) {
+        if (RUNNING.putIfAbsent(path, Boolean.TRUE) != null) {
+            return;
+        }
+        String binary = MoxieTool.binary(file.getProject());
+        if (binary == null) {
+            RUNNING.remove(path);
+            return;
+        }
+        File dir = new File(path).getParentFile();
+        if (dir == null) {
+            RUNNING.remove(path);
+            return;
+        }
+        GeneralCommandLine command = new GeneralCommandLine(binary, "symbols", "-file", path, ".");
+        command.setWorkDirectory(dir.getAbsolutePath());
+        MoxieTool.applyEnvironment(command);
+        ApplicationManager.getApplication().executeOnPooledThread(() -> {
+            try {
+                OSProcessHandler handler = new OSProcessHandler(command);
+                StringBuilder text = new StringBuilder();
+                handler.addProcessListener(new ProcessListener() {
+                    @Override
+                    public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
+                        text.append(event.getText());
+                    }
+                });
+                handler.startNotify();
+                if (!handler.waitFor(60000)) {
+                    handler.destroyProcess();
+                    return;
+                }
+                Map<Integer, Sym> parsed = parse(text.toString());
+                CACHE.put(path, new Entry(stamp, parsed));
+                VERSION.incrementAndGet();
+                restartAnnotators(file.getProject());
+            } catch (Exception ignored) {
+                // A toolchain that cannot answer leaves the caller to its fallback.
+            } finally {
+                RUNNING.remove(path);
+            }
+        });
+    }
+
+    /** Parses the tab-separated lines the command prints. */
+    static Map<Integer, Sym> parse(String text) {
+        Map<Integer, Sym> out = new HashMap<>();
+        for (String line : text.split("\n")) {
+            String[] f = line.split("\t");
+            if (f.length < 6) {
+                continue;
+            }
+            try {
+                int offset = Integer.parseInt(f[0].trim());
+                out.put(offset, new Sym(f[2].trim(), f[3].trim(), Integer.parseInt(f[4].trim()), f[5].trim()));
+            } catch (NumberFormatException ignored) {
+                // A line that is not a symbol is not an answer.
+            }
+        }
+        return out;
+    }
+
+    private static void restartAnnotators(@Nullable Project project) {
+        if (project == null) {
+            project = ProjectManager.getInstance().getDefaultProject();
+            if (project == null) {
+                return;
+            }
+        }
+        Project target = project;
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!target.isDisposed() && !DumbService.isDumb(target)) {
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(target).restart();
+            }
+        });
+    }
+}

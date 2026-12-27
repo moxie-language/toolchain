@@ -407,6 +407,14 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     }
 
     private static boolean isFunction(PsiElement element, PsiFile file) {
+        // The compiler answers this for every name - member, local, field or package
+        // function - so it decides first. The resolver below stays as the fallback for the
+        // moment before the symbol map for this file arrives.
+        dev.moxie.ij.tool.MoxieSymbols.Sym sym =
+                dev.moxie.ij.tool.MoxieSymbols.at(file, element.getTextRange().getStartOffset());
+        if (sym != null) {
+            return sym.isFunction();
+        }
         // A member of a VALUE's selector (`l.F.Chk`) is a field until a type
         // checker says otherwise, and `F` is a struct field in that file, not a
         // function. Only a called name, or a name this package declares as a
