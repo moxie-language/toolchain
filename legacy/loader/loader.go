@@ -671,9 +671,7 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 		// User packages only, for now: src/runtime and its neighbours have not been brought
 		// into line, and rejecting the standard library would make the compiler unable to
 		// build itself over a rule it is being taught.
-		if userImportPath(p.ImportPath) {
-			fileErrs = append(fileErrs, unnamedResults(p.program.fset, f)...)
-		}
+		fileErrs = append(fileErrs, unnamedResults(p.program.fset, f)...)
 		files = append(files, f)
 	}
 

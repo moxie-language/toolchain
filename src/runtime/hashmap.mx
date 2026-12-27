@@ -12,10 +12,7 @@ import (
 // The underlying hashmap structure for Go.
 type hashmap struct{
 	buckets unsafe.Pointer
-	seed uintptr
-	count uintptr
-	keySize uintptr
-	valueSize uintptr
+	seed, count, keySize, valueSize uintptr
 	bucketBits uint8
 	keyEqual func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (bool)
 	keyHash func(key unsafe.Pointer, size uintptr, seed uintptr) (uint32)
@@ -30,7 +27,7 @@ type hashmap struct{
 // buffer behind it has to be kept somewhere the map itself holds.
 
 // hashmapAlloc returns size bytes owned by the map.
-func hashmapAlloc(m *hashmap, size uintptr) (unsafe.Pointer) {
+func hashmapAlloc(m *hashmap, size uintptr) (p unsafe.Pointer) {
 	if size == 0 { return nil }
 	b := []byte{:int32(size)}
 	m.bufs = push(m.bufs, b)
@@ -42,14 +39,7 @@ func hashmapAlloc(m *hashmap, size uintptr) (unsafe.Pointer) {
 // ordering is to make sure the keys and values are well aligned when one of
 // them is smaller than the system word size.
 type hashmapBucket struct{
-	top0 uint8
-	top1 uint8
-	top2 uint8
-	top3 uint8
-	top4 uint8
-	top5 uint8
-	top6 uint8
-	top7 uint8
+	top0, top1, top2, top3, top4, top5, top6, top7 uint8
 	next *hashmapBucket
 }
 
@@ -62,10 +52,7 @@ type hashmapBucket struct{
 // variable size they can't be shown here.
 type hashmapIterator struct{
 	sortedKeys unsafe.Pointer
-	count uintptr
-	index uintptr
-	keySize uintptr
-	valueSize uintptr
+	count, index, keySize, valueSize uintptr
 }
 
 // allocated buffer of sorted keys total number of keys current position in
@@ -102,8 +89,7 @@ func hashmapMake(
 	out *hashmap,
 ) {
 	bucketBits := uint8(0)
-	for 
-		hashmapHasSpaceToGrow(bucketBits) &&
+	for hashmapHasSpaceToGrow(bucketBits) &&
 		hashmapOverLoadFactor(sizeHint, bucketBits) { bucketBits++ }
 	bucketBufSize := unsafe.Sizeof(hashmapBucket{}) + keySize * 8 + valueSize * 8
 	buckets := alloc(bucketBufSize * (1 << bucketBits), nil, nil)
@@ -140,7 +126,13 @@ func hashmapClear(m *hashmap) {
 			// Clear the tophash, to mark these keys/values as removed.
 			memzero(unsafe.Pointer(bucket), 8)
 			// Clear the keys and values in the bucket.
-			memzero(unsafe.Add(unsafe.Pointer(bucket), unsafe.Sizeof(hashmapBucket{})), bucketSize - unsafe.Sizeof(hashmapBucket{}))
+			memzero(
+				unsafe.Add(
+					unsafe.Pointer(bucket),
+					unsafe.Sizeof(hashmapBucket{}),
+				),
+				bucketSize - unsafe.Sizeof(hashmapBucket{}),
+			)
 			// Move on to the next bucket in the chain.
 			bucket = bucket.next
 		}
@@ -150,7 +142,7 @@ func hashmapClear(m *hashmap) {
 func hashmapKeyEqualAlg(
 	alg moxie.HashmapAlgorithm,
 ) (
-	func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool),
+	fn func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool),
 ) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary: return memequal
@@ -164,7 +156,7 @@ func hashmapKeyEqualAlg(
 func hashmapKeyHashAlg(
 	alg moxie.HashmapAlgorithm,
 ) (
-	func(key unsafe.Pointer, n uintptr, seed uintptr) (out uint32),
+	fn func(key unsafe.Pointer, n uintptr, seed uintptr) (out uint32),
 ) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary: return hash32
@@ -178,7 +170,7 @@ func hashmapKeyHashAlg(
 func hashmapKeyLessAlg(
 	alg moxie.HashmapAlgorithm,
 ) (
-	func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool),
+	fn func(x unsafe.Pointer, y unsafe.Pointer, n uintptr) (out bool),
 ) {
 	switch alg {
 	case moxie.HashmapAlgorithmBinary: return memless
@@ -247,7 +239,9 @@ func hashmapLen(m *hashmap) (out int32) {
 
 //:inline
 func hashmapBucketSize(m *hashmap) (out uintptr) {
-	return unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * 8
+	return unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(
+		m.valueSize,
+	) * 8
 }
 
 //:inline
@@ -278,7 +272,9 @@ func hashmapSlotKey(
 ) (
 	out unsafe.Pointer,
 ) {
-	slotKeyOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * uintptr(slot)
+	slotKeyOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * uintptr(
+		slot,
+	)
 	slotKey := unsafe.Add(unsafe.Pointer(bucket), slotKeyOffset)
 	return slotKey
 }
@@ -291,7 +287,9 @@ func hashmapSlotValue(
 ) (
 	out unsafe.Pointer,
 ) {
-	slotValueOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(m.valueSize) * uintptr(slot)
+	slotValueOffset := unsafe.Sizeof(hashmapBucket{}) + uintptr(m.keySize) * 8 + uintptr(
+		m.valueSize,
+	) * uintptr(slot)
 	slotValue := unsafe.Add(unsafe.Pointer(bucket), slotValueOffset)
 	return slotValue
 }
@@ -303,7 +301,9 @@ func hashmapSlotValue(
 // pointer.
 func hashmapKeyType(t *RawType) (kt *RawType) {
 	u := t.Underlying()
-	p := *(*unsafe.Pointer)(unsafe.Add(unsafe.Pointer(u), unsafe.Sizeof(rtElemType{})))
+	p := *(*unsafe.Pointer)(
+		unsafe.Add(unsafe.Pointer(u), unsafe.Sizeof(rtElemType{})),
+	)
 	kt = (*RawType)(p)
 	return
 }
@@ -363,7 +363,9 @@ func hashmapSet(
 	if emptySlotKey == nil {
 		// Add a new bucket to the bucket chain.
 		// TODO: rebalance if necessary to avoid O(n) insert and lookup time.
-		lastBucket.next = (*hashmapBucket)(hashmapInsertIntoNewBucket(m, key, value, tophash))
+		lastBucket.next = (*hashmapBucket)(
+			hashmapInsertIntoNewBucket(m, key, value, tophash),
+		)
 		return
 	}
 	m.count++
@@ -644,8 +646,7 @@ func hashmapSiftDown(
 		l := 2 * i + 1
 		if l >= n { return }
 		big := l
-		if r := l + 1;
-			r < n &&
+		if r := l + 1; r < n &&
 			less(unsafe.Add(buf, big * ks), unsafe.Add(buf, r * ks), ks) {
 			big = r
 		}
@@ -699,7 +700,11 @@ func hashmapContentEqual(
 	sx := *(*_string)(x)
 	sy := *(*_string)(y)
 	if sx.length != sy.length { return false }
-	return memequal(unsafe.Pointer(sx.ptr), unsafe.Pointer(sy.ptr), uintptr(sx.length))
+	return memequal(
+		unsafe.Pointer(sx.ptr),
+		unsafe.Pointer(sy.ptr),
+		uintptr(sx.length),
+	)
 }
 
 func hashmapContentHash(s string, seed uintptr) (out uint32) {
