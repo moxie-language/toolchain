@@ -61,9 +61,14 @@ public final class MoxieResolver {
                 dir = index.dirForQualifier(qualifier.getText());
             }
             if (dir == null) {
-                // Then it is a field or method of a value, which needs the value's
-                // type - a type checker's job, not an index of names.
-                return null;
+                // A member of a value. The type is not known here, so the package's own
+                // namespace is the only thing left to ask: a method declared in this package
+                // is what `l.SetLoggers` means, and the scanner records methods under their
+                // bare name. A field of that name would be answered too - the two cannot be
+                // told apart without the value's type - and a wrong answer that lands on a
+                // declaration of the same name in the same package is still better than no
+                // navigation at all.
+                return index.find(index.dirOf(file.getVirtualFile()), name);
             }
             return index.find(dir, name);
         }
