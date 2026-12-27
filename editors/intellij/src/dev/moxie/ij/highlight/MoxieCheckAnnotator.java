@@ -113,7 +113,13 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             command.withEnvironment("GOROOT", goroot);
         }
         command.setWorkDirectory(dir);
-        command.withEnvironment("MOXIEROOT", moxieRoot(project));
+        // Only a root that IS a source tree is passed on. A stale value in the environment -
+        // an old install path the IDE inherited at launch - made every package fail to resolve
+        // and the checker reported the toolchain, not the code.
+        String root = moxieRoot(project);
+        if (!root.isEmpty()) {
+            command.withEnvironment("MOXIEROOT", root);
+        }
         List<Diag> out = new ArrayList<>();
         try {
             OSProcessHandler handler = new OSProcessHandler(command);
@@ -262,12 +268,62 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         MoxieSettings settings = MoxieSettings.getInstance();
         if (settings != null) {
             String root = settings.getState().moxieRoot;
-            if (root != null && !root.isBlank()) {
+            if (isSourceRoot(root)) {
                 return root;
             }
         }
         String env = environmentValue("MOXIEROOT");
-        return env == null ? "" : env;
+        if (isSourceRoot(env)) {
+            return env;
+        }
+        // The toolchain writes its own root when `setroot` is used, and the project usually
+        // sits inside one. Either is a better answer than an environment value that no longer
+        // points at anything.
+        String configured = configuredRoot();
+        if (isSourceRoot(configured)) {
+            return configured;
+        }
+        if (project != null && project.getBasePath() != null) {
+            String near = sourceRootAbove(new File(project.getBasePath()));
+            if (near != null) {
+                return near;
+            }
+        }
+        return "";
+    }
+
+    /** A source tree is identified by a file only it has. */
+    private static boolean isSourceRoot(@Nullable String path) {
+        if (path == null || path.isBlank()) {
+            return false;
+        }
+        return new File(path, "src/runtime/internal/sys/zversion.mx").isFile();
+    }
+
+    /** The root the toolchain itself recorded, from `moxie setroot`. */
+    private static @Nullable String configuredRoot() {
+        String home = System.getProperty("user.home");
+        if (home == null) {
+            return null;
+        }
+        File f = new File(home, ".config/moxie/root");
+        if (!f.isFile()) {
+            return null;
+        }
+        try {
+            return java.nio.file.Files.readString(f.toPath()).trim();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static @Nullable String sourceRootAbove(File dir) {
+        for (File d = dir; d != null; d = d.getParentFile()) {
+            if (isSourceRoot(d.getPath())) {
+                return d.getPath();
+            }
+        }
+        return null;
     }
 
     /**
