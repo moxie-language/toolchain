@@ -76,17 +76,43 @@ public final class MoxieSymbols {
         long stamp = stampOf(file);
         Entry e = CACHE.get(path);
         if (e != null && e.stamp == stamp) {
-            // By range, not by exact offset: the caret that triggers a lookup can be anywhere
-            // on the name, and IntelliJ reports the click point rather than the token start.
-            for (int d = 0; d <= 8; d++) {
-                Sym s = e.byOffset.get(offset - d);
-                if (s != null && s.covers(offset - d, offset)) {
-                    return s;
-                }
+            return lookup(e, offset);
+        }
+        // The compiler reads the file on disk, so an unsaved buffer would answer with offsets
+        // from the previous save - names resolving to whatever used to be at those bytes, which
+        // is how `Chk` resolved to the local `l` and the caret jumped into the same file. Save
+        // first, then the two views of the file agree.
+        Runnable save = () -> {
+            Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+            if (doc != null) {
+                FileDocumentManager.getInstance().saveDocument(doc);
             }
-            return null;
+        };
+        if (ApplicationManager.getApplication().isDispatchThread()) {
+            save.run();
+        } else {
+            ApplicationManager.getApplication().invokeAndWait(save);
+        }
+        stamp = stampOf(file);
+        e = CACHE.get(path);
+        if (e != null && e.stamp == stamp) {
+            return lookup(e, offset);
         }
         request(file, path, stamp);
+        return null;
+    }
+
+    /**
+     * By range, not by exact offset: the caret that triggers a lookup can be anywhere on the
+     * name, and IntelliJ reports the click point rather than the token's first byte.
+     */
+    private static Sym lookup(Entry e, int offset) {
+        for (int d = 0; d <= 8; d++) {
+            Sym s = e.byOffset.get(offset - d);
+            if (s != null && s.covers(offset - d, offset)) {
+                return s;
+            }
+        }
         return null;
     }
 
