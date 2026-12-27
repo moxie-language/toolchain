@@ -5462,31 +5462,40 @@ func namedBasicConvPass(info *types.Info, file *ast.File) {
 	})
 }
 
-// mapSourceLines inserts a //line directive before each emitted function, naming the Moxie
-// file and line it was written at.
+// mapSourceLines inserts a //line directive before the first real statement of each emitted
+// function, naming the Moxie file and line it was written at.
 //
 // The program runs from the transpiled tree, so without this a stack trace, a panic or
 // runtime.Caller all name a path inside the build cache - .../work/<hash>/pkg/log.go - which is
 // not a file the reader wrote and not one they can open.
 //
-// The directive is spliced into the printed output rather than attached as a comment: the
-// printer renders a File node from its own comment list, and a comment at the declaration's
-// position is placed inside the signature where Go ignores it.
+// The directive sits at the first statement rather than at the declaration because the emitter
+// prepends a preamble - a nil-receiver guard is three lines - and a directive at the declaration
+// would report every statement in the function as three lines past its true line. Frames report
+// statements, so the statement is the position worth being exact about.
 func mapSourceLines(fset *token.FileSet, file *ast.File, src []byte) []byte {
-	type spot struct {
-		srcLine int
+	type funcSpot struct {
+		srcLine int // the first statement's source line
 	}
-	var spots []spot
+	var spots []funcSpot
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
-		if !ok || fd.Pos() == token.NoPos {
+		if !ok || fd.Body == nil || len(fd.Body.List) == 0 {
 			continue
 		}
-		p := fset.Position(fd.Pos())
-		if !strings.HasSuffix(p.Filename, ".mx") {
+		line := 0
+		for _, stmt := range fd.Body.List {
+			p := fset.Position(stmt.Pos())
+			if !strings.HasSuffix(p.Filename, ".mx") {
+				continue
+			}
+			line = p.Line
+			break
+		}
+		if line == 0 {
 			continue
 		}
-		spots = append(spots, spot{srcLine: p.Line})
+		spots = append(spots, funcSpot{srcLine: line})
 	}
 	if len(spots) == 0 {
 		return src
@@ -5495,10 +5504,35 @@ func mapSourceLines(fset *token.FileSet, file *ast.File, src []byte) []byte {
 	lines := strings.SplitAfter(string(src), "\n")
 	out := make([]string, 0, len(lines)+len(spots))
 	next := 0
+	pending := false // saw a "func " line, waiting for the body's first real line
+	guard := 0       // brace depth inside a skipped nil-receiver guard
 	for _, line := range lines {
-		if next < len(spots) && strings.HasPrefix(line, "func ") {
+		if pending {
+			trimmed := strings.TrimSpace(line)
+			if guard > 0 {
+				guard += strings.Count(line, "{") - strings.Count(line, "}")
+				out = append(out, line)
+				continue
+			}
+			if trimmed == "" {
+				out = append(out, line)
+				continue
+			}
+			if strings.HasPrefix(trimmed, "if ") && strings.Contains(trimmed, "== nil {") {
+				guard = strings.Count(line, "{") - strings.Count(line, "}")
+				out = append(out, line)
+				continue
+			}
 			out = append(out, "//line "+name+":"+strconv.Itoa(spots[next].srcLine)+"\n")
 			next++
+			pending = false
+			out = append(out, line)
+			continue
+		}
+		if next < len(spots) && strings.HasPrefix(line, "func ") {
+			pending = true
+			out = append(out, line)
+			continue
 		}
 		out = append(out, line)
 	}
