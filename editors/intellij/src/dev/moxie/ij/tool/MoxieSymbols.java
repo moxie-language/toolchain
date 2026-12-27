@@ -39,9 +39,14 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class MoxieSymbols {
 
     /** Where a name is declared, and what kind of declaration it is. */
-    public record Sym(String kind, String declPath, int declOffset, String name) {
+    public record Sym(String kind, String declPath, int declOffset, String name, int length) {
         public boolean isFunction() {
             return "func".equals(kind) || "method".equals(kind) || "fieldfunc".equals(kind);
+        }
+
+        /** True when this use occupies the offsets [start, start+length). */
+        public boolean covers(int start, int offset) {
+            return offset >= start && offset < start + Math.max(length, 1);
         }
     }
 
@@ -71,7 +76,15 @@ public final class MoxieSymbols {
         long stamp = stampOf(file);
         Entry e = CACHE.get(path);
         if (e != null && e.stamp == stamp) {
-            return e.byOffset.get(offset);
+            // By range, not by exact offset: the caret that triggers a lookup can be anywhere
+            // on the name, and IntelliJ reports the click point rather than the token start.
+            for (int d = 0; d <= 8; d++) {
+                Sym s = e.byOffset.get(offset - d);
+                if (s != null && s.covers(offset - d, offset)) {
+                    return s;
+                }
+            }
+            return null;
         }
         request(file, path, stamp);
         return null;
@@ -120,6 +133,7 @@ public final class MoxieSymbols {
                     return;
                 }
                 Map<Integer, Sym> parsed = parse(text.toString());
+                System.err.println("DBG-symbols " + path + " " + parsed.size() + " entries");
                 CACHE.put(path, new Entry(stamp, parsed));
                 VERSION.incrementAndGet();
                 restartAnnotators(file.getProject());
@@ -141,7 +155,9 @@ public final class MoxieSymbols {
             }
             try {
                 int offset = Integer.parseInt(f[0].trim());
-                out.put(offset, new Sym(f[2].trim(), f[3].trim(), Integer.parseInt(f[4].trim()), f[5].trim()));
+                int length = Integer.parseInt(f[1].trim());
+                out.put(offset, new Sym(f[2].trim(), f[3].trim(), Integer.parseInt(f[4].trim()),
+                        f[5].trim(), length));
             } catch (NumberFormatException ignored) {
                 // A line that is not a symbol is not an answer.
             }
