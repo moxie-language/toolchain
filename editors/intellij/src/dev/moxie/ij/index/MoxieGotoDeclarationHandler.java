@@ -31,6 +31,18 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
         if (at == null) {
             return null;
         }
+        // The caret at the end of a name sits on the NEXT token - `(` after `Foo(`, `;` after a
+        // field - so a click on the last character missed. Step back one offset when the leaf
+        // is not an identifier.
+        if (at.getNode() == null || at.getNode().getElementType() != dev.moxie.ij.lexer.MoxieTokens.IDENTIFIER) {
+            PsiElement within = offset > 0 ? file.findElementAt(offset - 1) : null;
+            if (within != null && within.getNode() != null
+                    && within.getNode().getElementType() == dev.moxie.ij.lexer.MoxieTokens.IDENTIFIER) {
+                at = within;
+            } else {
+                return null;
+            }
+        }
         Project project = file.getProject();
         MoxieResolver resolver = new MoxieResolver(MoxieSourceIndex.getInstance(project));
         MoxieDecl decl = resolver.resolve(at);

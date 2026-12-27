@@ -1,5 +1,9 @@
 package dev.moxie.ij.index;
 
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+
+import com.intellij.openapi.editor.Document;
+
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
@@ -114,30 +118,29 @@ public final class MoxieSourceIndex implements DumbAware {
         if (known != null) {
             return known;
         }
-        if (dir != null && pending.add(dir)) {
-            com.intellij.openapi.application.ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                Map<String, MoxieDecl> scanned = new HashMap<>();
-                File[] files = new File(dir).listFiles();
-                if (files != null) {
-                    for (File f : files) {
-                        if (!f.getName().endsWith(".mx")) {
-                            continue;
-                        }
-                        String text = read(f);
-                        if (text != null) {
-                            scan(f.getPath(), text, scanned);
-                        }
-                    }
-                }
-                byDir.put(dir, scanned);
-                TRACKER.bump();
-                restartDaemon();
-            });
+        if (dir == null) {
+            return java.util.Collections.emptyMap();
         }
-        return java.util.Collections.emptyMap();
+        // Scanned on the calling thread. A package directory is tens of files, so the scan is a
+        // few milliseconds - and answering "no declarations" while a background scan runs is
+        // exactly the inconsistency the user sees: the same click works the second time.
+        Map<String, MoxieDecl> scanned = new HashMap<>();
+        File[] files = new File(dir).listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (!f.getName().endsWith(".mx")) {
+                    continue;
+                }
+                String text = read(f);
+                if (text != null) {
+                    scan(f.getPath(), text, scanned);
+                }
+            }
+        }
+        byDir.put(dir, scanned);
+        return scanned;
     }
 
-    private final java.util.Set<String> pending = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** A pass is needed to paint what the scan just learned. */
     private void restartDaemon() {
@@ -257,7 +260,25 @@ public final class MoxieSourceIndex implements DumbAware {
         return roots;
     }
 
+    /**
+     * The text this index should read for a file: the editor's document when one is open,
+     * because that is the text the user is looking at and it may not be saved yet. Reading the
+     * disk instead makes a symbol invisible for as long as the file is unsaved, which reads as
+     * navigation that works sometimes.
+     */
     private static String read(File f) {
+        VirtualFile vf = LocalFileSystem.getInstance().findFileByPath(f.getPath());
+        if (vf != null) {
+            Document doc = FileDocumentManager.getInstance().getDocument(vf);
+            if (doc != null) {
+                return doc.getText();
+            }
+            try {
+                return new String(vf.contentsToByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+            } catch (java.io.IOException ignored) {
+                // fall through to the disk copy
+            }
+        }
         try {
             return new String(java.nio.file.Files.readAllBytes(f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
         } catch (java.io.IOException e) {
