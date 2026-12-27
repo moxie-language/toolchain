@@ -264,29 +264,24 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         return null;
     }
 
+    /**
+     * The MOXIEROOT to pass, or "" to pass none.
+     *
+     * <p>Only an explicit setting is honoured. The environment is NOT a source of truth here:
+     * an IDE inherits whatever launched it, and a launch environment can name a tree that was
+     * current months ago - which is exactly what happened. Such a tree still looks like a
+     * source root, so no marker check can tell it from the right one; it simply lacks the
+     * packages a program imports, and the checker then fails on a tree nobody chose.
+     *
+     * <p>The toolchain already records its own root (`moxie setroot` writes it), so with no
+     * setting the variable is left unset and the checker answers for itself.
+     */
     private static String moxieRoot(Project project) {
         MoxieSettings settings = MoxieSettings.getInstance();
         if (settings != null) {
             String root = settings.getState().moxieRoot;
             if (isSourceRoot(root)) {
                 return root;
-            }
-        }
-        String env = environmentValue("MOXIEROOT");
-        if (isSourceRoot(env)) {
-            return env;
-        }
-        // The toolchain writes its own root when `setroot` is used, and the project usually
-        // sits inside one. Either is a better answer than an environment value that no longer
-        // points at anything.
-        String configured = configuredRoot();
-        if (isSourceRoot(configured)) {
-            return configured;
-        }
-        if (project != null && project.getBasePath() != null) {
-            String near = sourceRootAbove(new File(project.getBasePath()));
-            if (near != null) {
-                return near;
             }
         }
         return "";
@@ -301,30 +296,7 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
     }
 
     /** The root the toolchain itself recorded, from `moxie setroot`. */
-    private static @Nullable String configuredRoot() {
-        String home = System.getProperty("user.home");
-        if (home == null) {
-            return null;
-        }
-        File f = new File(home, ".config/moxie/root");
-        if (!f.isFile()) {
-            return null;
-        }
-        try {
-            return java.nio.file.Files.readString(f.toPath()).trim();
-        } catch (Exception e) {
-            return null;
-        }
-    }
 
-    private static @Nullable String sourceRootAbove(File dir) {
-        for (File d = dir; d != null; d = d.getParentFile()) {
-            if (isSourceRoot(d.getPath())) {
-                return d.getPath();
-            }
-        }
-        return null;
-    }
 
     /**
      * A toolchain variable, from the environment or from the file the desktop sets it in.
