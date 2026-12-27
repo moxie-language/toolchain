@@ -277,8 +277,18 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 		if err := os.RemoveAll(workDir); err != nil {
 			fatal(err)
 		}
-		if err := mxtogo.Emit(p, workDir); err != nil {
+		// -a means "transpile everything again"; a package cache that served hits anyway
+		// would make the flag a no-op in the one case it exists for.
+		var pc *mxtogo.PackageCache
+		if !force {
+			pc = mxtogo.NewPackageCache(filepath.Join(cacheRoot, "pkg"), tool,
+				fmt.Sprintf("%s/%s/%s/%v/%v", target, goos, goarch, test, all))
+		}
+		if err := mxtogo.EmitWithCache(p, workDir, pc); err != nil {
 			fatal(err)
+		}
+		if pc != nil {
+			say(verbose, "mxtogo: %d packages from cache, %d emitted", pc.Restored, pc.Emitted)
 		}
 		in, rerr := mxtogo.Record(p, tool, absDir, target, goos, goarch, root, path, test, all)
 		if rerr != nil {

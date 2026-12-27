@@ -121,7 +121,12 @@ var nativeImports = map[string]string{
 }
 
 // Emit writes a Go module for the transpilable packages of the program.
-func Emit(p *Program, outDir string) error {
+func Emit(p *Program, outDir string) error { return EmitWithCache(p, outDir, nil) }
+
+// EmitWithCache is Emit, reusing already-emitted packages from pc. A cache hit for every
+// package costs a tree copy instead of a transpile; a cache hit for none costs one lookup per
+// package.
+func EmitWithCache(p *Program, outDir string, pc *PackageCache) error {
 	if err := os.MkdirAll(filepath.Join(outDir, "moxierun"), 0o755); err != nil {
 		return err
 	}
@@ -257,9 +262,11 @@ func Emit(p *Program, outDir string) error {
 	collectCustomParams(p, union)
 	written := make(map[string]bool)
 	for i, prog := range progs {
-		if err := emitProgram(prog, outDir, sets[i], union, written, i == 0); err != nil {
+		restored := map[string]bool{}
+		if err := emitProgram(prog, outDir, sets[i], union, written, i == 0, pc, restored); err != nil {
 			return err
 		}
+		pc.storeProgram(prog, outDir, restored)
 	}
 	return nil
 }
@@ -343,7 +350,7 @@ func writeTestRunner(p *Program, dir string) error {
 // program whose main package belongs at the output root and whose host entry
 // points are generated; extras are shim dependencies emitted under their own
 // import path.
-func emitProgram(p *Program, outDir string, emitted, union, written map[string]bool, primary bool) error {
+func emitProgram(p *Program, outDir string, emitted, union, written map[string]bool, primary bool, pc *PackageCache, restored map[string]bool) error {
 	rewriteImport := func(path string) (string, error) {
 		if native, ok := nativeImports[path]; ok {
 			return native, nil
@@ -390,6 +397,17 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 			dir = filepath.Join(outDir, filepath.FromSlash(pkgPath))
 		} else if !primary {
 			dir = filepath.Join(outDir, filepath.FromSlash(p.MainPath))
+		}
+		if pc != nil {
+			if k := pc.key(p, pkg); k != "" {
+				// Recorded either way: a dependent needs its dependency's address to
+				// compute its own, whether this package came from the cache or did not.
+				pc.Keys[pkg.ImportPath] = k
+				if pc.Restore(k, dir) {
+					restored[pkg.ImportPath] = true
+					continue
+				}
+			}
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
