@@ -116,10 +116,11 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         // Only a root that IS a source tree is passed on. A stale value in the environment -
         // an old install path the IDE inherited at launch - made every package fail to resolve
         // and the checker reported the toolchain, not the code.
-        String root = moxieRoot(project);
-        if (!root.isEmpty()) {
-            command.withEnvironment("MOXIEROOT", root);
-        }
+        // Always set, empty when there is no explicit setting. An inherited value is not a
+        // decision about this project, and leaving it in place is what made the checker load a
+        // tree nobody chose; an empty value reads as "unset" to the toolchain, which then uses
+        // its own recorded root.
+        command.withEnvironment("MOXIEROOT", moxieRoot(project));
         List<Diag> out = new ArrayList<>();
         try {
             OSProcessHandler handler = new OSProcessHandler(command);
