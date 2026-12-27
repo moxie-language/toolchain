@@ -259,6 +259,9 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	}
 
 	if !hit {
+		// A cold transpile of the standard library is minutes of silence, which is
+		// indistinguishable from a hang. Say what is happening.
+		fmt.Fprintf(os.Stderr, "mxtogo: transpiling %s\n", absDir)
 		p, lerr := load(absDir, goos, goarch, target, test)
 		if lerr != nil {
 			// `go test` on a package with nothing to run is a success, not an error, and a
@@ -331,6 +334,9 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	}
 	if (cmd == "run" || cmd == "test") && goos != "linux" && goos != "darwin" && goos != "windows" {
 		fatal(fmt.Errorf("mxtogo run: a %s/%s build cannot be executed here: use build and run it on its own host, or the wasm dev server", goos, goarch))
+	}
+	if !hit {
+		fmt.Fprintf(os.Stderr, "mxtogo: compiling %s\n", bin)
 	}
 	build := exec.Command(goTool, buildArgs...)
 	build.Dir = workDir
