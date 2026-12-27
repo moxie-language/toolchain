@@ -25,6 +25,12 @@ type PackageCache struct {
 	// Keys maps an import path to the address its emitted form is stored under. A package
 	// whose dependency has no key is not cached: it cannot be addressed.
 	Keys map[string]string
+	// dirs records where each package was emitted to. emitProgram decides that path - a
+	// tested package and an extra program's main are not at outDir/<import path> - so the
+	// address is paired with the directory the emitter actually used.
+	dirs map[string]string
+	// restored records the addresses that came from the cache.
+	restored map[string]bool
 	// Stored records the directories already written, so a package emitted twice in one
 	// build is copied once.
 	Stored map[string]bool
@@ -40,8 +46,10 @@ func NewPackageCache(dir, tool, salt string) *PackageCache {
 		Root:   dir,
 		Tool:   tool,
 		Salt:   salt,
-		Keys:   map[string]string{},
-		Stored: map[string]bool{},
+		Keys:     map[string]string{},
+		Stored:   map[string]bool{},
+		dirs:     map[string]string{},
+		restored: map[string]bool{},
 	}
 }
 
@@ -108,6 +116,7 @@ func (c *PackageCache) Restore(key, dir string) bool {
 		return false
 	}
 	c.Restored++
+	c.restored[key] = true
 	return true
 }
 
@@ -133,22 +142,14 @@ func (c *PackageCache) store(key, dir string) {
 	}
 }
 
-// storeProgram records every package of a program that was emitted rather than restored.
-func (c *PackageCache) storeProgram(p *Program, outDir string, restored map[string]bool) {
+// flush stores every package that was emitted rather than restored.
+func (c *PackageCache) flush() {
 	if c == nil {
 		return
 	}
-	for _, pkg := range p.Packages() {
-		if restored[pkg.ImportPath] {
+	for key, dir := range c.dirs {
+		if c.restored[key] {
 			continue
-		}
-		key := c.Keys[pkg.ImportPath]
-		if key == "" {
-			continue
-		}
-		dir := outDir
-		if pkg != p.Main {
-			dir = filepath.Join(outDir, filepath.FromSlash(pkg.ImportPath))
 		}
 		c.store(key, dir)
 		c.Emitted++

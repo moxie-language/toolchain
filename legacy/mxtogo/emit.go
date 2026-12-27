@@ -262,12 +262,13 @@ func EmitWithCache(p *Program, outDir string, pc *PackageCache) error {
 	collectCustomParams(p, union)
 	written := make(map[string]bool)
 	for i, prog := range progs {
-		restored := map[string]bool{}
-		if err := emitProgram(prog, outDir, sets[i], union, written, i == 0, pc, restored); err != nil {
+		if err := emitProgram(prog, outDir, sets[i], union, written, i == 0, pc); err != nil {
 			return err
 		}
-		pc.storeProgram(prog, outDir, restored)
 	}
+	// Stored once every package has been written: a package's directory is only complete
+	// when the program that owns it has finished.
+	pc.flush()
 	return nil
 }
 
@@ -350,7 +351,7 @@ func writeTestRunner(p *Program, dir string) error {
 // program whose main package belongs at the output root and whose host entry
 // points are generated; extras are shim dependencies emitted under their own
 // import path.
-func emitProgram(p *Program, outDir string, emitted, union, written map[string]bool, primary bool, pc *PackageCache, restored map[string]bool) error {
+func emitProgram(p *Program, outDir string, emitted, union, written map[string]bool, primary bool, pc *PackageCache) error {
 	rewriteImport := func(path string) (string, error) {
 		if native, ok := nativeImports[path]; ok {
 			return native, nil
@@ -404,9 +405,9 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 				// compute its own, whether this package came from the cache or did not.
 				pc.Keys[pkg.ImportPath] = k
 				if pc.Restore(k, dir) {
-					restored[pkg.ImportPath] = true
 					continue
 				}
+				pc.dirs[k] = dir
 			}
 		}
 		if err := os.MkdirAll(dir, 0o755); err != nil {
