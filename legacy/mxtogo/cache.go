@@ -18,11 +18,11 @@ package mxtogo
 // parse is needed to decide.
 
 import (
+	"io"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -214,11 +214,18 @@ func ToolFingerprint() string {
 	if err != nil {
 		return "unknown"
 	}
-	fi, err := os.Stat(exe)
+	f, err := os.Open(exe)
 	if err != nil {
 		return "unknown"
 	}
-	return fmt.Sprintf("%s:%d:%d", exe, fi.Size(), fi.ModTime().UnixNano())
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "unknown"
+	}
+	// The content, not the timestamps: installing the same binary again does not change what
+	// it emits, and a rebuild that did change it must invalidate everything.
+	return fmt.Sprintf("%s:%x", exe, h.Sum(nil)[:16])
 }
 
 // Scope names one build target: the program directory plus the flags that
