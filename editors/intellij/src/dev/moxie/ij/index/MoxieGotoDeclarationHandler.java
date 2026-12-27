@@ -46,19 +46,21 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
         Project project = file.getProject();
         // The compiler's own answer first: it covers members, locals and fields, where the
         // name index below can only answer for package-level names.
-        dev.moxie.ij.tool.MoxieSymbols.Sym sym = dev.moxie.ij.tool.MoxieSymbols.at(
-                file, at.getTextRange().getStartOffset(), at.getTextRange().getEndOffset());
+        dev.moxie.ij.tool.MoxieSymbols.Sym sym =
+                dev.moxie.ij.tool.MoxieSymbols.at(file, at.getTextRange().getStartOffset(), at.getText());
         if (sym != null && !"other".equals(sym.kind())) {
             VirtualFile declFile = LocalFileSystem.getInstance().findFileByPath(sym.declPath());
             if (declFile != null) {
-                PsiFile target = PsiManager.getInstance(project).findFile(declFile);
-                if (target != null) {
-                    PsiElement declaration = target.findElementAt(sym.declOffset());
+                PsiFile targetFile = PsiManager.getInstance(project).findFile(declFile);
+                if (targetFile != null) {
+                    PsiElement declaration = elementOnLine(targetFile, sym.declLine(), sym.name());
+                    System.err.println("DBG-goto " + at.getText() + " line "
+                            + (com.intellij.psi.PsiDocumentManager.getInstance(project)
+                                .getDocument(file).getLineNumber(at.getTextRange().getStartOffset()) + 1)
+                            + " -> symbols " + sym.kind() + " " + sym.name()
+                            + " " + sym.declPath() + ":" + sym.declLine()
+                            + " landed=" + (declaration == null ? "null" : declaration.getText()));
                     if (declaration != null) {
-                        System.err.println("DBG-goto " + at.getText() + "@"
-                                + at.getTextRange().getStartOffset() + ".." + at.getTextRange().getEndOffset()
-                                + " -> symbols " + sym.kind() + " " + sym.name() + " len=" + sym.length()
-                                + " " + sym.declPath() + "@" + sym.declOffset());
                         return new PsiElement[]{declaration};
                     }
                 }
@@ -89,5 +91,30 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
             return null;
         }
         return new PsiElement[]{declaration};
+    }
+
+    /** The identifier of this name on this line of a file, or null. */
+    private static PsiElement elementOnLine(PsiFile file, int line, String name) {
+        com.intellij.openapi.editor.Document doc =
+                com.intellij.psi.PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+        if (doc == null || line < 1 || line > doc.getLineCount() || name == null || name.isEmpty()) {
+            return null;
+        }
+        int start = doc.getLineStartOffset(line - 1);
+        int end = doc.getLineEndOffset(line - 1);
+        String text = doc.getText(new com.intellij.openapi.util.TextRange(start, end));
+        for (int idx = text.indexOf(name); idx >= 0; idx = text.indexOf(name, idx + 1)) {
+            int after = idx + name.length();
+            boolean leftOk = idx == 0 || !isIdentChar(text.charAt(idx - 1));
+            boolean rightOk = after >= text.length() || !isIdentChar(text.charAt(after));
+            if (leftOk && rightOk) {
+                return file.findElementAt(start + idx);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 }

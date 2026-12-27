@@ -448,8 +448,12 @@ func printSymbols(p *mxtogo.Program, onlyFile string, w io.Writer) error {
 				if use.Filename == "" || decl.Filename == "" {
 					return true
 				}
-				_, outErr = fmt.Fprintf(w, "%d\t%d\t%s\t%s\t%d\t%s\n",
-					use.Offset, len(id.Name), symbolKind(obj), decl.Filename, decl.Offset, obj.Name())
+				// Line and name, not byte offsets: the loader rewrites the
+				// source before parsing (a package binding becomes `var Name Type`), so
+				// every offset after a rewrite is displaced from the file the editor
+				// shows. Line numbers survive that, and the name is the identity.
+				_, outErr = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%d\t%s\n",
+					use.Line, id.Name, symbolKind(obj), decl.Filename, decl.Line, obj.Name())
 				return true
 			})
 			if outErr != nil {
