@@ -67,8 +67,19 @@ public final class MoxieSymbols {
     private MoxieSymbols() {
     }
 
-    /** The symbol at an offset, or null while it is being asked for. */
+    /** The symbol covering an offset, or null while it is being asked for. */
     public static @Nullable Sym at(PsiFile file, int offset) {
+        return at(file, offset, offset + 1);
+    }
+
+    /**
+     * The symbol whose use overlaps [start, end), or null while it is being asked for.
+     *
+     * <p>The overlap is what identifies a name. An offset alone does not: a caret sits between
+     * bytes as often as on one, and a one-byte name next to the one clicked is a perfectly
+     * plausible answer to an offset query - which is how `Chk` kept resolving to the local `l`.
+     */
+    public static @Nullable Sym at(PsiFile file, int start, int end) {
         String path = file.getVirtualFile() == null ? null : file.getVirtualFile().getPath();
         if (path == null || !path.endsWith(".mx")) {
             return null;
@@ -76,7 +87,7 @@ public final class MoxieSymbols {
         long stamp = stampOf(file);
         Entry e = CACHE.get(path);
         if (e != null && e.stamp == stamp) {
-            return lookup(e, offset);
+            return lookup(e, start, end);
         }
         schedule(file, path);
         return null;
@@ -163,14 +174,29 @@ public final class MoxieSymbols {
      * By range, not by exact offset: the caret that triggers a lookup can be anywhere on the
      * name, and IntelliJ reports the click point rather than the token's first byte.
      */
-    private static Sym lookup(Entry e, int offset) {
-        for (int d = 0; d <= 8; d++) {
-            Sym s = e.byOffset.get(offset - d);
-            if (s != null && s.covers(offset - d, offset)) {
-                return s;
+    private static Sym lookup(Entry e, int start, int end) {
+        Sym best = null;
+        int bestScore = 0;
+        int span = Math.max(end - start, 1);
+        for (int at = start - 8; at <= end; at++) {
+            Sym s = e.byOffset.get(at);
+            if (s == null) {
+                continue;
+            }
+            int len = Math.max(s.length(), 1);
+            int overlap = Math.min(end, at + len) - Math.max(start, at);
+            if (overlap <= 0) {
+                continue;
+            }
+            // A name that starts where the clicked token starts and is the same length IS the
+            // token; anything else is a neighbour that happens to overlap.
+            int score = overlap * 4 + (at == start ? 8 : 0) + (len == span ? 4 : 0);
+            if (score > bestScore) {
+                bestScore = score;
+                best = s;
             }
         }
-        return null;
+        return best;
     }
 
     /** Parses the tab-separated lines the command prints. */

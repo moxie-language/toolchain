@@ -410,8 +410,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         // The compiler answers this for every name - member, local, field or package
         // function - so it decides first. The resolver below stays as the fallback for the
         // moment before the symbol map for this file arrives.
-        dev.moxie.ij.tool.MoxieSymbols.Sym sym =
-                dev.moxie.ij.tool.MoxieSymbols.at(file, element.getTextRange().getStartOffset());
+        dev.moxie.ij.tool.MoxieSymbols.Sym sym = dev.moxie.ij.tool.MoxieSymbols.at(
+                file, element.getTextRange().getStartOffset(), element.getTextRange().getEndOffset());
         if (sym != null) {
             return sym.isFunction();
         }
