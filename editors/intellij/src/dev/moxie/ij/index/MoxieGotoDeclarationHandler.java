@@ -54,25 +54,16 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
                 PsiFile targetFile = PsiManager.getInstance(project).findFile(declFile);
                 if (targetFile != null) {
                     PsiElement declaration = elementOnLine(targetFile, sym.declLine(), sym.name());
-                    System.err.println("DBG-goto " + at.getText() + " line "
-                            + (com.intellij.psi.PsiDocumentManager.getInstance(project)
-                                .getDocument(file).getLineNumber(at.getTextRange().getStartOffset()) + 1)
-                            + " -> symbols " + sym.kind() + " " + sym.name()
-                            + " " + sym.declPath() + ":" + sym.declLine()
-                            + " landed=" + (declaration == null ? "null" : declaration.getText()));
                     if (declaration != null) {
                         return new PsiElement[]{declaration};
                     }
                 }
             }
         }
-        System.err.println("DBG-goto " + at.getText() + "@"
-                + at.getTextRange().getStartOffset() + ".." + at.getTextRange().getEndOffset()
-                + " -> no symbol; falling back to the name index");
+        // Nothing from the compiler: the name index answers package-level names.
         MoxieResolver resolver = new MoxieResolver(MoxieSourceIndex.getInstance(project));
         MoxieDecl decl = resolver.resolve(at);
         if (decl == null) {
-            System.err.println("DBG-goto " + at.getText() + "@" + offset + " -> unresolved");
             return null;
         }
         VirtualFile target = LocalFileSystem.getInstance().findFileByPath(decl.path);
@@ -84,9 +75,6 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
             return null;
         }
         PsiElement declaration = targetFile.findElementAt(decl.offset);
-        System.err.println("DBG-goto " + at.getText() + "@" + offset + " -> " + decl.kind + " "
-                + decl.path + "@" + decl.offset + " landed="
-                + (declaration == null ? "null" : "'" + declaration.getText() + "'"));
         if (declaration == null) {
             return null;
         }

@@ -155,7 +155,6 @@ public final class MoxieSymbols {
                 return;
             }
             Map<Long, Sym> parsed = parse(text.toString());
-            System.err.println("DBG-symbols " + path + " " + parsed.size() + " entries");
             CACHE.put(path, new Entry(stamp, parsed));
             VERSION.incrementAndGet();
             restartAnnotators(project);

@@ -616,8 +616,6 @@ public final class MoxieSourceIndex implements DumbAware {
             }
             qualifierIndex = built;
             TRACKER.bump();
-            System.err.println("DBG-index dirs=" + built.size() + " fmt=" + built.get("fmt")
-                    + " ms=" + (System.currentTimeMillis() - started));
             com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(() -> {
                 if (project != null) {
                     com.intellij.codeInsight.daemon.DaemonCodeAnalyzer analyzer =
