@@ -664,6 +664,16 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 					p.program.fset.Position(spec.Pos()), spec.Path.Value))
 			}
 		}
+		// Moxie requires a named result. Without the check an unnamed one is accepted and the
+		// first bare `return` in the body is reported as "not enough return values" - a
+		// message about the return rather than about the signature that made it impossible.
+		//
+		// User packages only, for now: src/runtime and its neighbours have not been brought
+		// into line, and rejecting the standard library would make the compiler unable to
+		// build itself over a rule it is being taught.
+		if userImportPath(p.ImportPath) {
+			fileErrs = append(fileErrs, unnamedResults(p.program.fset, f)...)
+		}
 		files = append(files, f)
 	}
 
@@ -1143,4 +1153,36 @@ func runtimeVersion() (major, minor int) {
 	v = v[:strings.IndexByte(v+"-", '-')]
 	fmt.Sscanf(v, "%d.%d", &major, &minor)
 	return major, minor
+}
+
+// unnamedResults reports every function declaration and function literal whose results are not
+// named. A result name is what a bare `return` assigns to, so the rule is not style: without a
+// name the body has nowhere to put the value.
+func unnamedResults(fset *token.FileSet, file *ast.File) []error {
+	var errs []error
+	check := func(ft *ast.FuncType, what string) {
+		if ft == nil || ft.Results == nil {
+			return
+		}
+		for _, field := range ft.Results.List {
+			if len(field.Names) > 0 {
+				continue
+			}
+			errs = append(errs, fmt.Errorf(
+				"%s: %s has an unnamed result: Moxie requires a named result, as in func() (n int32)",
+				fset.Position(field.Pos()), what))
+		}
+	}
+	for _, decl := range file.Decls {
+		if fd, ok := decl.(*ast.FuncDecl); ok {
+			check(fd.Type, "func "+fd.Name.Name)
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if fl, ok := n.(*ast.FuncLit); ok {
+			check(fl.Type, "function literal")
+		}
+		return true
+	})
+	return errs
 }

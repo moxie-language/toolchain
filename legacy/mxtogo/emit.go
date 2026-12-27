@@ -1723,6 +1723,7 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	if err := format.Node(&buf, fset, node); err != nil {
 		return err
 	}
+	out := mapSourceLines(fset, file, buf.Bytes())
 	base := filepath.Base(fset.Position(file.Pos()).Filename)
 	// Go treats a _test.go file as test-only and leaves it out of the build; a
 	// Moxie _test.mx file is ordinary source that the test mode merges into the
@@ -1732,7 +1733,7 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	} else {
 		base = strings.TrimSuffix(base, ".mx") + ".go"
 	}
-	return os.WriteFile(filepath.Join(outDir, base), buf.Bytes(), 0o644)
+	return os.WriteFile(filepath.Join(outDir, base), out, 0o644)
 }
 
 type emitter struct {
@@ -5440,4 +5441,47 @@ func namedBasicConvPass(info *types.Info, file *ast.File) {
 		}
 		return true
 	})
+}
+
+// mapSourceLines inserts a //line directive before each emitted function, naming the Moxie
+// file and line it was written at.
+//
+// The program runs from the transpiled tree, so without this a stack trace, a panic or
+// runtime.Caller all name a path inside the build cache - .../work/<hash>/pkg/log.go - which is
+// not a file the reader wrote and not one they can open.
+//
+// The directive is spliced into the printed output rather than attached as a comment: the
+// printer renders a File node from its own comment list, and a comment at the declaration's
+// position is placed inside the signature where Go ignores it.
+func mapSourceLines(fset *token.FileSet, file *ast.File, src []byte) []byte {
+	type spot struct {
+		srcLine int
+	}
+	var spots []spot
+	for _, decl := range file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Pos() == token.NoPos {
+			continue
+		}
+		p := fset.Position(fd.Pos())
+		if !strings.HasSuffix(p.Filename, ".mx") {
+			continue
+		}
+		spots = append(spots, spot{srcLine: p.Line})
+	}
+	if len(spots) == 0 {
+		return src
+	}
+	name := fset.Position(file.Pos()).Filename
+	lines := strings.SplitAfter(string(src), "\n")
+	out := make([]string, 0, len(lines)+len(spots))
+	next := 0
+	for _, line := range lines {
+		if next < len(spots) && strings.HasPrefix(line, "func ") {
+			out = append(out, "//line "+name+":"+strconv.Itoa(spots[next].srcLine)+"\n")
+			next++
+		}
+		out = append(out, line)
+	}
+	return []byte(strings.Join(out, ""))
 }
