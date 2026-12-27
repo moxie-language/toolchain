@@ -397,6 +397,18 @@ public final class MoxieSourceIndex implements DumbAware {
                     }
                     if (j < n && types.get(j) == MoxieTokens.IDENTIFIER && j + 0 < n) {
                         varTypes.putIfAbsent(texts.get(names.get(0)), texts.get(j));
+                    } else if (j < n && types.get(j) == MoxieTokens.ASSIGN) {
+                        // `Main = &Logger{}` names its type in the literal, not in the
+                        // declaration, and that is how a package binding is written here.
+                        int k = j + 1;
+                        while (k < n && (types.get(k) == MoxieTokens.AND || types.get(k) == MoxieTokens.MUL)) {
+                            k++;
+                        }
+                        if (k + 1 < n && types.get(k) == MoxieTokens.IDENTIFIER
+                                && (types.get(k + 1) == MoxieTokens.LBRACE
+                                    || types.get(k + 1) == MoxieTokens.LPAREN)) {
+                            varTypes.putIfAbsent(texts.get(names.get(0)), texts.get(k));
+                        }
                     }
                 }
                 i = Math.max(j, i + 1);

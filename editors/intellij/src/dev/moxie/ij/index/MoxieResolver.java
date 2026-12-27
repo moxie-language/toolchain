@@ -61,13 +61,18 @@ public final class MoxieResolver {
                 dir = index.dirForQualifier(qualifier.getText());
             }
             if (dir == null) {
-                // A member of a value. The type is not known here, so the package's own
-                // namespace is the only thing left to ask: a method declared in this package
-                // is what `l.SetLoggers` means, and the scanner records methods under their
-                // bare name. A field of that name would be answered too - the two cannot be
-                // told apart without the value's type - and a wrong answer that lands on a
-                // declaration of the same name in the same package is still better than no
-                // navigation at all.
+                // A member of a value. Its TYPE is the first thing to ask about: a field of a
+                // function type (`Chk` in a LevelPrinter) is declared as a type, and that
+                // declaration is the answer for both the name and its colour.
+                String memberType = memberType(element);
+                if (memberType != null) {
+                    MoxieDecl declared = findTypeInImports(file, memberType);
+                    if (declared != null) {
+                        return declared;
+                    }
+                }
+                // Otherwise the package's own namespace: a method declared here is what
+                // `l.SetLoggers` names, and the scanner records methods under their bare name.
                 return index.find(index.dirOf(file.getVirtualFile()), name);
             }
             return index.find(dir, name);
@@ -138,7 +143,7 @@ public final class MoxieResolver {
      * enclosing function and, failing that, scans the file text; without a cache that is
      * a full file scan per identifier, which is where the CPU went.
      */
-    private static @Nullable String localTypeCached(PsiElement element, String name) {
+    private @Nullable String localTypeCached(PsiElement element, String name) {
         PsiFile file = element.getContainingFile();
         if (file == null) {
             return null;
@@ -160,7 +165,7 @@ public final class MoxieResolver {
             com.intellij.psi.util.CachedValue<java.util.Map<String, String>>> LOCALS =
             com.intellij.openapi.util.Key.create("moxie.localTypes");
 
-    private static @Nullable String localType(PsiElement element, String name) {
+    private @Nullable String localType(PsiElement element, String name) {
         PsiFile file = element.getContainingFile();
         if (file == null) {
             return null;
@@ -213,19 +218,61 @@ public final class MoxieResolver {
         return localTypeFromAssignment(file, element, name);
     }
 
-    /** `l := &Log{}` inside a body: the declared type is the identifier after `&`. */
-    private static @Nullable String localTypeFromAssignment(PsiFile file, PsiElement element, String name) {
+    /**
+     * `l := <expr>` inside a body: the type that expression has, where the index can say.
+     *
+     * <p>The old form read the first identifier after `:=`, which is the type for `&Log{}` and
+     * is the *package* for `lol.Main.Check` - the assignment these accessor packages are built
+     * from. A chain is walked through the package's own variable types and the struct field
+     * types instead, so `l` is a `Check` and `l.F` is a `LevelPrinter`.
+     */
+    private @Nullable String localTypeFromAssignment(PsiFile file, PsiElement element, String name) {
         java.util.regex.Matcher m = ASSIGN_PATTERN
                 .computeIfAbsent(name, n -> java.util.regex.Pattern.compile(
-                        "\\b" + java.util.regex.Pattern.quote(n) + "\\s*:=\\s*(?:&|\\*)?\\s*"
-                                + "([A-Za-z_][A-Za-z0-9_]*)"))
+                        "\\b" + java.util.regex.Pattern.quote(n) + "\\s*:=\\s*([^\\n;]+)"))
                 .matcher(file.getText());
         while (m.find()) {
             if (m.start() < element.getTextRange().getStartOffset()) {
-                return m.group(1);
+                return typeOfExpr(file, m.group(1));
             }
         }
         return null;
+    }
+
+    /** The type of a small expression, or null when the index cannot say. */
+    private @Nullable String typeOfExpr(PsiFile file, String expr) {
+        String e = expr.trim();
+        while (e.startsWith("&") || e.startsWith("*")) {
+            e = e.substring(1).trim();
+        }
+        int brace = e.indexOf('{');
+        if (brace >= 0) {
+            return trailingIdent(e.substring(0, brace));
+        }
+        if (e.indexOf('(') >= 0) {
+            // A call: whatever it returns is a signature's business, not a name index's.
+            return null;
+        }
+        String[] parts = e.split("\\.");
+        int start = 0;
+        if (parts.length > 1 && importPathFor(file, parts[0]) != null) {
+            // A qualified name: the first segment is the package.
+            start = 1;
+        }
+        if (start >= parts.length) {
+            return null;
+        }
+        String t = index.varType(parts[start]);
+        for (int i = start + 1; i < parts.length && t != null; i++) {
+            t = index.fieldType(stripPointer(t), parts[i]);
+        }
+        return t;
+    }
+
+    private static @Nullable String trailingIdent(String text) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([A-Za-z_][A-Za-z0-9_]*)\\s*$").matcher(text.trim());
+        return m.find() ? m.group(1) : null;
     }
 
     /** The import path a qualifier names in this file, or null. */
@@ -304,5 +351,24 @@ public final class MoxieResolver {
         return t.isBlank()
                 || e.getNode().getElementType() == dev.moxie.ij.lexer.MoxieTokens.LINE_COMMENT
                 || e.getNode().getElementType() == dev.moxie.ij.lexer.MoxieTokens.BLOCK_COMMENT;
+    }
+
+    /** The declaration of a named type among this file's imports, or its own directory. */
+    private @Nullable MoxieDecl findTypeInImports(PsiFile file, String typeName) {
+        MoxieDecl local = index.find(index.dirOf(file.getVirtualFile()), typeName);
+        if (local != null) {
+            return local;
+        }
+        for (String[] spec : imports(file)) {
+            String dir = index.resolveImportPath(spec[1]);
+            if (dir == null) {
+                continue;
+            }
+            MoxieDecl found = index.find(dir, typeName);
+            if (found != null) {
+                return found;
+            }
+        }
+        return null;
     }
 }
