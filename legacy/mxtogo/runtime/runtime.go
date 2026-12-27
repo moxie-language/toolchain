@@ -202,8 +202,10 @@ func AsStringerUint64[T ~uint64 | ~uint | ~uintptr](v T) TextString {
 	return TextString(strconv.FormatUint(uint64(v), 10))
 }
 
-// moxieFloat is how Moxie's builtin float String() prints: a signed mantissa
-// with six decimals, and a signed three-digit exponent.
+// moxieFloat is how Moxie's builtin float String() prints: the shortest decimal that reads
+// back as the same value, which is what Go's own %v does. Six fixed decimals and a forced
+// exponent is the C printf convention, and it turns 3.14 into 3.140000e+00 - a value the
+// reader has to decode and a representation the language never asked for.
 func moxieFloat(f float64, bits int) string {
 	switch {
 	case math.IsNaN(f):
@@ -213,24 +215,7 @@ func moxieFloat(f float64, bits int) string {
 	case math.IsInf(f, -1):
 		return "-Inf"
 	}
-	s := strconv.FormatFloat(f, 'e', 6, bits)
-	if s[0] != '-' {
-		s = "+" + s
-	}
-	i := strings.IndexByte(s, 'e')
-	if i < 0 {
-		return s
-	}
-	mant, exp := s[:i], s[i+1:]
-	sign := "+"
-	if exp[0] == '+' || exp[0] == '-' {
-		sign = exp[:1]
-		exp = exp[1:]
-	}
-	for len(exp) < 3 {
-		exp = "0" + exp
-	}
-	return mant + "e" + sign + exp
+	return strconv.FormatFloat(f, 'g', -1, bits)
 }
 
 func AsStringerFloat32[T ~float32](v T) TextString {
