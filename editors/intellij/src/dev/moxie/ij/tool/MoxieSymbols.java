@@ -78,28 +78,85 @@ public final class MoxieSymbols {
         if (e != null && e.stamp == stamp) {
             return lookup(e, offset);
         }
-        // The compiler reads the file on disk, so an unsaved buffer would answer with offsets
-        // from the previous save - names resolving to whatever used to be at those bytes, which
-        // is how `Chk` resolved to the local `l` and the caret jumped into the same file. Save
-        // first, then the two views of the file agree.
-        Runnable save = () -> {
+        schedule(file, path);
+        return null;
+    }
+
+    /** A counter that changes when a map arrives, so callers can re-annotate. */
+    public static int version() {
+        return VERSION.get();
+    }
+
+    private static long stampOf(PsiFile file) {
+        Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+        return doc == null ? -1 : doc.getModificationStamp();
+    }
+
+    /**
+     * Queues a build of this file's map.
+     *
+     * <p>The caller is inside a read action - annotators run in one - so nothing here may ask
+     * the platform to wait. The save happens on the EDT, where it is legal and where the
+     * document is single-writer; the command then runs on a pooled thread.
+     */
+    private static void schedule(PsiFile file, String path) {
+        if (RUNNING.putIfAbsent(path, Boolean.TRUE) != null) {
+            return;
+        }
+        ApplicationManager.getApplication().invokeLater(() -> {
             Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
             if (doc != null) {
+                // The compiler reads the disk. An unsaved buffer would answer in the previous
+                // save's coordinates, which resolves names to whatever used to be at those
+                // bytes.
                 FileDocumentManager.getInstance().saveDocument(doc);
             }
-        };
-        if (ApplicationManager.getApplication().isDispatchThread()) {
-            save.run();
-        } else {
-            ApplicationManager.getApplication().invokeAndWait(save);
+            long stamp = stampOf(file);
+            Entry cached = CACHE.get(path);
+            if (cached != null && cached.stamp == stamp) {
+                RUNNING.remove(path);
+                return;
+            }
+            String binary = MoxieTool.binary(file.getProject());
+            File dir = new File(path).getParentFile();
+            if (binary == null || dir == null) {
+                RUNNING.remove(path);
+                return;
+            }
+            GeneralCommandLine command = new GeneralCommandLine(binary, "symbols", "-file", path, ".");
+            command.setWorkDirectory(dir.getAbsolutePath());
+            MoxieTool.applyEnvironment(command);
+            Project project = file.getProject();
+            ApplicationManager.getApplication().executeOnPooledThread(
+                    () -> run(project, path, stamp, command));
+        });
+    }
+
+    private static void run(@Nullable Project project, String path, long stamp, GeneralCommandLine command) {
+        try {
+            OSProcessHandler handler = new OSProcessHandler(command);
+            StringBuilder text = new StringBuilder();
+            handler.addProcessListener(new ProcessListener() {
+                @Override
+                public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
+                    text.append(event.getText());
+                }
+            });
+            handler.startNotify();
+            if (!handler.waitFor(60000)) {
+                handler.destroyProcess();
+                return;
+            }
+            Map<Integer, Sym> parsed = parse(text.toString());
+            System.err.println("DBG-symbols " + path + " " + parsed.size() + " entries");
+            CACHE.put(path, new Entry(stamp, parsed));
+            VERSION.incrementAndGet();
+            restartAnnotators(project);
+        } catch (Exception ignored) {
+            // A toolchain that cannot answer leaves the caller to its fallback.
+        } finally {
+            RUNNING.remove(path);
         }
-        stamp = stampOf(file);
-        e = CACHE.get(path);
-        if (e != null && e.stamp == stamp) {
-            return lookup(e, offset);
-        }
-        request(file, path, stamp);
-        return null;
     }
 
     /**
@@ -114,61 +171,6 @@ public final class MoxieSymbols {
             }
         }
         return null;
-    }
-
-    /** A counter that changes when a map arrives, so callers can re-annotate. */
-    public static int version() {
-        return VERSION.get();
-    }
-
-    private static long stampOf(PsiFile file) {
-        Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
-        return doc == null ? -1 : doc.getModificationStamp();
-    }
-
-    private static void request(PsiFile file, String path, long stamp) {
-        if (RUNNING.putIfAbsent(path, Boolean.TRUE) != null) {
-            return;
-        }
-        String binary = MoxieTool.binary(file.getProject());
-        if (binary == null) {
-            RUNNING.remove(path);
-            return;
-        }
-        File dir = new File(path).getParentFile();
-        if (dir == null) {
-            RUNNING.remove(path);
-            return;
-        }
-        GeneralCommandLine command = new GeneralCommandLine(binary, "symbols", "-file", path, ".");
-        command.setWorkDirectory(dir.getAbsolutePath());
-        MoxieTool.applyEnvironment(command);
-        ApplicationManager.getApplication().executeOnPooledThread(() -> {
-            try {
-                OSProcessHandler handler = new OSProcessHandler(command);
-                StringBuilder text = new StringBuilder();
-                handler.addProcessListener(new ProcessListener() {
-                    @Override
-                    public void onTextAvailable(@NotNull ProcessEvent event, @NotNull Key outputType) {
-                        text.append(event.getText());
-                    }
-                });
-                handler.startNotify();
-                if (!handler.waitFor(60000)) {
-                    handler.destroyProcess();
-                    return;
-                }
-                Map<Integer, Sym> parsed = parse(text.toString());
-                System.err.println("DBG-symbols " + path + " " + parsed.size() + " entries");
-                CACHE.put(path, new Entry(stamp, parsed));
-                VERSION.incrementAndGet();
-                restartAnnotators(file.getProject());
-            } catch (Exception ignored) {
-                // A toolchain that cannot answer leaves the caller to its fallback.
-            } finally {
-                RUNNING.remove(path);
-            }
-        });
     }
 
     /** Parses the tab-separated lines the command prints. */
