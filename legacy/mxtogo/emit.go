@@ -688,7 +688,20 @@ func emittedPackages(p *Program) map[string]bool {
 		}
 		return set
 	}
-	mod := p.Main.Module.Path
+	// The module is the one the TESTED package belongs to. In test mode p.Main is the
+	// generated test main, which has no module of its own, so reading the module from it
+	// excluded every package of the project under test: `import ".../pkg/lol/chk": no emitted
+	// package and no native shim`.
+	owner := p.Main
+	if p.Test && p.TestDir != "" {
+		for _, pkg := range p.Packages() {
+			if pkg.Dir == p.TestDir {
+				owner = pkg
+				break
+			}
+		}
+	}
+	mod := owner.Module.Path
 	for _, pkg := range p.Packages() {
 		path := pkg.ImportPath
 		if pkg == p.Main {
@@ -1365,6 +1378,10 @@ func (em *emitter) fixInterfaceValues(file *ast.File, info *types.Info) {
 			// Every Moxie type has a String, composites included, and fmt takes Stringers.
 			// The generated Go has no method on a slice or a map, so the value is wrapped in
 			// the runtime renderer that walks it.
+			if multiValueExpr(e, em.info) {
+				// Several results, not one value: t.Log(f()) is Go's expansion of the tuple.
+				return e
+			}
 			if w := compositeStringer(em.runSel, e, at); w != nil {
 				return w
 			}
@@ -1687,9 +1704,13 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	// visible to a pass that runs after it, so these follow the walk - once per file. They
 	// were inside the callback above, so each ran on every node while the outer walk was
 	// still going: quadratic, and on a comparison whose type it kept re-wrapping, endless.
+	// Order matters, and once each is not enough on its own: the range pass synthesises
+	// assignments whose operand needs converting, so the conversion pass runs after it. Each
+	// pass is idempotent, so running the pair twice costs little and catches what the other
+	// introduced.
+	namedBasicRange(info, file)
 	namedBasicConvPass(info, file)
 	namedBasicCompare(info, file)
-	namedBasicRange(info, file)
 	wrapStringerElements(info, file)
 	node, ok := res.(*ast.File)
 	if !ok {
@@ -2094,6 +2115,12 @@ func (e *emitter) typeParamCompare(c *astutil.Cursor, n *ast.BinaryExpr) bool {
 // string, so a Go string such as the result of Error() or String() needs the
 // conversion at the boundary.
 func (e *emitter) textArgs(n *ast.CallExpr) {
+	// `t.Log(f())` where f returns several values is Go's expansion, not one argument that
+	// needs converting: wrapping it in AsStringer* turned a call with three results into a call
+	// with three arguments, and the wrapper takes one.
+	if multiValueArg(n, e.info) {
+		return
+	}
 	var obj types.Object
 	switch fn := callFun(n.Fun).(type) {
 	case *ast.Ident:
@@ -2198,7 +2225,7 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 								e.usesRun = true
 							}
 						}
-						if w := compositeStringer(e.runSel, a, at); w != nil {
+						if w := e.stringerWrap(a, at); w != nil {
 							n.Args[i] = w
 							e.usesRun = true
 						}
@@ -2238,7 +2265,7 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 				continue
 			}
 			if m := iface.Method(0); m.Name() == "String" && m.Type().(*types.Signature).Params().Len() == 0 {
-				if w := compositeStringer(e.runSel, a, at); w != nil {
+				if w := e.stringerWrap(a, at); w != nil {
 					n.Args[i] = w
 					e.usesRun = true
 					continue
@@ -2674,7 +2701,7 @@ func (e *emitter) numericArgs(n *ast.CallExpr) {
 								e.usesRun = true
 							}
 						}
-						if w := compositeStringer(e.runSel, a, at); w != nil {
+						if w := e.stringerWrap(a, at); w != nil {
 							n.Args[i] = w
 							e.usesRun = true
 						}
@@ -4517,11 +4544,11 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		// never has to know which of its values are long. Go's variadic call
 		// cannot mix the two, so a call that does is folded into one call per
 		// argument: Push(Push(s, a), b...).
-		dest := e.info.TypeOf(n.Args[0])
+		dest := exprTypeOf(n.Args[0], e.info)
 		spread := make([]bool, len(n.Args))
 		anySpread := false
 		for i := 1; i < len(n.Args); i++ {
-			t := e.info.TypeOf(n.Args[i])
+			t := exprTypeOf(n.Args[i], e.info)
 			if dest != nil && t != nil && types.AssignableTo(t, dest) {
 				spread[i] = true
 				anySpread = true
@@ -5201,7 +5228,7 @@ func (e *emitter) wrapFmtComposites(n *ast.CallExpr) {
 		default:
 			continue
 		}
-		if w := compositeStringer(e.runSel, n.Args[i], at); w != nil {
+		if w := e.stringerWrap(n.Args[i], at); w != nil {
 			n.Args[i] = w
 			e.usesRun = true
 		}
@@ -5294,6 +5321,12 @@ func namedBasicConv(info *types.Info, e ast.Expr, want types.Type, curPkg string
 		return e
 	}
 	got := info.TypeOf(e)
+	if got == nil {
+		// A node the range pass synthesised is not in the type information, so ask the
+		// expression: `int32(x)` has type int32 whatever x is. Without this a converted
+		// range key was invisible here and the assignment kept its int32.
+		got = conversionType(e)
+	}
 	if got == nil || types.Identical(got, want) {
 		return e
 	}
@@ -5575,4 +5608,65 @@ func mapSourceLines(fset *token.FileSet, file *ast.File, src []byte) []byte {
 		out = append(out, line)
 	}
 	return []byte(strings.Join(out, ""))
+}
+
+// conversionType names the type of a conversion expression the emitter synthesised.
+//
+// The type information covers the source, not the nodes the emitter builds, so a pass that
+// looks at a rewritten expression by type has to be able to read the conversion the previous
+// pass wrote.
+func conversionType(e ast.Expr) types.Type {
+	call, ok := e.(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 {
+		return nil
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok {
+		return nil
+	}
+	tn, ok := types.Universe.Lookup(id.Name).(*types.TypeName)
+	if !ok {
+		return nil
+	}
+	return tn.Type()
+}
+
+// multiValueArg reports whether a call's single argument expands to more than one value.
+func multiValueArg(n *ast.CallExpr, info *types.Info) bool {
+	if len(n.Args) != 1 {
+		return false
+	}
+	call, ok := n.Args[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sig, ok := info.TypeOf(call.Fun).(*types.Signature)
+	if !ok {
+		return false
+	}
+	return sig.Results().Len() > 1
+}
+
+// stringerWrap is compositeStringer with one exclusion: an expression that expands to several
+// values is not one value to render. `t.Log(f())` with three results is Go's expansion of the
+// result tuple, and wrapping it produced "too many arguments in call to
+// moxierun.AsStringerAny".
+func (e *emitter) stringerWrap(a ast.Expr, at types.Type) ast.Expr {
+	if multiValueExpr(a, e.info) {
+		return nil
+	}
+	return compositeStringer(e.runSel, a, at)
+}
+
+// multiValueExpr reports whether an expression is a call with more than one result.
+func multiValueExpr(e ast.Expr, info *types.Info) bool {
+	call, ok := e.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sig, ok := info.TypeOf(call.Fun).(*types.Signature)
+	if !ok {
+		return false
+	}
+	return sig.Results().Len() > 1
 }
