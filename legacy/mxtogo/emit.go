@@ -1671,13 +1671,6 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 		}
 		return true
 	}, func(c *astutil.Cursor) bool {
-
-	// Statements the rewrite generated (range lowering, statement-form mutations) are only
-	// visible to a pass that runs after it, so these follow the walk.
-	namedBasicConvPass(info, file)
-	namedBasicCompare(info, file)
-	namedBasicRange(info, file)
-	wrapStringerElements(info, file)
 		e.rewrite(c)
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl, *ast.FuncLit:
@@ -1690,6 +1683,14 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	if len(e.errs) > 0 {
 		return errors.New(strings.Join(e.errs, "; "))
 	}
+	// Statements the rewrite generated (range lowering, statement-form mutations) are only
+	// visible to a pass that runs after it, so these follow the walk - once per file. They
+	// were inside the callback above, so each ran on every node while the outer walk was
+	// still going: quadratic, and on a comparison whose type it kept re-wrapping, endless.
+	namedBasicConvPass(info, file)
+	namedBasicCompare(info, file)
+	namedBasicRange(info, file)
+	wrapStringerElements(info, file)
 	node, ok := res.(*ast.File)
 	if !ok {
 		return errors.New("rewrite did not produce a file")
