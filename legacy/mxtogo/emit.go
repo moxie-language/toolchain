@@ -4198,7 +4198,10 @@ func (e *emitter) rangeStmt(c *astutil.Cursor, n *ast.RangeStmt) {
 	if t == nil {
 		return
 	}
-	if isSliceLike(t) {
+	// A string is a []byte, so its range index is Moxie's int32 just as a slice's is. Without
+	// this the loop kept Go's int and the body's comparisons against int32(len(...)) failed at
+	// build time - in code the checker had already accepted.
+	if isSliceLike(t) || isStringLike(t) {
 		e.indexRange(c, n)
 		return
 	}
@@ -5783,4 +5786,10 @@ func (e *emitter) renderArg(ex ast.Expr, at types.Type) ast.Expr {
 		return w
 	}
 	return ex
+}
+
+// isStringLike reports a string or a named type over one.
+func isStringLike(t types.Type) (yes bool) {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
 }
