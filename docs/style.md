@@ -131,6 +131,10 @@ Trailing `//` comments after statements are also vertically aligned within a
 contiguous block. A single blank line continues the block; a double blank line
 resets alignment.
 
+Imports are sorted by their path, never by the alias: a blank line still
+separates the standard library from the module's own packages, and the sort runs
+within each such group. A comment written against an import travels with it.
+
 A paragraph in a comment is a run of lines that each carry exactly one space
 after the `//` and then a non-space character. The formatter joins those lines
 and rewraps them to the margin. A line carrying a second space after the `//`

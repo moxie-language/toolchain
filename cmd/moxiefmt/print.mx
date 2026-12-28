@@ -510,6 +510,10 @@ func (p *printer) decls(list []syntax.Decl) {
 }
 
 func (p *printer) declGroup(list []syntax.Decl) {
+	if list[0].KindOf() == syntax.DeclImport {
+		p.importGroup(list)
+		return
+	}
 	g := groupOf(list[0])
 	// What precedes the opening paren is outside the group; comments after it
 	// are inside, and are flushed once the keyword has been printed.
@@ -1197,4 +1201,151 @@ func (p *printer) fieldList(
 	}
 	p.indent--
 	p.indentTo(p.indent)
+}
+
+// importEntry is one import spec with the comments that travel with it.
+type importEntry struct {
+	spec  syntax.Decl
+	path  []byte
+	lead  []*syntax.Comment
+	trail *syntax.Comment
+	line  uint32
+	run   int32
+}
+
+// importGroup prints an import block sorted by path.
+//
+// The sort key is the path literal, never the alias: an aliased import is where the name the
+// package chose would collide, so ordering by the alias would order by a name the path does not
+// have. A blank line separates groups in an import block - the standard library above, the
+// module's own packages below - and the sort runs within each group, so that structure survives.
+//
+// A comment travels with the spec it was written against, because sorting by path while leaving
+// comments in place would move each comment to whatever import took its line.
+func (p *printer) importGroup(list []syntax.Decl) {
+	g := groupOf(list[0])
+	if g != nil && g.Start.IsKnown() { p.before(g.Start) }
+	p.out([]byte("import ("))
+	p.newline()
+	p.indent++
+	entries := p.importEntries(list, g)
+	// Sort within each run of specs separated by a blank line. The runs are sorted IN PLACE:
+	// a sub-slice is a copy in this language, so sorting entries[from:to] would have sorted
+	// nothing at all.
+	from := int32(0)
+	for i := int32(1); i <= int32(len(entries)); i++ {
+		if i < int32(len(entries)) && entries[i].run == entries[from].run { continue }
+		sortImportRun(entries, from, i)
+		from = i
+	}
+	var lastRun int32
+	for i := int32(0); i < int32(len(entries)); i++ {
+		e := entries[i]
+		if i > 0 && e.run != lastRun { p.newline() }
+		lastRun = e.run
+		p.emitCommentList(e.lead, p.indent)
+		p.indentTo(p.indent)
+		p.spec(e.spec)
+		if e.trail != nil {
+			p.out([]byte{' '})
+			p.out(e.trail.Text)
+		}
+		p.newline()
+	}
+	p.indent--
+	p.indentTo(p.indent)
+	p.out([]byte{')'})
+	p.newline()
+}
+
+// importEntries pairs each spec with the comments in the group, in source order.
+func (p *printer) importEntries(list []syntax.Decl, g *syntax.Group) (out []importEntry) {
+	var gc []*syntax.Comment
+	for p.next < int32(len(p.comments)) {
+		c := p.comments[p.next]
+		if g != nil && g.End.IsKnown() && later(c.Slash, g.End) { break }
+		if g != nil && g.Start.IsKnown() && !later(c.Slash, g.Start) {
+			p.next++
+			continue
+		}
+		gc = push(gc, c)
+		p.next++
+	}
+	used := int32(0)
+	var run int32
+	// A run is broken by a BLANK line in the source, and a comment line is not one. Measuring the
+	// gap between two specs alone put a second blank line above a spec whose comment now sat
+	// between them, so the pass was not a fixed point.
+	lastLine := uint32(0)
+	seen := false
+	for i := int32(0); i < int32(len(list)); i++ {
+		v, _ := syntax.AsImportDecl(list[i])
+		e := importEntry{spec: list[i], line: list[i].Pos().Line()}
+		if v.Path != nil { e.path = []byte(v.Path.Value) }
+		for used < int32(len(gc)) && gc[used].Slash.Line() < e.line {
+			if seen && gc[used].Slash.Line() > lastLine + 1 { run++ }
+			seen = true
+			lastLine = gc[used].Slash.Line()
+			e.lead = push(e.lead, gc[used])
+			used++
+		}
+		if seen && e.line > lastLine + 1 { run++ }
+		seen = true
+		lastLine = e.line
+		e.run = run
+		if used < int32(len(gc)) && gc[used].Slash.Line() == e.line {
+			e.trail = gc[used]
+			used++
+		}
+		out = push(out, e)
+	}
+	// Anything left is inside the group and after the last spec.
+	for used < int32(len(gc)) {
+		p.emitCommentList([]*syntax.Comment{gc[used]}, p.indent)
+		used++
+	}
+	return out
+}
+
+// emitCommentList prints comments that are already selected, without moving the file's cursor.
+func (p *printer) emitCommentList(cs []*syntax.Comment, indent int32) {
+	if len(cs) == 0 { return }
+	savedComments := p.comments
+	savedNext := p.next
+	p.comments = cs
+	p.next = 0
+	for p.next < int32(len(p.comments)) {
+		p.emitCommentRun(indent, p.comments[p.next].Slash)
+	}
+	p.comments = savedComments
+	p.next = savedNext
+}
+
+// sortImportRun sorts the entries between from and to by path, stably, so two imports of the
+// same path keep their relative order. It sorts the caller's slice in place.
+func sortImportRun(e []importEntry, from, to int32) {
+	for i := from + 1; i < to; i++ {
+		x := e[i]
+		j := i - 1
+		for j >= from && comparePath(e[j].path, x.path) > 0 {
+			e[j + 1] = e[j]
+			j--
+		}
+		e[j + 1] = x
+	}
+}
+
+// comparePath orders two import paths byte-wise, the order a sorted list is read in.
+func comparePath(a, b []byte) (r int32) {
+	n := len(a)
+	if len(b) < n { n = len(b) }
+	for i := int32(0); i < int32(n); i++ {
+		if a[i] != b[i] {
+			if a[i] < b[i] { return -1 }
+			return 1
+		}
+	}
+	if len(a) < len(b) { return -1 }
+	if len(a) > len(b) { return 1 }
+	return 0
 }
