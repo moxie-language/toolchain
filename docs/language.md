@@ -265,8 +265,9 @@ combined := sliceA | sliceB
 
 The `...` token is valid in variadic parameter declarations
 (`func f(args ...T)`) and in variadic call sites (`f(slice...)`).
-`append` does not exist in any spelling - use `push(s, v...)` for element
-insertion and `a | b` for slice concatenation. The name is not predeclared and
+`append` does not exist in any spelling - `push(s, v)` inserts elements and
+`push(s, xs)` inserts a whole slice, with no `...` at the call site, and
+`a | b` concatenates slices. The name is not predeclared and
 the compiler carries no append code path: the internal alias it once lowered to
 (`__moxie_append`) is gone, so neither name resolves.
 
@@ -1440,7 +1441,7 @@ cleanup:
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `push` | `push(s []T, elems ...T)` | Appends elements; grows when capacity is short (lazy-init floor 4, then doubling). The abandoned backing stays in the arena that allocated it. Store-back is implicit. |
+| `push` | `push(s []T, xs ...)` | Appends: each argument is either one element of `[]T` or a whole `[]T`, and both mean append - no `...` is written at the call site. Grows when capacity is short (lazy-init floor 4, then doubling). The abandoned backing stays in the arena that allocated it. Store-back is implicit. |
 | `put` | `put(s []T, elems ...T)` | Stores at `len(s)` and advances the length. Never allocates: panics when the capacity cannot hold the elements. Statement, like `push`. |
 | `pop` | `pop(s []T) T`, `pop(s []T, elems ...T)` | **Function**: returns the element it removes and shortens the slice by one (`v := pop(s)`). The statement form discards the value. `pop(s, elems...)` removes `len(elems)` elements and returns nothing. Panics on an empty slice. Store-back is implicit. |
 | `resize` | `resize(s []T, n int32)` | Sets the slice length to n. Panics if n > cap or n < 0. Store-back is implicit. |
@@ -1485,6 +1486,18 @@ element insertion - into one call with unpredictable behavior:
 - **Insertion** is `push(s, v1, v2, ...)` - stores elements into the capacity
   that is there. The compiler emits the store-back to `s` implicitly (like
   `i++` modifies `i`).
+- **Each argument is one element or one whole slice, and the destination
+  decides which.** `push(s, v)` appends the value, `push(s, xs)` appends every
+  element of `xs`, and one call may mix them: `push(b, '"', k)` appends the
+  byte `'"'` and then all of `k`. Nothing at the call site says which is which,
+  because nothing needs to: an argument is a slice when it is assignable to the
+  destination's type and an element otherwise, and the two cannot be confused -
+  an element of `[]T` is never assignable to `[]T`. A string is a `[]byte`, so
+  the same rule gives `push(b, "abc")` and `push(b, 'x', tail)` on text.
+  `push(s, xs...)` is still accepted for code written before the rule, but it
+  is no longer needed: Go's `append` needs the ellipsis because its variadic
+  call has to pick one interpretation at the call site, and here the language
+  picks it per argument.
 - **Overflow grows, and growth is charged to the arena.** Pushing past the
   capacity doubles it and copies the elements, so a push loop into a slice
   never presized enters the growth regime; every abandoned backing stays live

@@ -4512,12 +4512,51 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 			}
 			return
 		}
-		n.Fun = e.runSel("Push")
+		// Each argument is EITHER one element OR a whole slice of the same type:
+		// `push(b, '"', k)` appends a byte and then every byte of k, and there is
+		// no ellipsis to write. The destination decides per argument, so a caller
+		// never has to know which of its values are long. Go's variadic call
+		// cannot mix the two, so a call that does is folded into one call per
+		// argument: Push(Push(s, a), b...).
+		dest := e.info.TypeOf(n.Args[0])
+		spread := make([]bool, len(n.Args))
+		anySpread := false
 		for i := 1; i < len(n.Args); i++ {
-			n.Args[i] = e.asBytes(n.Args[i])
-			n.Args[i] = e.toByteElem(n.Args[0], n.Args[i])
+			t := e.info.TypeOf(n.Args[i])
+			if dest != nil && t != nil && types.AssignableTo(t, dest) {
+				spread[i] = true
+				anySpread = true
+			}
 		}
-		e.interfaceElements(n, 0)
+		if !anySpread {
+			n.Fun = e.runSel("Push")
+			for i := 1; i < len(n.Args); i++ {
+				n.Args[i] = e.asBytes(n.Args[i])
+				n.Args[i] = e.toByteElem(n.Args[0], n.Args[i])
+			}
+			e.interfaceElements(n, 0)
+			break
+		}
+		var acc ast.Expr = n.Args[0]
+		for i := 1; i < len(n.Args); i++ {
+			arg := e.asBytes(n.Args[i])
+			if !spread[i] {
+				arg = e.toByteElem(n.Args[0], arg)
+			}
+			call := &ast.CallExpr{Fun: e.runSel("Push"), Args: []ast.Expr{acc, arg}}
+			if spread[i] {
+				// The argument may have been replaced by a converted node with no
+				// position, and go/printer only writes "..." when Ellipsis is valid.
+				call.Ellipsis = n.Lparen
+				if !call.Ellipsis.IsValid() {
+					call.Ellipsis = token.Pos(1)
+				}
+			}
+			acc = call
+		}
+		e.usesRun = true
+		c.Replace(acc)
+		return
 	case "put":
 		n.Fun = e.runSel("Put")
 		for i := 2; i < len(n.Args); i++ {

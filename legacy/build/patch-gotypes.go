@@ -86,7 +86,6 @@ func main() {
 	patchPtrRecvMethodSet(dstDir)
 	patchArrayCapNegative(dstDir)
 	patchRangeIndexType(dstDir)
-	patchPushStringElement(dstDir)
 	patchNamedTypeAssignability(dstDir)
 	patchCompositeStringerAssignable(dstDir)
 	patchChanFrameBudget(dstDir)
@@ -582,25 +581,36 @@ func patchMoxieSliceBuiltins(dir string) {
 			return
 		}
 		E, err := sliceElem(x)
-		var sig *Signature
-		if err == nil {
-			sig = makeSig(x.typ, x.typ, NewSlice(E))
-			sig.variadic = true
-			check.arguments(call, sig, nil, nil, args, nil)
-			x.mode = value
-			x.typ = args[0].typ
-		} else if isString(args[0].typ) {
-			// string=[]byte: allow []byte via string
-			sig = makeSig(args[0].typ, args[0].typ, NewSlice(universeByte))
-			sig.variadic = true
-			check.arguments(call, sig, nil, nil, args, nil)
-			x.mode = value
-			x.typ = args[0].typ
-		} else {
-			check.errorf(x, InvalidCall, "invalid push: %s", err.format(check))
-			return
+		if err != nil {
+			if !isString(args[0].typ) {
+				check.errorf(x, InvalidCall, "invalid push: %s", err.format(check))
+				return
+			}
+			// string=[]byte: the element type is byte, and a string is a
+			// slice of them.
+			E = universeByte
 		}
+		// Each argument is EITHER one element of S OR a slice assignable to S:
+		// push(b, '"', k) appends a byte and then all of k, and push(dst, src)
+		// appends src whole. Both spellings mean append, so there is no ellipsis
+		// to write and no reason to make the caller say which of its values are
+		// long. The element type decides per argument.
+		for _, a := range args[1:] {
+			if a.mode == invalid {
+				continue
+			}
+			if AssignableTo(a.typ, E) || AssignableTo(a.typ, args[0].typ) {
+				continue
+			}
+			check.errorf(a, InvalidCall,
+				"cannot use %s (%s) in push: it is neither an element nor a %s",
+				a, a.typ, args[0].typ)
+		}
+		x.mode = value
+		x.typ = args[0].typ
 		if check.recordTypes() {
+			sig := makeSig(x.typ, x.typ, NewSlice(E))
+			sig.variadic = true
 			check.recordBuiltinType(call.Fun, sig)
 		}
 
@@ -1114,45 +1124,6 @@ func patchRangeIndexType(dir string) {
 	src = mustReplace(f, src,
 		"\tcase *Slice:\n\t\treturn Typ[Int], typ.elem, \"\", true",
 		"\tcase *Slice:\n\t\treturn Typ[Int32], typ.elem, \"\", true")
-	mustWrite(f, src)
-}
-
-// patchPushStringElement lets push append a string onto a string.
-//
-// A string is a []byte in Moxie, so the slice path types the element as byte and
-// `push(s, ",")` was rejected. A string receiver takes the []byte branch below, whose
-// signature is `func(S, ...byte)`; one signature cannot say "byte or string", so the
-// arguments are judged here and the original error is produced when neither holds.
-func patchPushStringElement(dir string) {
-	f := filepath.Join(dir, "builtins.go")
-	src := mustRead(f)
-	src = mustReplace(f, src,
-		"\t\t} else if isString(args[0].typ) {\n"+
-			"\t\t\t// string=[]byte: allow []byte via string\n"+
-			"\t\t\tsig = makeSig(args[0].typ, args[0].typ, NewSlice(universeByte))\n"+
-			"\t\t\tsig.variadic = true\n"+
-			"\t\t\tcheck.arguments(call, sig, nil, nil, args, nil)",
-		"\t\t} else if isString(args[0].typ) {\n"+
-			"\t\t\t// Moxie: a string is its bytes, so a string and a byte are both valid\n"+
-			"\t\t\t// elements to push onto one.\n"+
-			"\t\t\tok := true\n"+
-			"\t\t\tfor i := 1; i < nargs; i++ {\n"+
-			"\t\t\t\ta := args[i]\n"+
-			"\t\t\t\tb, isBasic := under(a.typ).(*Basic)\n"+
-			"\t\t\t\tif !(isString(a.typ) || (isBasic && b.kind == Byte)) {\n"+
-			"\t\t\t\t\tok = false\n"+
-			"\t\t\t\t}\n"+
-			"\t\t\t}\n"+
-			"\t\t\tif ok {\n"+
-			"\t\t\t\tx.mode = value\n"+
-			"\t\t\t\tx.typ = args[0].typ\n"+
-			"\t\t\t} else {\n"+
-			"\t\t\t\tsig = makeSig(args[0].typ, args[0].typ, NewSlice(universeByte))\n"+
-			"\t\t\t\tsig.variadic = true\n"+
-			"\t\t\t\tcheck.arguments(call, sig, nil, nil, args, nil)\n"+
-			"\t\t\t\tx.mode = value\n"+
-			"\t\t\t\tx.typ = args[0].typ\n"+
-			"\t\t\t}")
 	mustWrite(f, src)
 }
 

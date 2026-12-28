@@ -51,7 +51,7 @@ per-function arena released at return, a manual phase arena released at
 root arena of the domain. Return values are encoded in the callee's frame,
 `FnArenaPop` releases it, and the caller decodes into its own arena. Parameters
 are owned by the caller; anything in the frame not attached to a named result is
-gone at return. `push` grows by itself - for one element, several, or a spread -
+gone at return. `push` grows by itself - for one element, several, or a whole slice -
 so there is no capacity guard to write and no growth helper to call; a helper
 that *returns* a pointer-bearing slice is deep-copied by the return protocol and
 is quadratic when used in a loop.
