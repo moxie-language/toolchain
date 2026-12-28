@@ -989,6 +989,29 @@ func (p *printer) funcTypeTail(t *syntax.FuncType) {
 func (p *printer) fields(list []*syntax.Field) {
 	for i := int32(0); i < int32(len(list)); i++ {
 		if i > 0 { p.out([]byte(", ")) }
+		// A run of names that share one type is one specifier: the parser gives
+		// every name in the run the same Type node, so an identical position is
+		// the evidence that the source wrote `h, rem string`. Printing each field
+		// with its own copy of the type rewrote it as `h string, rem string`,
+		// which says the same thing at greater length and is not what was typed.
+		j := i
+		if list[i].Name != nil && !list[i].Type.IsNil() {
+			for j + 1 < int32(len(list)) && list[j + 1].Name != nil &&
+				!list[j + 1].Type.IsNil() &&
+				list[j + 1].Type.Pos() == list[i].Type.Pos() {
+				j++
+			}
+		}
+		if j > i {
+			for k := i; k <= j; k++ {
+				if k > i { p.out([]byte(", ")) }
+				p.name(list[k].Name)
+			}
+			p.out([]byte{' '})
+			p.expr(list[i].Type)
+			i = j
+			continue
+		}
 		p.field(list[i])
 	}
 }
