@@ -90,9 +90,20 @@ public final class MoxieRenameHandler implements RenameHandler {
             return;
         }
         List<Site> sites = collect(project, name, decl);
+        if (!unresolved.isEmpty()) {
+            Messages.showErrorDialog(project,
+                    "Rename aborted: " + unresolved.size() + " of " + scanned
+                            + " file(s) mentioning '" + name + "' could not be resolved ("
+                            + String.join(", ", unresolved)
+                            + "), so the usage list would be incomplete.",
+                    "Rename " + name);
+            return;
+        }
         if (sites.isEmpty()) {
             Messages.showErrorDialog(project,
-                    "No occurrences of '" + name + "' resolve to that declaration.",
+                    "No occurrences of '" + name + "' resolve to the declaration at "
+                            + decl.declPath() + ":" + decl.declLine()
+                            + ", across " + scanned + " file(s) that mention the name.",
                     "Rename " + name);
             return;
         }
@@ -116,6 +127,11 @@ public final class MoxieRenameHandler implements RenameHandler {
     /**
      * Every occurrence that resolves to this declaration, after every candidate file is built.
      */
+    /** Files examined by the last collect, for the diagnostic when nothing matched. */
+    private static int scanned;
+    /** Files whose map could not be brought up to date, and whose uses are therefore unknown. */
+    private static final List<String> unresolved = new ArrayList<>();
+
     private static @NotNull List<Site> collect(
             @NotNull Project project, @NotNull String name, @NotNull MoxieSymbols.Sym decl) {
         List<PsiFile> candidates = new ArrayList<>();
@@ -132,6 +148,8 @@ public final class MoxieRenameHandler implements RenameHandler {
             }
             return true;
         }));
+        scanned = candidates.size();
+        unresolved.clear();
         List<Site> sites = new ArrayList<>();
         ProgressManager.getInstance().run(new Task.Modal(project,
                 "Resolving Moxie symbols for " + name, true) {
@@ -145,9 +163,18 @@ public final class MoxieRenameHandler implements RenameHandler {
                     }
                     indicator.setFraction((double) done / candidates.size());
                     indicator.setText2(file.getName());
-                    MoxieSymbols.buildNow(project, file);
-                    PsiDocumentManager.getInstance(project).commitAllDocuments();
-                    Document doc = PsiDocumentManager.getInstance(project).getDocument(file);
+                    if (!MoxieSymbols.buildNow(project, file)) {
+                        // Its uses are unknown, so a rename cannot be complete: say so rather
+                        // than present a usage list that is missing them.
+                        unresolved.add(file.getName());
+                        done++;
+                        continue;
+                    }
+                    // Nothing on this thread may commit documents: the platform reserves that
+                    // for the EDT, and asking for it here threw before a single site was
+                    // recorded - which then read as "no occurrences".
+                    Document doc = ReadAction.compute(
+                            () -> PsiDocumentManager.getInstance(project).getDocument(file));
                     if (doc != null) {
                         for (int line : MoxieSymbols.useLines(file, name, decl.declPath(), decl.declLine())) {
                             for (int at : occurrencesOn(doc, line, name)) {
