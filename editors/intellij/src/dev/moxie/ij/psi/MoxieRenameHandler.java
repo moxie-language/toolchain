@@ -99,6 +99,9 @@ public final class MoxieRenameHandler implements RenameHandler {
                     "Rename " + name);
             return;
         }
+        if (!confirm(project, name, newName, sites)) {
+            return;
+        }
         if (sites.isEmpty()) {
             Messages.showErrorDialog(project,
                     "No occurrences of '" + name + "' resolve to the declaration at "
@@ -135,19 +138,38 @@ public final class MoxieRenameHandler implements RenameHandler {
     private static @NotNull List<Site> collect(
             @NotNull Project project, @NotNull String name, @NotNull MoxieSymbols.Sym decl) {
         List<PsiFile> candidates = new ArrayList<>();
-        VirtualFile root = ProjectUtil.guessProjectDir(project);
-        if (root == null) {
-            return new ArrayList<>();
-        }
-        ReadAction.run(() -> VfsUtilCore.iterateChildrenRecursively(root, null, fileOrDir -> {
-            if (!fileOrDir.isDirectory() && fileOrDir.getName().endsWith(".mx")) {
-                PsiFile file = PsiManager.getInstance(project).findFile(fileOrDir);
-                if (file != null && file.getText().contains(name)) {
-                    candidates.add(file);
+        // Every content root, not the guessed project directory: a Moxie tree is several packages
+        // side by side, and a file outside the guessed root was invisible to the scan - so its
+        // uses were never renamed.
+        ReadAction.run(() -> {
+            java.util.LinkedHashSet<VirtualFile> roots = new java.util.LinkedHashSet<>();
+            com.intellij.openapi.roots.ProjectFileIndex index =
+                    com.intellij.openapi.roots.ProjectFileIndex.getInstance(project);
+            index.iterateContent(fileOrDir -> {
+                if (fileOrDir.isDirectory()) {
+                    VirtualFile contentRoot = index.getContentRootForFile(fileOrDir);
+                    if (contentRoot != null) {
+                        roots.add(contentRoot);
+                    }
                 }
+                return true;
+            });
+            VirtualFile guessed = ProjectUtil.guessProjectDir(project);
+            if (guessed != null) {
+                roots.add(guessed);
             }
-            return true;
-        }));
+            for (VirtualFile root : roots) {
+                VfsUtilCore.iterateChildrenRecursively(root, null, fileOrDir -> {
+                    if (!fileOrDir.isDirectory() && fileOrDir.getName().endsWith(".mx")) {
+                        PsiFile file = PsiManager.getInstance(project).findFile(fileOrDir);
+                        if (file != null && file.getText().contains(name)) {
+                            candidates.add(file);
+                        }
+                    }
+                    return true;
+                });
+            }
+        });
         scanned = candidates.size();
         unresolved.clear();
         List<Site> sites = new ArrayList<>();
@@ -266,5 +288,26 @@ public final class MoxieRenameHandler implements RenameHandler {
         public boolean canClose(String input) {
             return checkInput(input);
         }
+    }
+
+    /**
+     * Shows which files the rename will rewrite, and how many occurrences in each.
+     *
+     * <p>A rename that silently edits one file out of five is the failure this dialog exists to
+     * make impossible to miss.
+     */
+    private static boolean confirm(
+            @NotNull Project project, @NotNull String name, @NotNull String newName, @NotNull List<Site> sites) {
+        java.util.LinkedHashMap<String, Integer> perFile = new java.util.LinkedHashMap<>();
+        for (Site site : sites) {
+            perFile.merge(site.file().getName(), 1, Integer::sum);
+        }
+        StringBuilder text = new StringBuilder();
+        text.append("Rename '").append(name).append("' to '").append(newName).append("'?\n\n");
+        text.append(sites.size()).append(" occurrence(s) in ").append(perFile.size()).append(" file(s):\n");
+        for (java.util.Map.Entry<String, Integer> e : perFile.entrySet()) {
+            text.append("  ").append(e.getKey()).append(" (").append(e.getValue()).append(")\n");
+        }
+        return Messages.showYesNoDialog(project, text.toString(), "Rename " + name, null) == Messages.YES;
     }
 }
