@@ -72,14 +72,28 @@ func (p *printer) block(b *syntax.BlockStmt, forceMulti bool) {
 		p.out([]byte("{}"))
 		return
 	}
+	// Any number of simple statements stay on one line when the whole block fits:
+	// `if start == len(b) { err = ...; return }` is one line because the author
+	// wrote one line, and every statement in it is a single statement that a
+	// reader can hold at once. Only the width, a comment, or a statement that is
+	// itself a block sends it back to one line per statement.
 	inline := false
-	if !forceMulti && int32(len(b.List)) == 1 && !b.HasComment {
-		inline = p.canInline(b.List[0], b.List[0].Pos())
+	if !forceMulti && int32(len(b.List)) > 0 && !b.HasComment {
+		inline = true
+		for i := int32(0); i < int32(len(b.List)); i++ {
+			if !p.canInline(b.List[i], b.List[i].Pos()) {
+				inline = false
+				break
+			}
+		}
 	}
 	if inline {
 		q := newSub(p)
 		q.out([]byte("{ "))
-		q.stmtInline(b.List[0])
+		for i := int32(0); i < int32(len(b.List)); i++ {
+			if i > 0 { q.out([]byte("; ")) }
+			q.stmtInline(b.List[i])
+		}
 		q.out([]byte(" }"))
 		// A comment flushed while rendering the trial means the body is not
 		// comment-free after all: an inline block cannot hold one, so fall back
