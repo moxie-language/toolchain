@@ -83,15 +83,18 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         // that reports yesterday's edit.
         if (doc != null && com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
                 .isDocumentUnsaved(doc)) {
-            try {
-                com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait(
-                        () -> com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
-                                .saveDocument(doc));
-                stamp = doc.getModificationStamp();
-            } catch (Exception ignored) {
-                // A save that cannot run (indexing, a read-only view) leaves the check on
-                // the last saved text rather than failing the pass.
-            }
+            // doAnnotate runs under a read action, so invokeAndWait here throws
+            // ("calling invokeAndWait from read-action leads to possible deadlock") - and the
+            // exception used to be swallowed, which left the checker type-checking the LAST
+            // SAVED text. That is why an edit as plain as `var start int` produced no error:
+            // the checker never saw it. The save is queued instead, and this pass answers from
+            // the last saved text; the save changes the stamp, so the next pass re-checks.
+            final com.intellij.openapi.editor.Document saveDoc = doc;
+            com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(
+                    () -> com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
+                            .saveDocument(saveDoc));
+            Cached previous = CACHE.get(key);
+            return previous == null ? null : previous.diagnostics;
         }
         Cached cached = CACHE.get(key);
         if (cached != null && cached.stamp == stamp) {
