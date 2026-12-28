@@ -57,6 +57,13 @@ public final class MoxieParserDefinition implements ParserDefinition {
 
     @Override
     public @NotNull PsiElement createElement(ASTNode node) {
+        // An identifier is a NAME, which is what the platform renames; every other node stays
+        // generic. This is the whole of the typed PSI: rename needs a named element as its
+        // target, and the reference contributor supplies the uses.
+        if (node.getFirstChildNode() == null
+                && node.getElementType() == dev.moxie.ij.lexer.MoxieTokens.IDENTIFIER) {
+            return new dev.moxie.ij.psi.MoxieIdent(node);
+        }
         return new ASTWrapperPsiElement(node);
     }
 
