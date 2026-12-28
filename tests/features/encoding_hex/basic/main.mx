@@ -1,0 +1,81 @@
+// Package main exercises encoding/hex the way a caller does.
+//
+// The package had no test and was not even compiled: it was served by a Go shim
+// that exposed six of its functions, so AppendEncode, Dump and the streams were
+// undefined at the call site. The two defects that hid behind the shim were both
+// writes into a subslice - the dumper's offset column and the decoder's input.
+package main
+
+import (
+	"bytes"
+	"encoding/hex"
+	"io"
+)
+
+func check(name string, ok bool) {
+	if ok {
+		println("PASS " | name)
+	} else {
+		println("FAIL " | name)
+	}
+}
+
+func main() {
+	enc := hex.EncodeToString("hello")
+	check("encode-hello", enc == "68656c6c6f")
+
+	dec, derr := hex.DecodeString(enc)
+	check("decode-hello", derr == nil && dec == "hello")
+
+	check("encode-empty", hex.EncodeToString("") == "")
+	empty, eerr := hex.DecodeString("")
+	check("decode-empty", eerr == nil && len(empty) == 0)
+
+	upper, uerr := hex.DecodeString("68656C6C6F")
+	check("decode-uppercase", uerr == nil && upper == "hello")
+
+	// Odd length is ErrLength, not nil: the sentinel is set in init.
+	_, oerr := hex.DecodeString("abc")
+	check("odd-length-is-ErrLength", oerr == hex.ErrLength)
+
+	_, berr := hex.DecodeString("zz")
+	check("invalid-byte-errors", berr != nil)
+	check("invalid-byte-message",
+		berr.Error() == "encoding/hex: invalid byte: U+007A 'z'")
+
+	// A malformed tail keeps the bytes decoded before it.
+	part, perr := hex.DecodeString("6865zz")
+	check("partial-before-error", perr != nil && part == "he")
+
+	// The append forms keep what was already in the buffer.
+	pre := []byte{'X'}
+	check("append-encode", hex.AppendEncode(pre, "hi") == "X6869")
+	back, aerr := hex.AppendDecode(pre, "6869")
+	check("append-decode", aerr == nil && back == "Xhi")
+	check("encappend", hex.EncAppend(pre, "hi") == "X6869")
+
+	// Streams.
+	var sink bytes.Buffer
+	w := hex.NewEncoder(&sink)
+	total, werr := w.Write([]byte("hi"))
+	check("stream-encode", werr == nil && total == 2 && sink.String() == "6869")
+
+	r := hex.NewDecoder(bytes.NewReader([]byte("6869")))
+	buf := []byte{:2}
+	got, rerr := r.Read(buf)
+	check("stream-decode", got == 2 && (rerr == nil || rerr == io.EOF) && buf == "hi")
+
+	// Dump is `hexdump -C`: offset column, spaced bytes, ascii column.
+	d := hex.Dump("hello")
+	check("dump-offset", d[:8] == "00000000")
+	check("dump-ascii", d[len(d) - 8:] == "|hello|\n")
+
+	// Every byte value survives a round trip.
+	var all []byte
+	for i := int32(0); i < 256; i++ {
+		all = push(all, byte(i))
+	}
+	check("all-bytes-encoded-len", len(hex.EncodeToString(all)) == 512)
+	round, rterr := hex.DecodeString(hex.EncodeToString(all))
+	check("all-bytes-round-trip", rterr == nil && round == all)
+}
