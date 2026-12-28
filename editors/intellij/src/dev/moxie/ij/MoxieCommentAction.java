@@ -15,11 +15,12 @@ import org.jetbrains.annotations.Nullable;
  * Ctrl+/ for Moxie: {@code "// "} goes in after the indentation, and comes out again when every
  * selected line has it.
  *
- * <p>The platform's own toggle could not be made to uncomment in this language, and its decision
- * is internal, so the action is taken over and the rule made explicit: one prefix, added after the
- * indentation and removed with the space that follows it. Both spellings are understood when
- * removing - {@code "// "} and a bare {@code "//"} - because a file may hold comments written
- * either way, and an editor that can only strip what it wrote is not an editor.
+ * <p>The prefix goes at the START of the line, before the indentation, never after it. A comment
+ * placed after the indentation leaves the code indented under a line that looks like prose, and
+ * the formatter - which treats {@code "// "} followed by a space or a tab as a line laid out on
+ * purpose - then reflows the block as a paragraph the moment it runs. At the start of the line the
+ * tab that follows the prefix keeps every commented line in the pre-formatted case, which is what
+ * makes commenting a block and formatting it a round trip.
  *
  * <p>Every other language gets the platform action untouched.
  */
@@ -71,11 +72,10 @@ public final class MoxieCommentAction extends AnAction {
         boolean allCommented = true;
         boolean anyCommented = false;
         for (int line = first; line <= last; line++) {
-            int at = firstNonBlank(doc, line);
-            if (at < 0) {
+            if (isBlank(doc, line)) {
                 continue;
             }
-            if (startsWithComment(doc, at)) {
+            if (startsWithComment(doc, doc.getLineStartOffset(line))) {
                 anyCommented = true;
             } else {
                 allCommented = false;
@@ -86,40 +86,41 @@ public final class MoxieCommentAction extends AnAction {
         final int to = last;
         WriteCommandAction.runWriteCommandAction(project, remove ? "Uncomment" : "Comment", null, () -> {
             for (int line = from; line <= to; line++) {
-                int at = firstNonBlank(doc, line);
-                if (at < 0) {
+                if (isBlank(doc, line)) {
                     continue;
                 }
+                int start = doc.getLineStartOffset(line);
                 if (remove) {
-                    if (!startsWithComment(doc, at)) {
+                    if (!startsWithComment(doc, start)) {
                         continue;
                     }
                     // Take the space too when there is one: "// " is what goes in, so "// " is
                     // what comes out.
                     int strip = 2;
-                    if (at + 2 < doc.getTextLength() && doc.getCharsSequence().charAt(at + 2) == ' ') {
+                    if (start + 2 < doc.getTextLength()
+                            && doc.getCharsSequence().charAt(start + 2) == ' ') {
                         strip = 3;
                     }
-                    doc.deleteString(at, at + strip);
+                    doc.deleteString(start, start + strip);
                 } else {
-                    doc.insertString(at, "// ");
+                    doc.insertString(start, "// ");
                 }
             }
         });
     }
 
-    /** The offset of the first character on the line that is not a space or tab, or -1. */
-    private static int firstNonBlank(@NotNull Document doc, int line) {
+    /** True when the line holds nothing but spaces and tabs. */
+    private static boolean isBlank(@NotNull Document doc, int line) {
         int start = doc.getLineStartOffset(line);
         int end = doc.getLineEndOffset(line);
         CharSequence text = doc.getCharsSequence();
         for (int i = start; i < end; i++) {
             char c = text.charAt(i);
             if (c != ' ' && c != '\t') {
-                return i;
+                return false;
             }
         }
-        return -1;
+        return true;
     }
 
     private static boolean startsWithComment(@NotNull Document doc, int at) {
