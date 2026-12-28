@@ -344,7 +344,11 @@ func tokstring(tok Token) string {
 // Convenience methods using the current token position.
 func (p *Parser) pos() Pos               { return p.posAt(p.Line-Linebase, p.Col-Colbase) }
 func (p *Parser) error(msg string)       { p.errorAt(p.pos(), msg) }
-func (p *Parser) syntaxError(msg string) { p.syntaxErrorAt(p.pos(), msg) }
+// syntaxError reports at the token that is actually wrong. p.pos() subtracts one line and one
+// column, which is what makes a NODE's position come out right - the parser captures it with the
+// next token current - and is exactly wrong here, where the current token is the one to blame: a
+// comma on line 5 was reported on line 4 at the column before it.
+func (p *Parser) syntaxError(msg string) { p.syntaxErrorAt(p.posAt(p.Line, p.Col), msg) }
 
 // The stopset contains keywords that start a statement.
 // They are good synchronization points in case of syntax
