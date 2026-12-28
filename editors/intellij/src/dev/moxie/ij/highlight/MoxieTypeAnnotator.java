@@ -527,9 +527,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
     }
 
     /**
-     * Every name the function declares, mapped to where its declaration starts. Cached
-     * on the function: walking its whole subtree for every identifier made the annotator
-     * quadratic in the size of a body, which is what made the editor crawl.
+     * Every name the function's SIGNATURE declares - parameters and named results - mapped
+     * to where its declaration starts. Locals are deliberately absent: they are plain names,
+     * not parameters. Cached on the function, because walking its whole subtree for every
+     * identifier made the annotator quadratic in the size of a body.
      */
     private static java.util.Map<String, Integer> scopedNames(PsiElement func) {
         return CachedValuesManager.getCachedValue(func, SCOPED_NAMES, () -> {
@@ -544,9 +545,11 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                         break;
                     }
                     IElementType t = p.getNode().getElementType();
-                    if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
-                            || t == MoxieElementTypes.SHORT_VAR_DECL || t == MoxieElementTypes.VAR_DECL
-                            || t == MoxieElementTypes.ASSIGN_STMT) {
+                    // Only a parameter or a named result takes the parameter
+                    // colour. A local is a local: colouring `var start int32` the
+                    // same as the signature's names said the body's own variables
+                    // were part of the signature.
+                    if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT) {
                         scoped = true;
                         break;
                     }
