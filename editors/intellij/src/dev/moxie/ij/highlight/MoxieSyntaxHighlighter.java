@@ -57,6 +57,7 @@ public final class MoxieSyntaxHighlighter extends SyntaxHighlighterBase {
     static {
         KEYS.put(MoxieTokenType.Highlight.KEYWORD, new TextAttributesKey[]{KEYWORD});
         KEYS.put(MoxieTokenType.Highlight.BUILTIN, new TextAttributesKey[]{BUILTIN});
+        KEYS.put(MoxieTokenType.Highlight.FUNCTION, new TextAttributesKey[]{FUNCTION});
         KEYS.put(MoxieTokenType.Highlight.IDENTIFIER, new TextAttributesKey[]{IDENTIFIER});
         KEYS.put(MoxieTokenType.Highlight.NUMBER, new TextAttributesKey[]{NUMBER});
         KEYS.put(MoxieTokenType.Highlight.STRING, new TextAttributesKey[]{STRING});

@@ -37,6 +37,17 @@ public final class MoxieTokens {
         return t;
     }
 
+    /**
+     * A predeclared name that is called, not a type: `push`, `pop`, `copy`. They
+     * take the function colour because they are functions, and painting them as
+     * types said the opposite of what the language does with them.
+     */
+    private static MoxieTokenType bf(String name) {
+        MoxieTokenType t = new MoxieTokenType(name, Highlight.FUNCTION);
+        BUILTINS.put(name, t);
+        return t;
+    }
+
     // Declarations.
     public static final MoxieTokenType PACKAGE = kw("package");
     public static final MoxieTokenType IMPORT = kw("import");
@@ -160,15 +171,20 @@ public final class MoxieTokens {
         }
         for (String b : new String[]{
                 "nil", "true", "false",
-                "push", "pop", "put", "resize", "len", "cap", "copy", "delete",
-                "close", "panic", "print", "println",
-                "spawn", "shutdown", "closed", "make", "new", "append",
+                "shutdown", "closed", "make", "new", "append",
                 "complex", "real", "imag", "any", "error",
                 // The interface every builtin type satisfies; predeclared, not declared
                 // by any package the index sees.
                 "Stringer",
         }) {
             bi(b);
+        }
+        // The slice mutators and the other predeclared calls.
+        for (String f : new String[]{
+                "push", "pop", "put", "resize", "len", "cap", "copy", "delete",
+                "close", "panic", "print", "println", "spawn",
+        }) {
+            bf(f);
         }
     }
 

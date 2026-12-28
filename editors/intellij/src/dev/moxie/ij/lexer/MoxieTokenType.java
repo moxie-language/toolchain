@@ -11,7 +11,7 @@ import org.jetbrains.annotations.NotNull;
  */
 public final class MoxieTokenType extends IElementType {
     public enum Highlight {
-        KEYWORD, IDENTIFIER, BUILTIN, NUMBER, STRING, RUNE, COMMENT, DIRECTIVE, OPERATOR, PUNCTUATION, BAD
+        KEYWORD, IDENTIFIER, BUILTIN, FUNCTION, NUMBER, STRING, RUNE, COMMENT, DIRECTIVE, OPERATOR, PUNCTUATION, BAD
     }
 
     private final Highlight highlight;
