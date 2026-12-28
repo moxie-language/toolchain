@@ -923,7 +923,12 @@ func (p *printer) structBody(
 ) {
 	kw := "struct"
 	if iface { kw = "interface" }
-	if int32(len(list)) > 0 {
+	// A comment inside the body keeps the body vertical: the inline form has no
+	// place for it, and printing the body inline left the comment to be flushed
+	// after the closing brace, which moved every field's documentation out of
+	// the type it documented.
+	inline := p.noCommentsInside(list)
+	if inline {
 		q := newSub(p)
 		q.out([]byte(kw))
 		q.out([]byte("{ "))
@@ -1017,6 +1022,18 @@ func (p *printer) ifaceField(f *syntax.Field) {
 	p.expr(f.Type)
 }
 
+// noCommentsInside reports whether a struct or interface body holds no comment at
+// all, which is what allows the one-line form. A comment has no place in it, and
+// a body printed inline left its comments to be flushed after the closing brace.
+func (p *printer) noCommentsInside(list []*syntax.Field) (yes bool) {
+	for i := int32(0); i < int32(len(list)); i++ {
+		if p.hasNextComment(list[i].Pos()) || p.hasCommentOnLine(list[i].Pos().Line()) {
+			return false
+		}
+	}
+	return int32(len(list)) > 0
+}
+
 // sameFieldType reports whether two struct fields are both named and carry the
 // same type, which is what makes a run of them collapsible to one line.
 func (p *printer) sameFieldType(a *syntax.Field, b *syntax.Field) (yes bool) {
@@ -1040,14 +1057,21 @@ func (p *printer) fieldList(
 	p.newline()
 	p.indent++
 	for i := int32(0); i < int32(len(list)); i++ {
+		// A comment above a field belongs to that field, and this is where it has
+		// to be flushed: at the field's own position and at the body's indent.
+		// Never flushing it here is what moved interface and struct member
+		// documentation outside the block, after the closing brace.
+		p.before(list[i].Pos())
 		// A run of fields that share one type is one line while it fits:
 		// `F, E, W, I, D, T LevelPrinter`. Six lines of the same word with one
 		// type after it say nothing the single line does not, and a long run
 		// breaks where the margin is rather than at an arbitrary field.
-		if !iface && tags == nil {
+		if !iface && tags == nil && !p.hasCommentOnLine(list[i].Pos().Line()) {
 			j := i
 			for j + 1 < int32(len(list)) &&
-				p.sameFieldType(list[i], list[j + 1]) {
+				p.sameFieldType(list[i], list[j + 1]) &&
+				!p.hasNextComment(list[j + 1].Pos()) &&
+				!p.hasCommentOnLine(list[j + 1].Pos().Line()) {
 				q := newSub(p)
 				q.col = p.indent * tabWidth
 				for k := i; k <= j + 1; k++ {
@@ -1080,7 +1104,12 @@ func (p *printer) fieldList(
 			p.out([]byte{' '})
 			p.out([]byte(tags[i].Value))
 		}
+		p.trailingComment(list[i].Pos().Line())
 		p.newline()
+		// The next member's comment is its own block: the source lines between are
+		// code, not a paragraph break, and leaving the cursor set put a blank line
+		// above every documented member.
+		p.cmtLine = 0
 	}
 	p.indent--
 	p.indentTo(p.indent)
