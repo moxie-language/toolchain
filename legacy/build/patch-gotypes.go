@@ -91,6 +91,7 @@ func main() {
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
 	patchStringCompositeLit(dstDir)
+	patchMakeString(dstDir)
 	patchPutBuiltin(dstDir)
 
 	if layout27 {
@@ -1322,5 +1323,38 @@ func patchStringCompositeLit(dir string) {
 			"\t\tbase = NewSlice(universeByte)\n"+
 			"\t}\n"+
 			"\tswitch u, _ := commonUnder(base, nil); utyp := u.(type) {")
+	mustWrite(f, src)
+}
+
+// patchMakeString makes `string{:n}` allocate bytes.
+//
+// A string is a []byte in Moxie, so the allocation form that replaces make must accept it for the
+// same reason the composite literal does. go/types sees a basic type where it wants a slice and
+// answers "cannot make string: type must be slice, map, or channel". The type is replaced for the
+// check only, so what was written stays what the expression is recorded as.
+func patchMakeString(dir string) {
+	f := filepath.Join(dir, "builtins.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t\targ0 := argList[0]\n"+
+			"\t\tT := check.varType(arg0)\n"+
+			"\t\tif !isValid(T) {\n"+
+			"\t\t\treturn\n"+
+			"\t\t}\n"+
+			"\n"+
+			"\t\tu, err := commonUnder(T, func(_, u Type) *typeError {",
+		"\t\targ0 := argList[0]\n"+
+			"\t\tT := check.varType(arg0)\n"+
+			"\t\tif !isValid(T) {\n"+
+			"\t\t\treturn\n"+
+			"\t\t}\n"+
+			"\t\t// Moxie: a string is a []byte, so `string{:n}` allocates bytes exactly as\n"+
+			"\t\t// `[]byte{:n}` does. Replaced for the check only, so the expression keeps the\n"+
+			"\t\t// type that was written.\n"+
+			"\t\tif isString(T) {\n"+
+			"\t\t\tT = NewSlice(universeByte)\n"+
+			"\t\t}\n"+
+			"\n"+
+			"\t\tu, err := commonUnder(T, func(_, u Type) *typeError {")
 	mustWrite(f, src)
 }
