@@ -166,6 +166,11 @@ func (p *printer) before(pos token.Pos) {
 // emitComment writes a comment on its own line, reflowed.
 func (p *printer) emitComment(c *syntax.Comment, indent int32) {
 	p.indentTo(indent)
+	if commentPreformatted(c.Text) {
+		p.out(c.Text)
+		p.newline()
+		return
+	}
 	if body, isPara := commentBody(c.Text); isPara {
 		p.outWrapped(body, indent)
 		return
@@ -187,6 +192,14 @@ func (p *printer) emitCommentRun(indent int32, limit token.Pos) {
 	// on the next run and reflow differently.
 	if p.cmtLine != 0 && c.Slash.Line() > p.cmtLine + 1 && !p.atBlankLine() {
 		p.newline()
+	}
+	if commentPreformatted(c.Text) {
+		p.indentTo(indent)
+		p.out(c.Text)
+		p.newline()
+		p.cmtLine = c.Slash.Line()
+		p.next++
+		return
 	}
 	para, isPara := commentBody(c.Text)
 	if isPara && len(para) == 0 {
@@ -224,6 +237,7 @@ func (p *printer) emitCommentRun(indent int32, limit token.Pos) {
 		if later(cc.Slash, limit) ||
 			cc.Slash.Line() != last + 1 ||
 			len(body) == 0 ||
+			commentPreformatted(cc.Text) ||
 			!joinable { break }
 		if len(para) > 0 { para = push(para, ' ') }
 		for i := int32(0); i < int32(len(body)); i++ {
@@ -295,6 +309,18 @@ func commentBody(text []byte) (body []byte, ok bool) {
 	body = text[2:]
 	if len(body) > 0 && body[0] == ' ' { body = body[1:] }
 	return body, true
+}
+
+// commentPreformatted reports a comment line that is laid out on purpose: `//` then a space then
+// another space or a tab. That is how a code sample, a table or an aligned list is written, and
+// joining such lines into a paragraph rewraps them into one - the indentation that carried the
+// meaning is the first thing to go. These lines are printed exactly as they stand, and they end
+// the paragraph above them so that prose cannot swallow the first line of the block.
+func commentPreformatted(text []byte) (ok bool) {
+	if len(text) < 4 || text[0] != '/' || text[1] != '/' || text[2] != ' ' {
+		return false
+	}
+	return text[3] == ' ' || text[3] == '\t'
 }
 
 // outWrapped writes one paragraph of prose inside a comment, filling to the

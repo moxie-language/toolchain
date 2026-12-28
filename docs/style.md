@@ -131,6 +131,13 @@ Trailing `//` comments after statements are also vertically aligned within a
 contiguous block. A single blank line continues the block; a double blank line
 resets alignment.
 
+A paragraph in a comment is a run of lines that each carry exactly one space
+after the `//` and then a non-space character. The formatter joins those lines
+and rewraps them to the margin. A line carrying a second space after the `//`
+is laid out deliberately - a code sample, a table, an aligned list - and is
+printed exactly as it stands; it also ends the paragraph above it, so prose
+cannot swallow the first line of the block. A bare `//` separates paragraphs.
+
     x := compute()     // first pass
     y := transform(x)  // second pass
     z := finalize(y)   // done
