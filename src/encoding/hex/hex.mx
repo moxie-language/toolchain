@@ -198,7 +198,7 @@ func (e *encoder) Write(p []byte) (n int32, err error) {
 	return n, e.err
 }
 
-type decoder struct{ r io.Reader; err error; in []byte; arr []byte }
+type decoder struct{ r io.Reader; err error; in []byte; arr []byte; scratch []byte }
 
 // input buffer (encoded form) backing slice for in
 
@@ -206,7 +206,7 @@ type decoder struct{ r io.Reader; err error; in []byte; arr []byte }
 // NewDecoder expects that r contain only an even number of hexadecimal
 // characters.
 func NewDecoder(r io.Reader) (out io.Reader) {
-	return &decoder{r: r, arr: []byte{:bufferSize}}
+	return &decoder{r: r, arr: []byte{:bufferSize}, scratch: []byte{:bufferSize}}
 }
 
 func (d *decoder) Read(p []byte) (n int32, rerr error) {
@@ -214,7 +214,13 @@ func (d *decoder) Read(p []byte) (n int32, rerr error) {
 	if len(d.in) < 2 && d.err == nil {
 		var numCopy, numRead int32
 		numCopy = copy(d.arr, d.in) // Copies either 0 or 1 bytes
-		numRead, d.err = d.r.Read(d.arr[numCopy:])
+		// Read into the scratch buffer and move the bytes in by index:
+		// `d.r.Read(d.arr[numCopy:])` handed the reader a COPY of the subslice, so
+		// the bytes went into a throwaway and the decoder read stale input.
+		numRead, d.err = d.r.Read(d.scratch)
+		for k := int32(0); k < numRead; k++ {
+			d.arr[numCopy + k] = d.scratch[k]
+		}
 		d.in = d.arr[:numCopy + numRead]
 		if d.err == io.EOF && len(d.in) % 2 != 0 {
 			if a := reverseHexTable[d.in[len(d.in) - 1]]; a > 0x0f {
@@ -265,12 +271,22 @@ func (h *dumper) Write(data []byte) (n int32, err error) {
 	var l int32
 	for i := range data {
 		if h.used == 0 {
-			// At the beginning of a line we print the current offset in hex.
+			// At the beginning of a line we print the current offset in hex, in
+			// place. `Encode(h.buf[4:], h.buf[:4])` wrote its digits into a COPY of
+			// the subslice - a subslice is a copy in Moxie - and the offset column
+			// came out as eight spaces while the bytes were right.
 			h.buf[0] = byte(h.n >> 24)
 			h.buf[1] = byte(h.n >> 16)
 			h.buf[2] = byte(h.n >> 8)
 			h.buf[3] = byte(h.n)
-			Encode(h.buf[4:], h.buf[:4])
+			h.buf[4] = hextable[h.buf[0] >> 4]
+			h.buf[5] = hextable[h.buf[0] & 0x0f]
+			h.buf[6] = hextable[h.buf[1] >> 4]
+			h.buf[7] = hextable[h.buf[1] & 0x0f]
+			h.buf[8] = hextable[h.buf[2] >> 4]
+			h.buf[9] = hextable[h.buf[2] & 0x0f]
+			h.buf[10] = hextable[h.buf[3] >> 4]
+			h.buf[11] = hextable[h.buf[3] & 0x0f]
 			h.buf[12] = ' '
 			h.buf[13] = ' '
 			_, err = h.w.Write(h.buf[4:])

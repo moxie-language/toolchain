@@ -112,7 +112,6 @@ var nativeImports = map[string]string{
 	"math/rand": outputModule + "/math/rand",
 
 	"crypto/internal/sysrand": outputModule + "/crypto/internal/sysrand",
-	"encoding/hex":            outputModule + "/encoding/hex",
 	"encoding/binary":         outputModule + "/encoding/binary",
 	"os":                      outputModule + "/os",
 	"fmt":                     outputModule + "/fmt",
@@ -149,7 +148,6 @@ func EmitWithCache(p *Program, outDir string, pc *PackageCache) error {
 		"os/jsops.go":                     osJSOps,
 		"fmt/shim.go":                     fmtShim,
 		"encoding/binary/shim.go":         binaryShim,
-		"encoding/hex/shim.go":            hexShim,
 		"os/proc_host.go":                 osProcHost,
 		"os/proc_stub.go":                 osProcStub,
 		"encoding/asn1/typeinfo_shim.go":  asn1Typeinfo,
