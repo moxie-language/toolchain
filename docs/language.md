@@ -434,7 +434,12 @@ name := "hello"              // type is string (= []byte)
 var s string = []byte{72}    // direct assignment, no conversion
 b := []byte("world")         // no-op, same layout
 s = b                        // no copy
+one := string{b[0]}          // a composite literal: one byte
 ```
+
+A string type is a composite literal type for the same reason: `string{b[0]}` is
+a one-byte slice, and a named string type takes the same literals. Go refuses
+both spellings because a string is not a composite type there.
 
 The keyword `string` is retained as a representation pragma. Use `string` in
 signatures and struct fields for readability and correct WASM codegen:
