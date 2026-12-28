@@ -646,7 +646,15 @@ public final class MoxieParser implements PsiParser {
 
     /** True when an identifier here is a declared name with a type after it. */
     private boolean nameThenType(PsiBuilder b) {
-        return b.getTokenType() == IDENTIFIER && isTypeStart(lookAhead(b, 1));
+        if (b.getTokenType() != IDENTIFIER) {
+            return false;
+        }
+        IElementType next = lookAhead(b, 1);
+        // A comma after the identifier is what makes a run of names a run:
+        // `content, rem []byte` names both, and the type comes after the last.
+        // Without this only the name directly before the type was a name, and the
+        // rest of the run was parsed - and coloured - as types.
+        return next == COMMA || isTypeStart(next);
     }
 
     /**
