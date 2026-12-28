@@ -130,7 +130,13 @@ public final class MoxieSymbols {
                 RUNNING.remove(path);
                 return;
             }
-            GeneralCommandLine command = new GeneralCommandLine(binary, "symbols", "-file", path, ".");
+            // A _test.mx file is only part of the package when the load asks for it, the same
+            // rule the checker follows: without -test the command answers with nothing for the
+            // file the user is looking at, and a method on an imported type then has no
+            // declaration to link to.
+            GeneralCommandLine command = path.endsWith("_test.mx")
+                    ? new GeneralCommandLine(binary, "symbols", "-test", "-file", path, ".")
+                    : new GeneralCommandLine(binary, "symbols", "-file", path, ".");
             command.setWorkDirectory(dir.getAbsolutePath());
             MoxieTool.applyEnvironment(command);
             Project project = file.getProject();
