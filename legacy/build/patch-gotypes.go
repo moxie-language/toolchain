@@ -92,6 +92,7 @@ func main() {
 	patchShutdownBuiltin(dstDir)
 	patchStringCompositeLit(dstDir)
 	patchMakeString(dstDir)
+	patchStringIndexMutable(dstDir)
 	patchPutBuiltin(dstDir)
 
 	if layout27 {
@@ -1356,5 +1357,28 @@ func patchMakeString(dir string) {
 			"\t\t}\n"+
 			"\n"+
 			"\t\tu, err := commonUnder(T, func(_, u Type) *typeError {")
+	mustWrite(f, src)
+}
+
+// patchStringIndexMutable makes an element of a string assignable.
+//
+// A string is a mutable []byte, so `s[i] = c` is a write to memory the program owns, exactly as
+// `b[i] = c` on a slice is. go/types types a string index as a value - the language it knows has
+// immutable strings - and the assignment is then rejected with "cannot assign to dst[w] (neither
+// addressable nor a map index expression)". The mode is variable here, as a slice's already is.
+func patchStringIndexMutable(dir string) {
+	f := filepath.Join(dir, "index.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\t\t\t// an indexed string always yields a byte value\n"+
+			"\t\t\t// (not a constant) even if the string and the\n"+
+			"\t\t\t// index are constant\n"+
+			"\t\t\tx.mode_ = value",
+		"\t\t\t// an indexed string always yields a byte value\n"+
+			"\t\t\t// (not a constant) even if the string and the\n"+
+			"\t\t\t// index are constant\n"+
+			"\t\t\t// Moxie: a string is a mutable []byte, so the element is a variable and\n"+
+			"\t\t\t// `s[i] = c` assigns into it, the same way `b[i] = c` does on a slice.\n"+
+			"\t\t\tx.mode_ = variable")
 	mustWrite(f, src)
 }
