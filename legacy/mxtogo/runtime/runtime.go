@@ -864,7 +864,15 @@ func SortText[T ~[]byte | ~string](x []T) {
 // errorStringer adapts an error to the fmt.Stringer Moxie's fmt takes.
 type errorStringer struct{ err error }
 
-func (e errorStringer) String() string { return e.err.Error() }
+// A nil error prints as Go prints it. Wrapping it unconditionally dereferenced the nil
+// interface the moment anything formatted a call that returns an error and succeeded -
+// `t.Log(f())` with a nil error was a segmentation fault inside fmt.
+func (e errorStringer) String() string {
+	if e.err == nil {
+		return "<nil>"
+	}
+	return e.err.Error()
+}
 
 func AsErrorStringer(err error) errorStringer { return errorStringer{err: err} }
 

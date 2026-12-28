@@ -1788,6 +1788,7 @@ type emitter struct {
 	fnStack     []*ast.FuncDecl
 	forStack    []ast.Node
 	forLabel    map[ast.Node]string
+	tupleSeq    int
 	usedLabel   map[string]bool
 	file        *ast.File
 	usesReflect bool
@@ -1809,6 +1810,9 @@ func (e *emitter) rewrite(c *astutil.Cursor) {
 	case *ast.ExprStmt:
 		call, ok := n.X.(*ast.CallExpr)
 		if !ok {
+			return
+		}
+		if e.expandTuple(c, call) {
 			return
 		}
 		if name, ok := identName(call.Fun); ok && name == "__edgealloc" {
@@ -5669,4 +5673,114 @@ func multiValueExpr(e ast.Expr, info *types.Info) bool {
 		return false
 	}
 	return sig.Results().Len() > 1
+}
+
+// expandTuple hoists a call whose single argument returns several values into temporaries, when
+// the parameters those results land in are not those types.
+//
+// `t.Log(f())` is Go's expansion of f's results into Log's parameters. In Moxie every builtin has
+// a String and Log takes ...fmt.Stringer, so each result needs the conversion the argument passes
+// apply - and a conversion needs a node per value. The statement becomes
+//
+//	__moxie_v0, __moxie_v1, __moxie_v2 := f()
+//	t.Log(<converted v0>, <converted v1>, <converted v2>)
+//
+// with the conversions applied by the ordinary argument pass to the identifiers.
+func (e *emitter) expandTuple(c *astutil.Cursor, call *ast.CallExpr) bool {
+	if len(call.Args) != 1 {
+		return false
+	}
+	inner, ok := call.Args[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sig, ok := e.info.TypeOf(inner.Fun).(*types.Signature)
+	if !ok || sig.Results().Len() < 2 {
+		return false
+	}
+	outer, ok := e.info.TypeOf(call.Fun).(*types.Signature)
+	if !ok {
+		return false
+	}
+	need := false
+	for i := 0; i < sig.Results().Len(); i++ {
+		p := paramTypeAt(outer, i)
+		if p == nil || !types.Identical(sig.Results().At(i).Type(), p) {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return false
+	}
+	e.tupleSeq++
+	n := sig.Results().Len()
+	lhs := make([]ast.Expr, 0, n)
+	args := make([]ast.Expr, 0, n)
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("__moxie_t%d_%d", e.tupleSeq, i)
+		lhs = append(lhs, ast.NewIdent(name))
+		// The argument pass cannot help here: it reads the type of each argument from the
+		// type information, and a temporary the emitter just invented has no entry there.
+		// The result types are known, so the conversion is chosen from them.
+		args = append(args, e.renderArg(ast.NewIdent(name), sig.Results().At(i).Type()))
+	}
+	newCall := &ast.CallExpr{Fun: call.Fun, Args: args}
+	c.Replace(&ast.BlockStmt{List: []ast.Stmt{
+		&ast.AssignStmt{Lhs: lhs, Tok: token.DEFINE, Rhs: []ast.Expr{inner}},
+		&ast.ExprStmt{X: newCall},
+	}})
+	return true
+}
+
+// paramTypeAt is the parameter a result at index i expands into, variadic unwrapped.
+func paramTypeAt(sig *types.Signature, i int) types.Type {
+	n := sig.Params().Len()
+	if n == 0 {
+		return nil
+	}
+	if sig.Variadic() && i >= n-1 {
+		if s, ok := sig.Params().At(n - 1).Type().(*types.Slice); ok {
+			return s.Elem()
+		}
+		return sig.Params().At(n - 1).Type()
+	}
+	if i < n {
+		return sig.Params().At(i).Type()
+	}
+	return nil
+}
+
+// renderArg converts one value to the fmt.Stringer its parameter expects, choosing the wrapper
+// from the value's own type. It is what the argument pass would do with the type information in
+// hand, for a node that pass cannot see.
+func (e *emitter) renderArg(ex ast.Expr, at types.Type) ast.Expr {
+	if at == nil {
+		return ex
+	}
+	// error carries Error and String here, so it is found by the method, not by counting them.
+	if iface, ok := at.Underlying().(*types.Interface); ok {
+		for i := 0; i < iface.NumMethods(); i++ {
+			m := iface.Method(i)
+			if sig, ok := m.Type().(*types.Signature); ok && m.Name() == "Error" && sig.Params().Len() == 0 {
+				e.usesRun = true
+				return &ast.CallExpr{Fun: e.runSel("AsErrorStringer"), Args: []ast.Expr{ex}}
+			}
+		}
+	}
+	if isTextish(at) || isByteSlice(at) {
+		e.usesRun = true
+		return &ast.CallExpr{Fun: e.runSel("AsStringer"), Args: []ast.Expr{ex}}
+	}
+	if b, ok := at.Underlying().(*types.Basic); ok {
+		if fn := stringerFor(b.Kind()); fn != "" {
+			e.usesRun = true
+			return &ast.CallExpr{Fun: e.runSel(fn), Args: []ast.Expr{ex}}
+		}
+	}
+	if w := compositeStringer(e.runSel, ex, at); w != nil {
+		e.usesRun = true
+		return w
+	}
+	return ex
 }
