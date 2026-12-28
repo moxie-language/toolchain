@@ -84,6 +84,22 @@ public final class MoxieRenameHandler implements RenameHandler {
                     "Rename " + name);
             return;
         }
+        // A rename edits files, so it is confined to what the project owns. The compiler can
+        // name a declaration in the stdlib or another checkout, and rewriting one of those from a
+        // project that merely reads it is not a refactoring - it is an edit to someone else's
+        // source, with no diff to review and no test to run here.
+        VirtualFile declFile = com.intellij.openapi.vfs.LocalFileSystem.getInstance()
+                .findFileByPath(decl.declPath());
+        if (declFile == null
+                || !com.intellij.openapi.roots.ProjectFileIndex.getInstance(project)
+                        .isInContent(declFile)) {
+            Messages.showErrorDialog(project,
+                    "'" + name + "' is declared in " + decl.declPath()
+                            + ", which this project does not contain. Renaming it would edit a "
+                            + "file outside the project.",
+                    "Rename " + name);
+            return;
+        }
         String newName = Messages.showInputDialog(project,
                 "Rename '" + name + "' to:", "Rename", null, name, new NameValidator());
         if (newName == null || newName.equals(name)) {
