@@ -30,7 +30,7 @@ the record and `claude.md` is the bug.
 | codec dispatch: raw extent / custom codec / structural | implemented | [memory.md](memory.md) §3 |
 | one-slot and `:N` channels, select frame encoding, breakers | implemented | [concurrency.md](concurrency.md) |
 | spawn as a thread in one process, copied values, shared handles | implemented | [concurrency.md](concurrency.md) |
-| `push` growth for any arity including spread | implemented | [memory.md](memory.md) §5 |
+| `push` growth for any arity; each argument is one element or one whole slice, no ellipsis at the call site | implemented (transpiler is the reference; stage4 not yet mirrored) | [language.md](language.md) §push, [memory.md](memory.md) §5 |
 | compiler per-package arena, disk cache (`.mxh` export, `.bc` object) | implemented | [compiler.md](compiler.md) |
 | wasm domain hub protocol | implemented (round 386) | [concurrency.md](concurrency.md) §wasm |
 

@@ -1497,7 +1497,11 @@ element insertion - into one call with unpredictable behavior:
   `push(s, xs...)` is still accepted for code written before the rule, but it
   is no longer needed: Go's `append` needs the ellipsis because its variadic
   call has to pick one interpretation at the call site, and here the language
-  picks it per argument.
+  picks it per argument. The ellipsis form is transitional - it exists so that
+  code written against the old rule keeps compiling, and it can be removed once
+  stage4 mirrors the per-argument rule, since stage4 is the only consumer that
+  has not been updated. Removing it later is a language change, not a compiler
+  fix, and it needs no deprecation period beyond the one it is having.
 - **Overflow grows, and growth is charged to the arena.** Pushing past the
   capacity doubles it and copies the elements, so a push loop into a slice
   never presized enters the growth regime; every abandoned backing stays live
