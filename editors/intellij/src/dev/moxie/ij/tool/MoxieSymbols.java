@@ -17,7 +17,9 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -130,15 +132,7 @@ public final class MoxieSymbols {
                 RUNNING.remove(path);
                 return;
             }
-            // A _test.mx file is only part of the package when the load asks for it, the same
-            // rule the checker follows: without -test the command answers with nothing for the
-            // file the user is looking at, and a method on an imported type then has no
-            // declaration to link to.
-            GeneralCommandLine command = path.endsWith("_test.mx")
-                    ? new GeneralCommandLine(binary, "symbols", "-test", "-file", path, ".")
-                    : new GeneralCommandLine(binary, "symbols", "-file", path, ".");
-            command.setWorkDirectory(dir.getAbsolutePath());
-            MoxieTool.applyEnvironment(command);
+            GeneralCommandLine command = commandFor(binary, path, dir);
             Project project = file.getProject();
             ApplicationManager.getApplication().executeOnPooledThread(
                     () -> run(project, path, stamp, command));
@@ -204,5 +198,76 @@ public final class MoxieSymbols {
                 com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(target).restart();
             }
         });
+    }
+
+    /**
+     * Builds this file's map on the calling thread, for a caller that is allowed to wait.
+     *
+     * <p>Rename is such a caller: it is a modal command, and a map that arrives after the search
+     * has finished means the rename misses every use and rewrites the declaration alone. Returns
+     * true when the map for the file's current contents is in the cache.
+     */
+    public static boolean buildNow(@Nullable Project project, PsiFile file) {
+        String path = file.getVirtualFile() == null ? null : file.getVirtualFile().getPath();
+        if (path == null || !path.endsWith(".mx")) {
+            return false;
+        }
+        ApplicationManager.getApplication().invokeAndWait(() -> {
+            Document doc = PsiDocumentManager.getInstance(file.getProject()).getDocument(file);
+            if (doc != null) {
+                FileDocumentManager.getInstance().saveDocument(doc);
+            }
+        });
+        long stamp = stampOf(file);
+        Entry cached = CACHE.get(path);
+        if (cached != null && cached.stamp == stamp) {
+            return true;
+        }
+        String binary = MoxieTool.binary(file.getProject());
+        File dir = new File(path).getParentFile();
+        if (binary == null || dir == null) {
+            return false;
+        }
+        GeneralCommandLine command = commandFor(binary, path, dir);
+        run(project != null ? project : file.getProject(), path, stamp, command);
+        Entry built = CACHE.get(path);
+        return built != null && built.stamp == stamp;
+    }
+
+    /** The symbols command for one file. `-test` for a file the package only holds as a test. */
+    private static GeneralCommandLine commandFor(String binary, String path, File dir) {
+        GeneralCommandLine command = path.endsWith("_test.mx")
+                ? new GeneralCommandLine(binary, "symbols", "-test", "-file", path, ".")
+                : new GeneralCommandLine(binary, "symbols", "-file", path, ".");
+        command.setWorkDirectory(dir.getAbsolutePath());
+        MoxieTool.applyEnvironment(command);
+        return command;
+    }
+
+    /**
+     * The lines in this file where {@code name} means the declaration at declPath:declLine.
+     *
+     * <p>This is the usage list a rename needs: the compiler decided which occurrences are the
+     * same symbol, so a use of a different variable that happens to share the name is not in it.
+     */
+    public static @NotNull List<Integer> useLines(
+            @NotNull PsiFile file, @NotNull String name, @NotNull String declPath, int declLine) {
+        List<Integer> out = new ArrayList<>();
+        String path = file.getVirtualFile() == null ? null : file.getVirtualFile().getPath();
+        if (path == null) {
+            return out;
+        }
+        Entry entry = CACHE.get(path);
+        if (entry == null || entry.stamp != stampOf(file)) {
+            return out;
+        }
+        for (Map.Entry<Long, Sym> e : entry.byUse.entrySet()) {
+            Sym sym = e.getValue();
+            if (sym.name().equals(name) && sym.declLine() == declLine
+                    && sym.declPath().equals(declPath)) {
+                out.add((int) (e.getKey() >>> 32));
+            }
+        }
+        return out;
     }
 }
