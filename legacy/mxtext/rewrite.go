@@ -3843,12 +3843,14 @@ func FilterStringByteMismatch(errs []error) []error {
 	for _, err := range errs {
 		msg := err.Error()
 
-		// Pattern 1: errors mentioning both []byte and string
+		// Pattern 1 used to drop every error whose text mentioned both []byte and string,
+		// on the theory that such a message was the unification showing through. It also
+		// dropped real errors: "too many arguments in call to F (have (nil, []byte), want
+		// ([]byte))" was a call with a surplus argument whose only sin was how the types
+		// printed, and the checker went quiet while the Go build failed. The unification is
+		// implemented in the type layer (assignability, indexing, allocation), so a message
+		// that mentions both types is no longer evidence of a gap.
 		hasByte := strings.Contains(msg, "[]byte")
-		hasString := strings.Contains(msg, "string")
-		if hasByte && hasString {
-			continue // any error involving both types is a unification gap
-		}
 
 		// Pattern 2: "slice can only be compared to nil" - []byte == comparison
 		if strings.Contains(msg, "slice can only be compared to nil") {
