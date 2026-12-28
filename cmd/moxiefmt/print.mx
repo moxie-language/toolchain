@@ -492,24 +492,37 @@ func (p *printer) decls(list []syntax.Decl) {
 }
 
 func (p *printer) declGroup(list []syntax.Decl) {
-	p.before(list[0].Pos())
+	g := groupOf(list[0])
+	// What precedes the opening paren is outside the group; comments after it
+	// are inside, and are flushed once the keyword has been printed.
+	if g != nil && g.Start.IsKnown() { p.before(g.Start) }
 	p.out(keyword(list[0]))
 	p.out([]byte(" ("))
 	p.newline()
 	p.indent++
+	p.before(list[0].Pos())
 	for i := int32(0); i < int32(len(list)); i++ {
 		p.before(list[i].Pos())
 		// An import block keeps its blank lines: they separate the standard
 		// library from the module's own packages, which is the only structure
-		// the list has.
-		if i > 0 &&
-			list[0].KindOf() == syntax.DeclImport &&
-			list[i].Pos().Line() > list[i - 1].Pos().Line() + 1 { p.newline() }
+		// the list has. The gap is measured from the last line printed, which
+		// may be a comment rather than the previous spec.
+		if i > 0 && list[0].KindOf() == syntax.DeclImport {
+			prev := list[i - 1].Pos().Line()
+			if p.cmtLine > prev { prev = p.cmtLine }
+			if list[i].Pos().Line() > prev + 1 { p.newline() }
+		}
 		p.indentTo(p.indent)
 		p.spec(list[i])
 		p.trailingComment(list[i].Pos().Line())
 		p.newline()
+		// The spec is the last thing printed from the source, so the paragraph
+		// gap a following comment sees is measured from it rather than from the
+		// last comment.
+		if p.cmtLine < list[i].Pos().Line() { p.cmtLine = list[i].Pos().Line() }
 	}
+	// A comment between the last spec and the closing paren is inside the group.
+	if g != nil && g.End.IsKnown() { p.before(g.End) }
 	p.indent--
 	p.indentTo(p.indent)
 	p.out([]byte{')'})
