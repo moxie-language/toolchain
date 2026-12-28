@@ -160,9 +160,10 @@ public final class MoxieTokens {
     static {
         for (String t : new String[]{
                 "bool", "byte", "rune", "string", "uintptr",
-                // Not predeclared by the language, but every Moxie tree writes
-                // them and GoLand's Go scheme paints them as builtins.
-                "int", "uint",
+                // int and uint are NOT here on purpose. They are undefined in Moxie - not
+                // predeclared, so `var x int` is a compile error - and painting them as
+                // builtin types told the reader the opposite of what the checker says. A
+                // program may still declare its own `int`, and then it is a plain name.
                 "int8", "int16", "int32", "int64",
                 "uint8", "uint16", "uint32", "uint64",
                 "float32", "float64",
