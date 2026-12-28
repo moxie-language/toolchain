@@ -90,6 +90,7 @@ func main() {
 	patchCompositeStringerAssignable(dstDir)
 	patchChanFrameBudget(dstDir)
 	patchShutdownBuiltin(dstDir)
+	patchStringCompositeLit(dstDir)
 	patchPutBuiltin(dstDir)
 
 	if layout27 {
@@ -1301,5 +1302,25 @@ func patchCompositeStringerAssignable(dir string) {
 			"\t\t\t}\n"+
 			"\t\t}\n"+
 			"\t}")
+	mustWrite(f, src)
+}
+
+// patchStringCompositeLit makes a string type a valid composite literal type.
+//
+// A string is a []byte in Moxie, so string{b[i]} builds a one-byte slice and is not the error
+// Go reports ("invalid composite literal type string"). Only the type the literal is CHECKED
+// against is replaced - the recorded type stays what was written, so a named string type keeps
+// its name.
+func patchStringCompositeLit(dir string) {
+	f := filepath.Join(dir, "literals.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\tswitch u, _ := commonUnder(base, nil); utyp := u.(type) {",
+		"\tif isString(base) {\n"+
+			"\t\t// Moxie: string is []byte, so a composite literal of a string type\n"+
+			"\t\t// builds a byte slice.\n"+
+			"\t\tbase = NewSlice(universeByte)\n"+
+			"\t}\n"+
+			"\tswitch u, _ := commonUnder(base, nil); utyp := u.(type) {")
 	mustWrite(f, src)
 }
