@@ -802,7 +802,7 @@ func (r *Reader) initFileList() {
 				}
 			}
 		}
-		slices.SortFunc(r.fileList, func(a fileListEntry, b fileListEntry) (int32) {
+		slices.SortFunc(r.fileList, func(a fileListEntry, b fileListEntry) (n int32) {
 			return fileEntryCompare(a.name, b.name)
 		})
 	}
@@ -868,20 +868,37 @@ func (r *Reader) openLookup(name string) (out *fileListEntry) {
 	return nil
 }
 
+// dirBound is the index slices.BinarySearchFunc would return for a directory
+// name: first is the first entry for dir, otherwise the one past the last.
+func dirBound(files []fileListEntry, dir []byte, first bool) (i int32) {
+	lo, hi := int32(0), int32(len(files))
+	for lo < hi {
+		mid := (lo + hi) / 2
+		mdir, _, _ := split(files[mid].name)
+		var v int32
+		if dir != mdir {
+			v = bytes.Compare(mdir, dir)
+		} else if first {
+			v = 1 // the entry sorts before the target: keep looking right
+		} else {
+			v = -1 // and here it sorts after: keep looking left
+		}
+		if v < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
 func (r *Reader) openReadDir(dir string) (out []fileListEntry) {
 	files := r.fileList
-	i, _ := slices.BinarySearchFunc(files, dir, func(a fileListEntry, dir string) (int32) {
-		idir, _, _ := split(a.name)
-		if dir != idir { return bytes.Compare(idir, dir) }
-		// find the first entry with dir
-		return +1
-	})
-	j, _ := slices.BinarySearchFunc(files, dir, func(a fileListEntry, dir string) (int32) {
-		jdir, _, _ := split(a.name)
-		if dir != jdir { return bytes.Compare(jdir, dir) }
-		// find the last entry with dir
-		return -1
-	})
+	// The bound is written out because slices.BinarySearchFunc cannot take this
+	// comparator: a text parameter is a reference to the caller's header, and a
+	// generic's function parameter is a value, so the two function types differ.
+	i := dirBound(files, dir, true)
+	j := dirBound(files, dir, false)
 	return files[i:j]
 }
 
