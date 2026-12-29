@@ -126,30 +126,45 @@ mechanism with a different cost.
 
 ## stage4: what the mechanism needs
 
-Not started. The plan above says the grown slab belongs to the caller's arena and that
-passing the header by pointer is what gives the callee the arena handle. That last part
-is not true as written: an arena is an mmap'd region and a slice descriptor carries no
-arena field, so a pointer to the header identifies the caller's variable and not the
-caller's arena. `alloc` takes the current frame's arena (`domainRoot.fnStack[fnTop]`),
-so a `push` inside the callee would still land in the callee's frame and die at
-`FnArenaPopFree`.
+Not on dev. A prototype is committed on branch `stage4-refparams-wip` and it
+settles the question this section used to leave open:
 
-There are two ways to carry it, and this is a design decision, not an implementation
-detail:
+- The mechanism is the pointer, and the caller's arena comes from the function
+  stack, not from an extra argument. A reference parameter arrives as a pointer
+  and the builder binds the parameter variable's address to it, which is the
+  shape a named-slice receiver already has. `push` on such a parameter allocates
+  with `runtime.slicePushParent`, which uses `parentArena()` - the arena one
+  frame down the function stack, which is the caller's frame - so the grown
+  backing outlives the call and dies when the caller returns.
+- Every other store into a reference parameter goes through
+  `runtime.sliceRefStore`: the backing keeps its identity when it belongs to an
+  older frame, and is copied into the caller's arena when this frame allocated
+  it. Without this, `s = s | x` inside a callee would store a header pointing at
+  a freed arena.
+- A map this frame built cannot be stored into a map parameter: its buckets live
+  in this frame's arena, and cloning a map into another arena needs the arena
+  threaded through `hashmapAlloc` and the `bufs` slice. `runtime.mapRefStore`
+  refuses it with a named panic rather than leaving a dangling map.
+- `select` was the one hand-emitted runtime call with non-text slice parameters
+  (`chanSelect(recvbuf, states, ops)`); it passes the addresses now.
 
-- **A hidden arena argument.** Every call to a function that has a reference parameter
-  passes the caller's current arena, and a `push`/`pop`/`resize` on a reference
-  parameter allocates in that arena. It is the mechanism the plan describes and it
-  keeps the "no relocation at return" property. The cost is a calling-convention change
-  that has to be consistent across direct calls, function values, interface dispatch,
-  spawn entry and the codec, and it must not reach an extern C function.
-- **Parameter store-back through the return protocol.** A reference parameter is
-  serialized at return like a named result or a receiver field, so the grown slab is
-  copied into the caller's arena by the codec. No ABI change, but it is the relocation
-  the plan wanted to avoid, and it makes `f(s, s)` behave differently from the pointer
-  convention.
+Measured on single-package programs: callee push visible (`param 1 4`), growth
+past capacity (`grow 9 16 8`), function-value ABI (`funcval 2 2`), map write
+(`map 7`), literal argument (`literal 3`), concatenation and reslice stored into
+a parameter, and `tests/mxtogo/cases/refparam` producing the same output under
+this compiler as under mxtogo.
 
-Nothing in stage4 is changed until that is decided.
+What is missing is a gate, not a mechanism. The tree-wide feature suite and the
+bootstrap are stage4 builds, and stage4's memory model is being rebuilt: the
+operator's call is that stage4 builds are not a valid measurement until it
+works. The prototype therefore stays on its branch and the shared fixtures stay
+flipped there, while `dev` keeps the mxtogo half alone.
+
+Two things to know before it lands: the `fnStack` parent is the caller's frame by
+construction, so a chain `f -> g -> h` that grows a parameter of `f` peels one
+arena per level (correct, just copied at each hop); and a reference parameter
+also lets a callee write a package-level slice that was passed in, which the
+"package variables are immutable outside init()" rule does not catch.
 
 ## Tree fixes this needed
 
