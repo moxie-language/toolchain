@@ -93,8 +93,13 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             com.intellij.openapi.application.ApplicationManager.getApplication().invokeLater(
                     () -> com.intellij.openapi.fileEditor.FileDocumentManager.getInstance()
                             .saveDocument(saveDoc));
-            Cached previous = CACHE.get(key);
-            return previous == null ? null : previous.diagnostics;
+            // Nothing is reported for a buffer the checker has not seen. The cached answer
+            // describes the LAST SAVED text, so its line numbers belong to a document the user
+            // has already edited: an error on line 14 of that text was being drawn on whatever
+            // had moved into line 14 since. A diagnostic that names the wrong line is worse than
+            // one that arrives a moment late - the save is queued, and the pass after it reports
+            // against the text that is actually on screen.
+            return null;
         }
         Cached cached = CACHE.get(key);
         if (cached != null && cached.stamp == stamp) {
@@ -204,17 +209,30 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                         .create();
                 continue;
             }
-            int line = Math.max(1, Math.min(d.line, document.getLineCount()));
+            if (d.line > document.getLineCount()) {
+                // Clamping to the last line put the squiggle wherever the file happened to end.
+                continue;
+            }
+            int line = Math.max(1, d.line);
+            int length = document.getTextLength();
+            if (length == 0) {
+                continue;
+            }
             int start = document.getLineStartOffset(line - 1);
             int end = document.getLineEndOffset(line - 1);
             int column = Math.min(Math.max(1, d.column), Math.max(1, end - start + 1));
+            // A diagnostic can point at the end of the buffer - the parser reports an unfinished
+            // construct there - and a range of (length, length+1) is outside the element being
+            // annotated, which the platform refuses with "Range must be inside element being
+            // annotated". The last character is the place to point at.
             int at = Math.min(start + column - 1, end);
+            at = Math.min(at, length - 1);
+            TextRange range = new TextRange(at, Math.min(at + 1, length));
             // Mark the token the compiler pointed at rather than a fixed ten characters:
             // a range that starts at the column and runs past the line lands on whatever
             // follows, which is how a squiggle ends up somewhere the reader is not looking.
-            TextRange range = new TextRange(at, Math.min(at + 1, Math.max(at + 1, document.getTextLength())));
             PsiElement token = file.findElementAt(at);
-            if (token != null) {
+            if (token != null && token.getTextRange().getEndOffset() <= length) {
                 range = token.getTextRange();
             }
             holder.newAnnotation(HighlightSeverity.ERROR, d.message).range(range).create();
