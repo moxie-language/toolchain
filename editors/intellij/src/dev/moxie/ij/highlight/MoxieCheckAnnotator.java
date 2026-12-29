@@ -115,7 +115,16 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         // diagnostics, which describe text the user may since have changed. The second kind is
         // marked ready by the timer before it asks for the restart, and that is the pass that
         // runs the compiler.
-        if (READY.remove(key) == null) {
+        // The document may have changed between the timer firing and this pass running: an edit
+        // in that window must not get a check it was never quiet for. The stamp armed with the
+        // timer is what decides it.
+        boolean ready = READY.remove(key) != null;
+        Long armedFor = PENDING.get(key);
+        if (ready && (armedFor == null || armedFor != stamp)) {
+            ready = false;
+        }
+        if (!ready) {
+            PENDING.put(key, stamp);
             Alarm alarm = ALARMS.computeIfAbsent(key,
                     k -> new Alarm(Alarm.ThreadToUse.POOLED_THREAD, project));
             alarm.cancelAllRequests();
@@ -382,7 +391,11 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
     }
 
     /** How long typing must stop before the compiler is asked anything. */
-    private static final long QUIET_MS = 2000;
+    private static final long QUIET_MS = 3000;
+
+    /** The document stamp each file's timer was armed for. */
+    private static final java.util.Map<String, Long> PENDING =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** Files whose scheduled pass has arrived and may ask the compiler. */
     private static final java.util.Map<String, Boolean> READY =
