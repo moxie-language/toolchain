@@ -203,14 +203,17 @@ func checkSum(sum []byte, hashSize int32, data []byte) {
 	h := _ivCopy()
 	h[0] ^= uint64(hashSize) | (1 << 16) | (1 << 24)
 	c := []uint64{:2}
-	if length := len(data); length > BlockSize {
+	// rest, not data: a slice parameter is the caller's header, and reslicing
+	// it would shorten the caller's buffer.
+	rest := data
+	if length := len(rest); length > BlockSize {
 		n := length &^ (BlockSize - 1)
 		if length == n { n -= BlockSize }
-		hashBlocks(h, c, 0, data[:n])
-		data = data[n:]
+		hashBlocks(h, c, 0, rest[:n])
+		rest = rest[n:]
 	}
 	block := []byte{:BlockSize}
-	offset := copy(block, data)
+	offset := copy(block, rest)
 	remaining := uint64(BlockSize - offset)
 	if c[0] < remaining { c[1]-- }
 	c[0] -= remaining
@@ -246,6 +249,8 @@ func (d *digest) Reset() {
 
 func (d *digest) Write(p []byte) (n int32, err error) {
 	n = len(p)
+	// rest, not p: reslicing the parameter would shorten the caller's buffer.
+	rest := p
 	if d.offset > 0 {
 		remaining := BlockSize - d.offset
 		if n <= remaining {
@@ -255,15 +260,15 @@ func (d *digest) Write(p []byte) (n int32, err error) {
 		mxutil.CopyAt(d.block, d.offset, p[:remaining])
 		hashBlocks(d.h, d.c, 0, d.block)
 		d.offset = 0
-		p = p[remaining:]
+		rest = rest[remaining:]
 	}
-	if length := len(p); length > BlockSize {
+	if length := len(rest); length > BlockSize {
 		nn := length &^ (BlockSize - 1)
 		if length == nn { nn -= BlockSize }
-		hashBlocks(d.h, d.c, 0, p[:nn])
-		p = p[nn:]
+		hashBlocks(d.h, d.c, 0, rest[:nn])
+		rest = rest[nn:]
 	}
-	if len(p) > 0 { d.offset += copy(d.block, p) }
+	if len(rest) > 0 { d.offset += copy(d.block, rest) }
 	return
 }
 

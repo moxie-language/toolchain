@@ -329,16 +329,21 @@ func natLsh(z []Word, x []Word, s uint32) (rnat []Word) {
 	if m == 0 { return z[:0] }
 	// m > 0
 	n := m + int32(s / uint32(_W))
-	z = natAlloc(z, n + 1)
+	// A local header: the caller may pass one variable as both z and x
+	// (natLsh(z, z, s)), and the allocation below rebinds the destination - which
+	// would rebind the operand with it, leaving it zeroed.
+	zz := z
+	if alias(z, x) { zz = nil }
+	zz = natAlloc(zz, n + 1)
 	if s %= uint32(_W); s == 0 {
 		// Backward walk: z may alias x with the destination shifted up
 		// (natLsh(z, z, s)), and copy() is a memmove that copes with it. A
 		// forward loop would read the word it just wrote.
-		for i := m - 1; i >= 0 && i < int32(len(x)); i-- { z[n - m + i] = x[i] }
-		z[n] = 0
-	} else { z[n] = lshVUAt(z, n - m, m, x, 0, s) }
-	zeroWordsAt(z, 0, n - m)
-	return natNorm(z)
+		for i := m - 1; i >= 0 && i < int32(len(x)); i-- { zz[n - m + i] = x[i] }
+		zz[n] = 0
+	} else { zz[n] = lshVUAt(zz, n - m, m, x, 0, s) }
+	zeroWordsAt(zz, 0, n - m)
+	return natNorm(zz)
 }
 
 // z = x >> s
@@ -351,11 +356,14 @@ func natRsh(z []Word, x []Word, s uint32) (rnat []Word) {
 	n := m - int32(s / uint32(_W))
 	if n <= 0 { return z[:0] }
 	// n > 0
-	z = natAlloc(z, n)
+	// Local header, as in natLsh: the destination may be the operand.
+	zz := z
+	if alias(z, x) { zz = nil }
+	zz = natAlloc(zz, n)
 	if s %= uint32(_W); s == 0 {
-		for i := int32(0); i < n; i++ { z[i] = x[m - n + i] }
-	} else { rshVUAt(z, 0, n, x, m - n, s) }
-	return natNorm(z)
+		for i := int32(0); i < n; i++ { zz[i] = x[m - n + i] }
+	} else { rshVUAt(zz, 0, n, x, m - n, s) }
+	return natNorm(zz)
 }
 
 func natSetBit(z []Word, x []Word, i uint32, b uint32) (rnat []Word) {

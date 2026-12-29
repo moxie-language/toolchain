@@ -64,21 +64,24 @@ type macGeneric struct{ macState; buffer []byte; offset int32 }
 // update. It buffers incomplete chunks.
 func (h *macGeneric) Write(p []byte) (out int32, res error) {
 	nn := len(p)
+	// rest, not p: a slice parameter is the caller's header, and `p = p[n:]`
+	// would shorten the caller's slice as a side effect of writing to it.
+	rest := p
 	if h.offset > 0 {
 		n := mxutil.CopyAt(h.buffer, h.offset, p)
 		if h.offset + n < TagSize {
 			h.offset += n
 			return nn, nil
 		}
-		p = p[n:]
+		rest = rest[n:]
 		h.offset = 0
 		updateGeneric(&h.macState, h.buffer)
 	}
-	if n := len(p) - (len(p) % TagSize); n > 0 {
-		updateGeneric(&h.macState, p[:n])
-		p = p[n:]
+	if n := len(rest) - (len(rest) % TagSize); n > 0 {
+		updateGeneric(&h.macState, rest[:n])
+		rest = rest[n:]
 	}
-	if len(p) > 0 { h.offset += mxutil.CopyAt(h.buffer, h.offset, p) }
+	if len(rest) > 0 { h.offset += mxutil.CopyAt(h.buffer, h.offset, rest) }
 	return nn, nil
 }
 
@@ -137,6 +140,7 @@ func shiftRightBy2(a uint128) (out uint128) {
 func updateGeneric(state *macState, msg []byte) {
 	h0, h1, h2 := state.H0, state.H1, state.H2
 	r0, r1 := state.R0, state.R1
+
 	// pos walks msg: msg = msg[TagSize:] in the loop copies the whole remaining
 	// message every 16 bytes.
 	pos := int32(0)

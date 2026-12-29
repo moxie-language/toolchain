@@ -299,11 +299,9 @@ func (c *Config) encryptTicket(
 		return nil,
 			errors.New("tls: internal error: session ticket keys unavailable")
 	}
-	encrypted := []byte{:aes.BlockSize + len(state) + sha256.Size}
-	iv := encrypted[:aes.BlockSize]
-	ciphertext := encrypted[aes.BlockSize:len(encrypted) - sha256.Size]
-	authenticated := encrypted[:len(encrypted) - sha256.Size]
-	macBytes := encrypted[len(encrypted) - sha256.Size:]
+	// A sub-slice is a copy, so the pieces are built on their own and joined:
+	// writing through a view of one buffer would leave the buffer zeroed.
+	iv := []byte{:aes.BlockSize}
 	if _, err2 := io.ReadFull(c.rand(), iv); err2 != nil { return nil, err2 }
 	key := ticketKeys[0]
 	block, err1 := aes.NewCipher(key.aesKey)
@@ -311,11 +309,13 @@ func (c *Config) encryptTicket(
 		return nil,
 			errors.New("tls: failed to create cipher while encrypting ticket: " | err1.String())
 	}
+	ciphertext := []byte{:len(state)}
 	cipher.NewCTR(block, iv).XORKeyStream(ciphertext, state)
+	authenticated := iv | ciphertext
 	mac := hmac.New(sha256.New, key.hmacKey)
 	mac.Write(authenticated)
-	mac.Sum(macBytes[:0])
-	return encrypted, nil
+	tag := mac.Sum([]byte{})
+	return iv | ciphertext | tag, nil
 }
 
 // DecryptTicket decrypts a ticket encrypted by [Config.EncryptTicket]. It can

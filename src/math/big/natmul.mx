@@ -22,15 +22,20 @@ func natMul(z []Word, stk *stack, x []Word, y []Word) (rnat []Word) {
 	}
 	// m >= n > 1
 
+	// The destination is a local header: a caller may pass one variable as both
+	// z and an operand (z.Mul(z, y)), and assigning to the parameter would
+	// rebind that operand. Nothing is written back until the caller assigns the
+	// result.
+	zz := z
 	// determine if z can be reused
 	if alias(z, x) || alias(z, y) {
-		z = nil // z is an alias for x or y - cannot reuse
+		zz = nil // z is an alias for x or y - cannot reuse
 	}
-	z = natAlloc(z, m + n)
+	zz = natAlloc(zz, m + n)
 	// use basic multiplication if the numbers are small
 	if n < karatsubaThreshold {
-		basicMul(z, x, y)
-		return natNorm(z)
+		basicMul(zz, x, y)
+		return natNorm(zz)
 	}
 	if stk == nil {
 		stk = getStack()
@@ -38,17 +43,17 @@ func natMul(z []Word, stk *stack, x []Word, y []Word) (rnat []Word) {
 	}
 	// Let x = x1:x0 where x0 is the same length as y.
 	// Compute z = x0*y and then add in x1*y in sections if needed.
-	karatsuba(stk, z, x, y, 2 * n, n)
+	karatsuba(stk, zz, x, y, 2 * n, n)
 	if n < m {
-		zeroWordsAt(z, 2 * n, len(z) - 2 * n)
+		zeroWordsAt(zz, 2 * n, len(zz) - 2 * n)
 		defer stk.restore(stk.save())
 		t := stk.nat(2 * n)
 		for i := n; i < m; i += n {
 			t = natMul(t, stk, x[i:min(i + n, len(x))], y)
-			addToAt(z, i, len(z) - i, t, 0, len(t))
+			addToAt(zz, i, len(zz) - i, t, 0, len(t))
 		}
 	}
-	return natNorm(z)
+	return natNorm(zz)
 }
 
 // Operands that are shorter than basicSqrThreshold are squared using "grade
@@ -66,28 +71,32 @@ func natSqr(z []Word, stk *stack, x []Word) (rnat []Word) {
 	case n == 0: return z[:0]
 	case n == 1:
 		d := x[0]
-		z = natAlloc(z, 2)
-		z[1], z[0] = mulWW(d, d)
-		return natNorm(z)
+		// Local header, as in natMul: z may be the same variable as x.
+		zz := natAlloc(nil, 2)
+		zz[1], zz[0] = mulWW(d, d)
+		return natNorm(zz)
 	}
+	// Local header: squaring in place is ordinary (z.Sqr(z)), and assigning to
+	// the parameter would rebind the operand.
+	zz := z
 	if alias(z, x) {
-		z = nil // z is an alias for x - cannot reuse
+		zz = nil // z is an alias for x - cannot reuse
 	}
-	z = natAlloc(z, 2 * n)
+	zz = natAlloc(zz, 2 * n)
 	if n < basicSqrThreshold && n < karatsubaSqrThreshold {
-		basicMul(z, x, x)
-		return natNorm(z)
+		basicMul(zz, x, x)
+		return natNorm(zz)
 	}
 	if stk == nil {
 		stk = getStack()
 		defer stk.free()
 	}
 	if n < karatsubaSqrThreshold {
-		basicSqr(stk, z, x)
-		return natNorm(z)
+		basicSqr(stk, zz, x)
+		return natNorm(zz)
 	}
-	karatsubaSqr(stk, z, x)
-	return natNorm(z)
+	karatsubaSqr(stk, zz, x)
+	return natNorm(zz)
 }
 
 // basicSqr sets z = x*x and is asymptotically faster than basicMul by about a
@@ -117,13 +126,19 @@ func basicSqr(stk *stack, z []Word, x []Word) {
 
 // mulAddWW returns z = x*y + r.
 func natMulAddWW(z []Word, x []Word, y Word, r Word) (rnat []Word) {
-	m := len(x)
+	// The caller may pass one variable as both z and x - z.Mul(z, y) is the
+	// ordinary in-place form - and growing z rebinds the same variable that x
+	// reads, so the operand is copied out before the destination is allocated.
+	// Without this the second chunk of a decimal parse multiplies by a buffer
+	// that natAlloc has already replaced with zeroes.
+	xv := x[:]
+	m := len(xv)
 	if m == 0 || y == 0 {
 		return natSetWord(z, r) // result is r
 	}
 	// m > 0
 	z = natAlloc(z, m + 1)
-	z[m] = mulAddVWWAt(z, 0, m, x, 0, y, r)
+	z[m] = mulAddVWWAt(z, 0, m, xv, 0, y, r)
 	return natNorm(z)
 }
 
