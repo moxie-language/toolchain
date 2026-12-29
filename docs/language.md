@@ -1724,25 +1724,59 @@ Three boundaries exist where memory changes hands:
 
 ### Parameters
 
-A parameter is a **value copy** of the argument, made in the caller's arena and
-mutable inside the callee: `n = 5` on an `int32` parameter and `push(s, v)` on a
-slice parameter are legal, and they change the callee's copy only. The caller
-does not see them.
+A **scalar parameter is a value copy**: `n = 5` on an `int32` parameter changes
+the callee's copy only. A callee that must change a scalar caller variable takes
+a pointer and writes through it.
 
-Measured on both compilers (`tests/features/push/storeback`): a function that
-pushes onto a slice parameter leaves the caller's length and capacity unchanged,
-and the same function taking `*[]T` and pushing `*p` does change them. A scalar
-parameter assigned in the callee is unchanged in the caller.
+A **slice or map parameter is a reference to the caller's header.** Everything
+the callee does to it - `push`, `pop`, `resize`, a plain assignment - is visible
+to the caller when it returns, with no `*[]T` at the call site:
 
-A callee that must change a caller's variable takes a pointer and writes through
-it. A method that must change its receiver relies on the receiver store-back,
-which is the one place the return protocol carries a callee's writes back to the
-caller.
+	func add(s []int32) { push(s, 9) }   // the caller's length and capacity change
 
-The limit is lifetime, not permission: a callee that stores a pointer to its own
-frame through a parameter hands the caller a dangling pointer, because the
-callee's frame is released at return and the return protocol only carries
-return values and receiver store-backs.
+A slice that grows inside the callee is allocated in the **caller's** arena. The
+header is the caller's, so the backing has to be too, or it would be released
+when the callee returns; the caller compacts it like any other allocation it
+owns. The rule is in the type, not inferred from a body, so two functions
+satisfying one function type cannot disagree about the ABI - a function value, a
+method value, a method expression and an interface method all pass the address.
+
+Three exclusions, each decided by the type and not by the callee:
+
+- **Text.** `string` and `[]byte` are one type, and the Go host boundary declares
+  `io.Writer.Write(p []byte)`; a Moxie `io.Writer` whose method took `*[]byte`
+  would not accept an `*os.File`. A text parameter is a value copy, in both
+  spellings, so one function type cannot have two ABIs.
+- **Variadic.** `xs ...T` has no caller variable to write back to: the call
+  materialises the slice.
+- **Generic functions.** A type parameter can be a slice (`S ~[]E`) and Go cannot
+  convert `*S` to `*[]E`, so a generic function keeps value parameters and a
+  `push` inside one is lost to the caller
+  (`tests/features/push/generic_param`).
+
+The authoring rule this creates: an assignment to a slice parameter stores to the
+caller's header, so a callee that wants a local view says so.
+
+	mylist := resize(list, n + 1)   // a local header
+	mylist[n] = maxNode()
+
+`src/compress/flate/huffman_code.mx` resized its parameter instead, and the
+caller's list then carried the sentinel node, which was a panic in `gzip`.
+
+Two boundaries the rule does not remove. Lifetime is still the caller's: a callee
+that stores a pointer to its own frame through a parameter hands the caller a
+dangling pointer, because the frame is released at return and the return protocol
+carries return values and receiver store-backs, not parameter targets. And a
+package variable handed to a slice or map parameter can be rebound by the callee
+outside `init()`, which the per-file checker cannot distinguish from a read; the
+sound check is a whole-program pass (see `docs/plan-slice-params.md`).
+
+Implemented in mxtogo and **not yet in stage4**, so the two disagree for a
+program that relies on the rule. `tests/features/push/storeback` and
+`push/closure` still assert the old copy rule for stage4 and the transpiler reads
+`expect.mxtogo` beside them; `tests/mxtogo/cases/refparam` covers the rule
+itself, including growth past capacity, function values, maps and literal
+arguments.
 
 Named return values are required (`func f() (n int32)`, never `func f() int32`),
 and a named result is assignable like any local.

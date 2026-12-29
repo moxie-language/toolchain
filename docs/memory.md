@@ -86,7 +86,10 @@ mean the same declaration has two meanings. That is a language error.
 
 **A subslice is a copy.** `s[a:b]` allocates. A write through it does not reach
 the parent, and `f(s[a:b])` where `f` writes through its parameter is the same
-lost write. Authoring rule: never pass a parameter as a return value.
+lost write, because the subslice is materialised at the call. Only a bare
+variable argument reaches the caller's header: a slice or map parameter IS that
+header (language.md §Parameters). Authoring rule: never pass a parameter as a
+return value.
 
 ---
 

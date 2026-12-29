@@ -285,15 +285,37 @@ transform whose output size is a function of its input needs no growth at all.
 
 ## Parameter and Receiver Rules
 
-Function parameters are MUTABLE, and they are VALUE COPIES. A callee may write
-through a parameter pointer and may assign to a parameter (`p.x = 7` through a
-`*T`, `n = 5` on an `int64`, `push(s, v)` on a slice); the write changes the
-callee's copy and the caller does not see it. Measured on both compilers
-(`tests/features/push/storeback`): `func f(s []int32) { push(s, 9) }` leaves the
-caller's length and capacity unchanged, and `func f(p *[]int32) { push(*p, 9) }`
-changes them. A callee that must change a caller's variable takes a pointer.
+A SCALAR parameter is a VALUE COPY: `n = 5` on an `int32` parameter changes the
+callee's copy and the caller does not see it. A callee that must change a scalar
+caller variable takes a pointer.
 
-What the copy does NOT change is LIFETIME. A parameter points into the
+A SLICE OR MAP parameter is a REFERENCE TO THE CALLER'S HEADER. `push`, `pop`,
+`resize` and a plain assignment inside the callee are visible to the caller when
+it returns, with no `*[]T` at the call site: `func f(s []int32) { push(s, 9) }`
+leaves the caller at len 1 cap 4 (`tests/mxtogo/cases/refparam`). A slice that
+grows inside the callee is allocated in the CALLER'S arena, because the header is
+the caller's and the backing has to outlive the call. The rule lives in the type,
+not in a body, so a function value, a method value, a method expression and an
+interface method all pass the address.
+
+Three exclusions, each decided by the type so one function type cannot have two
+ABIs: TEXT (`string` and `[]byte` stay value copies, because the Go host boundary
+declares `io.Writer.Write(p []byte)` and a Moxie `io.Writer` taking `*[]byte`
+would not accept an `*os.File`), VARIADIC (the call materialises the slice, so
+there is no caller variable), and GENERIC functions (a type parameter can be a
+slice, and Go cannot convert `*S` to `*[]E`, so a `push` inside a generic
+function is lost to the caller: `tests/features/push/generic_param`).
+
+The authoring rule that follows: an assignment to a slice parameter stores to the
+caller's header, so a callee that wants a local view says so -
+`lst := resize(list, n + 1)`. `src/compress/flate/huffman_code.mx` resized its
+parameter instead and `gzip` panicked on the caller's sentinel node.
+
+Implementation: mxtogo implements this, stage4 does not yet. The shared fixtures
+assert the old copy rule for stage4 and the transpiler reads `expect.mxtogo`
+beside them (docs/plan-slice-params.md).
+
+What the reference does NOT change is LIFETIME. A parameter points into the
 caller's arena, so:
 
 - a write through a pointer parameter is visible to the caller after the call,
@@ -317,8 +339,10 @@ keeps the value it was born with - the same declaration meaning two different
 things depending on who reads it. That is why it is a language error rather than
 a convention.
 
-Only METHOD RECEIVERS are tracked for store-back. Changes to receiver fields are
-tracked and serialized at return along with return values. The serialization
+Receiver store-back is still the mechanism for a receiver's own fields, and a
+slice or map parameter needs none: the callee writes the caller's storage
+directly. Changes to receiver fields are tracked and serialized at return along
+with return values. The serialization
 format includes pointer-to-previously-serialized references to enable full
 closure of cyclic graph data structures.
 
@@ -563,18 +587,19 @@ Moxie has no such bookkeeping to dodge.
   on overlapping views - in-place XOR, "read src fully before writing dst",
   `copy` overlap reasoning - is wrong here. Take the value you mean to change
   and write it back, or build the result in a fresh slice.
-- **The same lost write hides behind a callee.** `f(s[a:b])` where `f` writes
-  through that parameter is a copy write too: the subslice is materialised at
-  the call and the callee's stores land in it. The compilers cannot refuse it
-  cheaply - deciding that an argument must not be a subslice means knowing what
-  the callee does with the parameter, and through it what the callee's own
-  callees do: a parameter-write set per function, then a walk over the call
-  graph at every call site. That is multi-level inference, not a local rule,
-  which is why the language forbids `copy(x[a:b], …)` and `x[a:b][i] = v`
-  (both decidable from one expression) but not this. A static analysis tool can
-  do it offline and should: the shape to report is a subslice argument reaching
-  a parameter that is written, including a `ReadAt`-style call whose callee
-  fills the buffer.
+- **The same lost write hides behind a subslice argument.** A bare variable now
+  reaches the caller's header, because a slice or map parameter is that header.
+  `f(xs[a:b])` is not: the subslice is materialised at the call and the callee's
+  stores land in that copy, so the write is lost exactly as before. The
+  compilers cannot refuse it cheaply - deciding that an argument must not be a
+  subslice means knowing what the callee does with the parameter, and through it
+  what the callee's own callees do: a parameter-write set per function, then a
+  walk over the call graph at every call site. That is multi-level inference,
+  not a local rule, which is why the language forbids `copy(x[a:b], …)` and
+  `x[a:b][i] = v` (both decidable from one expression) but not this. A static
+  analysis tool can do it offline and should: the shape to report is a subslice
+  argument reaching a parameter that is written, including a `ReadAt`-style call
+  whose callee fills the buffer.
   **Authoring rule this implies: never pass a parameter as a return value.**
   `func f(out []byte) { g(out) ... }` and `return out` hand the caller memory
   the frame may not own; return a value or write through a receiver instead.
