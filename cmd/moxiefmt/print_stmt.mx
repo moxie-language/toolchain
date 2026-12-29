@@ -443,7 +443,11 @@ func (p *printer) switchStmt(v *syntax.SwitchStmt) {
 	// A case clause is printed at the switch's own indent and indents only its
 	// body, which is what Go's layout does and what this tree already looks
 	// like.
-	for i := int32(0); i < int32(len(v.Body)); i++ { p.caseClause(v.Body[i]) }
+	for i := int32(0); i < int32(len(v.Body)); i++ {
+		limit := v.Rbrace
+		if i+1 < int32(len(v.Body)) { limit = v.Body[i+1].Pos() }
+		p.caseClause(v.Body[i], limit)
+	}
 	p.indentTo(p.indent)
 	p.out([]byte("}"))
 }
@@ -460,8 +464,10 @@ func (p *printer) caseHead(cases syntax.Expr) {
 // when it fits in the margin with no comment in it. A comment keeps the clause
 // multi-line, because it has to sit on a line of its own or after the statement
 // it describes.
-func (p *printer) caseFitsAs(c *syntax.CaseClause) (q *printer) {
-	if int32(len(c.Body)) == 0 || p.hasCommentOnLine(c.Pos().Line()) {
+func (p *printer) caseFitsAs(c *syntax.CaseClause, limit token.Pos) (q *printer) {
+	// A comment anywhere in the clause keeps it multi-line. The trial below renders statements
+	// without flushing comments, so the cursor cannot notice one on its own.
+	if int32(len(c.Body)) == 0 || p.hasCommentBetween(c.Pos(), limit) {
 		return nil
 	}
 	t := newSub(p)
@@ -476,10 +482,10 @@ func (p *printer) caseFitsAs(c *syntax.CaseClause) (q *printer) {
 	return nil
 }
 
-func (p *printer) caseClause(c *syntax.CaseClause) {
+func (p *printer) caseClause(c *syntax.CaseClause, limit token.Pos) {
 	p.before(c.Pos())
 	p.indentTo(p.indent)
-	if q := p.caseFitsAs(c); q != nil {
+	if q := p.caseFitsAs(c, limit); q != nil {
 		p.out(q.buf.Bytes())
 		p.releaseSub(q)
 		p.newline()
@@ -490,22 +496,33 @@ func (p *printer) caseClause(c *syntax.CaseClause) {
 	p.trailingComment(c.Pos().Line())
 	p.newline()
 	p.indent++
-	for i := int32(0); i < int32(len(c.Body)); i++ { p.stmt(c.Body[i]) }
+	for i := int32(0); i < int32(len(c.Body)); i++ {
+		// A comment before a statement in the clause describes that statement and belongs at the
+		// body's indent. Left to the enclosing flush it was emitted after the whole switch.
+		p.before(c.Body[i].Pos())
+		p.stmt(c.Body[i])
+	}
+	// And one after the last statement is still inside the clause.
+	p.before(limit)
 	p.indent--
 }
 
 func (p *printer) selectStmt(v *syntax.SelectStmt) {
 	p.out([]byte("select {"))
 	p.newline()
-	for i := int32(0); i < int32(len(v.Body)); i++ { p.commClause(v.Body[i]) }
+	for i := int32(0); i < int32(len(v.Body)); i++ {
+		limit := v.Rbrace
+		if i+1 < int32(len(v.Body)) { limit = v.Body[i+1].Pos() }
+		p.commClause(v.Body[i], limit)
+	}
 	p.indentTo(p.indent)
 	p.out([]byte("}"))
 }
 
-func (p *printer) commClause(c *syntax.CommClause) {
+func (p *printer) commClause(c *syntax.CommClause, limit token.Pos) {
 	p.before(c.Pos())
 	p.indentTo(p.indent)
-	if q := p.commFits(c); q != nil {
+	if q := p.commFits(c, limit); q != nil {
 		p.out(q.buf.Bytes())
 		p.releaseSub(q)
 		p.newline()
@@ -519,12 +536,16 @@ func (p *printer) commClause(c *syntax.CommClause) {
 	p.trailingComment(c.Pos().Line())
 	p.newline()
 	p.indent++
-	for i := int32(0); i < int32(len(c.Body)); i++ { p.stmt(c.Body[i]) }
+	for i := int32(0); i < int32(len(c.Body)); i++ {
+		p.before(c.Body[i].Pos())
+		p.stmt(c.Body[i])
+	}
+	p.before(limit)
 	p.indent--
 }
 
-func (p *printer) commFits(c *syntax.CommClause) (q *printer) {
-	if int32(len(c.Body)) == 0 || p.hasCommentOnLine(c.Pos().Line()) {
+func (p *printer) commFits(c *syntax.CommClause, limit token.Pos) (q *printer) {
+	if int32(len(c.Body)) == 0 || p.hasCommentBetween(c.Pos(), limit) {
 		return nil
 	}
 	t := newSub(p)
