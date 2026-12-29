@@ -1616,6 +1616,10 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 		e.rewriteChanOps(file)
 	}
 
+	// A mutator used as a statement is an assignment to its first argument, and it has to be
+	// rewritten before the walk: the walk folds the call first, after which its first argument
+	// is no longer the slice to assign to.
+	mutatorStatements(file)
 	res := astutil.Apply(file, func(c *astutil.Cursor) bool {
 		switch n := c.Node().(type) {
 		case *ast.FuncDecl:
@@ -5803,4 +5807,42 @@ func (e *emitter) renderArg(ex ast.Expr, at types.Type) ast.Expr {
 func isStringLike(t types.Type) (yes bool) {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsString != 0
+}
+
+
+// mutatorStatements turns a bare `push(s, v)` statement into `s = push(s, v)` before the walk.
+//
+// The walk visits a call before the statement containing it, so by the time the statement is
+// reached the call has been folded into nested Push calls and its first argument is no longer the
+// slice to assign to. The statement rewrite then produced `Push(Push(s, v)) = ...`, which the Go
+// compiler rejects as an assignment to a call.
+func mutatorStatements(file *ast.File) {
+	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+		stmt, ok := c.Node().(*ast.ExprStmt)
+		if !ok {
+			return true
+		}
+		call, ok := stmt.X.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		id, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			return true
+		}
+		switch id.Name {
+		case "push", "put", "resize":
+		default:
+			return true
+		}
+		if len(call.Args) < 2 {
+			return true
+		}
+		c.Replace(&ast.AssignStmt{
+			Lhs: []ast.Expr{call.Args[0]},
+			Tok: token.ASSIGN,
+			Rhs: []ast.Expr{call},
+		})
+		return true
+	})
 }
