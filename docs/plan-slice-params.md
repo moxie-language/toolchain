@@ -141,13 +141,15 @@ mechanism with a different cost.
    all, and stage4's memory model is also being rebuilt, so stage4 builds are not a
    measurement until that is done.
 5. **Done.** 110 files formatted twice, byte-identical, no crash. The whole mxtogo suite
-   passes: 98 cases across `cases/` and `features/` (slices, maps, interfaces,
+   passes: 99 cases across `cases/` and `features/` (slices, maps, interfaces,
    generics, push/pop/resize, spawn, select, stdlib text/io/digest). Real package tests
    run through the transpiler too: `src/internal/bytealg` 1/1, `src/crypto/siphash` 7/7,
    `src/x/crypto/blake2b` 6/6, `src/x/crypto/argon2` 3/3. The two boundaries of the rule
    have their own cases: an interface method's slice parameter
    (`tests/mxtogo/cases/refparam_iface`, `iface 1 5`) and a generic function's, which
-   stays a value copy (`tests/features/push/generic_param`, `generic 0`).
+   stays a value copy (`tests/features/push/generic_param`, `generic 0`). A method
+   value, a method expression and a function-typed field agree too
+   (`tests/mxtogo/cases/refparam_methods`).
 6. **The two shared fixtures diverge on purpose.** `tests/features/push/storeback` and
    `push/closure` assert the old copy rule, because that is what stage4 still does. The
    transpiler reads `expect.mxtogo` beside them instead (documented in

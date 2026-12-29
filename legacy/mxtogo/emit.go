@@ -1902,6 +1902,7 @@ func (e *emitter) rewrite(c *astutil.Cursor) {
 		if id, ok := n.X.(*ast.Ident); ok && id.Name == "runtime" && n.Sel.Name == "printRawStackWords" {
 			n.Sel = ast.NewIdent("PrintRawStackWords")
 		}
+		e.methodExpr(n)
 	}
 }
 
@@ -3751,6 +3752,46 @@ func guardOf(name string) ast.Stmt {
 // value's method set. The compiler-generated nil prologue is ignored for this
 // decision and removed on conversion; a nil test written by the source keeps
 // the pointer receiver.
+// methodExpr writes a method expression on a named slice or map with the
+// pointer receiver. A value receiver is a reference here and the emitted method
+// takes the pointer (valueReceivers), so `Names.Add` in the source has to be
+// written `(*Names).Add` in Go: the emitted selector would otherwise name a
+// method that is not in the value type's method set
+// (invalid method expression Names.Add (needs pointer receiver (*Names).Add)).
+func (e *emitter) methodExpr(n *ast.SelectorExpr) {
+	sel, ok := e.info.Selections[n]
+	if !ok || sel.Kind() != types.MethodExpr {
+		return
+	}
+	var id *ast.Ident
+	switch x := n.X.(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.ParenExpr:
+		if st, ok := x.X.(*ast.StarExpr); ok {
+			// Already (*T).M.
+			_ = st
+			return
+		}
+		if i, ok := x.X.(*ast.Ident); ok {
+			id = i
+		}
+	}
+	if id == nil {
+		return
+	}
+	tn, ok := e.info.ObjectOf(id).(*types.TypeName)
+	if !ok {
+		return
+	}
+	switch tn.Type().Underlying().(type) {
+	case *types.Slice, *types.Map:
+	default:
+		return
+	}
+	n.X = &ast.ParenExpr{X: &ast.StarExpr{X: n.X}}
+}
+
 func valueReceivers(file *ast.File, info *types.Info) {
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
