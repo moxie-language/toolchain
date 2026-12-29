@@ -9,6 +9,7 @@ import com.intellij.lang.annotation.ExternalAnnotator;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.openapi.editor.Document;
 import com.intellij.openapi.project.Project;
+import com.intellij.util.Alarm;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.psi.PsiDocumentManager;
 import com.intellij.psi.PsiElement;
@@ -104,6 +105,28 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         Cached cached = CACHE.get(key);
         if (cached != null && cached.stamp == stamp) {
             return cached.diagnostics;
+        }
+        // The checker is a compiler process and the pass that runs it holds a read action, so it
+        // blocks the editor for as long as it takes. It therefore runs only when typing has
+        // stopped.
+        //
+        // A pass is either the daemon reacting to an edit or the pass this class asked for after
+        // the quiet period. The first kind defers: it arms a timer and answers with the previous
+        // diagnostics, which describe text the user may since have changed. The second kind is
+        // marked ready by the timer before it asks for the restart, and that is the pass that
+        // runs the compiler.
+        if (READY.remove(key) == null) {
+            Alarm alarm = ALARMS.computeIfAbsent(key,
+                    k -> new Alarm(Alarm.ThreadToUse.POOLED_THREAD, project));
+            alarm.cancelAllRequests();
+            alarm.addRequest(() -> {
+                READY.put(key, Boolean.TRUE);
+                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart();
+            }, QUIET_MS);
+            // Nothing is shown for text the checker has not seen. The cached answer belongs to an
+            // earlier document, so its line numbers no longer describe what is on screen - and a
+            // squiggle in the wrong place is worse than one that arrives when typing stops.
+            return null;
         }
         // A _test.mx file is not part of the package unless the check asks for it, so the
         // test's errors would never be reported. mxtogo is preferred for exactly this: it
@@ -357,6 +380,17 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         }
         return found;
     }
+
+    /** How long typing must stop before the compiler is asked anything. */
+    private static final long QUIET_MS = 2000;
+
+    /** Files whose scheduled pass has arrived and may ask the compiler. */
+    private static final java.util.Map<String, Boolean> READY =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The re-check scheduled after the quiet period, per file. */
+    private static final java.util.Map<String, Alarm> ALARMS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final java.util.Map<String, Cached> CACHE =
             new java.util.concurrent.ConcurrentHashMap<>();
