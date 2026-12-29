@@ -35,7 +35,7 @@ var yieldCh = make(chan struct{}, 1)
 
 func Yield() {
 	yieldOnce.Do(func() {
-		js.Global().Set("__moxieWake", js.FuncOf(func(js.Value, []js.Value) any {
+		js.Global().Set("__moxieWake", js.FuncOf(func(js.Value, *[]js.Value) any {
 			select {
 			case yieldCh <- struct{}{}:
 			default:
@@ -65,7 +65,7 @@ var (
 // closes it by calling the exported __moxieShutdown function.
 func Shutdown() chan struct{} {
 	shutdownOnce.Do(func() {
-		js.Global().Set("__moxieShutdown", js.FuncOf(func(js.Value, []js.Value) any {
+		js.Global().Set("__moxieShutdown", js.FuncOf(func(js.Value, *[]js.Value) any {
 			select {
 			case <-shutdownCh:
 			default:
@@ -104,7 +104,8 @@ func ShutdownChan() *Chan[struct{}] {
 }
 
 // ReadStdin asks the JS host for up to len(p) bytes. An empty answer is EOF.
-func ReadStdin(p []byte) (int32, error) {
+func ReadStdin(p_ *[]byte) (int32, error) {
+	p := *p_
 	fn := js.Global().Get("__moxieRead")
 	if !fn.Truthy() {
 		return 0, io.EOF
@@ -120,7 +121,7 @@ func ReadStdin(p []byte) (int32, error) {
 // StdinReader adapts ReadStdin to io.Reader with Moxie's int32 count.
 type StdinReader struct{}
 
-func (StdinReader) Read(p []byte) (int32, error) { return ReadStdin(p) }
+func (StdinReader) Read(p_ *[]byte) (int32, error) { p := *p_; return ReadStdin(p) }
 
 // WriteOut writes one string to the host's stdout channel.
 func WriteOut(s string) { write(s, false) }

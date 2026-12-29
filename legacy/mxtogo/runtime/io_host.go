@@ -70,7 +70,8 @@ func ShutdownChan() *Chan[struct{}] {
 }
 
 // ReadStdin reads from the process stdin.
-func ReadStdin(p []byte) (int32, error) {
+func ReadStdin(p_ *[]byte) (int32, error) {
+	p := *p_
 	n, err := os.Stdin.Read(p)
 	return int32(n), err
 }
@@ -78,7 +79,7 @@ func ReadStdin(p []byte) (int32, error) {
 // StdinReader adapts ReadStdin to io.Reader with Moxie's int32 count.
 type StdinReader struct{}
 
-func (StdinReader) Read(p []byte) (int32, error) { return ReadStdin(p) }
+func (StdinReader) Read(p_ *[]byte) (int32, error) { p := *p_; return ReadStdin(&p) }
 
 // WriteOut writes one string to the program's stdout.
 func WriteOut(s string) { fmt.Fprint(os.Stdout, s) }

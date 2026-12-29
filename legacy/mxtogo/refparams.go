@@ -9,6 +9,7 @@ import (
 
 	"moxie/loader"
 
+	"go/parser"
 	"golang.org/x/tools/go/ast/astutil"
 )
 
@@ -80,9 +81,13 @@ func refParamType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
-	switch t.Underlying().(type) {
+	switch u := t.Underlying().(type) {
 	case *types.Slice:
-		return !isTextType(t)
+		return true
+	case *types.Basic:
+		// string is []byte here, so a text parameter is a slice parameter and
+		// the rule applies to it like any other.
+		return u.Kind() == types.String
 	case *types.Map:
 		return true
 	}
@@ -112,21 +117,38 @@ func refParamAt(sig *types.Signature, i int) bool {
 // nodes the type checker never saw, and a later pass reading their type would
 // find nothing.
 type refPass struct {
-	e       *emitter
-	info    *types.Info
-	pkg     *types.Package
-	skip    map[*ast.FuncType]bool
-	params  map[*types.Var]bool
-	pending []ast.Stmt
-	seq     int
+	e      *emitter
+	info   *types.Info
+	pkg    *types.Package
+	skip   map[*ast.FuncType]bool
+	params map[*types.Var]bool
+	// names is the current function's reference-parameter names, and fnMaps the
+	// same set per function. An earlier pass can synthesise an ident by cloning
+	// an expression, and the clone has no type object; the name is what is left
+	// to recognise it by.
+	names  map[string]bool
+	fnMaps map[*ast.FuncType]map[string]bool
+	// pointed are the idents the argument pass left in pointer form: it
+	// unwrapped (*x) back to the ident x, which IS the pointer the callee wants.
+	// Wrapping it again would read a slice.
+	pointed map[*ast.Ident]bool
+	// goString marks the variables the emitter keeps as Go strings: a variable
+	// whose declaration spells the type is []byte, but a define takes the type
+	// of its right-hand side, and a String() or Error() result is a Go string.
+	goString map[*types.Var]bool
+	pending  []ast.Stmt
+	seq      int
 }
 
 func (e *emitter) refParams(file *ast.File) {
 	p := &refPass{
-		e:      e,
-		info:   e.info,
-		skip:   map[*ast.FuncType]bool{},
-		params: map[*types.Var]bool{},
+		e:        e,
+		info:     e.info,
+		skip:     map[*ast.FuncType]bool{},
+		params:   map[*types.Var]bool{},
+		fnMaps:   map[*ast.FuncType]map[string]bool{},
+		pointed:  map[*ast.Ident]bool{},
+		goString: map[*types.Var]bool{},
 	}
 	for _, decl := range file.Decls {
 		fd, ok := decl.(*ast.FuncDecl)
@@ -155,10 +177,54 @@ func (e *emitter) refParams(file *ast.File) {
 		}
 	}
 	p.signatures(file)
+	p.goStringVars(file)
 	for _, decl := range file.Decls {
 		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
+			p.names = p.fnMaps[fd.Type]
 			fd.Body.List = p.stmts(fd.Body.List)
+			p.sweep(fd.Body)
+			p.names = nil
 		}
+	}
+	// A package-level initialiser is a call site too. Go orders package
+	// initialisation by dependency, so a temporary declared before the value it
+	// feeds is evaluated first; it becomes another package variable because
+	// there is no statement list to put it in.
+	var pkgTemps []ast.Decl
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i := range vs.Values {
+				p.names = nil
+				for _, st := range p.exprs(&vs.Values[i]) {
+					if ds, ok := st.(*ast.DeclStmt); ok {
+						if g, ok := ds.Decl.(*ast.GenDecl); ok {
+							pkgTemps = append(pkgTemps, g)
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(pkgTemps) > 0 {
+		insert := 0
+		for i, d := range file.Decls {
+			if gd, ok := d.(*ast.GenDecl); ok && gd.Tok == token.IMPORT {
+				insert = i + 1
+			}
+		}
+		decls := make([]ast.Decl, 0, len(file.Decls)+len(pkgTemps))
+		decls = append(decls, file.Decls[:insert]...)
+		decls = append(decls, pkgTemps...)
+		decls = append(decls, file.Decls[insert:]...)
+		file.Decls = decls
 	}
 }
 
@@ -170,39 +236,184 @@ func (p *refPass) signatures(file *ast.File) {
 		switch d := n.(type) {
 		case *ast.FuncDecl:
 			if !p.skip[d.Type] {
-				p.mapParams(d.Type.Params, true)
+				p.mapParams(d.Type, true)
 			}
 		case *ast.FuncLit:
-			p.mapParams(d.Type.Params, true)
+			p.mapParams(d.Type, true)
 		case *ast.FuncType:
 			if !p.skip[d] {
-				p.mapParams(d.Params, false)
+				p.mapParams(d, false)
 			}
 		}
 		return true
 	})
 }
 
-func (p *refPass) mapParams(fl *ast.FieldList, name bool) {
+func (p *refPass) mapParams(ft *ast.FuncType, name bool) {
+	fl := ft.Params
 	if fl == nil {
 		return
 	}
+	names := map[string]bool{}
 	for _, f := range fl.List {
 		if _, variadic := f.Type.(*ast.Ellipsis); variadic {
 			continue
 		}
-		if !refParamType(p.info.TypeOf(f.Type)) {
+		if !p.paramRef(f) {
 			continue
 		}
 		if name {
 			for _, id := range f.Names {
 				if v, ok := p.info.Defs[id].(*types.Var); ok && id.Name != "_" {
 					p.params[v] = true
+					names[id.Name] = true
 				}
 			}
 		}
 		f.Type = &ast.StarExpr{X: f.Type}
 	}
+	if name {
+		p.fnMaps[ft] = names
+	}
+}
+
+// goStringVars records the variables whose emitted Go type is `string`: a
+// declaration that spells its type out is []byte, but a define takes the type of
+// its right-hand side, and a String() or Error() result is a Go string. Two
+// passes so a chain of defines propagates.
+func (p *refPass) goStringVars(file *ast.File) {
+	for pass := 0; pass < 2; pass++ {
+		ast.Inspect(file, func(n ast.Node) bool {
+			var lhs []*ast.Ident
+			var rhs []ast.Expr
+			switch v := n.(type) {
+			case *ast.AssignStmt:
+				if v.Tok != token.DEFINE || len(v.Lhs) != len(v.Rhs) {
+					return true
+				}
+				for _, l := range v.Lhs {
+					id, ok := l.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					lhs = append(lhs, id)
+				}
+				rhs = v.Rhs
+			default:
+				return true
+			}
+			for i := range lhs {
+				if tv, ok := p.info.Defs[lhs[i]].(*types.Var); ok && p.goStringExpr(rhs[i]) {
+					p.goString[tv] = true
+				}
+			}
+			return true
+		})
+	}
+}
+
+// goStringExpr reports whether an expression's emitted Go type is `string`.
+func (p *refPass) goStringExpr(x ast.Expr) bool {
+	switch v := x.(type) {
+	case *ast.Ident:
+		if tv, ok := p.info.ObjectOf(v).(*types.Var); ok {
+			return p.goString[tv]
+		}
+	case *ast.CallExpr:
+		// A text value that comes out of a call: the ones the emitter keeps as
+		// Go strings are String() and Error(), and by the time this runs the
+		// call may already have been rewritten, so the shape is the signal. The
+		// runtime's own text helpers return []byte.
+		if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "moxierun" {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// paramRef reports whether a parameter declaration is a reference. The type
+// expression can have no type info at all: the text pass has already rewritten
+// `string` to `[]byte` in a signature, and the replacement node is new.
+func (p *refPass) paramRef(f *ast.Field) bool {
+	if t := p.info.TypeOf(f.Type); t != nil {
+		return refParamType(t)
+	}
+	if isByteSliceTypeExpr(f.Type) {
+		return true
+	}
+	if id, ok := f.Type.(*ast.Ident); ok && id.Name == "string" {
+		return true
+	}
+	return false
+}
+
+// sweep wraps every remaining use of a reference parameter in the body. The
+// walk above rewrites what it reaches, but some lowerings rebuild a statement
+// from pieces and the wrapped ident is not the one that ends up in the tree, so
+// a total second pass is what makes "a parameter is a pointer" true everywhere.
+// It is idempotent: an ident already under a star is skipped.
+func (p *refPass) sweep(body *ast.BlockStmt) {
+	astutil.Apply(body, nil, func(c *astutil.Cursor) bool {
+		id, ok := c.Node().(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if st, ok := c.Parent().(*ast.StarExpr); ok && st.X == id {
+			return true
+		}
+		if sel, ok := c.Parent().(*ast.SelectorExpr); ok && sel.Sel == id {
+			return true
+		}
+		if isNameSlot(c.Parent()) {
+			return true
+		}
+		if p.pointed[id] {
+			return true
+		}
+		if _, ok := p.refVar(id); ok {
+			c.Replace(&ast.ParenExpr{X: &ast.StarExpr{X: id}})
+		}
+		return true
+	})
+}
+
+// andTerms splits a condition at the top-level && operators, so each term can
+// carry its own temporaries without evaluating a later term that the earlier
+// ones would have skipped.
+func andTerms(c ast.Expr) []ast.Expr {
+	if be, ok := c.(*ast.BinaryExpr); ok && be.Op == token.LAND {
+		return append(andTerms(be.X), andTerms(be.Y)...)
+	}
+	return []ast.Expr{c}
+}
+
+// guard returns `if !cond { break }`.
+func guard(cond ast.Expr) ast.Stmt {
+	return &ast.IfStmt{
+		Cond: &ast.UnaryExpr{Op: token.NOT, X: &ast.ParenExpr{X: cond}},
+		Body: &ast.BlockStmt{List: []ast.Stmt{&ast.BranchStmt{Tok: token.BREAK}}},
+	}
+}
+
+// clauseTemps collects the temporaries the expressions of a switch's or
+// select's clauses need. They are declared before the statement because a case
+// expression is evaluated at the clause, not in its body.
+func (p *refPass) clauseTemps(body *ast.BlockStmt) []ast.Stmt {
+	var pre []ast.Stmt
+	for _, c := range body.List {
+		switch cl := c.(type) {
+		case *ast.CaseClause:
+			pre = append(pre, p.expressions(cl.List)...)
+		case *ast.CommClause:
+			if cl.Comm != nil {
+				pre = append(pre, p.statement(cl.Comm)...)
+			}
+		}
+	}
+	return pre
 }
 
 // stmts rewrites a statement list. A call that needs a temporary for an
@@ -229,24 +440,39 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 		s.Body.List = p.stmts(s.Body.List)
 	case *ast.RangeStmt:
 		s.Body.List = p.stmts(s.Body.List)
+	// A case or comm expression is evaluated at the clause, so a temporary it
+	// needs has to be visible there: it is declared before the statement.
 	case *ast.SwitchStmt:
+		pre := p.clauseTemps(s.Body)
 		s.Body.List = p.stmts(s.Body.List)
+		rest := p.statement(st)
+		if len(pre) > 0 && s.Init != nil {
+			pre = append(pre, s.Init)
+			s.Init = nil
+		}
+		pre = append(pre, rest...)
+		return append(pre, st)
 	case *ast.TypeSwitchStmt:
+		pre := p.clauseTemps(s.Body)
 		s.Body.List = p.stmts(s.Body.List)
+		rest := p.statement(st)
+		if len(pre) > 0 && s.Init != nil {
+			pre = append(pre, s.Init)
+			s.Init = nil
+		}
+		pre = append(pre, rest...)
+		return append(pre, st)
 	case *ast.SelectStmt:
+		pre := p.clauseTemps(s.Body)
 		s.Body.List = p.stmts(s.Body.List)
+		return append(pre, st)
 	case *ast.LabeledStmt:
 		s.Stmt = p.one(p.stmt(s.Stmt))
 	case *ast.CaseClause:
-		pre := p.expressions(s.List)
-		s.Body = append(pre, p.stmts(s.Body)...)
+		s.Body = p.stmts(s.Body)
 		return []ast.Stmt{s}
 	case *ast.CommClause:
-		var pre []ast.Stmt
-		if s.Comm != nil {
-			pre = p.statement(s.Comm)
-		}
-		s.Body = append(pre, p.stmts(s.Body)...)
+		s.Body = p.stmts(s.Body)
 		return []ast.Stmt{s}
 	}
 	pre := p.statement(st)
@@ -323,14 +549,67 @@ func (p *refPass) statement(st ast.Stmt) []ast.Stmt {
 		if s.Init != nil {
 			pre = append(pre, p.statement(s.Init)...)
 		}
-		return append(pre, p.exprs(&s.Cond)...)
+		terms := andTerms(s.Cond)
+		temps := make([][]ast.Stmt, len(terms))
+		for i := range terms {
+			temps[i] = p.exprs(&terms[i])
+		}
+		if len(terms) == 1 {
+			if len(temps[0]) > 0 && s.Init != nil {
+				// The temporary reads what the init declares.
+				pre = append(pre, s.Init)
+				s.Init = nil
+			}
+			s.Cond = terms[0]
+			return append(pre, temps[0]...)
+		}
+		// A later term runs only when the earlier ones held, so its temporaries
+		// belong in the body of the if that guards it. The else clause is shared
+		// at every level, because it runs when any term fails.
+		// Each level's else is the original one: `a && b` fails at either term,
+		// and the else runs in both cases.
+		els := s.Else
+		var cur ast.Stmt = &ast.IfStmt{Cond: terms[len(terms)-1], Body: s.Body, Else: els}
+		for i := len(terms) - 2; i >= 1; i-- {
+			inner := &ast.BlockStmt{List: append(append([]ast.Stmt{}, temps[i+1]...), cur)}
+			cur = &ast.IfStmt{Cond: terms[i], Body: inner, Else: els}
+		}
+		s.Cond = terms[0]
+		s.Body = &ast.BlockStmt{List: append(append([]ast.Stmt{}, temps[1]...), cur)}
+		s.Else = els
+		if len(temps[0]) > 0 && s.Init != nil {
+			pre = append(pre, s.Init)
+			s.Init = nil
+		}
+		return append(pre, temps[0]...)
 	case *ast.ForStmt:
 		var pre []ast.Stmt
 		if s.Init != nil {
 			pre = append(pre, p.statement(s.Init)...)
 		}
 		if s.Cond != nil {
-			pre = append(pre, p.exprs(&s.Cond)...)
+			terms := andTerms(s.Cond)
+			temps := make([][]ast.Stmt, len(terms))
+			need := false
+			for i := range terms {
+				temps[i] = p.exprs(&terms[i])
+				if len(temps[i]) > 0 {
+					need = true
+				}
+			}
+			if need {
+				// The condition is re-evaluated every iteration, so a temporary
+				// it needs cannot be hoisted: each term gets its own guard
+				// inside the body. The post statement stays where it is, which
+				// keeps continue correct.
+				list := make([]ast.Stmt, 0, len(s.Body.List)+len(terms)*2)
+				for i := range terms {
+					list = append(list, temps[i]...)
+					list = append(list, guard(terms[i]))
+				}
+				s.Body.List = append(list, s.Body.List...)
+				s.Cond = nil
+			}
 		}
 		if s.Post != nil {
 			// A temporary in the post statement has to be rebuilt every iteration,
@@ -386,8 +665,11 @@ func (p *refPass) expr(x ast.Expr) ast.Expr {
 			// inner statement's temporaries were emitted twice, once inside the
 			// literal and once before the statement holding it.
 			outer := p.pending
+			outerNames := p.names
 			p.pending = nil
+			p.names = p.fnMaps[lit.Type]
 			lit.Body.List = p.stmts(lit.Body.List)
+			p.names = outerNames
 			p.pending = outer
 			return false
 		}
@@ -395,6 +677,22 @@ func (p *refPass) expr(x ast.Expr) ast.Expr {
 	}, func(c *astutil.Cursor) bool {
 		switch n := c.Node().(type) {
 		case *ast.Ident:
+			// A selector's field name and a declaration's name are not values.
+			if sel, ok := c.Parent().(*ast.SelectorExpr); ok && sel.Sel == n {
+				return true
+			}
+			if isNameSlot(c.Parent()) {
+				return true
+			}
+			// An ident already under a star is dereferenced: the lowerings
+			// write through a slice parameter themselves, and this pass wraps a
+			// use as (*x). A second wrap would read *(*x).
+			if st, ok := c.Parent().(*ast.StarExpr); ok && st.X == n {
+				return true
+			}
+			if p.pointed[n] {
+				return true
+			}
 			if _, ok := p.refVar(n); ok {
 				c.Replace(&ast.ParenExpr{X: &ast.StarExpr{X: n}})
 			}
@@ -408,6 +706,9 @@ func (p *refPass) expr(x ast.Expr) ast.Expr {
 				if st, ok := pe.X.(*ast.StarExpr); ok {
 					if id, ok := st.X.(*ast.Ident); ok {
 						if _, ref := p.refVar(id); ref {
+							// The emitted ident IS the pointer, so the sweep
+							// must not wrap it again.
+							p.pointed[id] = true
 							c.Replace(id)
 						}
 					}
@@ -421,36 +722,206 @@ func (p *refPass) expr(x ast.Expr) ast.Expr {
 	return res
 }
 
+// textOperand returns the operand of a text conversion whose emitted type is
+// []byte, or nil when the expression is not such a conversion. A Go string (a
+// String() result) is not unwrapped: its address would be *string.
+func (p *refPass) textOperand(a ast.Expr) ast.Expr {
+	ce, ok := a.(*ast.CallExpr)
+	if !ok || len(ce.Args) != 1 {
+		return nil
+	}
+	if !isByteSliceTypeExpr(ce.Fun) {
+		return nil
+	}
+	at := p.info.TypeOf(ce.Args[0])
+	if at == nil {
+		// The operand can already be this pass's own wrap, (*x), which carries
+		// no type information: the ident under it does.
+		if v, ok := p.info.ObjectOf(innerIdent(ce.Args[0])).(*types.Var); ok {
+			at = v.Type()
+		}
+	}
+	if at == nil || !isTextType(at) {
+		return nil
+	}
+	if he := typeToExpr(at, p.e.file.Name.Name, false); he == nil || !isByteSliceTypeExpr(he) {
+		return nil
+	}
+	return ce.Args[0]
+}
+
+// goTextArg reports whether the argument's emitted Go type is `string` while the
+// parameter's is []byte. Only the conversion can bridge the two, and it needs a
+// variable to live in.
+func (p *refPass) goTextArg(a ast.Expr, t types.Type, text string) bool {
+	// Only a value the emitter keeps as a Go string needs the temporary: a
+	// Moxie text variable is []byte in the emitted code and can be addressed.
+	goStr := false
+	if id, ok := a.(*ast.Ident); ok {
+		v, ok := p.info.ObjectOf(id).(*types.Var)
+		if !ok {
+			// A lowering cloned the ident: nothing says its emitted type, and a
+			// temporary is correct for both spellings.
+			goStr = true
+		} else {
+			goStr = p.goString[v] || p.e.goStringVar[v] || p.e.stringVars[v]
+		}
+	}
+	if !goStr {
+		return false
+	}
+	if t == nil {
+		// A synthesised call: the shim's table carries the type text.
+		if ex, err := parser.ParseExpr(text); err == nil && text != "" {
+			return isByteSliceTypeExpr(ex)
+		}
+		return false
+	}
+	he := typeToExpr(t, p.e.file.Name.Name, false)
+	return he != nil && isByteSliceTypeExpr(he)
+}
+
+// argType is the best available type for an argument a synthesised runtime call
+// passes by reference: the checker's answer, text for a Lit call, or the type of
+// the ident the lowering wrapped (a reslice of a parameter has no type info of
+// its own).
+func (p *refPass) argType(a ast.Expr) types.Type {
+	if t := p.info.TypeOf(a); t != nil {
+		return t
+	}
+	if isLitCall(a) {
+		return types.NewSlice(types.Typ[types.Byte])
+	}
+	if id := innerIdent(a); id != nil {
+		if v, ok := p.info.ObjectOf(id).(*types.Var); ok {
+			return v.Type()
+		}
+	}
+	return nil
+}
+
+// isNameSlot reports whether a node's parent holds a NAME rather than a value:
+// a declared identifier in a parameter or result list, a label, or a type name.
+// Wrapping one would put an expression where the AST requires an ident.
+func isNameSlot(parent ast.Node) bool {
+	switch parent.(type) {
+	case *ast.Field, *ast.LabeledStmt, *ast.BranchStmt, *ast.ValueSpec,
+		*ast.TypeSpec, *ast.ImportSpec, *ast.FuncDecl, *ast.FuncLit:
+		return true
+	}
+	return false
+}
+
+// innerIdent strips the parens and stars an expression may carry down to the
+// ident at its centre, or returns nil.
+func innerIdent(x ast.Expr) *ast.Ident {
+	for {
+		switch v := x.(type) {
+		case *ast.Ident:
+			return v
+		case *ast.ParenExpr:
+			x = v.X
+		case *ast.StarExpr:
+			x = v.X
+		default:
+			return nil
+		}
+	}
+}
+
 // refVar reports whether x names a parameter that arrived as a pointer.
 func (p *refPass) refVar(x ast.Expr) (*ast.Ident, bool) {
 	id, ok := x.(*ast.Ident)
 	if !ok {
 		return nil, false
 	}
-	v, ok := p.info.ObjectOf(id).(*types.Var)
-	if !ok || !p.params[v] {
+	v, _ := p.info.ObjectOf(id).(*types.Var)
+	if v == nil {
+		return id, p.names[id.Name]
+	}
+	if !p.params[v] {
 		return nil, false
 	}
 	return id, true
 }
 
+// lookupFunc resolves a function by name in a package scope, or nil.
+func (p *refPass) lookupFunc(pkg *types.Package, name string) *types.Func {
+	if pkg == nil {
+		return nil
+	}
+	fn, _ := pkg.Scope().Lookup(name).(*types.Func)
+	return fn
+}
+
+// calleeSig returns the signature whose parameter positions decide which
+// arguments are passed by address.
+//
+// A Moxie generic function keeps value parameters: a type parameter can be a
+// slice and Go cannot convert *S to *[]E, so one ABI at the declaration and
+// another at the instantiated call site would not compile.
+//
+// A native function is Go code with a concrete instantiation at every call
+// site, and its slice parameters follow the same convention as Moxie's - the
+// host shims take pointers - so it is the INSTANTIATED signature that decides.
+// The exception is a native GENERIC: its parameter type is a type parameter and
+// cannot be declared *T, so it keeps the value ABI (moxierun.Resize,
+// moxierun.Clone).
+func (p *refPass) calleeSig(fn *types.Func, fun ast.Expr) (*types.Signature, []string, bool) {
+	if p.e.natives[fn] {
+		// A bodyless declaration in a Moxie package is a host function the
+		// emitter provides in Go, so its parameters keep Go's value ABI.
+		return nil, nil, false
+	}
+	if p.emitted(fn) {
+		if genericFunc(fn) {
+			return nil, nil, false
+		}
+		return sigOf(fn.Type()), nil, true
+	}
+	if os := sigOf(fn.Type()); os != nil && os.TypeParams().Len() > 0 {
+		return nil, nil, false
+	}
+	if s := sigOf(p.info.TypeOf(fun)); s != nil {
+		return s, nil, true
+	}
+	return sigOf(fn.Type()), nil, true
+}
+
 // args gives every argument at a reference position the pointer the callee
 // expects.
 func (p *refPass) args(n *ast.CallExpr) {
-	sig, ok := p.refCallee(n)
-	if !ok || sig == nil {
+	sig, table, ok := p.refCallee(n)
+	if !ok || (sig == nil && table == nil) {
 		return
 	}
-	params := sig.Params()
+	at := func(i int) bool {
+		if sig != nil {
+			return refParamAt(sig, i)
+		}
+		return i < len(table) && table[i] != ""
+	}
+	pt := func(i int) types.Type {
+		if sig == nil {
+			return nil
+		}
+		return sig.Params().At(i).Type()
+	}
+	text := func(i int) string {
+		if sig != nil || i >= len(table) {
+			return ""
+		}
+		return table[i]
+	}
 	for i := range n.Args {
-		if !refParamAt(sig, i) {
+		if !at(i) {
 			continue
 		}
-		n.Args[i] = p.refArg(n.Args[i], params.At(i).Type())
+		n.Args[i] = p.refArg(n.Args[i], pt(i), text(i))
 	}
 }
 
-func (p *refPass) refArg(a ast.Expr, t types.Type) ast.Expr {
+func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 	var ptr ast.Expr
 	var val types.Type
 	// (*x) is the value a reference parameter stands for, so the pointer the
@@ -466,8 +937,43 @@ func (p *refPass) refArg(a ast.Expr, t types.Type) ast.Expr {
 			}
 		}
 	}
+	fromStar := ptr != nil
 	if ptr == nil {
-		if addressable(a, p.info) {
+		// The text pass wraps a text argument in a conversion to []byte, which
+		// is a no-op in the emitted Go. The address belongs to its operand.
+		if op := p.textOperand(a); op != nil {
+			// asBytes wrapped the value in []byte(...); the address belongs to
+			// the operand.
+			a = op
+		}
+		if id, isID := a.(*ast.Ident); isID {
+			if _, ref := p.refVar(id); ref {
+				// The parameter already IS the caller's header: its emitted
+				// ident is the pointer the callee wants.
+				p.pointed[id] = true
+				return id
+			}
+		}
+		if t == nil {
+			// A synthesised call has no signature, only the shim's table.
+			if addressable(a, p.info) && !p.goTextArg(a, nil, text) {
+				return &ast.UnaryExpr{Op: token.AND, X: a}
+			}
+			if t = p.argType(a); t == nil && text == "" {
+				return a
+			}
+		}
+		if id, isID := a.(*ast.Ident); isID {
+			if _, ref := p.refVar(id); ref {
+				// The parameter already IS the caller's header: its emitted
+				// ident is the pointer the callee wants.
+				p.pointed[id] = true
+				return id
+			}
+		}
+		// A Go string (a String() result or a fmt boundary) cannot be addressed
+		// as []byte: it goes through the temporary below.
+		if addressable(a, p.info) && !p.goTextArg(a, t, text) {
 			ptr = &ast.UnaryExpr{Op: token.AND, X: a}
 			val = p.info.TypeOf(a)
 		} else {
@@ -476,8 +982,23 @@ func (p *refPass) refArg(a ast.Expr, t types.Type) ast.Expr {
 			// type - the callee still gets a header it can grow, it just is not
 			// a variable of the caller's that anyone sees.
 			te := rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false))
+			if te == nil && text != "" {
+				// The table knows the parameter's type exactly; an untyped nil
+				// argument needs it.
+				if ex, err := parser.ParseExpr(text); err == nil {
+					te = rewriteTypeExpr(ex)
+				}
+			}
+			if te == nil {
+				return a
+			}
 			init := a
-			if at := p.info.TypeOf(a); at != nil && !types.Identical(at, t) {
+			at := p.info.TypeOf(a)
+			if he := typeToExpr(t, p.e.file.Name.Name, false); he != nil && isByteSliceTypeExpr(he) && at != nil && isGoString(at) {
+				// The temporary is []byte and the value is a Go string (a
+				// String() result): the conversion is the copy.
+				init = p.e.asBytes(a)
+			} else if at != nil && !types.Identical(at, t) {
 				// A named slice or map and its underlying are one type here;
 				// Go needs the conversion written out.
 				init = &ast.CallExpr{Fun: rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false)), Args: []ast.Expr{a}}
@@ -495,13 +1016,21 @@ func (p *refPass) refArg(a ast.Expr, t types.Type) ast.Expr {
 			return &ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)}
 		}
 	}
-	if t != nil && val != nil && !types.Identical(val, t) {
+	// A text value's emitted Go type is not always its source type: a local
+	// initialised from string(x) keeps x's named type, so the pointer is
+	// converted to the parameter's own spelling.
+	if !fromStar && t != nil && val != nil && (!types.Identical(val, t) || (isTextType(t) && isTextType(val))) {
 		// The emitted parameter is a pointer to the parameter's own type. A
 		// named type over a slice and the slice itself are one type in Moxie,
 		// so the pointer is converted rather than refused.
 		return &ast.CallExpr{
 			Fun:  &ast.StarExpr{X: rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false))},
 			Args: []ast.Expr{ptr},
+		}
+	}
+	if fromStar {
+		if id, ok := ptr.(*ast.Ident); ok {
+			p.pointed[id] = true
 		}
 	}
 	return ptr
@@ -547,36 +1076,52 @@ func (p *refPass) splitDefine(s *ast.AssignStmt) []ast.Stmt {
 // refCallee returns the signature of the function a call goes to and whether
 // that function is emitted Moxie code. A native shim keeps Go's value
 // convention, so its arguments are already values.
-func (p *refPass) refCallee(n *ast.CallExpr) (*types.Signature, bool) {
+func (p *refPass) refCallee(n *ast.CallExpr) (*types.Signature, []string, bool) {
 	fun := callFun(n.Fun)
 	switch f := fun.(type) {
 	case *ast.Ident:
 		switch obj := p.info.ObjectOf(f).(type) {
 		case *types.Func:
-			if !p.emitted(obj) || genericFunc(obj) {
-				return nil, false
-			}
-			return sigOf(obj.Type()), true
+			return p.calleeSig(obj, fun)
 		case *types.TypeName, *types.Builtin:
-			return nil, false
+			return nil, nil, false
+		}
+		// A lowering can build the callee ident by name, and the clone carries
+		// no object. The name still resolves in the package scope.
+		if fn := p.lookupFunc(p.pkg, f.Name); fn != nil {
+			return p.calleeSig(fn, f)
 		}
 	case *ast.SelectorExpr:
 		switch obj := p.info.ObjectOf(f.Sel).(type) {
 		case *types.Func:
-			if !p.emitted(obj) || genericFunc(obj) {
-				return nil, false
-			}
-			return sigOf(obj.Type()), true
+			return p.calleeSig(obj, fun)
 		case *types.Builtin, *types.TypeName:
 			// unsafe.SliceData, unsafe.Slice and a conversion are not Moxie
 			// functions and take the value.
-			return nil, false
+			return nil, nil, false
+		}
+		// A synthesised call into the runtime has no object: the ABI comes from
+		// the shim's own declaration.
+		if id, ok := f.X.(*ast.Ident); ok && id.Name == "moxierun" {
+			if marks, ok := shimABIOf(f.Sel.Name); ok {
+				return nil, marks, true
+			}
+		}
+		if id, ok := f.X.(*ast.Ident); ok && p.pkg != nil {
+			for _, imp := range p.pkg.Imports() {
+				if imp.Name() != id.Name {
+					continue
+				}
+				if fn := p.lookupFunc(imp, f.Sel.Name); fn != nil {
+					return p.calleeSig(fn, f)
+				}
+			}
 		}
 	}
 	// A function value: its signature is in its type, and the value is Moxie
 	// code, because a native function cannot satisfy a reference-parameter
 	// type.
-	return sigOf(p.info.TypeOf(fun)), true
+	return sigOf(p.info.TypeOf(fun)), nil, true
 }
 
 // moxieFunc reports whether a function is emitted from Moxie source. A native
@@ -616,6 +1161,10 @@ func addressable(x ast.Expr, info *types.Info) bool {
 		return ok
 	case *ast.ParenExpr:
 		return addressable(e.X, info)
+	case *ast.CompositeLit:
+		// Go allows &T{...}: the literal has no variable of the caller's, but it
+		// does have an address.
+		return true
 	case *ast.StarExpr:
 		return true
 	case *ast.SelectorExpr:

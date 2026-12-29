@@ -22,7 +22,7 @@ const (
 )
 
 type transport interface {
-	sendFrame(kind uint16, id uint32, payload []byte) error
+	sendFrame(kind uint16, id uint32, payload *[]byte) error
 }
 
 // Chan is the channel type of a domain-isolated build. A local channel uses a
@@ -33,7 +33,7 @@ type Chan[T any] struct {
 	depth  int32
 	id     uint32
 	tx     transport
-	dec    func([]byte) (T, error)
+	dec    func(*[]byte) (T, error)
 	mu     sync.Mutex
 	closed bool
 	out    int32
@@ -78,7 +78,7 @@ func (c *Chan[T]) Send(v T) {
 		if err != nil {
 			Fatal(err)
 		}
-		if err := c.tx.sendFrame(kindData, c.id, b); err != nil {
+		if err := c.tx.sendFrame(kindData, c.id, &b); err != nil {
 			Fatal(err)
 		}
 		return
@@ -102,7 +102,7 @@ func (c *Chan[T]) TrySend(v T) bool {
 		if err != nil {
 			return false
 		}
-		return c.tx.sendFrame(kindData, c.id, b) == nil
+		return c.tx.sendFrame(kindData, c.id, &b) == nil
 	}
 	select {
 	case c.local <- cloneOf(v):
@@ -211,11 +211,12 @@ func (c *Chan[T]) Closed() bool {
 	return c.closed
 }
 
-func (c *Chan[T]) deliver(b []byte) {
+func (c *Chan[T]) deliver(b_ *[]byte) {
+	b := *b_
 	if c.dec == nil {
 		return
 	}
-	v, err := c.dec(b)
+	v, err := c.dec(&b)
 	if err != nil {
 		return
 	}
@@ -227,9 +228,10 @@ func (c *Chan[T]) deliver(b []byte) {
 func cloneOf[T any](v T) T { return Clone(v) }
 
 // codecOf returns the per-type decoder used by a bound channel.
-func codecOf[T any](b []byte) (T, error) {
+func codecOf[T any](b_ *[]byte) (T, error) {
+	b := *b_
 	var zero T
-	rv, err := decodeValue(b, reflect.TypeOf(zero))
+	rv, err := decodeValue(&b, reflect.TypeOf(zero))
 	if err != nil {
 		return zero, err
 	}
@@ -337,7 +339,7 @@ func DomainStart() *Domain {
 	if f.kind != kindStart {
 		Fatal("moxie domain: first frame is not start")
 	}
-	rv, err := decodeValue(f.data, reflect.TypeOf([]wireArg{}))
+	rv, err := decodeValue(&f.data, reflect.TypeOf([]wireArg{}))
 	if err != nil {
 		Fatal(err)
 	}
@@ -364,7 +366,7 @@ func BindValue[T any](d *Domain, i int) T {
 	if i < 0 || i >= len(d.args) || d.args[i].Chan {
 		Fatal("moxie domain: value argument index out of range")
 	}
-	rv, err := decodeValue(d.args[i].Data, reflect.TypeOf((*T)(nil)).Elem())
+	rv, err := decodeValue(&d.args[i].Data, reflect.TypeOf((*T)(nil)).Elem())
 	if err != nil {
 		Fatal(err)
 	}
@@ -383,7 +385,7 @@ type wireArg struct {
 type Domain struct {
 	tx       transport
 	mu       sync.Mutex
-	reg      map[uint32]func([]byte)
+	reg      map[uint32]func(*[]byte)
 	closeFn  map[uint32]func()
 	creditFn map[uint32]func()
 	args     []wireArg
@@ -391,10 +393,10 @@ type Domain struct {
 }
 
 func newDomain(tx transport) *Domain {
-	return &Domain{tx: tx, reg: map[uint32]func([]byte){}, closeFn: map[uint32]func(){}, creditFn: map[uint32]func(){}, pending: map[uint32][]frame{}}
+	return &Domain{tx: tx, reg: map[uint32]func(*[]byte){}, closeFn: map[uint32]func(){}, creditFn: map[uint32]func(){}, pending: map[uint32][]frame{}}
 }
 
-func (d *Domain) bind(id uint32, data func([]byte), closed func(), credit func()) {
+func (d *Domain) bind(id uint32, data func(*[]byte), closed func(), credit func()) {
 	d.mu.Lock()
 	d.reg[id] = data
 	d.closeFn[id] = closed
@@ -406,7 +408,7 @@ func (d *Domain) bind(id uint32, data func([]byte), closed func(), credit func()
 		if f.kind == kindClose {
 			closed()
 		} else {
-			data(f.data)
+			data(&f.data)
 		}
 	}
 }
@@ -414,7 +416,7 @@ func (d *Domain) bind(id uint32, data func([]byte), closed func(), credit func()
 // dispatch delivers one frame to the channel bound to its id.
 func (d *Domain) dispatch(f frame) {
 	d.mu.Lock()
-	var data func([]byte)
+	var data func(*[]byte)
 	var closed func()
 	if f.kind == kindData {
 		data = d.reg[f.id]
@@ -430,7 +432,7 @@ func (d *Domain) dispatch(f frame) {
 	}
 	d.mu.Unlock()
 	if data != nil {
-		data(f.data)
+		data(&f.data)
 		return
 	}
 	if closed != nil {

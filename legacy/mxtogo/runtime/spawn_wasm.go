@@ -11,7 +11,8 @@ import (
 
 type jsTx struct{ id int }
 
-func (t *jsTx) sendFrame(kind uint16, id uint32, payload []byte) error {
+func (t *jsTx) sendFrame(kind uint16, id uint32, payload_ *[]byte) error {
+	payload := *payload_
 	var b bytes.Buffer
 	if err := writeFrame(&b, frame{kind: kind, id: id, data: payload}); err != nil {
 		return err
@@ -29,7 +30,7 @@ var (
 
 func wasmBind(id int, d *Domain, done *Chan[struct{}]) {
 	wasmOnce.Do(func() {
-		js.Global().Set("__moxieParentFrame", js.FuncOf(func(_ js.Value, a []js.Value) any {
+		js.Global().Set("__moxieParentFrame", js.FuncOf(func(_ js.Value, a *[]js.Value) any {
 			wasmMu.Lock()
 			dom := wasmDom[a[0].Int()]
 			wasmMu.Unlock()
@@ -46,7 +47,7 @@ func wasmBind(id int, d *Domain, done *Chan[struct{}]) {
 			}
 			return nil
 		}))
-		js.Global().Set("__moxieDomainExit", js.FuncOf(func(_ js.Value, a []js.Value) any {
+		js.Global().Set("__moxieDomainExit", js.FuncOf(func(_ js.Value, a *[]js.Value) any {
 			wasmMu.Lock()
 			c := wasmDone[a[0].Int()]
 			wasmMu.Unlock()
@@ -111,7 +112,7 @@ func (d *Domain) start() {
 	if dr := js.Global().Get("__moxieDrain"); dr.Truthy() {
 		defer dr.Invoke()
 	}
-	js.Global().Set("__moxieDeliverFrame", js.FuncOf(func(_ js.Value, a []js.Value) any {
+	js.Global().Set("__moxieDeliverFrame", js.FuncOf(func(_ js.Value, a *[]js.Value) any {
 		raw, err := base64.StdEncoding.DecodeString(a[0].String())
 		if err != nil {
 			return nil

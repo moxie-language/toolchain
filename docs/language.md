@@ -1728,9 +1728,10 @@ A **scalar parameter is a value copy**: `n = 5` on an `int32` parameter changes
 the callee's copy only. A callee that must change a scalar caller variable takes
 a pointer and writes through it.
 
-A **slice or map parameter is a reference to the caller's header.** Everything
-the callee does to it - `push`, `pop`, `resize`, a plain assignment - is visible
-to the caller when it returns, with no `*[]T` at the call site:
+A **slice or map parameter is a reference to the caller's header**, and text is a
+slice, so `string` and `[]byte` parameters are references too. Everything the
+callee does to it - `push`, `pop`, `resize`, a plain assignment - is visible to
+the caller when it returns, with no `*[]T` at the call site:
 
 	func add(s []int32) { push(s, 9) }   // the caller's length and capacity change
 
@@ -1741,18 +1742,30 @@ owns. The rule is in the type, not inferred from a body, so two functions
 satisfying one function type cannot disagree about the ABI - a function value, a
 method value, a method expression and an interface method all pass the address.
 
-Three exclusions, each decided by the type and not by the callee:
+Two exclusions, each decided by the type and not by the callee:
 
-- **Text.** `string` and `[]byte` are one type, and the Go host boundary declares
-  `io.Writer.Write(p []byte)`; a Moxie `io.Writer` whose method took `*[]byte`
-  would not accept an `*os.File`. A text parameter is a value copy, in both
-  spellings, so one function type cannot have two ABIs.
 - **Variadic.** `xs ...T` has no caller variable to write back to: the call
   materialises the slice.
 - **Generic functions.** A type parameter can be a slice (`S ~[]E`) and Go cannot
   convert `*S` to `*[]E`, so a generic function keeps value parameters and a
   `push` inside one is lost to the caller
-  (`tests/features/push/generic_param`).
+  (`tests/features/push/generic_param`). This reaches further than it looks: a
+  generic whose element is a text parameter cannot take a comparator, because
+  `func([]byte, []byte) int32` is not the type any Moxie function of two text
+  parameters has. `sort.Strings` therefore sorts through `slices.Sort` (lowered
+  to the concrete runtime sort) and reads its own ordering loop.
+
+The host boundary follows the same convention, and it is not optional:
+`io.Writer.Write(p *[]byte)` is what a Moxie writer implements, so the shims that
+provide `os`, `fmt` and the runtime take pointers to their slice parameters too.
+A type whose method must match a Go interface keeps Go's signature and takes a
+copy at that seam - `moxierun.readerAdapter.Read(p []byte)` is the example, and it
+dereferences once inside.
+
+One value cannot be a reference at all: one the emitter keeps as a Go `string`,
+which is a `String()` or `Error()` result. It is copied into a `[]byte` at the
+call, so a callee cannot write it back; the caller could not have written it
+either.
 
 The authoring rule this creates: an assignment to a slice parameter stores to the
 caller's header, so a callee that wants a local view says so.

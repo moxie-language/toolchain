@@ -298,13 +298,22 @@ the caller's and the backing has to outlive the call. The rule lives in the type
 not in a body, so a function value, a method value, a method expression and an
 interface method all pass the address.
 
-Three exclusions, each decided by the type so one function type cannot have two
-ABIs: TEXT (`string` and `[]byte` stay value copies, because the Go host boundary
-declares `io.Writer.Write(p []byte)` and a Moxie `io.Writer` taking `*[]byte`
-would not accept an `*os.File`), VARIADIC (the call materialises the slice, so
-there is no caller variable), and GENERIC functions (a type parameter can be a
-slice, and Go cannot convert `*S` to `*[]E`, so a `push` inside a generic
-function is lost to the caller: `tests/features/push/generic_param`).
+TEXT IS NOT EXEMPT: `string` is `[]byte`, so a text parameter is a reference too,
+and the host boundary follows - the shims take `*[]byte`, and only a type that
+must satisfy a Go interface (an `io.Reader` adapter) keeps Go's signature and
+dereferences inside.
+
+Two exclusions, each decided by the type so one function type cannot have two
+ABIs: VARIADIC (the call materialises the slice, so there is no caller variable),
+and GENERIC functions (a type parameter can be a slice, and Go cannot convert `*S`
+to `*[]E`, so a `push` inside a generic function is lost to the caller:
+`tests/features/push/generic_param`). A generic whose element is text cannot take
+a comparator at all - `func([]byte, []byte) int32` is not the type a Moxie
+function of two text parameters has - which is why `sort.Strings` no longer uses
+`slices.SortFunc`.
+
+A value the emitter keeps as a Go `string` (a `String()` or `Error()` result) is
+copied into a `[]byte` at the call, so a callee cannot write that one back.
 
 The authoring rule that follows: an assignment to a slice parameter stores to the
 caller's header, so a callee that wants a local view says so -

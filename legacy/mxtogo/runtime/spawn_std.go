@@ -15,7 +15,8 @@ type frameWriter struct {
 	w  io.Writer
 }
 
-func (t *frameWriter) sendFrame(kind uint16, id uint32, payload []byte) error {
+func (t *frameWriter) sendFrame(kind uint16, id uint32, payload_ *[]byte) error {
+	payload := *payload_
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return writeFrame(t.w, frame{kind: kind, id: id, data: payload})
@@ -58,7 +59,7 @@ func SpawnDomain(entry string, args ...Arg) *Chan[struct{}] {
 	if err != nil {
 		Fatal(err)
 	}
-	if err := tx.sendFrame(kindStart, 0, payload); err != nil {
+	if err := tx.sendFrame(kindStart, 0, &payload); err != nil {
 		Fatal(err)
 	}
 

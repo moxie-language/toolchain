@@ -50,9 +50,10 @@ func Encode(v any) ([]byte, error) {
 }
 
 // Decode reads one domain-encoded value into a T.
-func Decode[T any](b []byte) (T, error) {
+func Decode[T any](b_ *[]byte) (T, error) {
+	b := *b_
 	var zero T
-	v, err := decodeValue(b, reflect.TypeOf(zero))
+	v, err := decodeValue(&b, reflect.TypeOf(zero))
 	if err != nil {
 		return zero, err
 	}
@@ -61,7 +62,8 @@ func Decode[T any](b []byte) (T, error) {
 
 // decodeValue is Decode without the generic instantiation, so a TinyGo build
 // does not have to generate a dictionary for every element type.
-func decodeValue(b []byte, t reflect.Type) (reflect.Value, error) {
+func decodeValue(b_ *[]byte, t reflect.Type) (reflect.Value, error) {
+	b := *b_
 	d := &decoder{buf: b, refs: map[uint32]reflect.Value{}}
 	v := reflect.New(t).Elem()
 	if err := d.value(v); err != nil {

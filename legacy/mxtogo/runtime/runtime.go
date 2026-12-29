@@ -119,7 +119,8 @@ func AsStringer[T ~[]byte | ~string](v T) TextString { return TextString(v) }
 
 // PushText appends text to a string: push(s, ", ") where s is a string. A string's element
 // type is byte, so the generic Push infers byte and rejects a whole string argument.
-func PushText(s []byte, parts ...[]byte) []byte {
+func PushText(s_ *[]byte, parts ...[]byte) []byte {
+	s := *s_
 	for _, p := range parts {
 		s = append(s, p...)
 	}
@@ -234,13 +235,15 @@ func AsStringerBool[T ~bool](v T) TextString {
 // byteReader is the Moxie io.Reader shape; the runtime cannot import the
 // emitted io package, so the method set is declared here.
 type byteReader interface {
-	Read([]byte) (int32, error)
+	Read(*[]byte) (int32, error)
 }
 
 type readerAdapter struct{ r byteReader }
 
+// Read keeps Go's io.Reader signature: it is the bridge from Moxie's
+// reference-parameter reader to the one the Go runtime asks for.
 func (a readerAdapter) Read(p []byte) (int, error) {
-	n, err := a.r.Read(p)
+	n, err := a.r.Read(&p)
 	return int(n), err
 }
 
@@ -298,7 +301,9 @@ func ConcatSlice[T any](a, b []T) []T {
 	return out
 }
 
-func Concat(a, b []byte) []byte {
+func Concat(a_, b_ *[]byte) []byte {
+	a := *a_
+	b := *b_
 	out := make([]byte, 0, len(a)+len(b))
 	out = append(out, a...)
 	out = append(out, b...)
@@ -306,7 +311,8 @@ func Concat(a, b []byte) []byte {
 }
 
 // ConcatN is one `|` chain: one allocation sized from the segment list.
-func ConcatN(segs [][]byte) []byte {
+func ConcatN(segs_ *[][]byte) []byte {
+	segs := *segs_
 	n := 0
 	for _, s := range segs {
 		n += len(s)
@@ -319,12 +325,16 @@ func ConcatN(segs [][]byte) []byte {
 }
 
 // BytesEqual is slice equality by content.
-func BytesEqual(a, b []byte) bool {
+func BytesEqual(a_, b_ *[]byte) bool {
+	a := *a_
+	b := *b_
 	return bytes.Equal(a, b)
 }
 
 // BytesLess is the lexicographic comparison used by byte switches.
-func BytesLess(a, b []byte) bool {
+func BytesLess(a_, b_ *[]byte) bool {
+	a := *a_
+	b := *b_
 	return bytes.Compare(a, b) < 0
 }
 
@@ -558,11 +568,19 @@ func renderValue(b *strings.Builder, v reflect.Value) {
 // Moxie's int32 count.
 type OutWriter struct{}
 
-func (OutWriter) Write(p []byte) (int32, error) { WriteOut(string(p)); return int32(len(p)), nil }
+func (OutWriter) Write(p_ *[]byte) (int32, error) {
+	p := *p_
+	WriteOut(string(p))
+	return int32(len(p)), nil
+}
 
 type ErrWriter struct{}
 
-func (ErrWriter) Write(p []byte) (int32, error) { WriteErr(string(p)); return int32(len(p)), nil }
+func (ErrWriter) Write(p_ *[]byte) (int32, error) {
+	p := *p_
+	WriteErr(string(p))
+	return int32(len(p)), nil
+}
 
 // Equal is Moxie equality for a type parameter. Moxie compares slices and maps
 // by content, so Go's == cannot be used and reflect.DeepEqual is the closest
@@ -853,7 +871,7 @@ func TypeFromDesc(p unsafe.Pointer) reflect.Type {
 }
 
 // Runify converts Moxie text into runes, the Go target's form of []rune(s).
-func Runify(b []byte) []rune { return []rune(string(b)) }
+func Runify(b_ *[]byte) []rune { b := *b_; return []rune(string(b)) }
 
 // SortText orders text slices lexicographically, which is how Moxie orders
 // strings; Go's sort would need cmp.Ordered and []byte is not in it.
@@ -877,12 +895,12 @@ func (e errorStringer) String() string {
 func AsErrorStringer(err error) errorStringer { return errorStringer{err: err} }
 
 // SortBytes orders a text's bytes, the Moxie meaning of sorting a string.
-func SortBytes(x []byte) { sort.Slice(x, func(i, j int) bool { return x[i] < x[j] }) }
+func SortBytes(x_ *[]byte) { x := *x_; sort.Slice(x, func(i, j int) bool { return x[i] < x[j] }) }
 
 // CompareText is cmp.Compare for text, which Go's cmp.Ordered excludes.
-func CompareText(a, b []byte) int32 { return int32(bytes.Compare(a, b)) }
+func CompareText(a_, b_ *[]byte) int32 { a := *a_; b := *b_; return int32(bytes.Compare(a, b)) }
 
-func LessText(a, b []byte) bool { return bytes.Compare(a, b) < 0 }
+func LessText(a_, b_ *[]byte) bool { a := *a_; b := *b_; return bytes.Compare(a, b) < 0 }
 
 // Reslice is Moxie's subslice: the result is a copy of the segment, and an
 // index past the end clamps to an empty slice instead of panicking. Moxie emits
