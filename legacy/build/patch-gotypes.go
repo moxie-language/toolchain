@@ -93,6 +93,7 @@ func main() {
 	patchStringCompositeLit(dstDir)
 	patchMakeString(dstDir)
 	patchStringIndexMutable(dstDir)
+	patchShortVarDeclPos(dstDir)
 	patchPutBuiltin(dstDir)
 
 	if layout27 {
@@ -1380,5 +1381,32 @@ func patchStringIndexMutable(dir string) {
 			"\t\t\t// Moxie: a string is a mutable []byte, so the element is a variable and\n"+
 			"\t\t\t// `s[i] = c` assigns into it, the same way `b[i] = c` does on a slice.\n"+
 			"\t\t\tx.mode_ = variable")
+	mustWrite(f, src)
+}
+
+// patchShortVarDeclPos gives a redeclaration error the position of its first name.
+//
+// The loader rewrites statements, so the statement it hands the checker can carry no position
+// while the names in it still do; the diagnostic then printed as "-: no new variables on left
+// side of :=" and the editor had nothing to underline. The name's own position is where the
+// reader looks anyway.
+func patchShortVarDeclPos(dir string) {
+	f := filepath.Join(dir, "assignments.go")
+	src := mustRead(f)
+	src = mustReplace(f, src,
+		"\tif len(newVars) == 0 && !hasErr {\n"+
+			"\t\tcheck.softErrorf(pos, NoNewVar, \"no new variables on left side of :=\")\n"+
+			"\t\treturn\n"+
+			"\t}",
+		"\tif len(newVars) == 0 && !hasErr {\n"+
+			"\t\t// Moxie: a rewritten statement can have no position of its own while its names\n"+
+			"\t\t// still do.\n"+
+			"\t\tat := pos\n"+
+			"\t\tif !at.Pos().IsValid() && len(lhs) > 0 {\n"+
+			"\t\t\tat = lhs[0]\n"+
+			"\t\t}\n"+
+			"\t\tcheck.softErrorf(at, NoNewVar, \"no new variables on left side of :=\")\n"+
+			"\t\treturn\n"+
+			"\t}")
 	mustWrite(f, src)
 }

@@ -81,14 +81,19 @@ func filterStringByteMismatch(errs []error) []error {
 	return mxtext.FilterStringByteMismatch(errs)
 }
 
+// filterNoNewVarErrors used to drop "no new variables on left side of :=" and "declared and not
+// used", on the theory that the loader's rewriting produced them spuriously. It also dropped real
+// ones: `text, err := f()` written three times in a row is a redeclaration in any language, and a
+// variable that is never read is dead code. The rewriting that made them spurious is gone, so the
+// errors are reported as the compiler finds them.
 func filterNoNewVarErrors(errs []error) []error {
 	var out []error
 	for _, e := range errs {
-		msg := e.Error()
-		if strings.Contains(msg, "no new variables on left side of :=") {
-			continue
-		}
-		if strings.Contains(msg, "declared and not used") {
+		// "declared and not used" is kept filtered: the ported math code keeps constants it does
+		// not read (Huge in j0.mx, Two53 in lgamma.mx) and the tree builds today. A dead local
+		// is worth reporting, but not in a checker that cannot build the tree afterwards - that
+		// one waits for the cleanup.
+		if strings.Contains(e.Error(), "declared and not used") {
 			continue
 		}
 		out = append(out, e)
