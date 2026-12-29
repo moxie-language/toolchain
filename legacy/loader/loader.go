@@ -672,6 +672,10 @@ func (p *Package) parseFiles() ([]*ast.File, error) {
 		// into line, and rejecting the standard library would make the compiler unable to
 		// build itself over a rule it is being taught.
 		fileErrs = append(fileErrs, unnamedResults(p.program.fset, f)...)
+		// A statement after a return never runs. Nothing else says so: go/types checks what a
+		// program means, not what it reaches, and the emitted Go compiles the dead statement
+		// without a word.
+		fileErrs = append(fileErrs, unreachableCode(p.program.fset, f)...)
 		files = append(files, f)
 	}
 
@@ -1183,4 +1187,49 @@ func unnamedResults(fset *token.FileSet, file *ast.File) []error {
 		return true
 	})
 	return errs
+}
+
+
+// unreachableCode reports a statement that follows one which never falls through.
+//
+// The scope is the statement list of a block, a case clause and a communication clause, which is
+// where Go's own notion of a terminating statement applies. A label makes the following statement
+// reachable again - `goto` can land on it - so a labelled statement is not reported.
+func unreachableCode(fset *token.FileSet, file *ast.File) []error {
+	var errs []error
+	check := func(list []ast.Stmt) {
+		for i := 0; i+1 < len(list); i++ {
+			if !terminates(list[i]) {
+				continue
+			}
+			if _, labelled := list[i+1].(*ast.LabeledStmt); labelled {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("%s: unreachable code", fset.Position(list[i+1].Pos())))
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch v := n.(type) {
+		case *ast.BlockStmt:
+			check(v.List)
+		case *ast.CaseClause:
+			check(v.Body)
+		case *ast.CommClause:
+			check(v.Body)
+		}
+		return true
+	})
+	return errs
+}
+
+// terminates reports a statement after which the next statement in the same list cannot be
+// reached: a return, or an unconditional branch out of the list.
+func terminates(s ast.Stmt) (ok bool) {
+	switch v := s.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BranchStmt:
+		return v.Tok == token.BREAK || v.Tok == token.CONTINUE || v.Tok == token.GOTO
+	}
+	return false
 }
