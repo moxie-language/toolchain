@@ -549,7 +549,8 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     // colour. A local is a local: colouring `var start int32` the
                     // same as the signature's names said the body's own variables
                     // were part of the signature.
-                    if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT) {
+                    if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
+                            || t == MoxieElementTypes.RECEIVER) {
                         scoped = true;
                         break;
                     }
@@ -562,7 +563,7 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         });
     }
 
-    /** True for a parameter's name: it sits inside a PARAM node. */
+    /** True for a parameter's name: it sits inside a PARAM, RESULT or RECEIVER node. */
     private static boolean isParameter(PsiElement element) {
         // The annotator is handed the leaf token, never the NAME_DECL node, so the
         // declaration has to be found above it: leaf -> NAME_DECL -> PARAM or RESULT.
@@ -574,7 +575,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         for (PsiElement p = decl.getParent(); p != null; p = p.getParent()) {
             if (p.getNode() == null) return false;
             IElementType t = p.getNode().getElementType();
-            if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT) return true;
+            // A receiver is a parameter: same node shape, same scoping, same colour. It was the
+            // one name in a signature that fell through to the plain-identifier branch.
+            if (t == MoxieElementTypes.PARAM || t == MoxieElementTypes.RESULT
+                    || t == MoxieElementTypes.RECEIVER) return true;
             if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.FUNC_LIT
                     || t == MoxieElementTypes.BLOCK) return false;
         }
