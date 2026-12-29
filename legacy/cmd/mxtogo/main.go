@@ -195,6 +195,12 @@ func main() {
 			// tests nothing when the flag is forgotten.
 			*test = true
 		}
+		// `mxtogo test ./src/...` runs every package under the tree that has
+		// tests. Anything else is the single-package path below.
+		if pat := fs.Arg(0); cmd == "test" && strings.HasSuffix(pat, "...") {
+			runTree(cmd, pat)
+			return
+		}
 		runBuild(cmd, fs, *out, *verbose, *test, *all, *target, *goos, *goarch, *cacheFlag, *force, *ex)
 	default:
 		usage()
@@ -229,6 +235,74 @@ func printAST(p *mxtogo.Program, verbose, src bool) {
 // run also execute. The transpiled tree lives in the cache's work directory so
 // two builds of the same target share it; `go build` then sees unchanged inputs
 // and reuses its own build cache.
+// runTree runs cmd once per package under a pattern that ends in "...". Each
+// child is this binary with the pattern replaced by the package directory, so
+// the per-package path is the one that is already exercised; the aggregate is
+// the exit code and the counts.
+func runTree(cmd, pattern string) {
+	base := strings.TrimSuffix(pattern, "...")
+	base = strings.TrimSuffix(base, "/")
+	if base == "" {
+		base = "."
+	}
+	var dirs []string
+	err := filepath.WalkDir(base, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		entries, rerr := os.ReadDir(p)
+		if rerr != nil {
+			return rerr
+		}
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasSuffix(e.Name(), "_test.mx") {
+				dirs = append(dirs, p)
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		fatal(err)
+	}
+	if len(dirs) == 0 {
+		fatal(fmt.Errorf("mxtogo: no package under %s has tests", base))
+	}
+	fmt.Printf("mxtogo: %d packages under %s\n", len(dirs), base)
+	pass, fail := 0, 0
+	for _, dir := range dirs {
+		args := append([]string{}, os.Args...)
+		replaced := false
+		for i := len(args) - 1; i >= 0; i-- {
+			if args[i] == pattern {
+				args[i] = dir
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			fatal(errors.New("mxtogo: the package pattern is not among the arguments"))
+		}
+		c := exec.Command(args[0], args[1:]...)
+		c.Stdout = os.Stdout
+		c.Stderr = os.Stderr
+		c.Stdin = os.Stdin
+		if rerr := c.Run(); rerr != nil {
+			fmt.Printf("FAIL %s\n", dir)
+			fail++
+			continue
+		}
+		pass++
+	}
+	fmt.Printf("pass %d fail %d\n", pass, fail)
+	if fail > 0 {
+		os.Exit(1)
+	}
+}
+
 func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all bool,
 	target, goos, goarch, cacheFlag string, force, ex bool) {
 	dir := "."

@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"strings"
 	"strconv"
 
 	"moxie/compileopts"
@@ -67,6 +68,20 @@ func LoadTargetTest(dir, goos, goarch, outputTarget string) (*Program, error) {
 }
 
 func loadTargetNamed(dir, goos, goarch, outputTarget string, test bool) (*Program, error) {
+	// A shimmed package has no transpiled form. src/runtime uses fixed extents,
+	// asm and methods on predeclared types that only the Go shim may carry, and
+	// every program imports the shim in its place; emitting it would report
+	// checker errors about source the transpiler is never asked to compile.
+	if root := os.Getenv("MOXIEROOT"); root != "" {
+		abs, aerr := filepath.Abs(dir)
+		rel, rerr := filepath.Rel(filepath.Join(root, "src"), abs)
+		if aerr == nil && rerr == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
+			importPath := filepath.ToSlash(rel)
+			if shim, ok := nativeImports[importPath]; ok {
+				return nil, fmt.Errorf("mxtogo: %s is provided by the Go shim (%s), not transpiled from Moxie source", importPath, shim)
+			}
+		}
+	}
 	abs, err := filepath.Abs(dir)
 	if err == nil {
 		// mxlist selects the stdlib files from the process build context, so

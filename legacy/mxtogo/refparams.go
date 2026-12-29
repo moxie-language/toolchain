@@ -132,6 +132,7 @@ type refPass struct {
 	// unwrapped (*x) back to the ident x, which IS the pointer the callee wants.
 	// Wrapping it again would read a slice.
 	pointed map[*ast.Ident]bool
+	initSeq int
 	// goString marks the variables the emitter keeps as Go strings: a variable
 	// whose declaration spells the type is []byte, but a define takes the type
 	// of its right-hand side, and a String() or Error() result is a Go string.
@@ -380,6 +381,61 @@ func (p *refPass) sweep(body *ast.BlockStmt) {
 	})
 }
 
+// renameInit gives the variables an if statement's init declares fresh names and
+// rewrites their uses in the condition and body. Hoisting the init into the
+// enclosing block moves those names into a wider scope, where a sibling
+// `if x := f(); ...` would otherwise be a redeclaration of x.
+func (p *refPass) renameInit(s *ast.IfStmt) {
+	as, ok := s.Init.(*ast.AssignStmt)
+	if !ok || as.Tok != token.DEFINE {
+		return
+	}
+	renames := map[string]string{}
+	for _, lhs := range as.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok || id.Name == "_" {
+			continue
+		}
+		p.initSeq++
+		renames[id.Name] = id.Name + "__if" + itoa(p.initSeq)
+		id.Name = renames[id.Name]
+	}
+	if len(renames) == 0 {
+		return
+	}
+	rename := func(n ast.Node) {
+		astutil.Apply(n, nil, func(c *astutil.Cursor) bool {
+			id, ok := c.Node().(*ast.Ident)
+			if !ok {
+				return true
+			}
+			// A field name is not the variable: conv.name is not conv.name__if3,
+			// and a composite literal key is a field too.
+			switch par := c.Parent().(type) {
+			case *ast.SelectorExpr:
+				if par.Sel == id {
+					return true
+				}
+			case *ast.KeyValueExpr:
+				if par.Key == id {
+					return true
+				}
+			case *ast.Field:
+				return true
+			}
+			if nn, ok := renames[id.Name]; ok {
+				id.Name = nn
+			}
+			return true
+		})
+	}
+	rename(s.Cond)
+	rename(s.Body)
+	if s.Else != nil {
+		rename(s.Else)
+	}
+}
+
 // andTerms splits a condition at the top-level && operators, so each term can
 // carry its own temporaries without evaluating a later term that the earlier
 // ones would have skipped.
@@ -547,6 +603,10 @@ func (p *refPass) statement(st ast.Stmt) []ast.Stmt {
 	case *ast.IfStmt:
 		var pre []ast.Stmt
 		if s.Init != nil {
+			// The init's names are local to the if; make them unique before any
+			// temporary copies them, so hoisting it into the enclosing block
+			// cannot collide with a sibling `if x := ...`.
+			p.renameInit(s)
 			pre = append(pre, p.statement(s.Init)...)
 		}
 		terms := andTerms(s.Cond)
@@ -556,7 +616,8 @@ func (p *refPass) statement(st ast.Stmt) []ast.Stmt {
 		}
 		if len(terms) == 1 {
 			if len(temps[0]) > 0 && s.Init != nil {
-				// The temporary reads what the init declares.
+				// The temporary reads what the init declares, so the init runs
+				// first, in the enclosing block.
 				pre = append(pre, s.Init)
 				s.Init = nil
 			}
