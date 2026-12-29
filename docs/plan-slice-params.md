@@ -1,7 +1,9 @@
 # Slice parameters live in the caller
 
-Status: the mxtogo half is implemented and measured. The stage4 half is not
-started, and the remaining work is stated below with the measurement that decides it.
+Status: the mxtogo half is implemented and measured, and `docs/language.md`,
+`CLAUDE.md`, `docs/memory.md` and R292 state the rule. The stage4 half is not on
+`dev`, and the remaining work is stated below with the measurement that decides
+it.
 
 ## The rule
 
