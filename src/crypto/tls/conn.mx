@@ -403,10 +403,11 @@ func (hc *halfConn) decrypt(
 			if hc.version == VersionTLS13 {
 				additionalData = record[:recordHeaderLen]
 			} else {
-				additionalData = push(recordMacScratch(), hc.seq...)
-				additionalData = push(additionalData, record[:3]...)
+				additionalData = recordMacScratch()
+				push(additionalData, hc.seq...)
+				push(additionalData, record[:3]...)
 				n := len(payload) - c.a.Overhead()
-				additionalData = push(additionalData, byte(n >> 8), byte(n))
+				push(additionalData, byte(n >> 8), byte(n))
 			}
 			var err error
 			plaintext, err = c.a.Open(resize(payload, 0), nonce, payload, additionalData)
@@ -499,7 +500,7 @@ func (hc *halfConn) encrypt(
 	rb []byte,
 	rerr error,
 ) {
-	if hc.cipher == nil { return push(record, payload...), nil }
+	if hc.cipher == nil { push(record, payload...); return record , nil }
 	explicitNonceLen := hc.explicitNonceLen()
 	nonceOff := int32(0)
 	if explicitNonceLen > 0 {
@@ -529,24 +530,25 @@ func (hc *halfConn) encrypt(
 		ct := []byte{:len(payload) + len(mac)}
 		c.s.XORKeyStream(resize(ct, len(payload)), payload)
 		c.s.XORKeyStream(ct[len(payload):], mac)
-		record = push(record, ct...)
+		push(record, ct...)
 	case *aeadCipher:
 		nonce := hc.seq
 		if explicitNonceLen > 0 {
 			nonce = record[nonceOff:nonceOff + explicitNonceLen]
 		}
 		if hc.version == VersionTLS13 {
-			record = push(record, payload...)
+			push(record, payload...)
 			// Encrypt the actual ContentType and replace the plaintext one.
-			record = push(record, record[0])
+			push(record, record[0])
 			record[0] = byte(recordTypeApplicationData)
 			n1 := len(payload) + 1 + c.a.Overhead()
 			record[3] = byte(n1 >> 8)
 			record[4] = byte(n1)
 			record = c.a.Seal(record[:recordHeaderLen], nonce, record[recordHeaderLen:], record[:recordHeaderLen])
 		} else {
-			additionalData := push(recordMacScratch(), hc.seq...)
-			additionalData = push(additionalData, record[:recordHeaderLen]...)
+			additionalData := recordMacScratch()
+			push(additionalData, hc.seq...)
+			push(additionalData, record[:recordHeaderLen]...)
 			record = c.a.Seal(record, nonce, payload, additionalData)
 		}
 	case *cbcCipher:
@@ -564,7 +566,7 @@ func (hc *halfConn) encrypt(
 			c.b.SetIV(record[nonceOff:nonceOff + explicitNonceLen])
 		}
 		c.b.CryptBlocks(block, block)
-		record = push(record, block...)
+		push(record, block...)
 	default: panic("unknown cipher type")
 	}
 	// Update length to include nonce, MAC and any block padding needed.
@@ -925,7 +927,7 @@ func (c *Conn) maxPayloadSizeForWrite(typ recordType) (rn int32) {
 
 func (c *Conn) write(data []byte) (rn int32, rerr error) {
 	if c.buffering {
-		c.sendBuf = push(c.sendBuf, data...)
+		push(c.sendBuf, data...)
 		return len(data), nil
 	}
 	n, err := c.conn.Write(data)
@@ -1110,7 +1112,9 @@ func (c *Conn) unmarshalHandshakeMessage(
 	}
 	// The handshake message unmarshalers expect to be able to keep references
 	// to data, so pass in a fresh copy that won't be overwritten.
-	data = push([]byte(nil), data...)
+	__pv1 := resize([]byte(nil), len([]byte(nil)))
+	push(__pv1, data...)
+	data = __pv1
 	if !m.unmarshal(data) {
 		return nil, c.in.setErrorLocked(c.sendAlert(alertDecodeError))
 	}

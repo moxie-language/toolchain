@@ -635,8 +635,12 @@ func (p *http2clientConnPool) addConnLocked(key string, cc *http2ClientConn) {
 	}
 	if p.conns == nil { p.conns = map[string][]*http2ClientConn{} }
 	if p.keys == nil { p.keys = map[*http2ClientConn][][]byte{} }
-	p.conns[key] = push(p.conns[key], cc)
-	p.keys[cc] = push(p.keys[cc], key)
+	__v := p.conns[key]
+	push(__v,  cc)
+	p.conns[key] = __v
+	__v := p.keys[cc]
+	push(__v,  key)
+	p.keys[cc] = __v
 }
 
 func (p *http2clientConnPool) MarkDead(cc *http2ClientConn) {
@@ -678,7 +682,7 @@ func http2filterOutClientConn(
 ) {
 	out := resize(in, 0)
 	for _, v := range in {
-		if v != exclude { out = push(out, v) }
+		if v != exclude { push(out, v) }
 	}
 	// If we filtered it out, zero out the last item to prevent the GC from
 	// seeing it.
@@ -990,7 +994,7 @@ func (b *http2dataBuffer) lastChunkOrAlloc(want int64) (rb []byte) {
 		if b.w < len(last) { return last }
 	}
 	chunk := http2getDataBufferChunk(want)
-	b.chunks = push(b.chunks, chunk)
+	push(b.chunks, chunk)
 	b.w = 0
 	return chunk
 }
@@ -1514,7 +1518,8 @@ func (f *http2Framer) startWrite(
 	streamID uint32,
 ) {
 	// Write the FrameHeader.
-	f.wbuf = push(resize(f.wbuf, 0), 0, 0, 0, byte(ftype), byte(flags), byte(streamID >> 24), byte(streamID >> 16), byte(streamID >> 8), byte(streamID))
+	resize(f.wbuf, 0)
+	push(f.wbuf, 0, 0, 0, byte(ftype), byte(flags), byte(streamID >> 24), byte(streamID >> 16), byte(streamID >> 8), byte(streamID))
 	// 3 bytes of length, filled in in endWrite
 }
 
@@ -1523,7 +1528,8 @@ func (f *http2Framer) endWrite() (rerr error) {
 	// previously reserved for it. Abuse append.
 	length := len(f.wbuf) - http2frameHeaderLen
 	if length >= (1 << 24) { return http2ErrFrameTooLarge }
-	_ = push(resize(f.wbuf, 0), byte(length >> 16), byte(length >> 8), byte(length))
+	_ = resize(f.wbuf, 0)
+	push(_, byte(length >> 16), byte(length >> 8), byte(length))
 	if f.logWrites { f.logWrite() }
 	n, err := f.w.Write(f.wbuf)
 	if err == nil && n != len(f.wbuf) { err = io.ErrShortWrite }
@@ -1548,16 +1554,16 @@ func (f *http2Framer) logWrite() {
 	f.debugWriteLoggerf("http2: Framer: wrote %s", http2summarizeFrame(fr))
 }
 
-func (f *http2Framer) writeByte(v byte) { f.wbuf = push(f.wbuf, v) }
+func (f *http2Framer) writeByte(v byte) { push(f.wbuf, v) }
 
-func (f *http2Framer) writeBytes(v []byte) { f.wbuf = push(f.wbuf, v...) }
+func (f *http2Framer) writeBytes(v []byte) { push(f.wbuf, v...) }
 
 func (f *http2Framer) writeUint16(v uint16) {
-	f.wbuf = push(f.wbuf, byte(v >> 8), byte(v))
+	push(f.wbuf, byte(v >> 8), byte(v))
 }
 
 func (f *http2Framer) writeUint32(v uint32) {
-	f.wbuf = push(f.wbuf, byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v))
+	push(f.wbuf, byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v))
 }
 
 http2minMaxFrameSize uint32 = 1 << 14
@@ -1853,9 +1859,9 @@ func (f *http2Framer) startWriteDataPadded(
 	if endStream { flags |= http2FlagDataEndStream }
 	if pad != nil { flags |= http2FlagDataPadded }
 	f.startWrite(http2FrameData, flags, streamID)
-	if pad != nil { f.wbuf = push(f.wbuf, byte(len(pad))) }
-	f.wbuf = push(f.wbuf, data...)
-	f.wbuf = push(f.wbuf, pad...)
+	if pad != nil { push(f.wbuf, byte(len(pad))) }
+	push(f.wbuf, data...)
+	push(f.wbuf, pad...)
 	return nil
 }
 
@@ -2318,9 +2324,9 @@ func (f *http2Framer) WriteHeaders(p http2HeadersFrameParam) (rerr error) {
 		f.writeUint32(v)
 		f.writeByte(p.Priority.Weight)
 	}
-	f.wbuf = push(f.wbuf, p.BlockFragment...)
+	push(f.wbuf, p.BlockFragment...)
 	http2padZeros := _http2padZeros()
-	f.wbuf = push(f.wbuf, http2padZeros[:p.PadLength]...)
+	push(f.wbuf, http2padZeros[:p.PadLength]...)
 	return f.endWrite()
 }
 
@@ -2504,7 +2510,7 @@ func (f *http2Framer) WriteContinuation(
 	var flags http2Flags
 	if endHeaders { flags |= http2FlagContinuationEndHeaders }
 	f.startWrite(http2FrameContinuation, flags, streamID)
-	f.wbuf = push(f.wbuf, headerBlockFragment...)
+	push(f.wbuf, headerBlockFragment...)
 	return f.endWrite()
 }
 
@@ -2610,9 +2616,9 @@ func (f *http2Framer) WritePushPromise(p http2PushPromiseParam) (rerr error) {
 		return http2errStreamID
 	}
 	f.writeUint32(p.PromiseID)
-	f.wbuf = push(f.wbuf, p.BlockFragment...)
+	push(f.wbuf, p.BlockFragment...)
 	http2padZeros := _http2padZeros()
-	f.wbuf = push(f.wbuf, http2padZeros[:p.PadLength]...)
+	push(f.wbuf, http2padZeros[:p.PadLength]...)
 	return f.endWrite()
 }
 
@@ -2801,7 +2807,7 @@ func (s *http2metaHeaderSink) EmitField(hf hpack.HeaderField) {
 		return
 	}
 	*budget -= size
-	s.mh.Fields = push(s.mh.Fields, hf)
+	push(s.mh.Fields, hf)
 }
 
 // readMetaFrame returns 0 or more CONTINUATION frames from fr and merge them
@@ -3346,7 +3352,7 @@ func (s *http2sorter) Less(i int32, j int32) (rok bool) {
 // The returned slice is only valid until s used again or returned to its pool.
 func (s *http2sorter) Keys(h Header) (rbyte [][]byte) {
 	keys := resize(s.v, 0)
-	for k := range h { keys = push(keys, k) }
+	for k := range h { push(keys, k) }
 	s.v = keys
 	sort.Sort(s)
 	return keys
@@ -3812,10 +3818,10 @@ func http2ConfigureServer(s *Server, conf *http2Server) (rerr error) {
 	// client's bug.
 	s.TLSConfig.PreferServerCipherSuites = true
 	if !http2strSliceContains(s.TLSConfig.NextProtos, http2NextProtoTLS) {
-		s.TLSConfig.NextProtos = push(s.TLSConfig.NextProtos, http2NextProtoTLS)
+		push(s.TLSConfig.NextProtos, http2NextProtoTLS)
 	}
 	if !http2strSliceContains(s.TLSConfig.NextProtos, "http/1.1") {
-		s.TLSConfig.NextProtos = push(s.TLSConfig.NextProtos, "http/1.1")
+		push(s.TLSConfig.NextProtos, "http/1.1")
 	}
 	if s.TLSNextProto == nil {
 		s.TLSNextProto = map[string]TLSNextProtoHandler{}
@@ -4448,7 +4454,7 @@ func (sc *http2serverConn) serve(conf http2http2Config) {
 		uint32(sc.initialStreamRecvWindowSize),
 	}}}
 	if !http2disableExtendedConnectProtocol {
-		settings.settings = push(settings.settings, http2Setting{
+		push(settings.settings, http2Setting{
 			http2SettingEnableConnectProtocol,
 			1,
 		})
@@ -5606,7 +5612,9 @@ func (st *http2stream) processTrailerHeaders(
 				// folk.
 				return sc.countError("trailers_bogus", http2streamError(st.id, http2ErrCodeProtocol))
 			}
-			st.trailer[key] = push(st.trailer[key], hf.Value)
+			__v := st.trailer[key]
+			push(__v,  hf.Value)
+			st.trailer[key] = __v
 		}
 	}
 	st.endStream()
@@ -5819,7 +5827,7 @@ func (sc *http2serverConn) scheduleHandler(
 	if len(sc.unstartedHandlers) > int32(4 * sc.advMaxStreams) {
 		return sc.countError("too_many_early_resets", http2ConnectionError(http2ErrCodeEnhanceYourCalm))
 	}
-	sc.unstartedHandlers = push(sc.unstartedHandlers, http2unstartedHandler{
+	push(sc.unstartedHandlers, http2unstartedHandler{
 		streamID: streamID,
 		rw: rw,
 		req: req,
@@ -6083,7 +6091,7 @@ func (rws *http2responseWriterState) declareTrailer(k string) {
 	// Appended without a duplicate scan: the scan made declaring N trailers
 	// O(N^2), which is the CVE-2026-97047 cost. The list is sorted and
 	// compacted once, in writeChunk, before it is sent.
-	rws.trailers = push(rws.trailers, k)
+	push(rws.trailers, k)
 }
 
 // writeChunk writes chunks from the bufio.Writer. But because bufio.Writer may
@@ -6948,10 +6956,12 @@ func http2configureTransports(
 		err != nil { return nil, err }
 	if t1.TLSClientConfig == nil { t1.TLSClientConfig = &tls.Config{} }
 	if !http2strSliceContains(t1.TLSClientConfig.NextProtos, "h2") {
-		t1.TLSClientConfig.NextProtos = push([][]byte{"h2"}, t1.TLSClientConfig.NextProtos...)
+		__pv1 := resize([][]byte{"h2"}, len([][]byte{"h2"}))
+		push(__pv1, t1.TLSClientConfig.NextProtos...)
+		t1.TLSClientConfig.NextProtos = __pv1
 	}
 	if !http2strSliceContains(t1.TLSClientConfig.NextProtos, "http/1.1") {
-		t1.TLSClientConfig.NextProtos = push(t1.TLSClientConfig.NextProtos, "http/1.1")
+		push(t1.TLSClientConfig.NextProtos, "http/1.1")
 	}
 	if t1.TLSNextProto == nil {
 		t1.TLSNextProto = map[string]TransportNextProtoHandler{}
@@ -7477,7 +7487,9 @@ func (t *http2Transport) newTLSConfig(host string) (rconfig *tls.Config) {
 	cfg := &tls.Config{}
 	if t.TLSClientConfig != nil { *cfg = *t.TLSClientConfig.Clone() }
 	if !http2strSliceContains(cfg.NextProtos, http2NextProtoTLS) {
-		cfg.NextProtos = push([][]byte{http2NextProtoTLS}, cfg.NextProtos...)
+		__pv2 := resize([][]byte{http2NextProtoTLS}, len([][]byte{http2NextProtoTLS}))
+		push(__pv2, cfg.NextProtos...)
+		cfg.NextProtos = __pv2
 	}
 	if cfg.ServerName == "" { cfg.ServerName = host }
 	return cfg
@@ -7596,18 +7608,18 @@ func (t *http2Transport) newClientConn(
 		ID: http2SettingInitialWindowSize,
 		Val: uint32(cc.initialStreamRecvWindowSize),
 	}}
-	initialSettings = push(initialSettings, http2Setting{
+	push(initialSettings, http2Setting{
 		ID: http2SettingMaxFrameSize,
 		Val: conf.MaxReadFrameSize,
 	})
 	if maxHdr := t.maxHeaderListSize(); maxHdr != 0 {
-		initialSettings = push(initialSettings, http2Setting{
+		push(initialSettings, http2Setting{
 			ID: http2SettingMaxHeaderListSize,
 			Val: maxHdr,
 		})
 	}
 	if maxHeaderTableSize != http2initialHeaderTableSize {
-		initialSettings = push(initialSettings, http2Setting{
+		push(initialSettings, http2Setting{
 			ID: http2SettingHeaderTableSize,
 			Val: maxHeaderTableSize,
 		})
@@ -8859,7 +8871,7 @@ func (rl *http2clientConnReadLoop) handleResponse(
 				vv, strs = strs[:1:1], strs[1:]
 				vv[0] = hf.Value
 				header[key] = vv
-			} else { header[key] = push(vv, hf.Value) }
+			} else { push(vv, hf.Value) }; header[key] = vv
 		}
 	}
 	if statusCode >= 100 && statusCode <= 199 {
@@ -8961,7 +8973,9 @@ func (rl *http2clientConnReadLoop) processTrailers(
 	trailer := Header{}
 	for _, hf := range f.RegularFields() {
 		key := httpcommon.CanonicalHeader(hf.Name)
-		trailer[key] = push(trailer[key], hf.Value)
+		__v := trailer[key]
+		push(__v,  hf.Value)
+		trailer[key] = __v
 	}
 	cs.trailer = trailer
 	rl.endStream(cs)
@@ -10137,7 +10151,7 @@ type http2writeQueue struct{
 func (q *http2writeQueue) empty() (rok bool) { return len(q.s) == 0 }
 
 func (q *http2writeQueue) push(wr http2FrameWriteRequest) {
-	q.s = push(q.s, wr)
+	push(q.s, wr)
 }
 
 func (q *http2writeQueue) shift() (
@@ -10183,7 +10197,7 @@ type http2writeQueuePool struct{ q []*http2writeQueue }
 func (p *http2writeQueuePool) put(q *http2writeQueue) {
 	for i := range q.s { q.s[i] = http2FrameWriteRequest{} }
 	q.s = resize(q.s, 0)
-	p.q = push(p.q, q)
+	push(p.q, q)
 }
 
 // get returns an empty writeQueue.
@@ -10377,7 +10391,8 @@ func (n *http2priorityNode) walkReadyInOrder(
 	// then re-insert after sorting so we can reuse tmp for future sort calls.
 	*tmp = resize(*tmp, 0)
 	for n.kids != nil {
-		*tmp = push(*tmp, n.kids)
+		tmp = *tmp
+		push(tmp, n.kids)
 		n.kids.setParent(nil)
 	}
 	z := http2sortPriorityNodeSiblings{z: *tmp}
@@ -10624,7 +10639,8 @@ func (ws *http2priorityWriteScheduler) addClosedOrIdleNode(
 		copy(*list, x)
 		*list = (*list)[:len(x)]
 	}
-	*list = push(*list, n)
+	list = *list
+	push(list, n)
 }
 
 func (ws *http2priorityWriteScheduler) removeNode(n *http2priorityNode) {

@@ -225,8 +225,7 @@ func (d *DataFill) storeInt(off int32, v int64, ty int32) {
 
 func (d *DataFill) storePtr(off int32, nameOff int32, nameLen int32) {
 	if off + 8 <= int32(len(d.out)) {
-		d.relocs = push(
-			d.relocs,
+		push(,
 			Reloc{
 				at: off,
 				nameOff: nameOff,
@@ -423,11 +422,11 @@ dwRbp = uint32(6)
 dwRip = uint32(16)
 
 func pushU32(b []byte, v uint32) (out []byte) {
-	return push(b, byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24))
+	push(b, byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24)); return b
 }
 
 func pushU64(b []byte, v uint64) (out []byte) {
-	return push(
+	push(
 		b,
 		byte(v),
 		byte(v >> 8),
@@ -437,7 +436,7 @@ func pushU64(b []byte, v uint64) (out []byte) {
 		byte(v >> 40),
 		byte(v >> 48),
 		byte(v >> 56),
-	)
+	); return b
 }
 
 func pushUleb(b []byte, v uint32) (out []byte) {
@@ -445,7 +444,7 @@ func pushUleb(b []byte, v uint32) (out []byte) {
 		c := byte(v & 0x7f)
 		v >>= 7
 		if v != 0 { c |= 0x80 }
-		b = push(b, c)
+		push(b, c)
 		if v == 0 { return b }
 	}
 }
@@ -460,7 +459,7 @@ func pushSleb(b []byte, v int32) (out []byte) {
 		if (v == 0 && c & 0x40 == 0) || (v == -1 && c & 0x40 != 0) {
 			more = false
 		} else { c |= 0x80 }
-		b = push(b, c)
+		push(b, c)
 	}
 	return b
 }
@@ -478,18 +477,18 @@ func patchU32(b []byte, at int32, v uint32) {
 func buildDebugFrame(outs []OutFn, nOut int32) (data []byte, relocs []Reloc) {
 	data = pushU32(data, 0) // length, patched below
 	data = pushU32(data, 0xffffffff) // CIE id
-	data = push(data, 3) // version
-	data = push(data, 0) // augmentation: none
+	push(data, 3) // version
+	push(data, 0) // augmentation: none
 	data = pushUleb(data, 1) // code alignment factor
 	data = pushSleb(data, -8) // data alignment factor
 	data = pushUleb(data, dwRip) // return address column
-	data = push(data, cfiDefCfa) // CFA = rsp + 8 at entry
+	push(data, cfiDefCfa) // CFA = rsp + 8 at entry
 	data = pushUleb(data, dwRsp)
 	data = pushUleb(data, 8)
-	data = push(data, cfiOffset | byte(dwRip)) // return address at CFA-8
+	push(data, cfiOffset | byte(dwRip)) // return address at CFA-8
 	data = pushUleb(data, 1)
 	for (len(data) & 3) != 0 {
-		data = push(data, 0) // DW_CFA_nop
+		push(data, 0) // DW_CFA_nop
 	}
 	patchU32(data, 0, uint32(len(data) - 4))
 	cieOff := uint32(0)
@@ -501,22 +500,21 @@ func buildDebugFrame(outs []OutFn, nOut int32) (data []byte, relocs []Reloc) {
 		data = pushU64(data, 0) // initial_location, relocated
 		data = pushU64(data, uint64(len(outs[i].code))) // address_range
 		// pc 1: after `push rbp` the CFA is rsp+16 and rbp is saved at CFA-16.
-		data = push(data, cfiAdvanceLoc | 1)
-		data = push(data, cfiDefCfa)
+		push(data, cfiAdvanceLoc | 1)
+		push(data, cfiDefCfa)
 		data = pushUleb(data, dwRsp)
 		data = pushUleb(data, 16)
-		data = push(data, cfiOffset | byte(dwRbp))
+		push(data, cfiOffset | byte(dwRbp))
 		data = pushUleb(data, 2)
 		// pc 4: after `mov rbp,rsp` the CFA is rbp+16 for the rest of the body;
 		// `sub rsp,N` does not move it.
-		data = push(data, cfiAdvanceLoc | 3)
-		data = push(data, cfiDefCfa)
+		push(data, cfiAdvanceLoc | 3)
+		push(data, cfiDefCfa)
 		data = pushUleb(data, dwRbp)
 		data = pushUleb(data, 16)
-		for (len(data) & 3) != 0 { data = push(data, 0) }
+		for (len(data) & 3) != 0 { push(data, 0) }
 		patchU32(data, fdeAt, uint32(len(data) - (fdeAt + 4)))
-		relocs = push(
-			relocs,
+		push(,
 			Reloc{at: locAt, sym: outs[i].symIdx, addend: 0, typ: rX8664},
 		)
 	}
@@ -561,7 +559,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 	}
 	// Base sections: null, text per function, one per global.
 	secs := []Sec{:0}
-	secs = push(secs, Sec{})
+	push(secs, Sec{})
 	for i := int32(0); i < nOut; i++ {
 		e := Sec{
 			name: ".text." | outs[i].name,
@@ -572,7 +570,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 			size: int64(len(outs[i].code)),
 		}
 		outs[i].textSec = int32(len(secs))
-		secs = push(secs, e)
+		push(secs, e)
 	}
 	for gi := int32(0); gi < m.nGlobals; gi++ {
 		g := m.globals[gi]
@@ -610,7 +608,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 			s.flags |= 0x200000 // SHF_GNU_RETAIN
 		}
 		gouts[gi].sec = int32(len(secs))
-		secs = push(secs, s)
+		push(secs, s)
 	}
 	// Symbols: null; locals (private globals) first; then global functions and
 	// global globals; then any undefined callee, in first-use order.
@@ -756,10 +754,10 @@ func writeObject(path string, c *Ctx) (ok bool) {
 	for i := int32(0); i < nOut; i++ {
 		off := slen
 		for j := int32(0); j < int32(len(outs[i].name)); j++ {
-			strtab = push(strtab, outs[i].name[j])
+			push(strtab, outs[i].name[j])
 			slen++
 		}
-		strtab = push(strtab, 0)
+		push(strtab, 0)
 		slen++
 		syms[outs[i].symIdx].nameOff = uint32(off)
 	}
@@ -767,10 +765,10 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		nm := irName(src, m.globals[gi].nameOff, m.globals[gi].nameLen)
 		off := slen
 		for j := int32(0); j < int32(len(nm)); j++ {
-			strtab = push(strtab, nm[j])
+			push(strtab, nm[j])
 			slen++
 		}
-		strtab = push(strtab, 0)
+		push(strtab, 0)
 		slen++
 		syms[gouts[gi].symIdx].nameOff = uint32(off)
 	}
@@ -811,10 +809,10 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		if !found { continue }
 		off := slen
 		for j := int32(0); j < int32(len(nm)); j++ {
-			strtab = push(strtab, nm[j])
+			push(strtab, nm[j])
 			slen++
 		}
-		strtab = push(strtab, 0)
+		push(strtab, 0)
 		slen++
 		syms[i].nameOff = uint32(off)
 	}
@@ -822,10 +820,10 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		off := slen
 		nm := extras[j].name
 		for k := int32(0); k < int32(len(nm)); k++ {
-			strtab = push(strtab, nm[k])
+			push(strtab, nm[k])
 			slen++
 		}
-		strtab = push(strtab, 0)
+		push(strtab, 0)
 		slen++
 		syms[extras[j].sym].nameOff = uint32(off)
 	}
@@ -864,7 +862,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 			entsize: 24,
 		}
 		relaSecs[j] = int32(len(secs))
-		secs = push(secs, e)
+		push(secs, e)
 	}
 	// One COMDAT group per linkonce_odr global, so a duplicate definition in
 	// another object is discarded with its section rather than kept beside it.
@@ -887,13 +885,12 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		}
 		groupSec[nGroup] = int32(len(secs))
 		nGroup++
-		secs = push(secs, e)
+		push(secs, e)
 	}
 	noteIdx := int32(len(secs))
-	secs = push(secs, Sec{name: ".note.GNU-stack", typ: shtProgbits, align: 1})
+	push(secs, Sec{name: ".note.GNU-stack", typ: shtProgbits, align: 1})
 	symIdx := int32(len(secs))
-	secs = push(
-		secs,
+	push(,
 		Sec{
 			name: ".symtab",
 			typ: shtSymtab,
@@ -905,8 +902,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		},
 	)
 	strIdx := int32(len(secs))
-	secs = push(
-		secs,
+	push(,
 		Sec{
 			name: ".strtab",
 			typ: shtStrtab,
@@ -916,7 +912,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 		},
 	)
 	shstrIdx := int32(len(secs))
-	secs = push(secs, Sec{name: ".shstrtab", typ: shtStrtab, align: 1})
+	push(secs, Sec{name: ".shstrtab", typ: shtStrtab, align: 1})
 	secs[symIdx].link = uint32(strIdx)
 	// Group sections name the symtab and the signature symbol.
 	gi2 := int32(0)
@@ -952,8 +948,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 	{
 		dfData, dfRelocs := buildDebugFrame(outs, nOut)
 		dfIdx := int32(len(secs))
-		secs = push(
-			secs,
+		push(,
 			Sec{
 				name: ".debug_frame",
 				typ: shtProgbits,
@@ -970,8 +965,7 @@ func writeObject(path string, c *Ctx) (ok bool) {
 			putU64(rb, at + 8, (uint64(uint32(rl.sym)) << 32) | uint64(rl.typ))
 			putU64(rb, at + 16, uint64(int64(rl.addend)))
 		}
-		secs = push(
-			secs,
+		push(,
 			Sec{
 				name: ".rela.debug_frame",
 				typ: shtRela,
@@ -990,9 +984,9 @@ func writeObject(path string, c *Ctx) (ok bool) {
 	for si := int32(1); si < int32(len(secs)); si++ {
 		secs[si].nameOff = uint32(len(shstr))
 		for j := int32(0); j < int32(len(secs[si].name)); j++ {
-			shstr = push(shstr, secs[si].name[j])
+			push(shstr, secs[si].name[j])
 		}
-		shstr = push(shstr, 0)
+		push(shstr, 0)
 	}
 	secs[shstrIdx].data = shstr
 	secs[shstrIdx].size = int64(len(shstr))

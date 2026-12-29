@@ -610,13 +610,9 @@ func patchMoxieSliceBuiltins(dir string) {
 				"cannot use %s (%s) in push: it is neither an element nor a %s",
 				a, a.typ, args[0].typ)
 		}
-		x.mode = value
-		x.typ = args[0].typ
-		if check.recordTypes() {
-			sig := makeSig(x.typ, x.typ, NewSlice(E))
-			sig.variadic = true
-			check.recordBuiltinType(call.Fun, sig)
-		}
+		// push is a statement: it writes the slice and has no value. A caller
+		// that wanted the grown header says so with resize.
+		x.mode = novalue
 
 	case _Pop:
 		// pop(s) returns the last element of s.
@@ -626,20 +622,15 @@ func patchMoxieSliceBuiltins(dir string) {
 		}
 		switch t := under(args[0].typ).(type) {
 		case *Slice:
-			x.mode = value
-			x.typ = t.elem
+			_ = t
+			x.mode = novalue
 		default:
 			if isString(args[0].typ) {
-				x.mode = value
-				x.typ = Typ[Byte]
+				x.mode = novalue
 			} else {
 				check.errorf(args[0], InvalidCall, invalidOp+"first argument to pop must be a slice, got %s", args[0])
 			}
 		}
-		if check.recordTypes() {
-			check.recordBuiltinType(call.Fun, makeSig(x.typ, args[0].typ))
-		}
-
 	case _Resize:
 		// resize(s, n) returns s with length n. The n argument is
 		// checked against int32 so untyped constants are converted.

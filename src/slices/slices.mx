@@ -134,13 +134,15 @@ func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
 	m := len(v)
 	if m == 0 { return s }
 	n := len(s)
-	if i == n { return push(s, v...) }
+	if i == n { push(s, v...); return s }
 	if n + m > cap(s) {
 		// Use append rather than make so that we bump the size of the slice up
 		// to the next storage class.
 		// This is what Grow does but we don't call Grow because that might copy
 		// the values twice.
-		s2 := push(s[:i], S{:n + m - i}...)
+		__pv1 := resize(s[:i], len(s[:i]))
+		push(__pv1, S{:n + m - i}...)
+		s2 := __pv1
 		// Index loops, not copy(s2[i:], v): a sub-slice is a copy, so the
 		// writes would land in a throwaway.
 		for ci := int32(0); ci < int32(len(v)); ci++ { s2[i + ci] = v[ci] }
@@ -193,7 +195,9 @@ func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
 func Delete[S ~[]E, E comparable](s S, i int32, j int32) (out S) {
 	_ = s[i:j:len(s)] // bounds check
 	if i == j { return s }
-	s = push(s[:i], s[j:]...)
+	__pv2 := resize(s[:i], len(s[:i]))
+	push(__pv2, s[j:]...)
+	s = __pv2
 	return s
 }
 
@@ -220,11 +224,17 @@ func DeleteFunc[S ~[]E, E comparable](s S, del func(E) (bool)) (out S) {
 func Replace[S ~[]E, E comparable](s S, i int32, j int32, v ...E) (out S) {
 	_ = s[i:j] // bounds check
 	if i == j { return Insert(s, i, v...) }
-	if j == len(s) { return push(s[:i], v...) }
+	if j == len(s) {
+		t := s[:i]
+		push(t, v...)
+		return t
+	}
 	tot := len(s[:i]) + len(v) + len(s[j:])
 	if tot > cap(s) {
 		// Too big to fit, allocate and copy over.
-		s2 := push(s[:i], S{:tot - i}...) // See Insert
+		__pv3 := resize(s[:i], len(s[:i]))
+		push(__pv3, S{:tot - i}...)
+		s2 := __pv3 // See Insert
 		for ci := int32(0); ci < int32(len(v)); ci++ { s2[i + ci] = v[ci] }
 		for ci := int32(0); ci < int32(len(s)) - j; ci++ {
 			s2[i + len(v) + ci] = s[j + ci]
@@ -292,7 +302,8 @@ func Replace[S ~[]E, E comparable](s S, i int32, j int32, v ...E) (out S) {
 // The result preserves the nilness of s.
 func Clone[S ~[]E, E comparable](s S) (out S) {
 	if s == nil { return nil }
-	return push(S(nil), s...)
+	out = resize(s, len(s))
+	return
 }
 
 // Compact replaces consecutive runs of equal elements with a single copy.
@@ -350,7 +361,9 @@ func Grow[S ~[]E, E comparable](s S, n int32) (out S) {
 		// copy, so the slice forms would give back a slice whose capacity is
 		// its length and the grow would not have happened.
 		oldLen := len(s)
-		s = resize(push(resize(s, cap(s)), []E{:n}...), oldLen)
+		t := resize(s, cap(s))
+	push(t, []E{:n}...)
+	s = resize(t, oldLen)
 	}
 	return s
 }
@@ -415,7 +428,7 @@ func Concat[S ~[]E, E comparable](slices ...S) (out S) {
 	// the extra space is otherwise unused and helps callers that append a few
 	// elements to the result.
 	newslice := Grow[S](nil, size)
-	for _, s := range slices { newslice = push(newslice, s...) }
+	for _, s := range slices { push(newslice, s...) }
 	return newslice
 }
 

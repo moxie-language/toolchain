@@ -579,8 +579,14 @@ Moxie has no such bookkeeping to dodge.
   still the fast shape when the size is known - one allocation, no abandoned
   backing - but it is a discipline, not a requirement. `pop(s)` removes the
   last element and `pop(s, xs...)` removes len(xs) elements, both as
-  statements. There is no expression form: `s[len(s)-1]` is the read and
-  `s[len(s)-1:]` is the copy.
+  statements, and the checker enforces it: `push`, `pop` and `put` have no
+  result, so `x := push(xs, v)` and `return push(xs, v)` are compile errors
+  ("push(...) (no value) used as value"). There is no expression form:
+  `s[len(s)-1]` is the read and `s[len(s)-1:]` is the copy. `resize` is the
+  one that returns a header, which is how a callee asks for a local view.
+  A map element cannot be a reference (`m[k] = push(m[k], v)` never writes the
+  element), so the shape is a local:
+  `s := m[k]; push(s, v); m[k] = s`.
 - **Slices compare with `==` / `!=`.** With no reflect and no empty interface,
   that is the comparison there is.
 - **`string` and `[]byte` are one type.** `len`, indexing, slicing and

@@ -266,7 +266,11 @@ combined := sliceA | sliceB
 The `...` token is valid in variadic parameter declarations
 (`func f(args ...T)`) and in variadic call sites (`f(slice...)`).
 `append` does not exist in any spelling - `push(s, v)` inserts elements and
-`push(s, xs)` inserts a whole slice, with no `...` at the call site, and
+`push(s, xs)` inserts a whole slice, with no `...` at the call site, and it is a
+statement: `push` has no value, so `x := push(xs, v)` and `return push(xs, v)` do
+not compile. `resize(s, n)` is the one that returns a header; a map element is
+not addressable, so appending to one is three statements -
+`s := m[k]; push(s, v); m[k] = s`. And
 `a | b` concatenates slices. The name is not predeclared and
 the compiler carries no append code path: the internal alias it once lowered to
 (`__moxie_append`) is gone, so neither name resolves.
@@ -762,13 +766,13 @@ what makes the name worth having:
 
 ```moxie
 type Events []Event
-func (e *Events) Add(v Event) { *e = push(*e, v) }
+func (e *Events) Add(v Event) { push(*e, v) }
 
 type Index map[string]int32
 func (x *Index) Add(k string, n int32) { (*x)[k] = (*x)[k] + n }
 ```
 
-A pointer receiver is what makes the mutation real: `*e = push(*e, v)` writes
+A pointer receiver is what makes the mutation real: `push(*e, v)` writes
 the caller's variable and the new header survives the return. Go's value
 receiver is the reason a method on a named slice there looks like it "forks"
 its receiver: element writes reach the shared backing array while a rebinding
