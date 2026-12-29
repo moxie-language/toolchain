@@ -403,8 +403,15 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 				pkgPath = testedPath(p)
 			}
 			dir = filepath.Join(outDir, filepath.FromSlash(pkgPath))
-		} else if !primary {
-			dir = filepath.Join(outDir, filepath.FromSlash(p.MainPath))
+		} else if !primary || p.Main.Name != "main" {
+			// Only a program belongs at the module root. A library target keeps
+			// its import path: moved to the root its own path no longer has the
+			// prefix an internal import requires, and two targets collide.
+			mp := p.MainPath
+			if mp == "" {
+				mp = pkg.ImportPath
+			}
+			dir = filepath.Join(outDir, filepath.FromSlash(mp))
 		}
 		if pc != nil {
 			if k := pc.key(p, pkg); k != "" {
@@ -5578,7 +5585,13 @@ func wrapStringerElements(info *types.Info, file *ast.File) {
 		if !ok {
 			return true
 		}
-		sl, ok := info.TypeOf(cl).Underlying().(*types.Slice)
+		// A synthesised literal has no entry in the type info: "no type" is a
+		// defined state here, not a failure, and there is nothing to check.
+		t := info.TypeOf(cl)
+		if t == nil {
+			return true
+		}
+		sl, ok := t.Underlying().(*types.Slice)
 		if !ok {
 			return true
 		}

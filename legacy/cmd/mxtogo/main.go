@@ -428,7 +428,26 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 	if goTool == "" {
 		goTool = "go"
 	}
-	buildArgs := []string{"build", "-o", bin, "."}
+	// A library target is emitted at its own import path; only a program sits at
+	// the module root. The emitted tree says which: a directory for this
+	// package's import path is a library target.
+	pkgTarget := "."
+	if root := os.Getenv("MOXIEROOT"); root != "" {
+		if rel, rerr := filepath.Rel(filepath.Join(root, "src"), absDir); rerr == nil &&
+			rel != ".." && !strings.HasPrefix(rel, "../") {
+			ip := filepath.ToSlash(rel)
+			if fi, serr := os.Stat(filepath.Join(workDir, filepath.FromSlash(ip))); serr == nil && fi.IsDir() {
+				pkgTarget = "./" + ip
+			}
+		}
+	}
+	buildArgs := []string{"build", pkgTarget}
+	if pkgTarget == "." {
+		buildArgs = []string{"build", "-o", bin, pkgTarget}
+	}
+	// A library has no program to write, and `-o` would leave a package archive
+	// named after the directory in the working directory. Compiling it is the
+	// whole job.
 	if ex {
 		fmt.Fprintf(os.Stderr, "+ (cd %s && %s %s)\n", workDir, goTool, strings.Join(buildArgs, " "))
 	}
