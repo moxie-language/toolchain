@@ -348,6 +348,16 @@ func writeEntryFile(p *Program, dir string, targets map[string]bool) error {
 		fmt.Fprintf(&b, "func __moxie_entry_%s() {\n\td := moxierun.DomainStart()\n\t_ = d\n", name)
 		var call []string
 		for i, t := range flat[:len(flat)-1] {
+			// A reference parameter is a synthesized pointer to the slice or map
+			// the target declares (docs/plan-slice-params.md): the value is
+			// bound as its own type and the address is passed, because there is
+			// no caller variable in a domain start frame. A source-level pointer
+			// parameter has a position, so it is bound as a pointer.
+			ref := false
+			if st, ok := t.(*ast.StarExpr); ok && !st.Pos().IsValid() {
+				ref = true
+				t = st.X
+			}
 			if elem, ok := chanElemExpr(t); ok {
 				s, err := renderExpr(p.Fset, elem)
 				if err != nil {
@@ -361,7 +371,11 @@ func writeEntryFile(p *Program, dir string, targets map[string]bool) error {
 				}
 				fmt.Fprintf(&b, "\ta%d := moxierun.BindValue[%s](d, %d)\n", i, s, i)
 			}
-			call = append(call, fmt.Sprintf("a%d", i))
+			if ref {
+				call = append(call, fmt.Sprintf("&a%d", i))
+			} else {
+				call = append(call, fmt.Sprintf("a%d", i))
+			}
 		}
 		b.WriteString("\tclosed := moxierun.NewChan[struct{}](1)\n")
 		call = append(call, "closed")

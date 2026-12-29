@@ -2,6 +2,13 @@
 # Transpile the given fixture directories to Go, build them, run them and
 # compare stdout with the fixture's expect file.
 #
+# A fixture may carry `expect.mxtogo` beside its `expect`. It is used instead,
+# and it exists for exactly one situation: an ABI the two compilers do not share
+# yet. The reference-parameter rule (docs/plan-slice-params.md) is implemented by
+# this transpiler and not yet by stage4, so the shared fixtures assert the old
+# rule for stage4 and the transpiled run reads the file that says what it does
+# instead. Delete the pair when stage4 lands and the shared expect is flipped.
+#
 #   tests/mxtogo/run.sh tests/features/push/storeback ...
 #
 # MTO and WORK override the transpiler binary and the scratch root.
@@ -42,8 +49,10 @@ for d in "$@"; do
         echo "  SKIP $name (linkdata)"
         continue
     fi
+    expect_file="$d/expect"
+    if [ -f "$d/expect.mxtogo" ]; then expect_file="$d/expect.mxtogo"; fi
     panic_text=""
-    if [ ! -f "$d/expect" ]; then
+    if [ ! -f "$expect_file" ]; then
         panic_text=$(grep -h -m1 '//:expect-panic ' "$d"/*.mx 2>/dev/null | sed 's|.*//:expect-panic ||')
         if [ -z "$panic_text" ]; then
             echo "  SKIP $name (no expect)"
@@ -79,9 +88,9 @@ for d in "$@"; do
             fail=$((fail + 1))
             failed+=("$name (panic)")
         fi
-    elif [ ! -f "$d/expect" ]; then
+    elif [ ! -f "$expect_file" ]; then
         echo "  SKIP $name (no expect)"
-    elif diff -u "$d/expect" "$out/got" >"$out/diff" 2>&1; then
+    elif diff -u "$expect_file" "$out/got" >"$out/diff" 2>&1; then
         pass=$((pass + 1))
     else
         fail=$((fail + 1))

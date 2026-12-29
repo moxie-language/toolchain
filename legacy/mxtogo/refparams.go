@@ -363,8 +363,15 @@ func (p *refPass) expr(x ast.Expr) ast.Expr {
 	res := astutil.Apply(x, func(c *astutil.Cursor) bool {
 		if lit, ok := c.Node().(*ast.FuncLit); ok {
 			// A literal's body is a statement list, not an expression: rewrite
-			// it as one and keep the Apply out of it.
+			// it as one and keep the Apply out of it. p.pending is the pending
+			// set of the enclosing expression, and the body has its own
+			// statements, so it is saved across the descent - without this the
+			// inner statement's temporaries were emitted twice, once inside the
+			// literal and once before the statement holding it.
+			outer := p.pending
+			p.pending = nil
 			lit.Body.List = p.stmts(lit.Body.List)
+			p.pending = outer
 			return false
 		}
 		return true

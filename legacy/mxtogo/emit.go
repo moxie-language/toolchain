@@ -338,7 +338,9 @@ func writeTestRunner(p *Program, dir string) error {
 	for _, t := range tests {
 		b.WriteString("\t\t{moxierun.Lit(\"" + t + "\"), " + name + "." + t + "},\n")
 	}
-	b.WriteString("\t}\n\ttesting.Main(tests)\n}\n")
+	// A slice parameter is the caller's header (docs/plan-slice-params.md), so
+	// the runner hands testing.Main the address of its table.
+	b.WriteString("\t}\n\ttesting.Main(&tests)\n}\n")
 	src, err := format.Source([]byte(b.String()))
 	if err != nil {
 		return fmt.Errorf("test runner: %w", err)

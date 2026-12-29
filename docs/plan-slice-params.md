@@ -78,6 +78,28 @@ at the declaration and another at an instantiated call site does not compile. Me
 of a generic type are not affected, because instantiation substitutes the receiver's
 type parameters in both the declaration and the call.
 
+### The sites that are not the emitter's own rewrite
+
+Three places write Go by hand and call into Moxie code, so the emitter's argument
+pass never sees them. All three had to be changed with the convention, and each
+is now covered by a case:
+
+- `writeTestRunner` generates the test main, which calls `testing.Main`, so the
+  table is passed by address (`testing.Main(&tests)`).
+- `writeEntryFile` generates one entry per spawn target. A target with a slice
+  parameter takes a header of its own: the value is bound as its declared type
+  and the address is passed, because a domain start frame has no caller variable
+  (`tests/mxtogo/cases/spawn_slice_ref`). A source-level `*[]T` parameter is a
+  pointer, not a reference parameter, and is bound as one.
+- The select lowering replaces the statement wholesale; it needed no change
+  because it never passes a slice to Moxie code.
+
+That spawn case also caught a bug in the pass itself: a function literal's body
+was rewritten while the enclosing expression's pending-temporary list was live,
+so a temporary inside the literal was emitted twice - once in the literal and
+once before the statement holding it, which is an unused variable. The list is
+saved across the descent now.
+
 ### The rule this creates for authors
 
 An assignment to a slice parameter is a store to the caller's header. A callee that
@@ -107,22 +129,27 @@ mechanism with a different cost.
 
 1. **Done, mxtogo only.** `tests/mxtogo/cases/refparam` asserts a callee's `push`
    changes the caller's length and capacity (`param 1 4`).
-2. **Done.** Same case: a `Filler` function value and a named function agree, so the ABI
-   is in the type and not in the body (`funcval 2 2`).
+2. **Done.** Same case: a `Filler` function value and a named function agree, so the
+   ABI is in the type and not in the body (`funcval 2 2`).
 3. **Done.** Same case: nine pushes from a zero-capacity slice leave the caller with
    `grow 9 16 8` - the new backing survives the return.
 4. **Half.** `mxtogo build` of `_mxc_stage4` and `cmd/moxiefmt` links, and the compiler
    that results runs (`version`). The bootstrap does not pass, for a reason that is not
    this change: a stage4 self-build crashes in `llvmTypeInner` while emitting `io/fs`
-   (`fn=Lstat`), and it reproduces with `refParams` disabled entirely and with the
-   pre-change binary, so it is a stage4 defect that predates the convention. It has to
-   be fixed before gate 4 can be read at all.
-5. **Done.** 110 files formatted twice, byte-identical, no crash. The full mxtogo case
-   suite (67 cases across `cases/`, `push/`, `maps/`, `iface/`, `generics/`) is green
-   except the two fixtures that assert the old parameter rule
-   (`tests/features/push/storeback`, `tests/features/push/closure`): they are the shared
-   feature suite, so they stay as they are until stage4 implements the same rule, and
-   then they are flipped in that commit.
+   (`fn=Lstat`), and it reproduces with `refParams` disabled entirely, so it is a stage4
+   defect that predates the convention. It has to be fixed before gate 4 can be read at
+   all, and stage4's memory model is also being rebuilt, so stage4 builds are not a
+   measurement until that is done.
+5. **Done.** 110 files formatted twice, byte-identical, no crash. The whole mxtogo suite
+   passes: 96 cases across `cases/` and `features/` (slices, maps, interfaces,
+   generics, push/pop/resize, spawn, select, stdlib text/io/digest). Real package tests
+   run through the transpiler too: `src/internal/bytealg` 1/1, `src/crypto/siphash` 7/7,
+   `src/x/crypto/blake2b` 6/6, `src/x/crypto/argon2` 3/3.
+6. **The two shared fixtures diverge on purpose.** `tests/features/push/storeback` and
+   `push/closure` assert the old copy rule, because that is what stage4 still does. The
+   transpiler reads `expect.mxtogo` beside them instead (documented in
+   `tests/mxtogo/run.sh`), and both files and the mechanism are deleted when stage4
+   lands and the shared expectation is flipped.
 
 ## stage4: what the mechanism needs
 
