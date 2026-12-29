@@ -2359,21 +2359,31 @@ func (e *emitter) reslice(c *astutil.Cursor, n *ast.SliceExpr) {
 	if high == nil {
 		high = &ast.CallExpr{Fun: ast.NewIdent("len"), Args: []ast.Expr{n.X}}
 	}
+	// Reslice is generic over []T, so it hands back the unnamed slice. A slice
+	// expression over a named slice keeps the name (`IP` stays `IP`), and the
+	// conversion is what preserves it for every later pass.
+	finish := func(call ast.Expr) ast.Expr {
+		e.info.Types[call] = types.TypeAndValue{Type: t}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok {
+			return call
+		}
+		if _, isSl := named.Underlying().(*types.Slice); !isSl {
+			return call
+		}
+		conv := &ast.CallExpr{Fun: rewriteTypeExpr(e.typeExprIn(t, false)), Args: []ast.Expr{call}}
+		e.info.Types[conv] = types.TypeAndValue{Type: t}
+		return conv
+	}
 	if n.Slice3 {
 		max := n.Max
 		if max == nil {
 			max = &ast.CallExpr{Fun: ast.NewIdent("cap"), Args: []ast.Expr{n.X}}
 		}
-		call := &ast.CallExpr{Fun: e.runSel("Reslice3"), Args: []ast.Expr{n.X, to32(low), to32(high), to32(max)}}
-		// A synthetic node has no entry in the type info, and later passes ask
-		// for its type; record the type the slice expression had.
-		e.info.Types[call] = types.TypeAndValue{Type: t}
-		c.Replace(call)
+		c.Replace(finish(&ast.CallExpr{Fun: e.runSel("Reslice3"), Args: []ast.Expr{n.X, to32(low), to32(high), to32(max)}}))
 		return
 	}
-	call := &ast.CallExpr{Fun: e.runSel("Reslice"), Args: []ast.Expr{n.X, to32(low), to32(high)}}
-	e.info.Types[call] = types.TypeAndValue{Type: t}
-	c.Replace(call)
+	c.Replace(finish(&ast.CallExpr{Fun: e.runSel("Reslice"), Args: []ast.Expr{n.X, to32(low), to32(high)}}))
 }
 
 func fixGoKeywords(file *ast.File, info *types.Info) {
@@ -5943,4 +5953,100 @@ func mutatorStatements(file *ast.File) {
 		})
 		return true
 	})
+}
+
+// typeExprIn spells t the way the file's own imports name it. typeToExpr uses
+// package names, but a file that imports two packages of the same name aliases
+// one of them (cryptobyte/asn1.mx imports encoding/asn1 as encoding_asn1), and a
+// synthesised type expression has to use the alias or it names nothing.
+func (e *emitter) typeExprIn(t types.Type, keepString bool) ast.Expr {
+	if e.file == nil {
+		return typeToExpr(t, "", keepString)
+	}
+	names := map[string]string{}
+	for _, decl := range e.file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.IMPORT {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			is, ok := spec.(*ast.ImportSpec)
+			if !ok {
+				continue
+			}
+			path := strings.Trim(is.Path.Value, "\"")
+			short := strings.TrimPrefix(path, outputModule+"/")
+			name := short[strings.LastIndex(short, "/")+1:]
+			if is.Name != nil {
+				name = is.Name.Name
+			}
+			names[short] = name
+		}
+	}
+	if b, ok := t.(*types.Basic); ok && b.Kind() == types.String && !keepString {
+		return &ast.ArrayType{Elt: ast.NewIdent("byte")}
+	}
+	s := types.TypeString(t, func(p *types.Package) string {
+		if p.Name() == e.file.Name.Name {
+			return ""
+		}
+		if n, ok := names[p.Path()]; ok {
+			return n
+		}
+		return p.Name()
+	})
+	expr, err := parser.ParseExpr(s)
+	if err != nil {
+		return typeToExpr(t, "", keepString)
+	}
+	// A type the source never named can belong to a package the file does not
+	// import (a method result typed cryptobyte.String in a file that only calls
+	// the method). The qualifier above came from the import table when there was
+	// one, so the import is added when there is not.
+	addNamedImports(t, e)
+	return expr
+}
+
+// ensureImport adds an import for path unless the file already has it.
+func (e *emitter) ensureImport(path string) {
+	if e.file == nil || path == "" {
+		return
+	}
+	for _, spec := range e.file.Imports {
+		if v, err := strconv.Unquote(spec.Path.Value); err == nil && v == path {
+			return
+		}
+	}
+	astutil.AddImport(e.fset, e.file, path)
+}
+
+// addNamedImports walks a type and imports every package it names.
+func addNamedImports(t types.Type, e *emitter) {
+	switch u := t.(type) {
+	case *types.Named:
+		if p := u.Obj().Pkg(); p != nil && e.file != nil && p.Name() != e.file.Name.Name {
+			// The file's own package needs no import; naming it would be a
+			// cycle (a package importing itself).
+			e.ensureImport(p.Path())
+		}
+		addNamedImports(u.Underlying(), e)
+	case *types.Pointer:
+		addNamedImports(u.Elem(), e)
+	case *types.Slice:
+		addNamedImports(u.Elem(), e)
+	case *types.Array:
+		addNamedImports(u.Elem(), e)
+	case *types.Map:
+		addNamedImports(u.Key(), e)
+		addNamedImports(u.Elem(), e)
+	case *types.Chan:
+		addNamedImports(u.Elem(), e)
+	case *types.Signature:
+		for i := 0; i < u.Params().Len(); i++ {
+			addNamedImports(u.Params().At(i).Type(), e)
+		}
+		for i := 0; i < u.Results().Len(); i++ {
+			addNamedImports(u.Results().At(i).Type(), e)
+		}
+	}
 }

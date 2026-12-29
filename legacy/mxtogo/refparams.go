@@ -999,6 +999,7 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 		}
 	}
 	fromStar := ptr != nil
+	synth := false
 	if ptr == nil {
 		// The text pass wraps a text argument in a conversion to []byte, which
 		// is a no-op in the emitted Go. The address belongs to its operand.
@@ -1010,25 +1011,60 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 		if id, isID := a.(*ast.Ident); isID {
 			if _, ref := p.refVar(id); ref {
 				// The parameter already IS the caller's header: its emitted
-				// ident is the pointer the callee wants.
+				// ident is the pointer the callee wants. A named slice type is
+				// the same header under another spelling, so the pointer is
+				// converted when the callee names the underlying type.
 				p.pointed[id] = true
+				// A cloned ident has no type object, so a byte-slice parameter
+				// is always respelled: converting *[]byte to *[]byte is a
+				// no-op, and skipping it when the type is unknown leaves the
+				// pointer in a named type the callee cannot take.
+				vt := p.info.TypeOf(id)
+				if t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))) {
+					return &ast.CallExpr{
+						Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(t, false))},
+						Args: []ast.Expr{id},
+					}
+				}
 				return id
 			}
 		}
 		if t == nil {
 			// A synthesised call has no signature, only the shim's table.
 			if addressable(a, p.info) && !p.goTextArg(a, nil, text) {
+				// The shim's parameter is the plain byte slice; a named slice
+				// is the same header, but Go needs the pointer's type written.
+				if at := p.info.TypeOf(a); at != nil && (isByteSlice(at) || isTextType(at)) {
+					return &ast.CallExpr{
+						Fun:  &ast.StarExpr{X: &ast.ArrayType{Elt: ast.NewIdent("byte")}},
+						Args: []ast.Expr{&ast.UnaryExpr{Op: token.AND, X: a}},
+					}
+				}
 				return &ast.UnaryExpr{Op: token.AND, X: a}
 			}
 			if t = p.argType(a); t == nil && text == "" {
 				return a
 			}
+			synth = true
 		}
 		if id, isID := a.(*ast.Ident); isID {
 			if _, ref := p.refVar(id); ref {
 				// The parameter already IS the caller's header: its emitted
-				// ident is the pointer the callee wants.
+				// ident is the pointer the callee wants. A named slice type is
+				// the same header under another spelling, so the pointer is
+				// converted when the callee names the underlying type.
 				p.pointed[id] = true
+				// A cloned ident has no type object, so a byte-slice parameter
+				// is always respelled: converting *[]byte to *[]byte is a
+				// no-op, and skipping it when the type is unknown leaves the
+				// pointer in a named type the callee cannot take.
+				vt := p.info.TypeOf(id)
+				if t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))) {
+					return &ast.CallExpr{
+						Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(t, false))},
+						Args: []ast.Expr{id},
+					}
+				}
 				return id
 			}
 		}
@@ -1042,7 +1078,48 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 			// address. The value goes into a temporary of the parameter's own
 			// type - the callee still gets a header it can grow, it just is not
 			// a variable of the caller's that anyone sees.
-			te := rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false))
+			// A synthesised call has no source signature, so its temporary is
+			// declared by inference: naming the parameter type would put a
+			// foreign package qualifier in a declaration the file may not
+			// import, and the value's own type is the same header.
+			at := p.info.TypeOf(a)
+			untyped := false
+			if at != nil {
+				if b, ok := at.Underlying().(*types.Basic); ok && b.Info()&types.IsUntyped != 0 {
+					untyped = true
+				}
+			}
+			if synth && text != "" && at != nil && !untyped {
+				// A Go string is emitted as a Go string, which cannot be
+				// addressed as []byte: the temporary takes the byte copy.
+				val := a
+				goStr := at != nil && isGoString(at)
+				if goStr {
+					val = p.e.asBytes(a)
+				}
+				name := fmt.Sprintf("__moxie_ref%d", p.seq)
+				p.seq++
+				p.pending = append(p.pending, &ast.DeclStmt{Decl: &ast.GenDecl{
+					Tok: token.VAR,
+					Specs: []ast.Spec{&ast.ValueSpec{
+						Names:  []*ast.Ident{ast.NewIdent(name)},
+						Values: []ast.Expr{val},
+					}},
+				}})
+				ref := &ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)}
+				if !goStr && text != "" {
+					return &ast.CallExpr{
+						Fun:  &ast.StarExpr{X: &ast.ArrayType{Elt: ast.NewIdent("byte")}},
+						Args: []ast.Expr{ref},
+					}
+				}
+				return ref
+			}
+			// A Moxie callee names its parameter's type, which the file can
+			// always spell: the declaration is typed, and the value is
+			// converted to it.
+			tt := t
+			te := rewriteTypeExpr(p.e.typeExprIn(tt, false))
 			if te == nil && text != "" {
 				// The table knows the parameter's type exactly; an untyped nil
 				// argument needs it.
@@ -1054,15 +1131,21 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 				return a
 			}
 			init := a
-			at := p.info.TypeOf(a)
 			if he := typeToExpr(t, p.e.file.Name.Name, false); he != nil && isByteSliceTypeExpr(he) && at != nil && isGoString(at) {
 				// The temporary is []byte and the value is a Go string (a
 				// String() result): the conversion is the copy.
 				init = p.e.asBytes(a)
-			} else if at != nil && !types.Identical(at, t) {
+			} else if at != nil && !types.Identical(at, tt) {
 				// A named slice or map and its underlying are one type here;
 				// Go needs the conversion written out.
-				init = &ast.CallExpr{Fun: rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false)), Args: []ast.Expr{a}}
+				init = &ast.CallExpr{Fun: rewriteTypeExpr(p.e.typeExprIn(tt, false)), Args: []ast.Expr{a}}
+			}
+			// A value that already has the parameter's type needs no
+			// conversion, so the declaration can infer it: naming the type
+			// would put a package qualifier in a declaration the file may not
+			// import (asn1.ObjectIdentifier arriving through a pkix field).
+			if at != nil && !untyped && types.Identical(at, t) {
+				te = nil
 			}
 			name := fmt.Sprintf("__moxie_ref%d", p.seq)
 			p.seq++
@@ -1083,15 +1166,35 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 	if !fromStar && t != nil && val != nil && (!types.Identical(val, t) || (isTextType(t) && isTextType(val))) {
 		// The emitted parameter is a pointer to the parameter's own type. A
 		// named type over a slice and the slice itself are one type in Moxie,
-		// so the pointer is converted rather than refused.
+		// so the pointer is converted rather than refused. A text value is
+		// spelled []byte: a named slice (net.IP) carries the same header, but
+		// the shim and the emitted parameter take *[]byte, so the conversion
+		// names that.
+		ct := t
+		if synth && isByteSlice(val) {
+			// A synthesised call has no source signature: its parameter is the
+			// plain byte slice, whatever named type the argument carries.
+			ct = types.NewSlice(types.Typ[types.Byte])
+		}
 		return &ast.CallExpr{
-			Fun:  &ast.StarExpr{X: rewriteTypeExpr(typeToExpr(t, p.e.file.Name.Name, false))},
+			Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(ct, false))},
 			Args: []ast.Expr{ptr},
 		}
 	}
 	if fromStar {
 		if id, ok := ptr.(*ast.Ident); ok {
 			p.pointed[id] = true
+			// The caller's variable is already the pointer the callee wants,
+			// but the callee may spell the type differently: a named slice and
+			// its underlying are one type in Moxie, and Go needs the pointer
+			// converted.
+			vt := p.info.TypeOf(id)
+			if t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))) {
+				return &ast.CallExpr{
+					Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(t, false))},
+					Args: []ast.Expr{ptr},
+				}
+			}
 		}
 	}
 	return ptr

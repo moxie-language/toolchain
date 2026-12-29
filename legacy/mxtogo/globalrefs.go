@@ -102,6 +102,11 @@ func checkRefGlobalWrites(fset *token.FileSet, progs []*Program, emitted map[str
 				if !refParamAt(cf.sig, i) || !cf.writes(i) {
 					continue
 				}
+				// A subslice is a copy: whatever the callee writes lands in the
+				// copy, never in the variable the expression was taken from.
+				if _, isSlice := a.(*ast.SliceExpr); isSlice {
+					continue
+				}
 				id := rootIdent(a)
 				if id == nil {
 					continue
