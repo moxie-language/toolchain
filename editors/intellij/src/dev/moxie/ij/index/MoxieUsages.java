@@ -44,6 +44,19 @@ public final class MoxieUsages {
         }
     }
 
+    /** The occurrences found, how many files were examined, and which could not be resolved. */
+    public static final class Result {
+        public final List<Site> sites;
+        public final int scanned;
+        public final List<String> unresolved;
+
+        Result(List<Site> sites, int scanned, List<String> unresolved) {
+            this.sites = sites;
+            this.scanned = scanned;
+            this.unresolved = unresolved;
+        }
+    }
+
     private MoxieUsages() {
     }
 
@@ -53,11 +66,11 @@ public final class MoxieUsages {
      * <p>Files that cannot be resolved are collected into unresolved: their uses are unknown, so a
      * caller that needs a complete list must say so rather than present what it has.
      */
-    public static @NotNull List<Site> collect(
+    public static @NotNull Result collect(
             @NotNull Project project,
             @NotNull String name,
-            @NotNull MoxieSymbols.Sym decl,
-            @NotNull List<String> unresolved) {
+            @NotNull MoxieSymbols.Sym decl) {
+        List<String> unresolved = new ArrayList<>();
         List<PsiFile> candidates = new ArrayList<>();
         ReadAction.run(() -> {
             LinkedHashSet<VirtualFile> roots = new LinkedHashSet<>();
@@ -120,7 +133,7 @@ public final class MoxieUsages {
                 indicator.setFraction(1.0);
             }
         });
-        return sites;
+        return new Result(sites, candidates.size(), unresolved);
     }
 
     /** The offsets of name on a 1-based line, matched on identifier boundaries. */
@@ -156,8 +169,9 @@ public final class MoxieUsages {
      */
     public static void showChooser(
             @NotNull Project project, @NotNull String name, @NotNull MoxieSymbols.Sym decl) {
-        List<String> unresolved = new ArrayList<>();
-        List<Site> sites = collect(project, name, decl, unresolved);
+        Result found = collect(project, name, decl);
+        List<Site> sites = found.sites;
+        List<String> unresolved = found.unresolved;
         if (!unresolved.isEmpty()) {
             com.intellij.openapi.ui.Messages.showErrorDialog(project,
                     "Usages of '" + name + "' are incomplete: " + unresolved.size()
