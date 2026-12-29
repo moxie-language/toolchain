@@ -277,7 +277,117 @@ func (p *printer) declStmt(d *syntax.DeclStmt) {
 	p.out([]byte{')'})
 }
 
+// ifStmt prints an if/else chain with one shape for the whole chain: either every branch is on
+// the line or every branch is on its own lines.
+//
+// The decision cannot be left to each block. `if a { x } else { y; z; ... }` would put one branch
+// inline and the other on three lines, and a reader then has to work out that the shapes are not
+// alternatives of each other - the short branch simply happened to fit. A chain reads as one
+// statement, so it is measured as one.
 func (p *printer) ifStmt(v *syntax.IfStmt) {
+	p.ifChain(v, false)
+}
+
+func (p *printer) ifChain(v *syntax.IfStmt, forceMulti bool) {
+	if !forceMulti {
+		if q := p.ifFitsAs(v); q != nil {
+			p.out(q.buf.Bytes())
+			p.releaseSub(q)
+			return
+		}
+		forceMulti = true
+	}
+	p.ifHead(v)
+	p.out([]byte{' '})
+	p.block(v.Then, forceMulti)
+	if !v.Else.IsNil() {
+		p.out([]byte(" else "))
+		if v.Else.KindOf() == syntax.StmtBlock {
+			b, _ := syntax.AsBlockStmt(v.Else)
+			p.block(b, forceMulti)
+			return
+		}
+		if inner, ok := syntax.AsIfStmt(v.Else); ok {
+			// `else if` continues the same chain, so it inherits the decision.
+			p.ifChain(inner, forceMulti)
+			return
+		}
+		p.stmtInline(v.Else)
+	}
+}
+
+// ifFitsAs renders the whole chain on one line and reports the scratch printer when it fits.
+// A comment anywhere in the chain disqualifies it: an inline branch has nowhere to put one.
+func (p *printer) ifFitsAs(v *syntax.IfStmt) (q *printer) {
+	if p.hasCommentBetween(v.Pos(), ifChainEnd(v)) {
+		return nil
+	}
+	t := newSub(p)
+	t.ifInline(v)
+	if t.col <= maxWidth && t.next == p.next && t.lines == p.lines {
+		return t
+	}
+	p.releaseSub(t)
+	return nil
+}
+
+// ifInline writes the chain on one line, blocks and all.
+func (p *printer) ifInline(v *syntax.IfStmt) {
+	p.out([]byte("if "))
+	if !v.Init.IsNil() {
+		p.stmtInline(v.Init)
+		p.out([]byte("; "))
+	}
+	p.expr(v.Cond)
+	p.out([]byte{' '})
+	p.blockInline(v.Then)
+	if v.Else.IsNil() {
+		return
+	}
+	p.out([]byte(" else "))
+	if v.Else.KindOf() == syntax.StmtBlock {
+		b, _ := syntax.AsBlockStmt(v.Else)
+		p.blockInline(b)
+		return
+	}
+	if inner, ok := syntax.AsIfStmt(v.Else); ok {
+		p.ifInline(inner)
+		return
+	}
+	p.stmtInline(v.Else)
+}
+
+// blockInline writes a brace block on the line it is called from.
+func (p *printer) blockInline(b *syntax.BlockStmt) {
+	if int32(len(b.List)) == 0 {
+		p.out([]byte("{}"))
+		return
+	}
+	p.out([]byte("{ "))
+	for i := int32(0); i < int32(len(b.List)); i++ {
+		if i > 0 { p.out([]byte("; ")) }
+		p.stmtInline(b.List[i])
+	}
+	p.out([]byte(" }"))
+}
+
+// ifChainEnd is the position just past the chain's last brace, following `else if` to the end.
+func ifChainEnd(v *syntax.IfStmt) (end token.Pos) {
+	if v.Else.IsNil() {
+		return v.Then.Rbrace
+	}
+	if v.Else.KindOf() == syntax.StmtBlock {
+		b, _ := syntax.AsBlockStmt(v.Else)
+		return b.Rbrace
+	}
+	if inner, ok := syntax.AsIfStmt(v.Else); ok {
+		return ifChainEnd(inner)
+	}
+	return v.Then.Rbrace
+}
+
+// ifHead writes `if [init; ]cond`, wrapping the condition when it does not fit.
+func (p *printer) ifHead(v *syntax.IfStmt) {
 	// The block's `{` has to fit on the line. Measure the head first: widening
 	// an if until the brace falls off the end is the one thing the 80-column
 	// rule exists to prevent.
@@ -297,25 +407,16 @@ func (p *printer) ifStmt(v *syntax.IfStmt) {
 			p.out([]byte("; "))
 		}
 		p.expr(v.Cond)
-	} else {
-		p.out([]byte("if "))
-		if !v.Init.IsNil() {
-			p.stmtInline(v.Init)
-			p.out([]byte{';'})
-			p.newline()
-			p.indentTo(p.indent + 1)
-		}
-		p.condChain(v.Cond, p.indent + 1)
+		return
 	}
-	p.out([]byte{' '})
-	p.block(v.Then, false)
-	if !v.Else.IsNil() {
-		p.out([]byte(" else "))
-		if v.Else.KindOf() == syntax.StmtBlock {
-			b, _ := syntax.AsBlockStmt(v.Else)
-			p.block(b, false)
-		} else { p.stmtInline(v.Else) }
+	p.out([]byte("if "))
+	if !v.Init.IsNil() {
+		p.stmtInline(v.Init)
+		p.out([]byte{';'})
+		p.newline()
+		p.indentTo(p.indent + 1)
 	}
+	p.condChain(v.Cond, p.indent + 1)
 }
 
 func (p *printer) forHead(v *syntax.ForStmt) {
