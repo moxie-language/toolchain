@@ -229,25 +229,31 @@ sites were load-bearing side effects, not duplicates (`rangeScope = fb.enterBloc
 `samePackage = ...`), and they are assignments now. `tests/mxtogo/cases/stdlib_text`'s
 expected float lines were stale against both the old and the new binary and were updated.
 
-## The package-variable hole the rule opens
+## The package-variable check
 
-A package variable is immutable outside `init()`, and the emitter refuses a direct
-write (`checkGlobalWrites`). Passing one to a reference parameter is a write the
-checker cannot see, because the ABI is in the type and says nothing about what
-the callee does with the parameter.
+A package variable is immutable outside `init()`, and a reference parameter lets a
+callee rebind one. The check is whole-program, because the write is a call away:
+`legacy/mxtogo/globalrefs.go` computes, for every emitted function, which of its
+parameters it writes - an assignment, an inc/dec, a slice mutator on it, a method
+called on it, or a call that carries it into a parameter that is written - and
+then reports every call that hands a package variable to a written parameter.
 
-The obvious check - refuse a package-scope slice or map at a reference position -
-was implemented and measured, and it is not acceptable: it breaks
-`src/unicode/letter.mx`, where `_caseRangesTable` is handed to `to(UpperCase, r,
-_caseRangesTable)` three times. Those calls only read the table, and the cheap
-way to make them legal - pass `_caseRangesTable[:]`, since a subslice is a copy
-here - copies the whole case table once per rune. A per-file body analysis of the
-callee would let those through, but it cannot see a callee in another file or
-package, so it would be a check that the next intermediate helper defeats. The
-sound place for it is a whole-program pass over the loaded program, with the
-callee bodies available, and stage4 needs the same pass; that is a check to
-design, not to bolt onto the emitter. Until then the hole is known and stated:
-a callee may rebind a package variable it was handed by reference.
+Measured:
+
+    package variable gs is written through a reference parameter of add, outside init
+    package variable gs is written through a reference parameter of outer, outside init
+
+The second is the transitive case (`outer(s) { inner(s) }`, `inner` pushes), and the
+read-only case is silent: `to(UpperCase, r, _caseRangesTable)` in
+`src/unicode/letter.mx` is not reported, which is what a type-level rule could not
+do. It is a header analysis - an element store (`s[i] = v`) does not rebind the
+caller's variable and stays legal, as the language already had it.
+
+It also closes the doc comment that said the check could not be cheap: a
+parameter-write set per function plus a walk over the call graph, exactly as the
+subslice note in `CLAUDE.md` describes the shape. Stage4 needs the same pass; it
+has the whole program at emit time too, so this is a check to mirror, not to
+invent.
 
 ## Parameter writes in the tree
 

@@ -259,6 +259,9 @@ func EmitWithCache(p *Program, outDir string, pc *PackageCache) error {
 		}
 	}
 	collectCustomParams(p, union)
+	if bad := checkRefGlobalWrites(p.Fset, progs, union); len(bad) > 0 {
+		return errors.New(strings.Join(bad, "; "))
+	}
 	written := make(map[string]bool)
 	for i, prog := range progs {
 		if err := emitProgram(prog, outDir, sets[i], union, written, i == 0, pc); err != nil {
@@ -5858,7 +5861,6 @@ func isStringLike(t types.Type) (yes bool) {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsString != 0
 }
-
 
 // mutatorStatements turns a bare `push(s, v)` statement into `s = push(s, v)` before the walk.
 //

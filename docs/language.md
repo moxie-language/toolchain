@@ -1767,9 +1767,9 @@ Two boundaries the rule does not remove. Lifetime is still the caller's: a calle
 that stores a pointer to its own frame through a parameter hands the caller a
 dangling pointer, because the frame is released at return and the return protocol
 carries return values and receiver store-backs, not parameter targets. And a
-package variable handed to a slice or map parameter can be rebound by the callee
-outside `init()`, which the per-file checker cannot distinguish from a read; the
-sound check is a whole-program pass (see `docs/plan-slice-params.md`).
+package variable handed to a slice or map parameter is refused when the callee
+writes that parameter, transitively: the check is whole-program, and it is silent
+for a read.
 
 Implemented in mxtogo and **not yet in stage4**, so the two disagree for a
 program that relies on the rule. `tests/features/push/storeback` and

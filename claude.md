@@ -331,7 +331,10 @@ Named return values remain REQUIRED (`func f() (n int32)` is legal,
 `func f() int32` is not): a named result is assignable like any local, and the
 return protocol needs a slot to relocate.
 
-Package-scoped variables remain IMMUTABLE outside `init()`. Every package
+Package-scoped variables remain IMMUTABLE outside `init()`, and that now includes
+a variable handed to a reference parameter that the callee writes: the check walks
+the call graph over the whole program and reports the call site. An element store
+(`s[i] = v`) through a parameter is not a rebinding and stays legal. Every package
 variable is thread-local, so each domain gets its own copy, initialised by the
 package initialisers that run when the domain starts (`InitCShared`). A write
 after `init()` therefore changes one domain's copy while every other domain
