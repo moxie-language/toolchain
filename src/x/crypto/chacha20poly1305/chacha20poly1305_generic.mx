@@ -65,21 +65,23 @@ func (c *chacha20poly1305) openGeneric(
 	out []byte,
 	res error,
 ) {
+	// A slice parameter is the caller's header, so the body is a local copy:
+	// trimming the parameter in place would shorten the caller's ciphertext.
+	body := ciphertext[:len(ciphertext) - 16]
 	tag := ciphertext[len(ciphertext) - 16:]
-	resize(ciphertext, len(ciphertext) - 16)
 	polyKey := []byte{:32}
 	s, _ := chacha20.NewUnauthenticatedCipher(c.key[:], nonce)
 	s.XORKeyStream(polyKey, polyKey)
 	s.SetCounter(1) // set the counter to 1, skipping 32 bytes
 	p := poly1305.New(polyKey)
 	writeWithPadding(p, additionalData)
-	writeWithPadding(p, ciphertext)
+	writeWithPadding(p, body)
 	writeUint64(p, len(additionalData))
-	writeUint64(p, len(ciphertext))
+	writeUint64(p, len(body))
 	if !p.Verify(tag) { return nil, errOpen }
 	// Nothing is written until the tag verifies, so there is no half-decrypted
 	// buffer to wipe on failure the way the Go original wiped its tail view.
-	plaintext := []byte{:len(ciphertext)}
-	s.XORKeyStream(plaintext, ciphertext)
+	plaintext := []byte{:len(body)}
+	s.XORKeyStream(plaintext, body)
 	return dst | plaintext, nil
 }

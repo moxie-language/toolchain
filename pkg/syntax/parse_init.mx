@@ -52,7 +52,15 @@ type Parser struct{
 
 // nodeAlloc allocates size bytes from the parser's arena, zero-initialized.
 func (p *Parser) nodeAlloc(size uintptr) (ptr unsafe.Pointer) {
-	return runtime.ArenaAlloc(p.Arena, size)
+	ptr = runtime.ArenaAlloc(p.Arena, size)
+	// The arena hands back raw memory, so a node starts as whatever the region
+	// held before. Every field a branch does not set would then be garbage: a
+	// unary Operation sets X and leaves Y, and a reader that looks at Y - the
+	// formatter's && chain walk does - dereferences it and dies. Zeroing once
+	// here is what makes "unset means nil" true for every node kind.
+	b := unsafe.Slice((*byte)(ptr), int32(size))
+	for i := range b { b[i] = 0 }
+	return ptr
 }
 
 func (p *Parser) init(
