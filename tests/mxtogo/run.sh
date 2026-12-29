@@ -12,7 +12,7 @@ MTO=${MTO:-$HOME/mxc-builds/mxtogo}
 WORK=${WORK:-$HOME/mxc-builds/mxtogo-run}
 # The Moxie stdlib moves. Transpile against a snapshot so a change in src/
 # cannot move the input mid-run; MOXIE_SNAPSHOT overrides it.
-SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-22}
+SNAPSHOT=${MOXIE_SNAPSHOT:-$HOME/mxc-builds/moxie-snapshot-2026-12-29}
 if [ ! -d "$SNAPSHOT/src" ]; then
     echo "mxtogo: stdlib snapshot missing at $SNAPSHOT" >&2
     echo "mxtogo: create it with rsync -a --exclude tmp src pkg into that directory" >&2

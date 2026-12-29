@@ -1,0 +1,67 @@
+// A slice or map parameter is a reference to the caller's header, so a push
+// inside a callee changes the caller's length and capacity
+// (docs/plan-slice-params.md).
+//
+// This case is mxtogo's half of the rule while stage4 still copies the
+// parameter: the emitted Go takes the address of the argument and dereferences
+// the parameter in the body, and the caller is the one that observes the
+// result. Text is excluded - string and []byte are one type and the Go side
+// declares io.Writer.Write(p []byte) - so buf here is []int32 and not a byte
+// slice.
+//:feature mxtogo
+package main
+
+// The callee's push is the caller's header.
+func addParam(s []int32) { push(s, 9) }
+
+// Past capacity the new backing is allocated by the callee and survives the
+// return because it belongs to the caller.
+func growParam(s []int32) {
+	for i := int32(0); i < 9; i++ {
+		push(s, i)
+	}
+}
+
+// The pointer spelling still means the same thing.
+func addPtr(p *[]int32) { push(*p, 8) }
+
+// The ABI is in the function type, so a value of that type and a named
+// function agree.
+type Filler func(s []int32)
+
+func fillTwo(s []int32) { push(s, 1, 2) }
+
+// A map parameter is a reference to the caller's header too: the key written
+// in the callee is in the caller's map.
+func setKey(m map[string]int32, k string, v int32) { m[k] = v }
+
+func main() {
+	select {
+	case <-shutdown: return
+	default:
+	}
+	var viaParam []int32
+	addParam(viaParam)
+	println("param", len(viaParam), cap(viaParam))
+	var grown []int32
+	growParam(grown)
+	println("grow", len(grown), cap(grown), grown[8])
+	var viaPtr []int32
+	addPtr(&viaPtr)
+	println("ptr", len(viaPtr), viaPtr[0])
+	var f Filler = fillTwo
+	var viaValue []int32
+	f(viaValue)
+	println("funcval", len(viaValue), viaValue[1])
+	m := map[string]int32{}
+	setKey(m, "k", 7)
+	println("map", m["k"])
+	// A literal has no address, so the emitter gives it a temporary: the call
+	// is still legal and the callee can still grow what it was handed.
+	println("literal", fillAndLen([]int32{}))
+}
+
+func fillAndLen(s []int32) (n int32) {
+	push(s, 1, 2, 3)
+	return int32(len(s))
+}

@@ -351,6 +351,9 @@ func writeTestRunner(p *Program, dir string) error {
 // points are generated; extras are shim dependencies emitted under their own
 // import path.
 func emitProgram(p *Program, outDir string, emitted, union, written map[string]bool, primary bool, pc *PackageCache) error {
+	// A declaration the host provides has Go's own parameter convention, so it
+	// is named once for the whole program before any file is rewritten.
+	natives := nativeFuncSet(p.Packages())
 	rewriteImport := func(path string) (string, error) {
 		if native, ok := nativeImports[path]; ok {
 			return native, nil
@@ -442,7 +445,7 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 			if pkg.ImportPath == "encoding/asn1" && strings.HasSuffix(name, "/typeinfo.mx") {
 				continue
 			}
-			if err := emitFile(p.Fset, pkg.TypeInfo(), file, dir, targets, p.Target, emitted, pkgStringers, pkgKeep, rewriteImport); err != nil {
+			if err := emitFile(p.Fset, pkg.TypeInfo(), file, dir, targets, p.Target, emitted, natives, pkgStringers, pkgKeep, rewriteImport); err != nil {
 				return fmt.Errorf("%s: %w", name, err)
 			}
 		}
@@ -1597,7 +1600,7 @@ func dropExterns(file *ast.File) {
 	file.Decls = kept
 }
 
-func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir string, targets map[string]bool, pTarget string, emitted map[string]bool, pkgStringers map[string]bool, pkgKeep map[string]bool, rewriteImport func(string) (string, error)) error {
+func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir string, targets map[string]bool, pTarget string, emitted map[string]bool, natives map[*types.Func]bool, pkgStringers map[string]bool, pkgKeep map[string]bool, rewriteImport func(string) (string, error)) error {
 	fixEmbedDirectives(fset, file)
 	needRun := fillBodylessFuncs(file)
 	dropExterns(file)
@@ -1610,7 +1613,7 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	}
 	rewriteCustomMapTypes(file, info)
 	lower(file, info, targets)
-	e := &emitter{fset: fset, info: info, targets: targets, target: pTarget, emitted: emitted, stringVars: map[*types.Var]bool{}, goStringVar: map[*types.Var]bool{}, keepTypes: pkgKeep, forLabel: map[ast.Node]string{}, usedLabel: map[string]bool{}, file: file}
+	e := &emitter{fset: fset, info: info, targets: targets, target: pTarget, emitted: emitted, natives: natives, stringVars: map[*types.Var]bool{}, goStringVar: map[*types.Var]bool{}, keepTypes: pkgKeep, forLabel: map[ast.Node]string{}, usedLabel: map[string]bool{}, file: file}
 	normaliseText(file, e)
 	if pTarget != "host" {
 		e.rewriteChanOps(file)
@@ -1738,6 +1741,9 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	pointerInterfaceReturns(node, info)
 	wrapInterfaceReturns(node)
 	addFatalReturn(node)
+	// Last, because the pass synthesises nodes the type checker never saw and
+	// every type-directed pass above reads info.TypeOf on what it finds.
+	e.refParams(node)
 	if e.usesRun || usesRuntime(node) {
 		astutil.AddImport(fset, node, outputModule+"/moxierun")
 	}
@@ -1797,6 +1803,7 @@ type emitter struct {
 	targets     map[string]bool
 	target      string
 	emitted     map[string]bool
+	natives     map[*types.Func]bool
 	stringVars  map[*types.Var]bool
 	goStringVar map[*types.Var]bool
 	keepTypes   map[string]bool

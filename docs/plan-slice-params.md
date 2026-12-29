@@ -1,14 +1,18 @@
 # Slice parameters live in the caller
 
-Status: design agreed, not implemented. This is the plan, with the gates that decide
-whether each stage is done.
+Status: the mxtogo half is implemented and measured. The stage4 half is not
+started, and the remaining work is stated below with the measurement that decides it.
 
 ## The rule
 
-A slice parameter is a reference to the caller's header. Everything the callee does to
-it - `push`, `pop`, `resize`, a plain assignment - is visible to the caller after the
-call returns, without a `*[]T` at the call site and without wrapping the slice in a
-struct.
+A slice or map parameter is a reference to the caller's header. Everything the callee
+does to it - `push`, `pop`, `resize`, a plain assignment - is visible to the caller
+after the call returns, without a `*[]T` at the call site and without wrapping the
+slice in a struct.
+
+The map case is the same rule with a smaller effect: a map is shared structure already,
+so a key written inside the callee was always visible; what the pointer adds is that
+`m = other` in the callee now rebinds the caller's variable too.
 
 The two halves of that:
 
@@ -35,17 +39,57 @@ for parameters the callee never mutates.
 
 ## mxtogo
 
-Transparent wrap. Go's collector keeps the grown array alive, so the only work is the
-parameter convention:
+Done, in `legacy/mxtogo/refparams.go`, and it runs after every type-directed pass
+because it synthesises nodes the checker never saw. `mxtogo build` of the whole tree
+(`_mxc_stage4`, `cmd/moxiefmt`, the stdlib) links with the convention below.
 
-- a parameter of slice type is emitted as a pointer to the slice;
-- every use in the body dereferences it: `len(s)` becomes `len(*s)`, `s[i]` becomes
-  `(*s)[i]`, `push(s, v)` becomes `*s = Push(*s, v)`;
-- every call site to an **emitted** function passes the address of the argument;
-- native shims are excluded: `moxierun.Push` and friends keep their Go signatures, and
-  a call into one dereferences at the call site;
-- function value types map the same way, so a value stored in a variable of type
-  `func(dst, src string) string` has the same ABI as the function it was assigned from.
+- A parameter whose type is a slice or a map is emitted as a pointer to it, everywhere
+  the type appears: declarations, method signatures, interface methods, function types,
+  function literals.
+- Every use in the body dereferences it: `len(s)` becomes `len((*s))`, `s[i]` becomes
+  `(*s)[i]`, and the statement rewrite has already turned `push(s, v)` into
+  `s = push(s, v)`, which becomes `(*s) = push((*s), v)`.
+- Every call to **emitted** Moxie code passes the address of the argument. A
+  non-addressable argument (a literal, a call result, a map index, an untyped nil) gets
+  a typed temporary, so the callee still has a header it can grow.
+- A pointer argument that is already a pointer (`(*x)`, from this pass or from a
+  source-level `*p`) passes the pointer, not its address.
+- Native shims are excluded: `moxierun.Push` and friends keep Go's value signatures, so
+  a call into one gets the dereferenced value. So is a declaration the host provides
+  (no Moxie body, `//export`, `//go:wasmimport`).
+- A named slice or map type and its underlying are one type in Moxie and two in Go, so
+  the pointer is converted where they differ: `(*[][]byte)(&chunks)` for
+  `type chunkList [][]byte`.
+
+Three exclusions, each for a stated reason:
+
+**Text.** `string` and `[]byte` stay value copies. They are one type here, and the Go
+side declares `io.Writer.Write(p []byte)`, `io.Reader.Read(p []byte)` and `os.File`'s
+methods with a value parameter. A Moxie `io.Writer` whose method took `*[]byte` would
+no longer accept an `*os.File`, and Go's interfaces for text are the boundary we do not
+own. Both spellings stay values so one function type cannot have two ABIs.
+
+**Variadic.** `xs ...T` has no caller variable to write back to - the call materialises
+the slice - so it stays a value.
+
+**Generic functions.** A function with its own type parameters keeps value parameters.
+`S ~[]E` is a legitimate parameter type, and Go cannot convert `*S` to `*[]E`: one ABI
+at the declaration and another at an instantiated call site does not compile. Methods
+of a generic type are not affected, because instantiation substitutes the receiver's
+type parameters in both the declaration and the call.
+
+### The rule this creates for authors
+
+An assignment to a slice parameter is a store to the caller's header. A callee that
+wants a local view must say so:
+
+	mylist := resize(list, n + 1)   // a local header
+	mylist[n] = maxNode()
+
+`src/compress/flate/huffman_code.mx` did the first of those as `list = resize(...)` and
+the caller's list then carried the sentinel node, which was a panic in `gzip`
+(`tests/mxtogo/cases/stdlib_text`). That is the migration rule, not a bug in the
+compiler.
 
 ## stage4
 
@@ -59,48 +103,77 @@ This is the half that cannot be faked: if the backing came from the callee's fra
 the value would have to travel through the codec at return, which is a different
 mechanism with a different cost.
 
-## Found in the first two attempts
-
-Both attempts were reverted; the tree builds and the fixtures pass as before.
-
-**Addressability.** `f(lit)` has to become `f(&t)` with a temporary, because Go forbids taking
-the address of a literal or a call result. That is solvable - the second attempt hoisted
-temporaries per statement and the simple case compiled and ran - but it makes the pass a
-statement-list rewrite, not a type rewrite.
-
-**Type information on synthesised nodes.** This is the wall. The emitter is type-directed
-everywhere: a map index converts its key to `string`, a comparison converts `len` to `int32`, a
-`fmt` argument gets wrapped in a Stringer. Those decisions read `info.TypeOf(node)`, and a node the
-pass synthesised - `(*m)`, `&x`, a temporary's ident - has no entry there, so the conversion is
-skipped and the emitted Go is wrong:
-
-	main.mx:7: cannot use moxierun.Lit("a") ([]byte) as string value in map index
-
-The slice/map-parameter change therefore requires either (a) an annotation on every synthesised
-node carrying the type it stands for, which every type-directed pass then consults, or (b) doing
-the conversion passes before the reference rewrite and freezing their decisions into the tree.
-(b) is smaller and is the recommended route: the conversion passes already run after the walk, so
-the order becomes conversions first, reference rewrite last, and a final build to confirm nothing
-downstream re-reads a type.
-
 ## Gates
 
-1. `tests/features/push/storeback` is rewritten to assert the opposite of what it
-   asserts today: a callee's `push` changes the caller's length and capacity.
-2. A fixture with a slice parameter passed through a function value, to prove the ABI
-   is in the type and not in the body.
-3. A fixture where the callee grows past capacity, proving the new array survives the
-   return.
-4. `mxtogo build` of the whole tree, then the bootstrap: stage4 built by legacy, legacy
-   built by stage4, same output.
-5. The 110-file formatter sweep and the feature fixtures unchanged, because this is an
-   emitter change and nothing in the source language moved.
+1. **Done, mxtogo only.** `tests/mxtogo/cases/refparam` asserts a callee's `push`
+   changes the caller's length and capacity (`param 1 4`).
+2. **Done.** Same case: a `Filler` function value and a named function agree, so the ABI
+   is in the type and not in the body (`funcval 2 2`).
+3. **Done.** Same case: nine pushes from a zero-capacity slice leave the caller with
+   `grow 9 16 8` - the new backing survives the return.
+4. **Half.** `mxtogo build` of `_mxc_stage4` and `cmd/moxiefmt` links, and the compiler
+   that results runs (`version`). The bootstrap does not pass, for a reason that is not
+   this change: a stage4 self-build crashes in `llvmTypeInner` while emitting `io/fs`
+   (`fn=Lstat`), and it reproduces with `refParams` disabled entirely and with the
+   pre-change binary, so it is a stage4 defect that predates the convention. It has to
+   be fixed before gate 4 can be read at all.
+5. **Done.** 110 files formatted twice, byte-identical, no crash. The full mxtogo case
+   suite (67 cases across `cases/`, `push/`, `maps/`, `iface/`, `generics/`) is green
+   except the two fixtures that assert the old parameter rule
+   (`tests/features/push/storeback`, `tests/features/push/closure`): they are the shared
+   feature suite, so they stay as they are until stage4 implements the same rule, and
+   then they are flipped in that commit.
+
+## stage4: what the mechanism needs
+
+Not started. The plan above says the grown slab belongs to the caller's arena and that
+passing the header by pointer is what gives the callee the arena handle. That last part
+is not true as written: an arena is an mmap'd region and a slice descriptor carries no
+arena field, so a pointer to the header identifies the caller's variable and not the
+caller's arena. `alloc` takes the current frame's arena (`domainRoot.fnStack[fnTop]`),
+so a `push` inside the callee would still land in the callee's frame and die at
+`FnArenaPopFree`.
+
+There are two ways to carry it, and this is a design decision, not an implementation
+detail:
+
+- **A hidden arena argument.** Every call to a function that has a reference parameter
+  passes the caller's current arena, and a `push`/`pop`/`resize` on a reference
+  parameter allocates in that arena. It is the mechanism the plan describes and it
+  keeps the "no relocation at return" property. The cost is a calling-convention change
+  that has to be consistent across direct calls, function values, interface dispatch,
+  spawn entry and the codec, and it must not reach an extern C function.
+- **Parameter store-back through the return protocol.** A reference parameter is
+  serialized at return like a named result or a receiver field, so the grown slab is
+  copied into the caller's arena by the codec. No ABI change, but it is the relocation
+  the plan wanted to avoid, and it makes `f(s, s)` behave differently from the pointer
+  convention.
+
+Nothing in stage4 is changed until that is decided.
+
+## Tree fixes this needed
+
+The loader reports a short variable declaration that reassigns a name per name, and
+stage4 was already carrying ten sites that the earlier filter had hidden: a dead
+`return` in `main.mx`, duplicate declarations in `ir_emit.mx`, `ir_iter.mx`,
+`ir_typecheck.mx`, `compile_exports.mx` and `ssa_builder.mx`. Two of the `ssa_builder.mx`
+sites were load-bearing side effects, not duplicates (`rangeScope = fb.enterBlock()`,
+`samePackage = ...`), and they are assignments now. `tests/mxtogo/cases/stdlib_text`'s
+expected float lines were stale against both the old and the new binary and were updated.
+
+## Parameter writes in the tree
+
+`refParams` reports none by default; the seven sites a diagnostic found are all
+intentional store-backs (`names = push(names, ...)` in `src/syscall/dirent.mx`,
+`list = p.appendGroup(list, ...)` in `pkg/syntax/parse_decl.mx`, three in
+`_mxc_stage4/ssa_builder.mx`, one in `_mxc_stage4/main.mx`, plus the flate site fixed
+above). That is the list to re-check when stage4 lands.
 
 ## Not in scope
 
 - Arrays: eliminated from the language.
-- Map parameters: a map is already a pointer to shared structure; a reassignment is
-  not visible and this rule does not change that.
+- Interface-typed parameters and pointers to slices: not reference parameters, so a
+  `*[]T` parameter keeps its meaning and is left alone.
 - Struct parameters: still value copies. A struct holding a slice copies the header,
   which is a separate decision and is not needed to make `push` on a slice parameter
   work.

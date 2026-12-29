@@ -122,10 +122,14 @@ func (h *huffmanEncoder) bitCounts(
 ) {
 	if maxBits >= maxBitsLimit { panic("flate: maxBits too large") }
 	n := int32(len(list))
-	// resize, not list[0:n+1]: a sub-slice is a copy, so the sentinel store
-	// below would land in the copy and the encoder would be built without it.
-	list = resize(list, n + 1)
-	list[n] = maxNode()
+	// A local view, not a reslice of the parameter: assigning to a slice
+	// parameter writes the caller's header (docs/plan-slice-params.md), and the
+	// sentinel node would then be part of the caller's list, which generate's
+	// next call does not expect. resize, not list[0:n+1]: a sub-slice is a
+	// copy, so the sentinel store below would land in the copy and the encoder
+	// would be built without it.
+	lst := resize(list, n + 1)
+	lst[n] = maxNode()
 	// The tree can't have greater depth than n - 1, no matter what. This saves
 	// a little bit of work in some small cases
 	if maxBits > n - 1 { maxBits = n - 1 }
@@ -147,9 +151,9 @@ func (h *huffmanEncoder) bitCounts(
 		// We initialize the levels as if we had already figured this out.
 		levels[lv] = levelInfo{
 			level: lv,
-			lastFreq: list[1].freq,
-			nextCharFreq: list[2].freq,
-			nextPairFreq: list[0].freq + list[1].freq,
+			lastFreq: lst[1].freq,
+			nextCharFreq: lst[2].freq,
+			nextPairFreq: lst[0].freq + lst[1].freq,
 		}
 		leafCounts[lv][lv] = 2
 		if lv == 1 { levels[lv].nextPairFreq = math.MaxInt32 }
@@ -183,7 +187,7 @@ func (h *huffmanEncoder) bitCounts(
 			l.lastFreq = l.nextCharFreq
 			// Lower leafCounts are the same of the previous node.
 			leafCounts[level][level] = cnt
-			l.nextCharFreq = list[cnt].freq
+			l.nextCharFreq = lst[cnt].freq
 		} else {
 			// The next item on this row is a pair from the previous row.
 			// nextPairFreq isn't valid until we generate two more values in the
