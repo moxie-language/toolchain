@@ -322,7 +322,11 @@ parameter instead and `gzip` panicked on the caller's sentinel node.
 
 Implementation: mxtogo implements this, stage4 does not yet. The shared fixtures
 assert the old copy rule for stage4 and the transpiler reads `expect.mxtogo`
-beside them (docs/plan-slice-params.md).
+beside them (docs/plan-slice-params.md). The statement-only rule for
+`push`/`pop`/`put` is in the same state: the patched `go/types` refuses the value
+form, and stage4 still types a `push` call as returning the slice (its
+`pushStmt` gate only decides the store-back), so that mirror is outstanding with
+the rest of the stage4 parameter work.
 
 What the reference does NOT change is LIFETIME. A parameter points into the
 caller's arena, so:
