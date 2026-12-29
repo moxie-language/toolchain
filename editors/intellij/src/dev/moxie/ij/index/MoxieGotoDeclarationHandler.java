@@ -48,6 +48,20 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
         // name index below can only answer for package-level names.
         dev.moxie.ij.tool.MoxieSymbols.Sym sym =
                 dev.moxie.ij.tool.MoxieSymbols.at(file, at.getTextRange().getStartOffset(), at.getText());
+        // The caret on a declaration has nowhere to go: navigating would land on the name the user
+        // is already looking at. Answering null lets the platform do what it does for a
+        // declaration - offer usages - instead of a jump that appears to do nothing.
+        if (sym != null && file.getVirtualFile() != null
+                && sym.declPath().equals(file.getVirtualFile().getPath())) {
+            com.intellij.openapi.editor.Document doc =
+                    com.intellij.psi.PsiDocumentManager.getInstance(project).getDocument(file);
+            if (doc != null) {
+                int caretLine = doc.getLineNumber(at.getTextRange().getStartOffset()) + 1;
+                if (caretLine == sym.declLine()) {
+                    return null;
+                }
+            }
+        }
         if (sym != null && !"other".equals(sym.kind())) {
             VirtualFile declFile = LocalFileSystem.getInstance().findFileByPath(sym.declPath());
             if (declFile != null) {
