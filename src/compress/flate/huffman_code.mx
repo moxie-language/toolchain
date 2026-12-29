@@ -122,13 +122,12 @@ func (h *huffmanEncoder) bitCounts(
 ) {
 	if maxBits >= maxBitsLimit { panic("flate: maxBits too large") }
 	n := int32(len(list))
-	// A local view, not a reslice of the parameter: assigning to a slice
-	// parameter writes the caller's header (docs/plan-slice-params.md), and the
-	// sentinel node would then be part of the caller's list, which generate's
-	// next call does not expect. resize, not list[0:n+1]: a sub-slice is a
-	// copy, so the sentinel store below would land in the copy and the encoder
-	// would be built without it.
-	lst := resize(list, n + 1)
+	// A copy with one extra slot for the sentinel: the parameter is the
+	// caller's header, and resize writes the header it is given, so trimming
+	// or extending the parameter would put the sentinel into generate's list
+	// (docs/plan-slice-params.md).
+	lst := []literalNode{:n + 1}
+	copy(lst, list)
 	lst[n] = maxNode()
 	// The tree can't have greater depth than n - 1, no matter what. This saves
 	// a little bit of work in some small cases
@@ -225,9 +224,9 @@ func (h *huffmanEncoder) bitCounts(
 	if leafCounts[maxBits][maxBits] != n {
 		panic("leafCounts[maxBits][maxBits] != n")
 	}
-	// resize, not h.bitCount[:...]: a sub-slice is a copy, so the counts were
-	// written into one and the returned slice was zeros.
-	bitCount := resize(h.bitCount, maxBits + 1)
+	// Presized, for the same reason as the list: the counts are written here and
+	// read back by the caller.
+	bitCount := []int32{:maxBits + 1}
 	nb := 1
 	counts := leafCounts[maxBits]
 	for lv := maxBits; lv > 0; lv-- {
@@ -282,9 +281,10 @@ func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 		// The largest of these is maxNumLit, so we allocate for that case.
 		h.freqcache = []literalNode{:maxNumLit + 1}
 	}
-	// resize, not h.freqcache[:...]: the list is built by writing into it, and
-	// a sub-slice is a copy, so every code came out zero-length.
-	list := resize(h.freqcache, int32(len(freq)) + 1)
+	// A presized allocation per call: the list is built by writing into it, and
+	// resize now writes the header it is given, so borrowing h.freqcache would
+	// leave the encoder's scratch truncated for whatever reads it next.
+	list := []literalNode{:int32(len(freq)) + 1}
 	// Number of non-zero literals
 	count := 0
 	// Set list to be the set of all non-zero literals and their frequencies
@@ -294,7 +294,7 @@ func (h *huffmanEncoder) generate(freq []int32, maxBits int32) {
 			count++
 		} else { h.codes[i].len = 0 }
 	}
-	list = resize(list, count)
+	resize(list, count)
 	if count <= 2 {
 		// Handle the small cases here, because they are awkward for the general
 		// case code. With two or fewer literals, everything has bit length 1.

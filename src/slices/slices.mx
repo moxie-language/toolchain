@@ -140,7 +140,7 @@ func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
 		// to the next storage class.
 		// This is what Grow does but we don't call Grow because that might copy
 		// the values twice.
-		__pv1 := resize(s[:i], len(s[:i]))
+		__pv1 := s[:i]
 		push(__pv1, S{:n + m - i}...)
 		s2 := __pv1
 		// Index loops, not copy(s2[i:], v): a sub-slice is a copy, so the
@@ -151,7 +151,7 @@ func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
 		}
 		return s2
 	}
-	s = resize(s, n + m)
+	s = s[:n + m]
 	// before:
 	// s: aaaaaaaabbbbccccccccdddd ^ ^ ^ ^ i i+m n n+m after:
 	// s: aaaaaaaavvvvbbbbcccccccc ^ ^ ^ ^ i i+m n n+m
@@ -195,7 +195,7 @@ func Insert[S ~[]E, E comparable](s S, i int32, v ...E) (out S) {
 func Delete[S ~[]E, E comparable](s S, i int32, j int32) (out S) {
 	_ = s[i:j:len(s)] // bounds check
 	if i == j { return s }
-	__pv2 := resize(s[:i], len(s[:i]))
+	__pv2 := s[:i]
 	push(__pv2, s[j:]...)
 	s = __pv2
 	return s
@@ -232,7 +232,7 @@ func Replace[S ~[]E, E comparable](s S, i int32, j int32, v ...E) (out S) {
 	tot := len(s[:i]) + len(v) + len(s[j:])
 	if tot > cap(s) {
 		// Too big to fit, allocate and copy over.
-		__pv3 := resize(s[:i], len(s[:i]))
+		__pv3 := s[:i]
 		push(__pv3, S{:tot - i}...)
 		s2 := __pv3 // See Insert
 		for ci := int32(0); ci < int32(len(v)); ci++ { s2[i + ci] = v[ci] }
@@ -302,7 +302,7 @@ func Replace[S ~[]E, E comparable](s S, i int32, j int32, v ...E) (out S) {
 // The result preserves the nilness of s.
 func Clone[S ~[]E, E comparable](s S) (out S) {
 	if s == nil { return nil }
-	out = resize(s, len(s))
+	out = s[:]
 	return
 }
 
@@ -361,16 +361,19 @@ func Grow[S ~[]E, E comparable](s S, n int32) (out S) {
 		// copy, so the slice forms would give back a slice whose capacity is
 		// its length and the grow would not have happened.
 		oldLen := len(s)
-		t := resize(s, cap(s))
+		// A type parameter is not addressable as []E, so the header is taken by
+		// slicing rather than by resize; inside a generic the sub-slice shares
+		// the backing, which is what the grow needs.
+		t := s[:cap(s)]
 	push(t, []E{:n}...)
-	s = resize(t, oldLen)
+	s = t[:oldLen]
 	}
 	return s
 }
 
 // Clip removes unused capacity from the slice, returning s[:len(s):len(s)].
 // The result preserves the nilness of s.
-func Clip[S ~[]E, E comparable](s S) (out S) { return resize(s, len(s)) }
+func Clip[S ~[]E, E comparable](s S) (out S) { return s[:] }
 
 // TODO: There are other rotate algorithms.
 // This algorithm has the desirable property that it moves each element at most

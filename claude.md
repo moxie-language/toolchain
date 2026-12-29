@@ -316,9 +316,11 @@ A value the emitter keeps as a Go `string` (a `String()` or `Error()` result) is
 copied into a `[]byte` at the call, so a callee cannot write that one back.
 
 The authoring rule that follows: an assignment to a slice parameter stores to the
-caller's header, so a callee that wants a local view says so -
-`lst := resize(list, n + 1)`. `src/compress/flate/huffman_code.mx` resized its
-parameter instead and `gzip` panicked on the caller's sentinel node.
+caller's header, and `resize` writes it, so a callee that wants a local view takes
+a copy first - `local := list[:]`, which allocates and copies, then
+`resize(local, n + 1)`. `gzip` panicked when a callee resized its parameter
+instead: the encoder's sentinel node became part of the caller's list
+(`src/compress/flate/huffman_code.mx`).
 
 Implementation: mxtogo implements this, stage4 does not yet. The shared fixtures
 assert the old copy rule for stage4 and the transpiler reads `expect.mxtogo`
@@ -583,11 +585,15 @@ Moxie has no such bookkeeping to dodge.
   still the fast shape when the size is known - one allocation, no abandoned
   backing - but it is a discipline, not a requirement. `pop(s)` removes the
   last element and `pop(s, xs...)` removes len(xs) elements, both as
-  statements, and the checker enforces it: `push`, `pop` and `put` have no
-  result, so `x := push(xs, v)` and `return push(xs, v)` are compile errors
-  ("push(...) (no value) used as value"). There is no expression form:
-  `s[len(s)-1]` is the read and `s[len(s)-1:]` is the copy. `resize` is the
-  one that returns a header, which is how a callee asks for a local view.
+  statements, and the checker enforces it: `push` and `put` have no result, so
+  `x := push(xs, v)` and `return push(xs, v)` are compile errors
+  ("push(...) (no value) used as value"). Two mutators do carry a value, and in
+  both the value is information the caller cannot otherwise get:
+  `pop(s)` removes the last element, shortens the caller's header, and returns
+  the element (it is the stack operation); `resize(s, n)` sets the caller's
+  header, returns the header it set, and never allocates or copies - it only
+  changes the length over the same backing. So `x = resize(x, n)` is redundant
+  and `resize(x, n)` is the spelling.
   A map element cannot be a reference (`m[k] = push(m[k], v)` never writes the
   element), so the shape is a local:
   `s := m[k]; push(s, v); m[k] = s`.

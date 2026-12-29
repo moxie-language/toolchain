@@ -4427,8 +4427,44 @@ func (e *emitter) mapRange(c *astutil.Cursor, n *ast.RangeStmt) {
 	})
 }
 
-// sliceCall returns the runtime slice helper name when call is Push, Put or
-// Resize, whether it is still the builtin or already rewritten.
+// sliceAddrArg takes the address of a slice argument. A named slice type is
+// converted to its element slice first: Resize is generic over []T and a
+// *chunkList is not a *[]T, so inference would fail.
+func (e *emitter) sliceAddrArg(arg ast.Expr, t types.Type) ast.Expr {
+	addr := &ast.UnaryExpr{Op: token.AND, X: arg}
+	if t == nil || e.file == nil {
+		return addr
+	}
+	if isTextType(t) {
+		// Text is []byte, and the emitter keeps some of it as a Go string; the
+		// conversion makes the pointer match whichever spelling the variable has.
+		return &ast.CallExpr{
+			Fun:  &ast.ParenExpr{X: &ast.StarExpr{X: &ast.ArrayType{Elt: ast.NewIdent("byte")}}},
+			Args: []ast.Expr{addr},
+		}
+	}
+	if _, named := t.(*types.Named); !named {
+		return addr
+	}
+	sl, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return addr
+	}
+	elem := typeToExpr(sl.Elem(), e.file.Name.Name, false)
+	if elem == nil {
+		return addr
+	}
+	return &ast.CallExpr{
+		Fun:  &ast.ParenExpr{X: &ast.StarExpr{X: &ast.ArrayType{Elt: elem}}},
+		Args: []ast.Expr{addr},
+	}
+}
+
+// sliceCall returns the runtime slice helper name when call is Push or Put,
+// whether it is still the builtin or already rewritten. Those return the grown
+// or advanced header and the statement form has to store it back; resize writes
+// the caller's header through its own pointer argument, so it is not a
+// store-back statement.
 func (e *emitter) sliceCall(call *ast.CallExpr) (string, bool) {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
@@ -4437,13 +4473,11 @@ func (e *emitter) sliceCall(call *ast.CallExpr) (string, bool) {
 			return "Push", true
 		case "put":
 			return "Put", true
-		case "resize":
-			return "Resize", true
 		}
 	case *ast.SelectorExpr:
 		if id, ok := fun.X.(*ast.Ident); ok && id.Name == "moxierun" {
 			switch fun.Sel.Name {
-			case "Push", "Put", "Resize":
+			case "Push", "Put":
 				return fun.Sel.Name, true
 			}
 		}
@@ -4666,7 +4700,19 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		}
 		e.interfaceElements(n, 1)
 	case "resize":
-		n.Fun = e.runSel("Resize")
+		// resize writes the caller's header and returns it, so the argument goes
+		// by address. An argument with no variable (a call result, a composite
+		// literal) has nothing to write, and takes the value form.
+		// A type parameter has no address to take: *S is not *[]E, so a generic
+		// keeps the value form, the same exclusion the reference-parameter rule
+		// has for generic functions.
+		_, isTypeParam := e.info.TypeOf(n.Args[0]).(*types.TypeParam)
+		if e.info != nil && len(n.Args) > 0 && !isTypeParam && addressable(n.Args[0], e.info) {
+			n.Fun = e.runSel("Resize")
+			n.Args[0] = e.sliceAddrArg(n.Args[0], e.info.TypeOf(n.Args[0]))
+		} else {
+			n.Fun = e.runSel("ResizeTmp")
+		}
 		if len(n.Args) > 1 {
 			if t := e.info.TypeOf(n.Args[1]); t != nil {
 				if b, ok := t.Underlying().(*types.Basic); !ok || b.Kind() != types.Int32 {
@@ -5883,7 +5929,7 @@ func mutatorStatements(file *ast.File) {
 			return true
 		}
 		switch id.Name {
-		case "push", "put", "resize":
+		case "push", "put":
 		default:
 			return true
 		}

@@ -56,20 +56,24 @@ func rewritePopExpressions(files []*ast.File) (n int, bad []token.Pos) {
 						Op: token.SUB,
 						Y:  &ast.BasicLit{Kind: token.INT, Value: "1", ValuePos: call.Lparen},
 					}
+					// Each use gets its own copy of the target: the
+					// reference-parameter pass rewrites parents in place, so a
+					// node shared between the index, the assignment and the
+					// resize argument would keep the first rewrite only.
 					pre = append(pre,
 						&ast.AssignStmt{
 							Lhs: []ast.Expr{ast.NewIdent(tmp)},
 							Tok: token.DEFINE,
-							Rhs: []ast.Expr{&ast.IndexExpr{X: target, Lbrack: call.Lparen, Index: lastIdx}},
+							Rhs: []ast.Expr{&ast.IndexExpr{X: cloneExpr(target), Lbrack: call.Lparen, Index: lastIdx}},
 						},
 						&ast.AssignStmt{
-							Lhs: []ast.Expr{target},
+							Lhs: []ast.Expr{cloneExpr(target)},
 							Tok: token.ASSIGN,
 							Rhs: []ast.Expr{&ast.CallExpr{
 								Fun:    ast.NewIdent("resize"),
 								Lparen: call.Lparen,
-								Args: []ast.Expr{target, &ast.BinaryExpr{
-									X:  &ast.CallExpr{Fun: ast.NewIdent("len"), Lparen: call.Lparen, Args: []ast.Expr{target}},
+								Args: []ast.Expr{cloneExpr(target), &ast.BinaryExpr{
+									X:  &ast.CallExpr{Fun: ast.NewIdent("len"), Lparen: call.Lparen, Args: []ast.Expr{cloneExpr(target)}},
 									Op: token.SUB,
 									Y:  &ast.BasicLit{Kind: token.INT, Value: "1", ValuePos: call.Lparen},
 								}},
@@ -160,6 +164,25 @@ func rewritePopStatements(files []*ast.File) (n int, remaining []token.Pos) {
 // assignableExpr reports whether e can appear on the left of an assignment,
 // which is exactly what pop's slice argument must be for the statement form to
 // have anywhere to store the shortened header.
+// cloneExpr copies the expression forms a pop target can take, so each rewritten
+// use owns its own nodes. The reference-parameter pass rewrites parents in
+// place, and a shared node keeps only the first rewrite.
+func cloneExpr(e ast.Expr) ast.Expr {
+	switch v := e.(type) {
+	case *ast.Ident:
+		return &ast.Ident{NamePos: v.NamePos, Name: v.Name}
+	case *ast.ParenExpr:
+		return &ast.ParenExpr{Lparen: v.Lparen, X: cloneExpr(v.X), Rparen: v.Rparen}
+	case *ast.StarExpr:
+		return &ast.StarExpr{Star: v.Star, X: cloneExpr(v.X)}
+	case *ast.SelectorExpr:
+		return &ast.SelectorExpr{X: cloneExpr(v.X), Sel: cloneExpr(v.Sel).(*ast.Ident)}
+	case *ast.IndexExpr:
+		return &ast.IndexExpr{X: cloneExpr(v.X), Lbrack: v.Lbrack, Index: cloneExpr(v.Index), Rbrack: v.Rbrack}
+	}
+	return e
+}
+
 func assignableExpr(e ast.Expr) bool {
 	switch x := e.(type) {
 	case *ast.Ident:

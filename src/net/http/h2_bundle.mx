@@ -680,7 +680,7 @@ func http2filterOutClientConn(
 ) (
 	rhttp2ClientConn []*http2ClientConn,
 ) {
-	out := resize(in, 0)
+	out := in[:0]
 	for _, v := range in {
 		if v != exclude { push(out, v) }
 	}
@@ -951,7 +951,7 @@ func (b *http2dataBuffer) Read(p []byte) (rn int32, rerr error) {
 			// Index loop, not copy(b.chunks[:end], b.chunks[1:]).
 			for k := int32(0); k < end; k++ { b.chunks[k] = b.chunks[k + 1] }
 			b.chunks[end] = nil
-			b.chunks = resize(b.chunks, end)
+			resize(b.chunks, end)
 			b.r = 0
 		}
 	}
@@ -1528,7 +1528,7 @@ func (f *http2Framer) endWrite() (rerr error) {
 	// previously reserved for it. Abuse append.
 	length := len(f.wbuf) - http2frameHeaderLen
 	if length >= (1 << 24) { return http2ErrFrameTooLarge }
-	_ = resize(f.wbuf, 0)
+	_ = f.wbuf[:0]
 	push(_, byte(length >> 16), byte(length >> 8), byte(length))
 	if f.logWrites { f.logWrite() }
 	n, err := f.w.Write(f.wbuf)
@@ -2914,7 +2914,7 @@ func http2summarizeFrame(f http2Frame) (rs string) {
 	case *http2DataFrame:
 		data := fr.Data()
 		var maxLen = 256
-		if len(data) > maxLen { data = resize(data, maxLen) }
+		if len(data) > maxLen { resize(data, maxLen) }
 		fmt.Fprintf(&buf, " data=%q", data)
 		if len(fr.Data()) > maxLen {
 			fmt.Fprintf(&buf, " (%d bytes omitted)", len(fr.Data()) - maxLen)
@@ -2957,12 +2957,12 @@ http2goroutineSpace = "goroutine "
 
 func http2curGoroutineID() (rn uint64) {
 	b := []byte{:64}
-	b = resize(b, runtime.Stack(b, false))
+	resize(b, runtime.Stack(b, false))
 	// Parse the 4707 out of "goroutine 4707 ["
 	b = bytes.TrimPrefix(b, http2goroutineSpace)
 	i := bytes.IndexByte(b, ' ')
 	if i < 0 { panic(fmt.Sprintf("No space found in %q", b)) }
-	b = resize(b, i)
+	resize(b, i)
 	n, err := http2parseUintBytes(b, 10, 64)
 	if err != nil {
 		panic(fmt.Sprintf("Failed to parse goroutine ID out of %q: %v", b, err))
@@ -3351,7 +3351,7 @@ func (s *http2sorter) Less(i int32, j int32) (rok bool) {
 //
 // The returned slice is only valid until s used again or returned to its pool.
 func (s *http2sorter) Keys(h Header) (rbyte [][]byte) {
-	keys := resize(s.v, 0)
+	keys := s.v[:0]
 	for k := range h { push(keys, k) }
 	s.v = keys
 	sort.Sort(s)
@@ -6956,7 +6956,7 @@ func http2configureTransports(
 		err != nil { return nil, err }
 	if t1.TLSClientConfig == nil { t1.TLSClientConfig = &tls.Config{} }
 	if !http2strSliceContains(t1.TLSClientConfig.NextProtos, "h2") {
-		__pv1 := resize([][]byte{"h2"}, len([][]byte{"h2"}))
+		__pv1 := [][]byte{"h2"}
 		push(__pv1, t1.TLSClientConfig.NextProtos...)
 		t1.TLSClientConfig.NextProtos = __pv1
 	}
@@ -7487,7 +7487,7 @@ func (t *http2Transport) newTLSConfig(host string) (rconfig *tls.Config) {
 	cfg := &tls.Config{}
 	if t.TLSClientConfig != nil { *cfg = *t.TLSClientConfig.Clone() }
 	if !http2strSliceContains(cfg.NextProtos, http2NextProtoTLS) {
-		__pv2 := resize([][]byte{http2NextProtoTLS}, len([][]byte{http2NextProtoTLS}))
+		__pv2 := [][]byte{http2NextProtoTLS}
 		push(__pv2, cfg.NextProtos...)
 		cfg.NextProtos = __pv2
 	}
@@ -8354,7 +8354,7 @@ func (cc *http2ClientConn) writeHeaders(
 	first := true // first frame written (HEADERS is first, then CONTINUATION)
 	for len(hdrs) > 0 && cc.werr == nil {
 		chunk := hdrs
-		if len(chunk) > maxFrameSize { chunk = resize(chunk, maxFrameSize) }
+		if len(chunk) > maxFrameSize { resize(chunk, maxFrameSize) }
 		hdrs = hdrs[len(chunk):]
 		endHeaders := len(hdrs) == 0
 		if first {
@@ -9775,7 +9775,7 @@ func http2splitHeaderBlock(
 	first := true
 	for len(headerBlock) > 0 {
 		frag := headerBlock
-		if len(frag) > maxFrameSize { frag = resize(frag, maxFrameSize) }
+		if len(frag) > maxFrameSize { resize(frag, maxFrameSize) }
 		headerBlock = headerBlock[len(frag):]
 		if err := sink.writeHeaderBlock(ctx, frag, first, len(headerBlock) == 0);
 			err != nil { return err }
@@ -10164,7 +10164,7 @@ func (q *http2writeQueue) shift() (
 	// http2FrameWriteRequest, not bytes.
 	for k := int32(0); k + 1 < len(q.s); k++ { q.s[k] = q.s[k + 1] }
 	q.s[len(q.s) - 1] = http2FrameWriteRequest{}
-	q.s = resize(q.s, len(q.s) - 1)
+	resize(q.s, len(q.s) - 1)
 	return wr
 }
 
@@ -10196,7 +10196,7 @@ type http2writeQueuePool struct{ q []*http2writeQueue }
 // put inserts an unused writeQueue into the pool.
 func (p *http2writeQueuePool) put(q *http2writeQueue) {
 	for i := range q.s { q.s[i] = http2FrameWriteRequest{} }
-	q.s = resize(q.s, 0)
+	resize(q.s, 0)
 	push(p.q, q)
 }
 
@@ -10207,7 +10207,7 @@ func (p *http2writeQueuePool) get() (rhttp2writeQueue *http2writeQueue) {
 	x := ln - 1
 	q := p.q[x]
 	p.q[x] = nil
-	p.q = resize(p.q, x)
+	resize(p.q, x)
 	return q
 }
 

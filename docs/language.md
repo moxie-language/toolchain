@@ -268,9 +268,11 @@ The `...` token is valid in variadic parameter declarations
 `append` does not exist in any spelling - `push(s, v)` inserts elements and
 `push(s, xs)` inserts a whole slice, with no `...` at the call site, and it is a
 statement: `push` has no value, so `x := push(xs, v)` and `return push(xs, v)` do
-not compile. `resize(s, n)` is the one that returns a header; a map element is
-not addressable, so appending to one is three statements -
-`s := m[k]; push(s, v); m[k] = s`. And
+not compile. Two mutators do carry one, and both write the caller's header:
+`pop(s)` shortens the slice and returns the element it removed, and
+`resize(s, n)` returns the header it set - the same backing at a new length, no
+allocation and no copy. A map element is not addressable, so appending to one is
+three statements - `s := m[k]; push(s, v); m[k] = s`. And
 `a | b` concatenates slices. The name is not predeclared and
 the compiler carries no append code path: the internal alias it once lowered to
 (`__moxie_append`) is gone, so neither name resolves.

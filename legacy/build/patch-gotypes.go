@@ -622,14 +622,18 @@ func patchMoxieSliceBuiltins(dir string) {
 		}
 		switch t := under(args[0].typ).(type) {
 		case *Slice:
-			_ = t
-			x.mode = novalue
+			x.mode = value
+			x.typ = t.elem
 		default:
 			if isString(args[0].typ) {
-				x.mode = novalue
+				x.mode = value
+				x.typ = Typ[Byte]
 			} else {
 				check.errorf(args[0], InvalidCall, invalidOp+"first argument to pop must be a slice, got %s", args[0])
 			}
+		}
+		if check.recordTypes() && x.mode == value {
+			check.recordBuiltinType(call.Fun, makeSig(x.typ, args[0].typ))
 		}
 	case _Resize:
 		// resize(s, n) returns s with length n. The n argument is

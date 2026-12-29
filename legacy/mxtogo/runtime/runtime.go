@@ -80,8 +80,22 @@ func Pop[T any](s *[]T) T {
 	return v
 }
 
-// Resize sets the length without touching capacity.
-func Resize[T any](s []T, n int32) []T {
+// Resize sets the caller's header to length n and returns it. It never touches
+// capacity and never allocates: the result is a view of the same backing, which
+// is what makes it the mutator that both writes the variable and yields a value.
+func Resize[T any](s_ *[]T, n int32) []T {
+	s := *s_
+	if n < 0 || int(n) > cap(s) {
+		Fatal(errors.New("slice out of range"))
+	}
+	*s_ = s[:n]
+	return s[:n]
+}
+
+// ResizeTmp is resize for an argument that is not addressable (a call result, a
+// composite literal): there is no variable to write, so the view is returned and
+// nothing is rebound.
+func ResizeTmp[T any](s []T, n int32) []T {
 	if n < 0 || int(n) > cap(s) {
 		Fatal(errors.New("slice out of range"))
 	}
