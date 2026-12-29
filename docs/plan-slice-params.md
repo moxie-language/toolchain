@@ -185,6 +185,22 @@ settles the question this section used to leave open:
 - `select` was the one hand-emitted runtime call with non-text slice parameters
   (`chanSelect(recvbuf, states, ops)`); it passes the addresses now.
 
+Two paths the prototype has not been read against, both of them places where an
+argument is captured rather than passed:
+
+- **`defer`.** A deferred call evaluates its arguments at defer time, so for a
+  reference parameter it has to capture the ADDRESS and not a copy of the header.
+  mxtogo does, and the behaviour is pinned by `tests/mxtogo/cases/refparam_defer`
+  (`before 1`, then `deferred 2 9`). Stage4's defer machinery stores argument
+  values; whether it is reached through the same argument path as a direct call
+  has not been checked.
+- **The relocation is shallow.** `sliceRefStore` copies the backing array, so an
+  element that is itself a pointer into the callee's frame still dangles
+  afterwards. That is the same thing the language already forbids - never hand
+  the caller a pointer into your own frame - so the helper is not a new hole, but
+  it is not a deep relocation either, and the plan's "no relocation at return"
+  claim is about the header and the slab, not about an element graph.
+
 Measured on single-package programs: callee push visible (`param 1 4`), growth
 past capacity (`grow 9 16 8`), function-value ABI (`funcval 2 2`), map write
 (`map 7`), literal argument (`literal 3`), concatenation and reslice stored into
