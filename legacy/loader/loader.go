@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"regexp"
 	"crypto/sha512"
 	"errors"
 	"fmt"
@@ -579,6 +580,10 @@ func (p *Package) Check() error {
 		typeErrors = filterNoNewVarErrors(typeErrors)
 		typeErrors = filterStringByteMismatch(typeErrors)
 		typeErrors = filterUndefinedSliceAlloc(typeErrors)
+		// `f := ...` inside a function whose result is named f is shadowing, which the tree is
+		// written with (pkg/syntax does it in every parser method). The named result is not a
+		// redeclaration, so those messages are dropped; any other repeated name still reports.
+		typeErrors = dropNamedResultShadows(p.program.fset, p.Files, typeErrors)
 		if err != nil && len(typeErrors) == 0 {
 			err = nil
 		}
@@ -1232,4 +1237,107 @@ func terminates(s ast.Stmt) (ok bool) {
 		return v.Tok == token.BREAK || v.Tok == token.CONTINUE || v.Tok == token.GOTO
 	}
 	return false
+}
+
+
+// dropNamedResultShadows removes the redeclaration reports for names that are the enclosing
+// function's own named results.
+//
+// Moxie requires named results, so a body that begins `f := ...` shadows one every time a value is
+// built for a result. Go's scope rules make that legal - the result is in the function scope, the
+// body is a block inside it - and the tree is written that way, so reporting it would reject code
+// that compiles today while saying nothing about the shadowing the language intends to forbid.
+func dropNamedResultShadows(fset *token.FileSet, files []*ast.File, errs []error) []error {
+	type span struct {
+		from, to int
+		results  map[string]bool
+	}
+	byFile := map[string][]span{}
+	for _, f := range files {
+		name := fset.Position(f.Pos()).Filename
+		for _, decl := range f.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Type.Results == nil {
+				continue
+			}
+			results := map[string]bool{}
+			for _, field := range fn.Type.Results.List {
+				for _, id := range field.Names {
+					if id.Name != "_" {
+						results[id.Name] = true
+					}
+				}
+			}
+			if len(results) == 0 {
+				continue
+			}
+			byFile[name] = append(byFile[name], span{
+				from:    fset.Position(fn.Body.Pos()).Line,
+				to:      fset.Position(fn.Body.End()).Line,
+				results: results,
+			})
+		}
+	}
+	var out []error
+	for _, e := range errs {
+		msg := e.Error()
+		name, ok := repeatedName(msg)
+		if !ok {
+			out = append(out, e)
+			continue
+		}
+		file := ""
+		line := 0
+		if m := positionIn(msg); m != nil {
+			file = m[1]
+			line = atoi(m[2])
+		}
+		shadow := false
+		for _, sp := range byFile[file] {
+			if line < sp.from || line > sp.to {
+				continue
+			}
+			if sp.results[name] {
+				shadow = true
+				break
+			}
+		}
+		if !shadow {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// repeatedName extracts the name from a redeclaration message.
+func repeatedName(msg string) (name string, ok bool) {
+	const suffix = " already declared; use = to assign"
+	i := strings.Index(msg, suffix)
+	if i < 0 {
+		return "", false
+	}
+	head := msg[:i]
+	if j := strings.LastIndexAny(head, ": "); j >= 0 {
+		head = head[j+1:]
+	}
+	return strings.TrimSpace(head), head != ""
+}
+
+// positionIn finds the file, line and column a diagnostic names. The loader builds its errors
+// from fset.Position, so the position is text, not a token.Pos.
+var positionPattern = regexp.MustCompile(`^([^:]+):(\d+):(\d+): `)
+
+func positionIn(msg string) []string {
+	return positionPattern.FindStringSubmatch(msg)
+}
+
+// atoi converts a decimal field of a diagnostic, or 0.
+func atoi(s string) (n int) {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return n
+		}
+		n = n*10 + int(s[i]-'0')
+	}
+	return n
 }

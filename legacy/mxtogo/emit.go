@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/parser"
+	"go/printer"
 	"go/token"
 	"go/types"
 	"os"
@@ -1759,10 +1760,20 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	}
 
 	var buf bytes.Buffer
-	if err := format.Node(&buf, fset, node); err != nil {
+	// printer.SourcePos writes a //line directive wherever the emitted position stops following
+	// the source, which is the only accurate way to map the output: the emitter collapses
+	// one-line blocks, drops blank lines and expands declarations, so the emitted line numbers
+	// drift from the source by an amount that differs per function and per statement. A single
+	// directive per function (what mapSourceLines did) left everything after the first statement
+	// reporting a line that the drift decided - runtime.Caller said 73 for a call at 69.
+	cfg := printer.Config{
+		Mode:     printer.UseSpaces | printer.TabIndent | printer.SourcePos,
+		Tabwidth: 8,
+	}
+	if err := cfg.Fprint(&buf, fset, node); err != nil {
 		return err
 	}
-	out := mapSourceLines(fset, file, buf.Bytes())
+	out := buf.Bytes()
 	base := filepath.Base(fset.Position(file.Pos()).Filename)
 	// Go treats a _test.go file as test-only and leaves it out of the build; a
 	// Moxie _test.mx file is ordinary source that the test mode merges into the
