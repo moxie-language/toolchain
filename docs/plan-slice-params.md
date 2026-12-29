@@ -59,6 +59,30 @@ This is the half that cannot be faked: if the backing came from the callee's fra
 the value would have to travel through the codec at return, which is a different
 mechanism with a different cost.
 
+## Found in the first two attempts
+
+Both attempts were reverted; the tree builds and the fixtures pass as before.
+
+**Addressability.** `f(lit)` has to become `f(&t)` with a temporary, because Go forbids taking
+the address of a literal or a call result. That is solvable - the second attempt hoisted
+temporaries per statement and the simple case compiled and ran - but it makes the pass a
+statement-list rewrite, not a type rewrite.
+
+**Type information on synthesised nodes.** This is the wall. The emitter is type-directed
+everywhere: a map index converts its key to `string`, a comparison converts `len` to `int32`, a
+`fmt` argument gets wrapped in a Stringer. Those decisions read `info.TypeOf(node)`, and a node the
+pass synthesised - `(*m)`, `&x`, a temporary's ident - has no entry there, so the conversion is
+skipped and the emitted Go is wrong:
+
+	main.mx:7: cannot use moxierun.Lit("a") ([]byte) as string value in map index
+
+The slice/map-parameter change therefore requires either (a) an annotation on every synthesised
+node carrying the type it stands for, which every type-directed pass then consults, or (b) doing
+the conversion passes before the reference rewrite and freezing their decisions into the tree.
+(b) is smaller and is the recommended route: the conversion passes already run after the walk, so
+the order becomes conversions first, reference rewrite last, and a final build to confirm nothing
+downstream re-reads a type.
+
 ## Gates
 
 1. `tests/features/push/storeback` is rewritten to assert the opposite of what it
