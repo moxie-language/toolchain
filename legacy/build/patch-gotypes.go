@@ -1399,13 +1399,23 @@ func patchShortVarDeclPos(dir string) {
 			"\t\treturn\n"+
 			"\t}",
 		"\tif len(newVars) == 0 && !hasErr {\n"+
-			"\t\t// Moxie: a rewritten statement can have no position of its own while its names\n"+
-			"\t\t// still do.\n"+
-			"\t\tat := pos\n"+
-			"\t\tif !at.Pos().IsValid() && len(lhs) > 0 {\n"+
-			"\t\t\tat = lhs[0]\n"+
+			"\t\t// Moxie: every name on the left is reported, at its own position, so an editor\n"+
+			"\t\t// can mark each one. Go reports the statement once, which leaves the reader\n"+
+			"\t\t// working out which names it meant.\n"+
+			"\t\treported := false\n"+
+			"\t\tfor _, e := range lhs {\n"+
+			"\t\t\tif id, ok := e.(*ast.Ident); ok && id.Name != \"_\" {\n"+
+			"\t\t\t\tcheck.softErrorf(id, NoNewVar, \"%s already declared; use = to assign\", id.Name)\n"+
+			"\t\t\t\treported = true\n"+
+			"\t\t\t}\n"+
 			"\t\t}\n"+
-			"\t\tcheck.softErrorf(at, NoNewVar, \"no new variables on left side of :=\")\n"+
+			"\t\tif !reported {\n"+
+			"\t\t\tat := pos\n"+
+			"\t\t\tif !at.Pos().IsValid() && len(lhs) > 0 {\n"+
+			"\t\t\t\tat = lhs[0]\n"+
+			"\t\t\t}\n"+
+			"\t\t\tcheck.softErrorf(at, NoNewVar, \"no new variables on left side of :=\")\n"+
+			"\t\t}\n"+
 			"\t\treturn\n"+
 			"\t}")
 	mustWrite(f, src)
