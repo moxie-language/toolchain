@@ -58,6 +58,14 @@ public final class MoxieGotoDeclarationHandler implements GotoDeclarationHandler
             if (doc != null) {
                 int caretLine = doc.getLineNumber(at.getTextRange().getStartOffset()) + 1;
                 if (caretLine == sym.declLine()) {
+                    // On the declaration there is nowhere to jump, so what the user is asking for
+                    // is where this name is used. The search runs the compiler, which cannot be
+                    // started from a read action, so it is queued.
+                    final dev.moxie.ij.tool.MoxieSymbols.Sym target = sym;
+                    final String name = at.getText();
+                    final Project p = project;
+                    com.intellij.openapi.application.ApplicationManager.getApplication()
+                            .invokeLater(() -> dev.moxie.ij.index.MoxieUsages.showChooser(p, name, target));
                     return null;
                 }
             }
