@@ -151,7 +151,10 @@ mechanism with a different cost.
    (`tests/mxtogo/cases/refparam_iface`, `iface 1 5`) and a generic function's, which
    stays a value copy (`tests/features/push/generic_param`, `generic 0`). A method
    value, a method expression and a function-typed field agree too
-   (`tests/mxtogo/cases/refparam_methods`).
+   (`tests/mxtogo/cases/refparam_methods`). A method of a generic TYPE is a
+   reference parameter even though a generic function's is not: its parameter is
+   `[]E`, not a bare type parameter, and instantiation substitutes the receiver's
+   type argument on both sides (`refparam_generic_method`, `genericmethod 1 1`).
 6. **The two shared fixtures diverge on purpose.** `tests/features/push/storeback` and
    `push/closure` assert the old copy rule, because that is what stage4 still does. The
    transpiler reads `expect.mxtogo` beside them instead (documented in
