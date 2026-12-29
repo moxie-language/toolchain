@@ -106,37 +106,59 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         if (cached != null && cached.stamp == stamp) {
             return cached.diagnostics;
         }
-        // The checker is a compiler process and the pass that runs it holds a read action, so it
-        // blocks the editor for as long as it takes. It therefore runs only when typing has
-        // stopped.
-        //
-        // A pass is either the daemon reacting to an edit or the pass this class asked for after
-        // the quiet period. The first kind defers: it arms a timer and answers with the previous
-        // diagnostics, which describe text the user may since have changed. The second kind is
-        // marked ready by the timer before it asks for the restart, and that is the pass that
-        // runs the compiler.
-        // The document may have changed between the timer firing and this pass running: an edit
-        // in that window must not get a check it was never quiet for. The stamp armed with the
-        // timer is what decides it.
-        boolean ready = READY.remove(key) != null;
-        Long armedFor = PENDING.get(key);
-        if (ready && (armedFor == null || armedFor != stamp)) {
-            ready = false;
+        // The compiler is never run from here. This pass executes inside a read action, and a
+        // compiler process held under a read action blocks every write in the IDE: typing then
+        // queues behind the type check, which is how a 42-second freeze happened on a package
+        // with a cold cache. The pass arms a timer instead, and the timer runs the check on a
+        // pooled thread where no lock is held.
+        Alarm alarm = ALARMS.computeIfAbsent(key,
+                k -> new Alarm(Alarm.ThreadToUse.POOLED_THREAD, project));
+        alarm.cancelAllRequests();
+        alarm.addRequest(() -> {
+            com.intellij.openapi.application.ApplicationManager.getApplication()
+                    .executeOnPooledThread(() -> {
+                        runCheck(project, file);
+                        com.intellij.openapi.application.ApplicationManager.getApplication()
+                                .invokeLater(() -> {
+                                    if (!project.isDisposed()) {
+                                        com.intellij.codeInsight.daemon.DaemonCodeAnalyzer
+                                                .getInstance(project).restart();
+                                    }
+                                });
+                    });
+        }, QUIET_MS);
+        // Nothing is shown for text the checker has not seen: a diagnostic whose line numbers
+        // describe an earlier document points at the wrong thing.
+        return null;
+    }
+
+    /** Saves the file and runs the checker on a background thread, then caches the answer. */
+    private static void runCheck(@NotNull Project project, @NotNull PsiFile file) {
+        if (file.getVirtualFile() == null) {
+            return;
         }
-        if (!ready) {
-            PENDING.put(key, stamp);
-            Alarm alarm = ALARMS.computeIfAbsent(key,
-                    k -> new Alarm(Alarm.ThreadToUse.POOLED_THREAD, project));
-            alarm.cancelAllRequests();
-            alarm.addRequest(() -> {
-                READY.put(key, Boolean.TRUE);
-                com.intellij.codeInsight.daemon.DaemonCodeAnalyzer.getInstance(project).restart();
-            }, QUIET_MS);
-            // Nothing is shown for text the checker has not seen. The cached answer belongs to an
-            // earlier document, so its line numbers no longer describe what is on screen - and a
-            // squiggle in the wrong place is worse than one that arrives when typing stops.
-            return null;
+        final java.util.concurrent.atomic.AtomicBoolean saved =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        com.intellij.openapi.application.ApplicationManager.getApplication().invokeAndWait(() -> {
+            Document doc = PsiDocumentManager.getInstance(project).getDocument(file);
+            if (doc != null) {
+                com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveDocument(doc);
+            }
+            saved.set(true);
+        });
+        if (!saved.get()) {
+            return;
         }
+        long stamp = PsiDocumentManager.getInstance(project).getDocument(file) == null
+                ? -1
+                : PsiDocumentManager.getInstance(project).getDocument(file).getModificationStamp();
+        String key = file.getVirtualFile().getPath();
+        String dir = new java.io.File(key).getParent();
+        String binary = binary(project);
+        if (binary == null || dir == null) {
+            return;
+        }
+        List<Diag> out = new ArrayList<>();
         // A _test.mx file is not part of the package unless the check asks for it, so the
         // test's errors would never be reported. mxtogo is preferred for exactly this: it
         // has the -test switch.
@@ -161,7 +183,6 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         // tree nobody chose; an empty value reads as "unset" to the toolchain, which then uses
         // its own recorded root.
         command.withEnvironment("MOXIEROOT", moxieRoot(project));
-        List<Diag> out = new ArrayList<>();
         try {
             OSProcessHandler handler = new OSProcessHandler(command);
             StringBuilder text = new StringBuilder();
@@ -174,7 +195,7 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             handler.startNotify();
             if (!handler.waitFor(20000)) {
                 handler.destroyProcess();
-                return null;
+                return;
             }
             String output = text.toString();
             int exit = handler.getExitCode();
@@ -213,10 +234,9 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
                         "moxie check failed (exit " + exit + "): " + first));
             }
         } catch (Exception e) {
-            return null;
+            return;
         }
         CACHE.put(key, new Cached(stamp, out));
-        return out;
     }
 
     @Override
@@ -392,14 +412,6 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
 
     /** How long typing must stop before the compiler is asked anything. */
     private static final long QUIET_MS = 3000;
-
-    /** The document stamp each file's timer was armed for. */
-    private static final java.util.Map<String, Long> PENDING =
-            new java.util.concurrent.ConcurrentHashMap<>();
-
-    /** Files whose scheduled pass has arrived and may ask the compiler. */
-    private static final java.util.Map<String, Boolean> READY =
-            new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The re-check scheduled after the quiet period, per file. */
     private static final java.util.Map<String, Alarm> ALARMS =
