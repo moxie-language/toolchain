@@ -208,6 +208,26 @@ sites were load-bearing side effects, not duplicates (`rangeScope = fb.enterBloc
 `samePackage = ...`), and they are assignments now. `tests/mxtogo/cases/stdlib_text`'s
 expected float lines were stale against both the old and the new binary and were updated.
 
+## The package-variable hole the rule opens
+
+A package variable is immutable outside `init()`, and the emitter refuses a direct
+write (`checkGlobalWrites`). Passing one to a reference parameter is a write the
+checker cannot see, because the ABI is in the type and says nothing about what
+the callee does with the parameter.
+
+The obvious check - refuse a package-scope slice or map at a reference position -
+was implemented and measured, and it is not acceptable: it breaks
+`src/unicode/letter.mx`, where `_caseRangesTable` is handed to `to(UpperCase, r,
+_caseRangesTable)` three times. Those calls only read the table, and the cheap
+way to make them legal - pass `_caseRangesTable[:]`, since a subslice is a copy
+here - copies the whole case table once per rune. A per-file body analysis of the
+callee would let those through, but it cannot see a callee in another file or
+package, so it would be a check that the next intermediate helper defeats. The
+sound place for it is a whole-program pass over the loaded program, with the
+callee bodies available, and stage4 needs the same pass; that is a check to
+design, not to bolt onto the emitter. Until then the hole is known and stated:
+a callee may rebind a package variable it was handed by reference.
+
 ## Parameter writes in the tree
 
 `refParams` reports none by default; the seven sites a diagnostic found are all

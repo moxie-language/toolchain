@@ -89,6 +89,23 @@ func refParamType(t types.Type) bool {
 	return false
 }
 
+// refParamAt reports whether parameter i of sig is a reference parameter. A
+// variadic parameter is not (the call materialises the slice), and neither is
+// any parameter of a generic function (Go cannot convert *S to *[]E, so one ABI
+// at a declaration and another at an instantiated call site would not compile).
+func refParamAt(sig *types.Signature, i int) bool {
+	if sig == nil || i < 0 || i >= sig.Params().Len() {
+		return false
+	}
+	if sig.Variadic() && i == sig.Params().Len()-1 {
+		return false
+	}
+	if sig.TypeParams().Len() > 0 {
+		return false
+	}
+	return refParamType(sig.Params().At(i).Type())
+}
+
 // refPass rewrites one file: the parameter types first, so the ABI is in every
 // signature and function type, then every use and call site through the new
 // pointers. It runs after all the type-directed passes, because it synthesises
@@ -426,13 +443,7 @@ func (p *refPass) args(n *ast.CallExpr) {
 	}
 	params := sig.Params()
 	for i := range n.Args {
-		if params.Len() == 0 || i >= params.Len() {
-			continue
-		}
-		if sig.Variadic() && i >= params.Len()-1 {
-			continue
-		}
-		if !refParamType(params.At(i).Type()) {
+		if !refParamAt(sig, i) {
 			continue
 		}
 		n.Args[i] = p.refArg(n.Args[i], params.At(i).Type())
