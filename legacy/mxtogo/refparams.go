@@ -348,16 +348,29 @@ func (p *refPass) goStringExpr(x ast.Expr) bool {
 			return p.goString[tv]
 		}
 	case *ast.CallExpr:
-		// A text value that comes out of a call: the ones the emitter keeps as
-		// Go strings are String() and Error(), and by the time this runs the
-		// call may already have been rewritten, so the shape is the signal. The
-		// runtime's own text helpers return []byte.
-		if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "moxierun" {
-				return false
-			}
+		// The checker's answer decides when it has one. The shape below is a
+		// guess, and it guessed wrong for `b := []byte{:0:8}`, whose emitted
+		// right-hand side is a make(): a call, so the variable was recorded as a
+		// Go string, and a call site passing it took the temporary path - the
+		// callee grew the temporary and the caller's slice stayed empty.
+		if t := p.info.TypeOf(v); t != nil {
+			return isGoString(t)
 		}
-		return true
+		// A text value whose type is not recorded. Only two shapes are a Go
+		// string: a String() or Error() result, and a string() conversion. Every
+		// other call yields the byte form, and the old default - "any call that is
+		// not moxierun's" - read a slice allocation and a make() as Go strings,
+		// which marked the variable and sent its address through a temporary.
+		if sel, ok := v.Fun.(*ast.SelectorExpr); ok {
+			if sel.Sel.Name == "String" || sel.Sel.Name == "Error" {
+				return true
+			}
+			return false
+		}
+		if id, ok := v.Fun.(*ast.Ident); ok {
+			return id.Name == "string"
+		}
+		return false
 	}
 	return false
 }
