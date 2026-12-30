@@ -461,7 +461,7 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 			// encoding/asn1 reads the Moxie type-descriptor memory in
 			// typeinfo.mx; the Go target substitutes a reflect-backed
 			// implementation of the same identifiers.
-			if pkg.ImportPath == "encoding/asn1" && strings.HasSuffix(name, "/typeinfo.mx") {
+			if strings.HasSuffix(name, "/encoding/asn1/typeinfo.mx") {
 				continue
 			}
 			if err := emitFile(p.Fset, pkg.TypeInfo(), file, dir, targets, p.Target, emitted, natives, pkgStringers, pkgKeep, rewriteImport); err != nil {
