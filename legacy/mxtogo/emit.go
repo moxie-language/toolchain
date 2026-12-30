@@ -1905,7 +1905,7 @@ func (e *emitter) rewrite(c *astutil.Cursor) {
 		if e.customMapAssign(c, n) {
 			return
 		}
-		e.assign(n)
+		e.assign(c, n)
 
 	case *ast.IncDecStmt:
 		e.customMapIncDec(c, n)
@@ -1932,6 +1932,65 @@ func (e *emitter) rewrite(c *astutil.Cursor) {
 		}
 		e.methodExpr(n)
 	}
+}
+
+// tupleAssign converts the results of a multi-result call whose targets are
+// text. A function that returns a Go string - a String() or Error() result -
+// hands back a string wherever it is used, and only the single-value assignment
+// converted it.
+//
+// Only a statement in a plain block is rewritten: an init statement has no
+// slice to insert into and replacing the control statement with a block puts the
+// declared names out of the scope that uses them.
+func (e *emitter) tupleAssign(c *astutil.Cursor, n *ast.AssignStmt) {
+	if _, ok := c.Parent().(*ast.BlockStmt); !ok {
+		return
+	}
+	tup, ok := e.info.TypeOf(n.Rhs[0]).(*types.Tuple)
+	if !ok || tup.Len() != len(n.Lhs) {
+		return
+	}
+	need := false
+	for i := 0; i < tup.Len(); i++ {
+		if b, ok := tup.At(i).Type().Underlying().(*types.Basic); !ok || b.Kind() != types.String {
+			continue
+		}
+		if lt := e.info.TypeOf(n.Lhs[i]); lt != nil && isByteSlice(lt) {
+			need = true
+		}
+	}
+	if !need {
+		return
+	}
+	e.tupleSeq++
+	names := make([]ast.Expr, len(n.Lhs))
+	decls := make([]ast.Expr, len(n.Lhs))
+	for i := range n.Lhs {
+		name := fmt.Sprintf("__moxie_tup%d_%d", e.tupleSeq, i)
+		names[i] = ast.NewIdent(name)
+		decls[i] = ast.NewIdent(name)
+	}
+	c.InsertBefore(&ast.AssignStmt{Lhs: decls, Tok: token.DEFINE, Rhs: []ast.Expr{n.Rhs[0]}})
+	out := make([]ast.Expr, len(names))
+	for i := range names {
+		b, isBasic := tup.At(i).Type().Underlying().(*types.Basic)
+		lt := e.info.TypeOf(n.Lhs[i])
+		if isBasic && b.Kind() == types.String && lt != nil && isByteSlice(lt) {
+			name := fmt.Sprintf("__moxie_tupc%d_%d", e.tupleSeq, i)
+			c.InsertBefore(&ast.AssignStmt{
+				Lhs: []ast.Expr{ast.NewIdent(name)},
+				Tok: token.DEFINE,
+				Rhs: []ast.Expr{&ast.CallExpr{
+					Fun:  &ast.ArrayType{Elt: ast.NewIdent("byte")},
+					Args: []ast.Expr{names[i]},
+				}},
+			})
+			out[i] = ast.NewIdent(name)
+			continue
+		}
+		out[i] = names[i]
+	}
+	n.Rhs = out
 }
 
 // compositeText converts Go-string values in a struct literal to text where
@@ -2819,7 +2878,11 @@ func callFun(e ast.Expr) ast.Expr {
 
 // assign converts a text expression assigned to a named result that is kept as
 // a Go string, which is how Error and String are spelled.
-func (e *emitter) assign(n *ast.AssignStmt) {
+func (e *emitter) assign(c *astutil.Cursor, n *ast.AssignStmt) {
+	if len(n.Rhs) == 1 && len(n.Lhs) > 1 {
+		e.tupleAssign(c, n)
+		return
+	}
 	if len(n.Lhs) != 1 || len(n.Rhs) != 1 {
 		return
 	}

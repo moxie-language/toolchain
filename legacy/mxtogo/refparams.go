@@ -941,6 +941,43 @@ func (p *refPass) lookupFunc(pkg *types.Package, name string) *types.Func {
 	return fn
 }
 
+// declaredMethod returns the signature a method was declared with, before any
+// instantiation. The object the type checker hands back at a call site through a
+// field or a promoted method is already instantiated, so its type parameters read
+// as their arguments; the declaration is what the emitted function was written
+// with, and the ABI has to be decided there or the two sides disagree.
+func declaredMethod(fn *types.Func) *types.Signature {
+	sig, _ := fn.Type().(*types.Signature)
+	if sig == nil || sig.Recv() == nil || fn.Pkg() == nil {
+		return sig
+	}
+	t := sig.Recv().Type()
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	n, ok := t.(*types.Named)
+	if !ok || n.Obj() == nil || n.Obj().Pkg() == nil {
+		return sig
+	}
+	tn, ok := n.Obj().Pkg().Scope().Lookup(n.Obj().Name()).(*types.TypeName)
+	if !ok {
+		return sig
+	}
+	decl, ok := tn.Type().(*types.Named)
+	if !ok {
+		return sig
+	}
+	ms := types.NewMethodSet(types.NewPointer(decl))
+	for i := 0; i < ms.Len(); i++ {
+		if m, ok := ms.At(i).Obj().(*types.Func); ok && m.Name() == fn.Name() {
+			if ds, ok := m.Type().(*types.Signature); ok {
+				return ds
+			}
+		}
+	}
+	return sig
+}
+
 // calleeSig returns the signature whose parameter positions decide which
 // arguments are passed by address.
 //
@@ -975,6 +1012,26 @@ func (p *refPass) calleeSig(fn *types.Func, fun ast.Expr) (*types.Signature, []s
 	return sigOf(fn.Type()), nil, true
 }
 
+// declSigOf returns the callee's declared signature, used only to decide which
+// arguments are references: the emitted declaration says whether it has a
+// pointer, and the instantiated signature is what the conversion is spelled with.
+func (p *refPass) declSigOf(n *ast.CallExpr) *types.Signature {
+	switch f := callFun(n.Fun).(type) {
+	case *ast.Ident:
+		if fn, ok := p.info.ObjectOf(f).(*types.Func); ok {
+			return declaredMethod(fn)
+		}
+		if fn := p.lookupFunc(p.pkg, f.Name); fn != nil {
+			return declaredMethod(fn)
+		}
+	case *ast.SelectorExpr:
+		if fn, ok := p.info.ObjectOf(f.Sel).(*types.Func); ok {
+			return declaredMethod(fn)
+		}
+	}
+	return nil
+}
+
 // args gives every argument at a reference position the pointer the callee
 // expects.
 func (p *refPass) args(n *ast.CallExpr) {
@@ -982,7 +1039,11 @@ func (p *refPass) args(n *ast.CallExpr) {
 	if !ok || (sig == nil && table == nil) {
 		return
 	}
+	decl := p.declSigOf(n)
 	at := func(i int) bool {
+		if decl != nil {
+			return refParamAt(decl, i)
+		}
 		if sig != nil {
 			return refParamAt(sig, i)
 		}
@@ -1002,6 +1063,37 @@ func (p *refPass) args(n *ast.CallExpr) {
 	}
 	for i := range n.Args {
 		if !at(i) {
+			// A parameter declared with a type parameter keeps Go's value ABI,
+			// and the instantiation with text is a Go string: the call converts
+			// rather than taking an address the declaration does not have.
+			isTP := false
+			if decl != nil && i < decl.Params().Len() {
+				if _, tp := decl.Params().At(i).Type().(*types.TypeParam); tp {
+					isTP = true
+				}
+			} else if sig != nil && i < sig.Params().Len() {
+				if _, tp := sig.Params().At(i).Type().(*types.TypeParam); tp {
+					isTP = true
+				}
+			}
+			// A callee this pass cannot see the declaration of reports the
+			// instantiated parameter, which is a Go string when text was the
+			// argument: the same conversion applies.
+			isGoStr := false
+			if !isTP && sig != nil && i < sig.Params().Len() {
+				if b, ok := sig.Params().At(i).Type().Underlying().(*types.Basic); ok && b.Kind() == types.String {
+					isGoStr = true
+				}
+			}
+			if isTP || isGoStr {
+				at2 := p.argType(n.Args[i])
+				if at2 == nil {
+					at2 = p.info.TypeOf(n.Args[i])
+				}
+				if at2 == nil || isByteSlice(at2) {
+					n.Args[i] = &ast.CallExpr{Fun: ast.NewIdent("string"), Args: []ast.Expr{n.Args[i]}}
+				}
+			}
 			continue
 		}
 		n.Args[i] = p.refArg(n.Args[i], pt(i), text(i))
