@@ -976,11 +976,21 @@ func Reslice3[T any](s []T, lo, hi, max int32) []T {
 	return out
 }
 
-// TypeOf is Moxie's unsafe.TypeOf: the type descriptor of x as a pointer-sized
-// token. The token is the reflect.Type's data word, so two values of the same
-// static type give the same pointer and two different types give different ones,
-// which is the whole contract the language gives it.
+// rawType is the descriptor shape the runtime package's RawType has: one field
+// holding the reflect.Type. A caller converts the pointer to *runtime.RawType and
+// reads Kind through it, so the layout is the contract, and one descriptor per
+// type keeps pointer identity meaningful where the language compares two.
+type rawType struct{ t reflect.Type }
+
+var rawTypes = map[reflect.Type]unsafe.Pointer{}
+
+// TypeOf is Moxie's unsafe.TypeOf: the type descriptor of x.
 func TypeOf[T any](x T) unsafe.Pointer {
-	var t reflect.Type = reflect.TypeOf(x)
-	return (*[2]unsafe.Pointer)(unsafe.Pointer(&t))[1]
+	t := reflect.TypeOf(x)
+	if p, ok := rawTypes[t]; ok {
+		return p
+	}
+	p := unsafe.Pointer(&rawType{t: t})
+	rawTypes[t] = p
+	return p
 }
