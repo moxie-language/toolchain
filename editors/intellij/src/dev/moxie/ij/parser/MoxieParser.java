@@ -645,6 +645,18 @@ public final class MoxieParser implements PsiParser {
     }
 
     /** True when an identifier here is a declared name with a type after it. */
+
+    /** True when the next significant token after the cursor is the given one. */
+    private boolean nextIs(PsiBuilder b, IElementType want) {
+        for (int i = 1; i < 64; i++) {
+            IElementType t = b.rawLookup(i);
+            if (t == null) return false;
+            if (t == com.intellij.psi.TokenType.WHITE_SPACE) continue;
+            return t == want;
+        }
+        return false;
+    }
+
     private boolean nameThenType(PsiBuilder b) {
         if (b.getTokenType() != IDENTIFIER) {
             return false;
@@ -862,6 +874,21 @@ public final class MoxieParser implements PsiParser {
                     parseType(b);
                 }
                 if (b.getTokenType() == STRING_LITERAL) b.advanceLexer();
+                f.done(FIELD);
+                if (b.getTokenType() == SEMI) b.advanceLexer();
+                continue;
+            }
+            // An interface method is a name, a parameter list and a result list:
+            // `Unmarshal(b []byte) (err error)`. Decided before the heuristics,
+            // because `nameThenType` reads the `(` after the name as the start of a
+            // type and the whole signature then parses as one parenthesised type -
+            // the name landed under a RESULT and its parameters under a TYPE_EXPR.
+            if (b.getTokenType() == IDENTIFIER && nextIs(b, LPAREN)) {
+                PsiBuilder.Marker n = b.mark();
+                b.advanceLexer();
+                n.done(NAME_DECL);
+                parseParams(b);
+                parseResults(b);
                 f.done(FIELD);
                 if (b.getTokenType() == SEMI) b.advanceLexer();
                 continue;

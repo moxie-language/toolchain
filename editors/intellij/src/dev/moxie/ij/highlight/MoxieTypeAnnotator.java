@@ -60,6 +60,71 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         });
     }
 
+    /**
+     * True when the text before the offset is inside a comment.
+     *
+     * <p>A comment mentioning a name looks like a use of it: the doc line above
+     * an interface method names `json.Unmarshaler`, and the annotator was
+     * colouring that word inside the comment while the method's own name stayed
+     * plain. The lexer decides what a comment covers; this asks the text, because
+     * a name the annotator can see as an identifier is a name a comment already
+     * ended before, and only the text knows where.
+     */
+    private static boolean inComment(PsiFile file, int offset) {
+        CharSequence doc = textOf(file);
+        if (doc == null) return false;
+        int lineStart = offset;
+        while (lineStart > 0 && doc.charAt(lineStart - 1) != '\n') lineStart--;
+        boolean string = false;
+        boolean block = false;
+        for (int i = lineStart; i + 1 < offset; i++) {
+            char c = doc.charAt(i);
+            char n = doc.charAt(i + 1);
+            if (block) {
+                if (c == '*' && n == '/') {
+                    block = false;
+                    i++;
+                }
+                continue;
+            }
+            if (string) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    string = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                string = true;
+            } else if (c == '/' && n == '/') {
+                return true;
+            }
+        }
+        // A block comment that opened on an earlier line and has not closed.
+        int from = 0;
+        while (from + 1 < offset) {
+            int open = -1;
+            for (int i = from; i + 1 < offset; i++) {
+                if (doc.charAt(i) == '/' && doc.charAt(i + 1) == '*') {
+                    open = i;
+                    break;
+                }
+            }
+            if (open < 0) break;
+            int close = -1;
+            for (int i = open + 2; i + 1 < offset; i++) {
+                if (doc.charAt(i) == '*' && doc.charAt(i + 1) == '/') {
+                    close = i;
+                    break;
+                }
+            }
+            if (close < 0) return true;
+            from = close + 2;
+        }
+        return false;
+    }
+
     /** The directory that is the file's package, cached per file. */
     private static String dirOf(PsiFile file) {
         return CachedValuesManager.getCachedValue(file, PACKAGE_DIR, () ->
@@ -235,6 +300,9 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         if (text.isEmpty() || MoxieSyntaxHighlighter.isBuiltin(text)) {
             return null;
         }
+        if (inComment(file, element.getTextRange().getStartOffset())) {
+            return null;
+        }
         // A type reached through a package qualifier is gold before anything else looks at
         // it: `fmt.Stringer` sits in a type expression like its unqualified neighbour, and
         // the guards below are written for field and key positions.
@@ -255,21 +323,32 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 break;
             }
         }
+        // A declaration's own name is never a use, and it is decided before the
+        // call rule: an interface method's name is followed by its parameter list,
+        // so `Unmarshal(b []byte)` was read as a call to a package function named
+        // Unmarshal while its neighbours stayed plain. A field's own name is plain
+        // for the same reason - without this, `F` in `F, E, W, I, D, T LevelPrinter`
+        // resolved to the TYPE `F` and drew as a type while the five names beside it
+        // stayed plain.
+        PsiElement owner = element.getParent();
+        if (owner != null && owner.getNode() != null
+                && owner.getNode().getElementType() == MoxieElementTypes.NAME_DECL
+                && owner.getParent() != null && owner.getParent().getNode() != null) {
+            IElementType ownerType = owner.getParent().getNode().getElementType();
+            if (ownerType == MoxieElementTypes.FIELD) {
+                return null;
+            }
+            // A method declared with a receiver is a real function and keeps its
+            // colour; this is about names that introduce storage or a signature.
+            if (ownerType == MoxieElementTypes.FUNC_DECL) {
+                return MoxieSyntaxHighlighter.FUNCTION;
+            }
+        }
         // A called name is a function whatever the receiver's type is: `t.Error(` is a
         // method of a parameter whose type lives in another package, and no field table
         // covers it.
         if (isCall(element)) {
             return MoxieSyntaxHighlighter.FUNCTION;
-        }
-        // A field's own name is plain. Without this, `F` in
-        // `F, E, W, I, D, T LevelPrinter` resolved to the TYPE `F` and drew as a type
-        // while the five names beside it stayed plain.
-        PsiElement fieldName = element.getParent();
-        if (fieldName != null && fieldName.getNode() != null
-                && fieldName.getNode().getElementType() == MoxieElementTypes.NAME_DECL
-                && fieldName.getParent() != null && fieldName.getParent().getNode() != null
-                && fieldName.getParent().getNode().getElementType() == MoxieElementTypes.FIELD) {
-            return null;
         }
         // A key in a composite literal (`F: l.F.Chk`) or a label is a name, not a
         // function or a type: the colon decides it, before any other rule. The
