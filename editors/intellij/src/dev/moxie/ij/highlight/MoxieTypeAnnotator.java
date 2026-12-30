@@ -313,13 +313,16 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                 case FUNC:
                     return MoxieSyntaxHighlighter.FUNCTION;
                 case BINDING:
-                    // A package-scope binding is plain, except where it is CALLED: a
-                    // binding whose value is a function (`msgCol = fmt.Sprint`) is a
+                    // A binding whose value is a function (`msgCol = fmt.Sprint`) is a
                     // function at its call sites.
                     if (isCall(element)) {
                         return MoxieSyntaxHighlighter.FUNCTION;
                     }
-                    return null;
+                    // Moxie has no mutable package state: a package-level name cannot
+                    // be written after init, so it is a constant whatever its
+                    // declaration says, and it takes the constant colour that Go
+                    // reserves for `const`.
+                    return MoxieSyntaxHighlighter.CONSTANT;
             }
         }
         // A qualifier is a name, never a type: `time` in `time.Time` sits inside a
@@ -338,6 +341,11 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             // A package name is plain: it is a name like any other global, and the Go
             // scheme's choice to draw it as a type is not a reason to.
             return null;
+        }
+        if (isPackageBinding(element, file)) {
+            // The declaration of a package-level name, and any use the resolver did
+            // not resolve: a constant, for the same reason as the BINDING case.
+            return MoxieSyntaxHighlighter.CONSTANT;
         }
         if (isScopedReference(element, text)) {
             return MoxieSyntaxHighlighter.PARAMETER;
@@ -597,6 +605,20 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             for (PsiElement decl : PsiTreeUtil.findChildrenOfType(file, PsiElement.class)) {
                 if (decl.getNode() == null) continue;
                 if (decl.getNode().getElementType() != MoxieElementTypes.VALUE_SPEC) continue;
+                // File scope only: a `var x` inside a body is a local, and Moxie's
+                // immutability rule is about the package, not the frame.
+                boolean local = false;
+                for (PsiElement up = decl.getParent(); up != null; up = up.getParent()) {
+                    if (up.getNode() == null) break;
+                    IElementType t = up.getNode().getElementType();
+                    if (t == MoxieElementTypes.BLOCK || t == MoxieElementTypes.FUNC_DECL
+                            || t == MoxieElementTypes.FUNC_LIT) {
+                        local = true;
+                        break;
+                    }
+                    if (up instanceof PsiFile) break;
+                }
+                if (local) continue;
                 PsiElement child = decl.getFirstChild();
                 while (child != null) {
                     if (child.getNode() != null
