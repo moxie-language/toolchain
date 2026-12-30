@@ -348,18 +348,24 @@ func ConcatN(segs_ *[][]byte) []byte {
 	return out
 }
 
-// BytesEqual is slice equality by content.
-func BytesEqual(a_, b_ *[]byte) bool {
-	a := *a_
-	b := *b_
-	return bytes.Equal(a, b)
+// BytesEqual is slice equality by content. The operands are values: a
+// comparison is an expression, and requiring an address for one meant the
+// emitter had to materialise a temporary for a subslice before the guard that
+// makes the subslice safe was evaluated - `HasPrefix` panicked on a short string
+// because `s[:len(prefix)]` was built above the length check.
+func BytesEqual(a_, b_ []byte) bool {
+	return bytes.Equal(a_, b_)
+}
+
+// BytesNotEqual is the same comparison, negated, for the literal path that emits
+// it by name.
+func BytesNotEqual(a_, b_ []byte) bool {
+	return !bytes.Equal(a_, b_)
 }
 
 // BytesLess is the lexicographic comparison used by byte switches.
-func BytesLess(a_, b_ *[]byte) bool {
-	a := *a_
-	b := *b_
-	return bytes.Compare(a, b) < 0
+func BytesLess(a_, b_ []byte) bool {
+	return bytes.Compare(a_, b_) < 0
 }
 
 // Clone is the domain-boundary copy: a value sent on a channel or passed to

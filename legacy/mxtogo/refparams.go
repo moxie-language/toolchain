@@ -1109,6 +1109,15 @@ func (p *refPass) args(n *ast.CallExpr) {
 		return table[i]
 	}
 	for i := range n.Args {
+		// The byte comparisons take their operands by value: they are
+		// expressions, and an address would materialise a temporary for a
+		// subslice before the guard that makes it safe has run.
+		if sel, ok := callFun(n.Fun).(*ast.SelectorExpr); ok {
+			switch sel.Sel.Name {
+			case "BytesEqual", "BytesNotEqual", "BytesLess":
+				continue
+			}
+		}
 		if !at(i) {
 			// The parameter is not a reference, so the emitted declaration kept
 			// its value ABI. When the instantiation is text that value is a Go
