@@ -1076,34 +1076,13 @@ func (p *refPass) args(n *ast.CallExpr) {
 	}
 	for i := range n.Args {
 		if !at(i) {
-			// A parameter declared with a type parameter keeps Go's value ABI,
-			// and the instantiation with text is a Go string: the call converts
-			// rather than taking an address the declaration does not have.
-			isTP := false
-			if decl != nil && i < decl.Params().Len() {
-				if _, tp := decl.Params().At(i).Type().(*types.TypeParam); tp {
-					isTP = true
-				}
-			} else if sig != nil && i < sig.Params().Len() {
-				if _, tp := sig.Params().At(i).Type().(*types.TypeParam); tp {
-					isTP = true
-				}
-			}
-			// A callee this pass cannot see the declaration of reports the
-			// instantiated parameter, which is a Go string when text was the
-			// argument: the same conversion applies.
-			isGoStr := false
-			if !isTP && sig != nil && i < sig.Params().Len() {
+			// The parameter is not a reference, so the emitted declaration kept
+			// its value ABI. When the instantiation is text that value is a Go
+			// string, whatever the declaration spells and whatever the argument's
+			// recorded type is: string(x) is a no-op when x already is one, and a
+			// byte view of a text value needs exactly that conversion.
+			if sig != nil && i < sig.Params().Len() {
 				if b, ok := sig.Params().At(i).Type().Underlying().(*types.Basic); ok && b.Kind() == types.String {
-					isGoStr = true
-				}
-			}
-			if isTP || isGoStr {
-				at2 := p.argType(n.Args[i])
-				if at2 == nil {
-					at2 = p.info.TypeOf(n.Args[i])
-				}
-				if at2 == nil || isByteSlice(at2) {
 					n.Args[i] = &ast.CallExpr{Fun: ast.NewIdent("string"), Args: []ast.Expr{n.Args[i]}}
 				}
 			}

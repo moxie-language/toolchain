@@ -1943,7 +1943,11 @@ func (e *emitter) rewrite(c *astutil.Cursor) {
 // slice to insert into and replacing the control statement with a block puts the
 // declared names out of the scope that uses them.
 func (e *emitter) tupleAssign(c *astutil.Cursor, n *ast.AssignStmt) {
-	if _, ok := c.Parent().(*ast.BlockStmt); !ok {
+	switch c.Parent().(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+	default:
+		// An init statement has no slice to insert into, and a block replacement
+		// would put the declared names out of the scope that uses them.
 		return
 	}
 	tup, ok := e.info.TypeOf(n.Rhs[0]).(*types.Tuple)
