@@ -385,9 +385,8 @@ func (p *refPass) sweep(body *ast.BlockStmt) {
 // rewrites their uses in the condition and body. Hoisting the init into the
 // enclosing block moves those names into a wider scope, where a sibling
 // `if x := f(); ...` would otherwise be a redeclaration of x.
-func (p *refPass) renameInit(s *ast.IfStmt) {
-	as, ok := s.Init.(*ast.AssignStmt)
-	if !ok || as.Tok != token.DEFINE {
+func (p *refPass) renameInit(s ast.Stmt, as *ast.AssignStmt) {
+	if as == nil || as.Tok != token.DEFINE {
 		return
 	}
 	renames := map[string]string{}
@@ -429,10 +428,21 @@ func (p *refPass) renameInit(s *ast.IfStmt) {
 			return true
 		})
 	}
-	rename(s.Cond)
-	rename(s.Body)
-	if s.Else != nil {
-		rename(s.Else)
+	switch v := s.(type) {
+	case *ast.IfStmt:
+		rename(v.Cond)
+		rename(v.Body)
+		if v.Else != nil {
+			rename(v.Else)
+		}
+	case *ast.SwitchStmt:
+		if v.Tag != nil {
+			rename(v.Tag)
+		}
+		rename(v.Body)
+	case *ast.TypeSwitchStmt:
+		rename(v.Assign)
+		rename(v.Body)
 	}
 }
 
@@ -502,7 +512,15 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 		pre := p.clauseTemps(s.Body)
 		s.Body.List = p.stmts(s.Body.List)
 		rest := p.statement(st)
-		if len(pre) > 0 && s.Init != nil {
+		if s.Init != nil {
+			// Hoisted whether or not a clause temp was needed: an init is a
+			// statement, and its call arguments need the same rewriting that
+			// leaving it in place would skip.
+			if as, ok := s.Init.(*ast.AssignStmt); ok {
+				p.renameInit(st, as)
+			}
+			pre = append(pre, p.statement(s.Init)...)
+			// statement returns the temporaries a value needs, not the assignment.
 			pre = append(pre, s.Init)
 			s.Init = nil
 		}
@@ -512,7 +530,11 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 		pre := p.clauseTemps(s.Body)
 		s.Body.List = p.stmts(s.Body.List)
 		rest := p.statement(st)
-		if len(pre) > 0 && s.Init != nil {
+		if s.Init != nil {
+			if as, ok := s.Init.(*ast.AssignStmt); ok {
+				p.renameInit(st, as)
+			}
+			pre = append(pre, p.statement(s.Init)...)
 			pre = append(pre, s.Init)
 			s.Init = nil
 		}
@@ -606,7 +628,11 @@ func (p *refPass) statement(st ast.Stmt) []ast.Stmt {
 			// The init's names are local to the if; make them unique before any
 			// temporary copies them, so hoisting it into the enclosing block
 			// cannot collide with a sibling `if x := ...`.
-			p.renameInit(s)
+			if ifs, ok := st.(*ast.IfStmt); ok {
+				if as, ok := ifs.Init.(*ast.AssignStmt); ok {
+					p.renameInit(st, as)
+				}
+			}
 			pre = append(pre, p.statement(s.Init)...)
 		}
 		terms := andTerms(s.Cond)
@@ -983,6 +1009,38 @@ func (p *refPass) args(n *ast.CallExpr) {
 }
 
 func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
+	// An argument this pass already converted is in the callee's ABI: a
+	// temporary's address, or the byte view of one. Converting it again declared
+	// a temporary whose initialiser was that address.
+	if u, ok := a.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		if id, ok := u.X.(*ast.Ident); ok && strings.HasPrefix(id.Name, "__moxie_ref") {
+			return a
+		}
+	}
+	if c, ok := a.(*ast.CallExpr); ok && len(c.Args) == 1 {
+		// Only a conversion, not a call whose argument happens to be a
+		// temporary's address: the result of an ordinary call still needs one.
+		_, isConv := c.Fun.(*ast.ArrayType)
+		if u, ok := c.Args[0].(*ast.UnaryExpr); ok && isConv && u.Op == token.AND {
+			if id, ok := u.X.(*ast.Ident); ok && strings.HasPrefix(id.Name, "__moxie_ref") {
+				return a
+			}
+		}
+	}
+	// A map Go cannot key is emitted as *moxierun.Map[K, V], which is already the
+	// pointer the parameter declaration is: taking its address would be one
+	// indirection too many.
+	if t != nil {
+		if _, custom := customMap(t); custom {
+			// A variable already holds the runtime map; anything else (a nil, a
+			// literal, a conversion) is spelled in the source type and needs the
+			// runtime one.
+			if _, isID := a.(*ast.Ident); isID {
+				return a
+			}
+			return &ast.CallExpr{Fun: rewriteTypeExpr(p.e.typeExprIn(t, false)), Args: []ast.Expr{a}}
+		}
+	}
 	var ptr ast.Expr
 	var val types.Type
 	// (*x) is the value a reference parameter stands for, so the pointer the
@@ -1020,9 +1078,13 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 				// no-op, and skipping it when the type is unknown leaves the
 				// pointer in a named type the callee cannot take.
 				vt := p.info.TypeOf(id)
-				if t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))) {
+				if text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t)))) {
+					ct := t
+					if text != "" {
+						ct = types.NewSlice(types.Typ[types.Byte])
+					}
 					return &ast.CallExpr{
-						Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(t, false))},
+						Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(ct, false))},
 						Args: []ast.Expr{id},
 					}
 				}
@@ -1189,9 +1251,13 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 			// its underlying are one type in Moxie, and Go needs the pointer
 			// converted.
 			vt := p.info.TypeOf(id)
-			if t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))) {
+			if text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t)))) {
+				ct := t
+				if text != "" {
+					ct = types.NewSlice(types.Typ[types.Byte])
+				}
 				return &ast.CallExpr{
-					Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(t, false))},
+					Fun:  &ast.StarExpr{X: rewriteTypeExpr(p.e.typeExprIn(ct, false))},
 					Args: []ast.Expr{ptr},
 				}
 			}

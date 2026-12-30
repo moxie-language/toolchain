@@ -4,7 +4,77 @@ package binary
 
 import gobin "encoding/binary"
 
-type ByteOrder interface {
+// ByteOrder is the byte order a caller selects: a small integer, so the value
+// crossing the boundary needs no interface. A Go interface whose methods spell a
+// slice parameter as []byte can never be satisfied by the Moxie one, which takes
+// the caller's header, so the order travels as its integer value and the shim
+// picks the implementation from it.
+type ByteOrder int32
+
+const (
+	orderLittle ByteOrder = iota
+	orderBig
+	orderNative
+)
+
+// nativeLE decides the native order by writing a word, the way the Moxie package
+// does at build time.
+var nativeLE = func() bool {
+	var b [2]byte
+	gobin.NativeEndian.PutUint16(b[:], 1)
+	return b[0] == 1
+}()
+
+func (o ByteOrder) impl() orderImpl {
+	switch o {
+	case orderBig:
+		return be
+	case orderNative:
+		if nativeLE {
+			return le
+		}
+		return be
+	}
+	return le
+}
+
+func (o ByteOrder) Uint16(b_ *[]byte) uint16              { return o.impl().Uint16(b_) }
+func (o ByteOrder) Uint32(b_ *[]byte) uint32              { return o.impl().Uint32(b_) }
+func (o ByteOrder) Uint64(b_ *[]byte) uint64              { return o.impl().Uint64(b_) }
+func (o ByteOrder) Uint16At(b_ *[]byte, off int32) uint16 { return o.impl().Uint16At(b_, off) }
+func (o ByteOrder) Uint32At(b_ *[]byte, off int32) uint32 { return o.impl().Uint32At(b_, off) }
+func (o ByteOrder) Uint64At(b_ *[]byte, off int32) uint64 { return o.impl().Uint64At(b_, off) }
+func (o ByteOrder) PutUint16(b_ *[]byte, v uint16)        { o.impl().PutUint16(b_, v) }
+func (o ByteOrder) PutUint32(b_ *[]byte, v uint32)        { o.impl().PutUint32(b_, v) }
+func (o ByteOrder) PutUint64(b_ *[]byte, v uint64)        { o.impl().PutUint64(b_, v) }
+func (o ByteOrder) PutUint16At(b_ *[]byte, off int32, v uint16) { o.impl().PutUint16At(b_, off, v) }
+func (o ByteOrder) PutUint32At(b_ *[]byte, off int32, v uint32) { o.impl().PutUint32At(b_, off, v) }
+func (o ByteOrder) PutUint64At(b_ *[]byte, off int32, v uint64) { o.impl().PutUint64At(b_, off, v) }
+func (o ByteOrder) String() string                              { return o.impl().String() }
+
+func (o ByteOrder) AppendUint16(b_ *[]byte, v uint16) []byte {
+	if o != orderLittle && (o == orderBig || !nativeLE) {
+		return gobin.BigEndian.AppendUint16(*b_, v)
+	}
+	return gobin.LittleEndian.AppendUint16(*b_, v)
+}
+
+func (o ByteOrder) AppendUint32(b_ *[]byte, v uint32) []byte {
+	if o != orderLittle && (o == orderBig || !nativeLE) {
+		return gobin.BigEndian.AppendUint32(*b_, v)
+	}
+	return gobin.LittleEndian.AppendUint32(*b_, v)
+}
+
+func (o ByteOrder) AppendUint64(b_ *[]byte, v uint64) []byte {
+	if o != orderLittle && (o == orderBig || !nativeLE) {
+		return gobin.BigEndian.AppendUint64(*b_, v)
+	}
+	return gobin.LittleEndian.AppendUint64(*b_, v)
+}
+
+// orderImpl is the method set both concrete orders carry.
+type orderImpl interface {
 	Uint16(*[]byte) uint16
 	Uint32(*[]byte) uint32
 	Uint64(*[]byte) uint64
@@ -22,7 +92,7 @@ type ByteOrder interface {
 
 type littleEndian struct{}
 
-func LittleEndian() *littleEndian { return le }
+func LittleEndian() ByteOrder { return orderLittle }
 
 var le = &littleEndian{}
 
@@ -60,7 +130,7 @@ func (*littleEndian) String() string { return "LittleEndian" }
 
 type bigEndian struct{}
 
-func BigEndian() *bigEndian { return be }
+func BigEndian() ByteOrder { return orderBig }
 
 var be = &bigEndian{}
 

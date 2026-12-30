@@ -263,8 +263,17 @@ func (a readerAdapter) Read(p []byte) (int, error) {
 
 // BinaryReadAs is binary.Read without a type descriptor: the pointer carries
 // the type.
-func BinaryReadAs[T any](r byteReader, order binary.ByteOrder, p *T) error {
-	return binary.Read(readerAdapter{r}, order, p)
+func BinaryReadAs[T any](r byteReader, order int32, p *T) error {
+	// The order crosses the boundary as an integer: a Moxie interface cannot have
+	// the same method types as a Go one, so the shim picks Go's own from the tag.
+	o := binary.ByteOrder(binary.LittleEndian)
+	switch order {
+	case 1:
+		o = binary.BigEndian
+	case 2:
+		o = binary.NativeEndian
+	}
+	return binary.Read(readerAdapter{r}, o, p)
 }
 
 // Assert is a Moxie type assertion. A value whose interface methods are
@@ -965,4 +974,13 @@ func Reslice3[T any](s []T, lo, hi, max int32) []T {
 	out := make([]T, hi-lo, max-lo)
 	copy(out, s[lo:hi])
 	return out
+}
+
+// TypeOf is Moxie's unsafe.TypeOf: the type descriptor of x as a pointer-sized
+// token. The token is the reflect.Type's data word, so two values of the same
+// static type give the same pointer and two different types give different ones,
+// which is the whole contract the language gives it.
+func TypeOf[T any](x T) unsafe.Pointer {
+	var t reflect.Type = reflect.TypeOf(x)
+	return (*[2]unsafe.Pointer)(unsafe.Pointer(&t))[1]
 }

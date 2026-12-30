@@ -1555,6 +1555,17 @@ func typeToExpr(t types.Type, curPkg string, keepString bool) ast.Expr {
 	if b, ok := t.(*types.Basic); ok && b.Kind() == types.String && !keepString {
 		return &ast.ArrayType{Elt: ast.NewIdent("byte")}
 	}
+	// A map Go cannot key is the runtime map, and this path builds its type after
+	// rewriteCustomMapTypes has run over the file's own map types: a declaration
+	// synthesised here has to use the same spelling.
+	if _, custom := customMap(t); custom {
+		if mt, ok := t.Underlying().(*types.Map); ok {
+			return &ast.StarExpr{X: &ast.IndexListExpr{
+				X:       &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent("Map")},
+				Indices: []ast.Expr{typeToExpr(mt.Key(), curPkg, false), typeToExpr(mt.Elem(), curPkg, false)},
+			}}
+		}
+	}
 	s := types.TypeString(t, func(p *types.Package) string {
 		if p.Name() == curPkg {
 			return ""
@@ -2250,7 +2261,10 @@ func (e *emitter) textArgs(n *ast.CallExpr) {
 							if types.Identical(at, errType) || at.String() == "error" {
 								n.Args[i] = &ast.CallExpr{Fun: e.runSel("AsErrorStringer"), Args: []ast.Expr{a}}
 								e.usesRun = true
-								return
+								// continue, not return: the remaining arguments still
+								// need their own wrapper, and an error in the first
+								// position used to leave every later one bare.
+								continue
 							}
 						}
 						if isLitCall(a) || (at != nil && (isTextType(at) || isByteSlice(at))) {
@@ -2736,7 +2750,10 @@ func (e *emitter) numericArgs(n *ast.CallExpr) {
 							if types.Identical(at, errType) || at.String() == "error" {
 								n.Args[i] = &ast.CallExpr{Fun: e.runSel("AsErrorStringer"), Args: []ast.Expr{a}}
 								e.usesRun = true
-								return
+								// continue, not return: the remaining arguments still
+								// need their own wrapper, and an error in the first
+								// position used to leave every later one bare.
+								continue
 							}
 						}
 						if isLitCall(a) || (at != nil && (isTextType(at) || isByteSlice(at))) {
@@ -4518,8 +4535,11 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 				c.Replace(&ast.CallExpr{Fun: &ast.ArrayType{Elt: ast.NewIdent("byte")}, Args: []ast.Expr{n}})
 				return
 			case "TypeOf":
-				n.Fun = &ast.SelectorExpr{X: ast.NewIdent("reflect"), Sel: ast.NewIdent("TypeOf")}
-				e.usesReflect = true
+				// The declaration yields unsafe.Pointer and the token is the type
+				// descriptor, not a reflect.Type: the value is compared and handed
+				// to runtime.RawType conversions.
+				n.Fun = e.runSel("TypeOf")
+				e.usesRun = true
 				return
 			case "StringData":
 				if len(n.Args) == 1 {
@@ -5030,7 +5050,11 @@ func (e *emitter) binaryRead(n *ast.CallExpr) bool {
 		return false
 	}
 	typ, ok := n.Args[2].(*ast.CallExpr)
-	if !ok || (!isSelectorFunc(typ.Fun, "unsafe", "TypeOf") && !isSelectorFunc(typ.Fun, "reflect", "TypeOf")) {
+	// The traversal is post-order, so the descriptor call may already have been
+	// rewritten to moxierun.TypeOf by the time the enclosing Read is seen.
+	if !ok || (!isSelectorFunc(typ.Fun, "unsafe", "TypeOf") &&
+		!isSelectorFunc(typ.Fun, "reflect", "TypeOf") &&
+		!isSelectorFunc(typ.Fun, "moxierun", "TypeOf")) {
 		return false
 	}
 	ptr, ok := n.Args[3].(*ast.CallExpr)
@@ -5038,7 +5062,9 @@ func (e *emitter) binaryRead(n *ast.CallExpr) bool {
 		return false
 	}
 	n.Fun = e.runSel("BinaryReadAs")
-	n.Args = []ast.Expr{n.Args[0], n.Args[1], ptr.Args[0]}
+	// The byte order goes across as its integer value.
+	order := ast.Expr(&ast.CallExpr{Fun: ast.NewIdent("int32"), Args: []ast.Expr{n.Args[1]}})
+	n.Args = []ast.Expr{n.Args[0], order, ptr.Args[0]}
 	return true
 }
 
@@ -5319,6 +5345,11 @@ func isNilIdent(e ast.Expr) bool {
 // on a composite and fmt cannot walk one without reflection.
 func compositeStringer(sel func(string) *ast.SelectorExpr, e ast.Expr, at types.Type) ast.Expr {
 	if at == nil {
+		return nil
+	}
+	if b, ok := at.(*types.Basic); ok && b.Kind() == types.UntypedNil {
+		// An untyped nil has no value to render, and AsStringerAny's type
+		// parameter cannot be inferred from one.
 		return nil
 	}
 	switch u := at.Underlying().(type) {
@@ -5973,6 +6004,17 @@ func mutatorStatements(file *ast.File) {
 // one of them (cryptobyte/asn1.mx imports encoding/asn1 as encoding_asn1), and a
 // synthesised type expression has to use the alias or it names nothing.
 func (e *emitter) typeExprIn(t types.Type, keepString bool) ast.Expr {
+	// A map Go cannot key is emitted as the runtime map, and a declaration this
+	// pass synthesises has to use that spelling: rewriteCustomMapTypes only
+	// reaches the map types the file itself writes.
+	if _, custom := customMap(t); custom {
+		if mt, ok := t.Underlying().(*types.Map); ok {
+			return &ast.StarExpr{X: &ast.IndexListExpr{
+				X:       &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent("Map")},
+				Indices: []ast.Expr{e.typeExprIn(mt.Key(), false), e.typeExprIn(mt.Elem(), false)},
+			}}
+		}
+	}
 	if e.file == nil {
 		return typeToExpr(t, "", keepString)
 	}
