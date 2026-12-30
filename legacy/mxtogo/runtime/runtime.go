@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	gos "os"
 	"reflect"
 	"sort"
 	"strconv"
@@ -994,3 +995,11 @@ func TypeOf[T any](x T) unsafe.Pointer {
 	rawTypes[t] = p
 	return p
 }
+
+// Setenv and Unsetenv change the host process environment, which is what the
+// syscall package's runtime linknames name: those declarations have no Moxie
+// body, and a host operation deserves a host implementation rather than a stub
+// that panics.
+func Setenv(key_, val_ *[]byte) { _ = gos.Setenv(string(*key_), string(*val_)) }
+
+func Unsetenv(key_ *[]byte) { _ = gos.Unsetenv(string(*key_)) }

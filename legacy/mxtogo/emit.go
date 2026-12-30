@@ -1000,6 +1000,24 @@ func fillBodylessFuncs(file *ast.File) (needsRun bool) {
 			// The Go runtime does its own syscall accounting; the Moxie
 			// runtime hooks have nothing to do.
 			body = nil
+		case "runtimeSetenv", "runtimeUnsetenv":
+			// The host owns the process environment: the linkname delegates to
+			// the runtime, which calls Go's os. The parameters go through the
+			// ordinary reference rewrite, so the identifiers are the headers.
+			fn := "Setenv"
+			if fd.Name.Name == "runtimeUnsetenv" {
+				fn = "Unsetenv"
+			}
+			var args []ast.Expr
+			for _, f := range fd.Type.Params.List {
+				for _, nm := range f.Names {
+					args = append(args, ast.NewIdent(nm.Name))
+				}
+			}
+			body = []ast.Stmt{&ast.ExprStmt{X: &ast.CallExpr{
+				Fun:  &ast.SelectorExpr{X: ast.NewIdent("moxierun"), Sel: ast.NewIdent(fn)},
+				Args: args,
+			}}}
 		case "runtime_rand":
 			body = []ast.Stmt{
 				&ast.AssignStmt{

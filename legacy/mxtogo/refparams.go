@@ -56,6 +56,11 @@ func nativeFuncSet(pkgs []*loader.Package) map[*types.Func]bool {
 				if !ok {
 					continue
 				}
+				if fd.Body == nil && emitterBody(fd.Name.Name) {
+					// The emitter writes this declaration's body, so it is an
+					// ordinary Moxie function with the ordinary ABI.
+					continue
+				}
 				if fd.Body == nil || exportedDecl(fd.Doc) {
 					out[fn] = true
 				}
@@ -63,6 +68,15 @@ func nativeFuncSet(pkgs []*loader.Package) map[*types.Func]bool {
 		}
 	}
 	return out
+}
+
+// emitterBody reports a bodyless declaration the emitter writes a body for.
+func emitterBody(name string) bool {
+	switch name {
+	case "runtimeSetenv", "runtimeUnsetenv", "runtime_entersyscall", "runtime_exitsyscall":
+		return true
+	}
+	return false
 }
 
 func exportedDecl(doc *ast.CommentGroup) bool {
