@@ -402,7 +402,14 @@ func emitProgram(p *Program, outDir string, emitted, union, written map[string]b
 			if key == "." {
 				pkgPath = testedPath(p)
 			}
+			if pkgPath == "." && p.LibraryTarget != "" {
+				pkgPath = p.LibraryTarget
+			}
 			dir = filepath.Join(outDir, filepath.FromSlash(pkgPath))
+		} else if p.LibraryTarget != "" {
+			// A library target keeps its import path: at the module root its own
+			// internal imports lose the prefix they require.
+			dir = filepath.Join(outDir, filepath.FromSlash(p.LibraryTarget))
 		} else if !primary || p.Main.Name != "main" {
 			// Only a program belongs at the module root. A library target keeps
 			// its import path: moved to the root its own path no longer has the

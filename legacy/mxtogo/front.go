@@ -12,8 +12,8 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
-	"strings"
 	"strconv"
+	"strings"
 
 	"moxie/compileopts"
 	"moxie/loader"
@@ -22,14 +22,19 @@ import (
 // Program is a loaded Moxie program: every package in dependency order with
 // its final rewritten AST and type information.
 type Program struct {
-	Prog     *loader.Program
-	Fset     *token.FileSet
-	Main     *loader.Package
-	GOOS     string
-	GOARCH   string
-	Target   string
-	EmitAll  bool
-	MainPath string
+	Prog *loader.Program
+	Fset *token.FileSet
+	Main *loader.Package
+	// LibraryTarget is the import path a plain build of a package must keep in
+	// the emitted tree: at the module root its own internal imports lose the
+	// prefix they require. Only a build of a package under src/ sets it, so the
+	// test and run flows are untouched.
+	LibraryTarget string
+	GOOS          string
+	GOARCH        string
+	Target        string
+	EmitAll       bool
+	MainPath      string
 	// Test marks a program loaded with the package's _test.mx files: the loader
 	// supplies a generated test main and the package being tested is the one at
 	// import path ".".
@@ -141,6 +146,11 @@ func loadTargetNamed(dir, goos, goarch, outputTarget string, test bool) (*Progra
 	if test {
 		p.TestDir = abs
 	}
+	if !p.Test {
+		// A package under src/ is a library and keeps its import path in the
+		// emitted tree; a program stays at the module root.
+		p.LibraryTarget = sourcePathOf(dir)
+	}
 	return p, nil
 }
 
@@ -222,4 +232,22 @@ func importsOf(pkg *loader.Package) []string {
 
 func (p *Program) Packages() []*loader.Package {
 	return p.Prog.Sorted()
+}
+
+// sourcePathOf is the import path of a directory under MOXIEROOT/src, or "" when
+// it is outside the tree.
+func sourcePathOf(dir string) string {
+	root := os.Getenv("MOXIEROOT")
+	if root == "" {
+		return ""
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Join(root, "src"), abs)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") || rel == "." {
+		return ""
+	}
+	return filepath.ToSlash(rel)
 }
