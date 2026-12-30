@@ -35,6 +35,16 @@ public final class MoxieSyntaxHighlighter extends SyntaxHighlighterBase {
     // Parameters and package-scope bindings: the Go scheme's rust red.
     public static final TextAttributesKey CONSTANT =
             createTextAttributesKey("MOXIE_CONSTANT", DefaultLanguageHighlighterColors.CONSTANT);
+
+    /**
+     * A parameter, a named result or a receiver: the signature's own names. It
+     * falls back to the platform's parameter attribute rather than to CONSTANT,
+     * because CONSTANT is not in every scheme - Material Oceanic leaves it
+     * undefined, so the fallback chain ended at TEXT and the names read as plain
+     * identifiers.
+     */
+    public static final TextAttributesKey PARAMETER =
+            createTextAttributesKey("MOXIE_PARAMETER", DefaultLanguageHighlighterColors.PARAMETER);
     public static final TextAttributesKey IDENTIFIER =
             createTextAttributesKey("MOXIE_IDENTIFIER", DefaultLanguageHighlighterColors.IDENTIFIER);
     public static final TextAttributesKey NUMBER =

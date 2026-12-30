@@ -340,13 +340,14 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             return null;
         }
         if (isScopedReference(element, text)) {
-            return MoxieSyntaxHighlighter.CONSTANT;
+            return MoxieSyntaxHighlighter.PARAMETER;
         }
         if (isParameter(element)) {
-            // Parameters and package-scope bindings are the Go scheme's rust red,
-            // and in Moxie that is every package identifier that is not a
-            // function or a type.
-            return MoxieSyntaxHighlighter.CONSTANT;
+            // The signature's names take the scheme's parameter colour. CONSTANT
+            // was the old choice and it is not in every scheme: Material Oceanic
+            // leaves it undefined, so the fallback ended at TEXT and a parameter
+            // looked like any other name.
+            return MoxieSyntaxHighlighter.PARAMETER;
         }
         if (isFunction(element, file)) {
             // A call or a reference to a function takes the builtin colour,
