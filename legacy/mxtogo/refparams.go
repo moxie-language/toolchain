@@ -133,6 +133,13 @@ type refPass struct {
 	// Wrapping it again would read a slice.
 	pointed map[*ast.Ident]bool
 	initSeq int
+	// fnTemps collects the temporaries for literal arguments, which are pure and
+	// are declared once at the top of the function: a lowering that prints a
+	// statement twice then has the declaration in scope in both copies.
+	fnTemps []ast.Stmt
+	// inFunc marks a function body being rewritten: a literal temporary is only
+	// hoisted there, because a package-level initialiser has no function top.
+	inFunc bool
 	// goString marks the variables the emitter keeps as Go strings: a variable
 	// whose declaration spells the type is []byte, but a define takes the type
 	// of its right-hand side, and a String() or Error() result is a Go string.
@@ -182,7 +189,13 @@ func (e *emitter) refParams(file *ast.File) {
 	for _, decl := range file.Decls {
 		if fd, ok := decl.(*ast.FuncDecl); ok && fd.Body != nil {
 			p.names = p.fnMaps[fd.Type]
+			p.fnTemps = nil
+			p.inFunc = true
 			fd.Body.List = p.stmts(fd.Body.List)
+			p.inFunc = false
+			if len(p.fnTemps) > 0 {
+				fd.Body.List = append(p.fnTemps, fd.Body.List...)
+			}
 			p.sweep(fd.Body)
 			p.names = nil
 		}
@@ -1100,6 +1113,33 @@ func (p *refPass) args(n *ast.CallExpr) {
 	}
 }
 
+// literalArg reports an argument whose value is a literal. Its temporary has no
+// side effect and no dependency on the surrounding statements, so it is declared
+// once at the top of the function: a lowering that prints a statement twice
+// (the sequential select prints each arm in a probe and again in the blocking
+// fallback) then finds the declaration in scope in both copies.
+func literalArg(a ast.Expr) bool {
+	switch v := a.(type) {
+	case *ast.BasicLit:
+		return v.Kind == token.STRING
+	case *ast.ParenExpr:
+		return literalArg(v.X)
+	case *ast.CallExpr:
+		if isSelectorFunc(v.Fun, "moxierun", "Lit") {
+			return true
+		}
+		if len(v.Args) == 1 {
+			if _, ok := v.Fun.(*ast.ArrayType); ok {
+				return literalArg(v.Args[0])
+			}
+			if id, ok := v.Fun.(*ast.Ident); ok && id.Name == "string" {
+				return literalArg(v.Args[0])
+			}
+		}
+	}
+	return false
+}
+
 func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 	// An argument this pass already converted is in the callee's ABI: a
 	// temporary's address, or the byte view of one. Converting it again declared
@@ -1113,6 +1153,16 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 		// Only a conversion, not a call whose argument happens to be a
 		// temporary's address: the result of an ordinary call still needs one.
 		_, isConv := c.Fun.(*ast.ArrayType)
+		// (*T)(&x) is the pointer conversion this pass emits, so it is already
+		// the callee's ABI: taking another temporary would declare one whose
+		// initialiser is that address, after the statement that reads it.
+		if !isConv {
+			if pe, ok := c.Fun.(*ast.ParenExpr); ok {
+				if _, ok := pe.X.(*ast.StarExpr); ok {
+					isConv = true
+				}
+			}
+		}
 		if u, ok := c.Args[0].(*ast.UnaryExpr); ok && isConv && u.Op == token.AND {
 			if id, ok := u.X.(*ast.Ident); ok && strings.HasPrefix(id.Name, "__moxie_ref") {
 				return a
@@ -1253,13 +1303,18 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 				}
 				name := fmt.Sprintf("__moxie_ref%d", p.seq)
 				p.seq++
-				p.pending = append(p.pending, &ast.DeclStmt{Decl: &ast.GenDecl{
+				decl := &ast.DeclStmt{Decl: &ast.GenDecl{
 					Tok: token.VAR,
 					Specs: []ast.Spec{&ast.ValueSpec{
 						Names:  []*ast.Ident{ast.NewIdent(name)},
 						Values: []ast.Expr{val},
 					}},
-				}})
+				}}
+				if p.inFunc && literalArg(a) {
+					p.fnTemps = append(p.fnTemps, decl)
+				} else {
+					p.pending = append(p.pending, decl)
+				}
 				ref := &ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)}
 				if !goStr && text != "" {
 					return &ast.CallExpr{
@@ -1303,14 +1358,19 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 			}
 			name := fmt.Sprintf("__moxie_ref%d", p.seq)
 			p.seq++
-			p.pending = append(p.pending, &ast.DeclStmt{Decl: &ast.GenDecl{
+			decl := &ast.DeclStmt{Decl: &ast.GenDecl{
 				Tok: token.VAR,
 				Specs: []ast.Spec{&ast.ValueSpec{
 					Names:  []*ast.Ident{ast.NewIdent(name)},
 					Type:   te,
 					Values: []ast.Expr{init},
 				}},
-			}})
+			}}
+			if p.inFunc && literalArg(init) {
+				p.fnTemps = append(p.fnTemps, decl)
+			} else {
+				p.pending = append(p.pending, decl)
+			}
 			return &ast.UnaryExpr{Op: token.AND, X: ast.NewIdent(name)}
 		}
 	}
