@@ -331,6 +331,13 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         PsiElement qualifierNext = nextSignificant(element);
         if (qualifierNext != null && qualifierNext.getNode() != null
                 && ".".equals(qualifierNext.getText())) {
+            // A name before a dot is a qualifier - unless the function's own
+            // signature declared it. `en.Marshal(dst)` is the receiver being used,
+            // and `time.Time` is a package; the scope tells them apart, the dot
+            // does not.
+            if (isScopedReference(element, text)) {
+                return MoxieSyntaxHighlighter.PARAMETER;
+            }
             return null;
         }
         if (inTypePosition(element) || declaredName(element)
