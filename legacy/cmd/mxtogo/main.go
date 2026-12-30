@@ -356,6 +356,11 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 		if lerr != nil {
 			// `go test` on a package with nothing to run is a success, not an error, and a
 			// directory of packages should not fail because one of them has no tests.
+			if errors.Is(lerr, mxtogo.ErrShimmed) {
+				// Nothing to transpile: the host provides this package.
+				fmt.Printf("?   %s [%v]\n", absDir, lerr)
+				return
+			}
 			var noTests loader.NoTestFilesError
 			if cmd == "test" && errors.As(lerr, &noTests) {
 				fmt.Printf("?   %s [no test files]\n", absDir)
@@ -442,6 +447,14 @@ func runBuild(cmd string, fs *flag.FlagSet, outFlag string, verbose, test, all b
 				}
 			}
 		}
+	}
+	// A package that declares nothing for this platform - every file excluded by a
+	// build tag - has no program to produce and no archive to write. Reported as a
+	// skip, so a sweep over a source tree names what it did not build rather than
+	// failing on it.
+	if gos, gerr := filepath.Glob(filepath.Join(workDir, filepath.FromSlash(pkgTarget), "*.go")); gerr == nil && len(gos) == 0 {
+		fmt.Printf("?   %s [no buildable files for %s/%s]\n", absDir, goos, goarch)
+		return
 	}
 	buildArgs := []string{"build", "-o", bin, pkgTarget}
 	if cmd == "build" && pkgTarget != "." {

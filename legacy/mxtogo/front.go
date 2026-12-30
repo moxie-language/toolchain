@@ -7,6 +7,7 @@
 package mxtogo
 
 import (
+	"errors"
 	"fmt"
 	"go/token"
 	"go/types"
@@ -18,6 +19,11 @@ import (
 	"moxie/compileopts"
 	"moxie/loader"
 )
+
+// ErrShimmed marks a target the Go shim provides, so there is nothing to
+// transpile. A caller that was asked to build a directory reports it as a skip
+// rather than a failure.
+var ErrShimmed = errors.New("provided by the Go shim")
 
 // Program is a loaded Moxie program: every package in dependency order with
 // its final rewritten AST and type information.
@@ -83,7 +89,7 @@ func loadTargetNamed(dir, goos, goarch, outputTarget string, test bool) (*Progra
 		if aerr == nil && rerr == nil && rel != ".." && !strings.HasPrefix(rel, "../") {
 			importPath := filepath.ToSlash(rel)
 			if shim, ok := nativeImports[importPath]; ok {
-				return nil, fmt.Errorf("mxtogo: %s is provided by the Go shim (%s), not transpiled from Moxie source", importPath, shim)
+				return nil, fmt.Errorf("%s: %w (%s), not transpiled from Moxie source", importPath, ErrShimmed, shim)
 			}
 		}
 	}
