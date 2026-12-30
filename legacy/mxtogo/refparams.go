@@ -522,13 +522,11 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 	// A case or comm expression is evaluated at the clause, so a temporary it
 	// needs has to be visible there: it is declared before the statement.
 	case *ast.SwitchStmt:
-		pre := p.clauseTemps(s.Body)
-		s.Body.List = p.stmts(s.Body.List)
-		rest := p.statement(st)
+		// The init is hoisted before anything is materialised from the clauses:
+		// hoisting renames its variable, and a temporary built for a clause reads
+		// that variable - made first, it reads a name the rename has moved.
+		var pre []ast.Stmt
 		if s.Init != nil {
-			// Hoisted whether or not a clause temp was needed: an init is a
-			// statement, and its call arguments need the same rewriting that
-			// leaving it in place would skip.
 			if as, ok := s.Init.(*ast.AssignStmt); ok {
 				p.renameInit(st, as)
 			}
@@ -537,12 +535,17 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 			pre = append(pre, s.Init)
 			s.Init = nil
 		}
-		pre = append(pre, rest...)
+		pre = append(pre, p.clauseTemps(s.Body)...)
+		// The tag is an expression of the statement, not of a clause: its call
+		// arguments need the same rewriting, and re-entering the whole statement
+		// for it processed the tag twice.
+		if s.Tag != nil {
+			pre = append(pre, p.exprs(&s.Tag)...)
+		}
+		s.Body.List = p.stmts(s.Body.List)
 		return append(pre, st)
 	case *ast.TypeSwitchStmt:
-		pre := p.clauseTemps(s.Body)
-		s.Body.List = p.stmts(s.Body.List)
-		rest := p.statement(st)
+		var pre []ast.Stmt
 		if s.Init != nil {
 			if as, ok := s.Init.(*ast.AssignStmt); ok {
 				p.renameInit(st, as)
@@ -551,7 +554,11 @@ func (p *refPass) stmt(st ast.Stmt) []ast.Stmt {
 			pre = append(pre, s.Init)
 			s.Init = nil
 		}
-		pre = append(pre, rest...)
+		pre = append(pre, p.clauseTemps(s.Body)...)
+		if s.Assign != nil {
+			pre = append(pre, p.statement(s.Assign)...)
+		}
+		s.Body.List = p.stmts(s.Body.List)
 		return append(pre, st)
 	case *ast.SelectStmt:
 		pre := p.clauseTemps(s.Body)

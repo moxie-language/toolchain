@@ -3732,9 +3732,23 @@ func FindByteSwitches(files []*ast.File, info *types.Info) []*ast.SwitchStmt {
 //
 //	switch x { case "a": ... }  →  switch { case __moxie_eq(x, []byte("a")): ... }
 func ApplyByteSwitchRewrites(switches []*ast.SwitchStmt) {
-	for _, sw := range switches {
+	for i, sw := range switches {
 		tag := sw.Tag
 		sw.Tag = nil // make it a tag-less switch
+		// One tag, one evaluation. The tag node used to be shared by every
+		// __moxie_eq call this rewrite builds, so a tag that is not a plain
+		// identifier was printed once per case value and the emitter materialised
+		// it that many times, with dependencies between those temporaries that
+		// statement order does not preserve.
+		if _, isIdent := tag.(*ast.Ident); !isIdent && tag != nil {
+			name := &ast.Ident{Name: fmt.Sprintf("__moxie_swtag%d", i)}
+			sw.Init = &ast.AssignStmt{
+				Lhs: []ast.Expr{name},
+				Tok: token.DEFINE,
+				Rhs: []ast.Expr{tag},
+			}
+			tag = &ast.Ident{Name: name.Name}
+		}
 		for _, stmt := range sw.Body.List {
 			cc, ok := stmt.(*ast.CaseClause)
 			if !ok || cc.List == nil {

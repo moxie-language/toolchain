@@ -1774,6 +1774,15 @@ func emitFile(fset *token.FileSet, info *types.Info, file *ast.File, outDir stri
 	// Last, because the pass synthesises nodes the type checker never saw and
 	// every type-directed pass above reads info.TypeOf on what it finds.
 	e.refParams(node)
+	if len(e.deferredSelects) > 0 {
+		astutil.Apply(node, nil, func(c *astutil.Cursor) bool {
+			if n, ok := c.Node().(*ast.SelectStmt); ok && e.deferredSelects[n] {
+				e.lowerSelect(c, n)
+			}
+			return true
+		})
+		e.deferredSelects = nil
+	}
 	if e.usesRun || usesRuntime(node) {
 		astutil.AddImport(fset, node, outputModule+"/moxierun")
 	}
@@ -1841,6 +1850,9 @@ type emitter struct {
 	forStack    []ast.Node
 	forLabel    map[ast.Node]string
 	tupleSeq    int
+	// deferredSelects are the select statements whose lowering runs after the
+	// reference pass, so no pass rewrites a shared arm body afterwards.
+	deferredSelects map[*ast.SelectStmt]bool
 	usedLabel   map[string]bool
 	file        *ast.File
 	usesReflect bool
@@ -4216,7 +4228,21 @@ func itoa(n int) string {
 // each arm gets a non-blocking probe first; a blocking select is the fallback
 // when none is ready. Bodies that contain break or continue are left as a Go
 // select, because those branches would leave the probe rather than the select.
+// selectStmt is the walk-time half: it points a bare break at the enclosing loop,
+// which needs the loop stack, and records the statement for the lowering.
 func (e *emitter) selectStmt(c *astutil.Cursor, n *ast.SelectStmt) {
+	e.rewriteSelectBreaks(n)
+	if e.deferredSelects == nil {
+		e.deferredSelects = map[*ast.SelectStmt]bool{}
+	}
+	e.deferredSelects[n] = true
+}
+
+// lowerSelect is the lowering, run after the reference pass. It prints each arm
+// twice - once in a non-blocking probe, once in the blocking fallback - and the
+// copies share statement nodes. Run before the reference pass, that pass rewrote
+// the shared node once and declared its temporary in only one of the copies.
+func (e *emitter) lowerSelect(c *astutil.Cursor, n *ast.SelectStmt) {
 	if len(n.Body.List) == 0 {
 		return
 	}
@@ -4229,7 +4255,6 @@ func (e *emitter) selectStmt(c *astutil.Cursor, n *ast.SelectStmt) {
 		c.Replace(e.chanSelect(n, e.chanSeq))
 		return
 	}
-	e.rewriteSelectBreaks(n)
 	var clauses []*ast.CommClause
 	var def []ast.Stmt
 	hasDefault := false
