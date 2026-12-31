@@ -54,3 +54,24 @@ it, the spec drifts into per-author taste, review comments become formatting
 arguments, and generated code and hand-written code diverge in layout even when
 they agree in meaning. One tool, run every time, keeps the diff about the
 change.
+
+## Pushing repos whose credentials live on the potato's desktop session
+
+The `moxielang.dev` tree is pushed from the potato, not from this host: its remote
+is `https://moxielang.dev` and the credential helper reads the desktop keyring, so
+an SSH shell - mine, or a script - fails with `could not read Username for
+'https://github.com'`. The workaround is not a workaround, it is the route:
+
+1. Sync the repo to the potato, `.git` included:
+
+       rsync -a --exclude '.dsh' ~/moxie/moxielang.dev/ \
+             potato-wg:/home/mleku/moxie/moxielang.dev/
+       ssh potato-wg 'chown -R mleku:mleku /home/mleku/moxie/moxielang.dev'
+
+2. Push from the potato **in the user's own desktop session** - a terminal there,
+   or the IDE's git tool window - because that is the context the keyring answers
+   in. `git -C ~/moxie/moxielang.dev push origin HEAD`, then the second remote.
+
+An agent can do step 1 and verify the commit arrived (`git log --oneline -1` on the
+potato); step 2 is the user's, and asking them to run it is cheaper than hunting
+for a token that is deliberately not on this machine.
