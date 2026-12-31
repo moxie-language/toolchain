@@ -1447,7 +1447,8 @@ func (c *compilerContext) checkScopeShadowing(pkg *loader.Package) {
 			// Walk parent scopes up to (and including) Universe, stopping at
 			// the nearest function literal.
 			for parent := scope.Parent(); parent != nil; parent = parent.Parent() {
-				if shadowedObj := parent.Lookup(name); shadowedObj != nil {
+				// A declaration later in an enclosing block is not in scope yet.
+				if shadowedObj := parent.Lookup(name); shadowedObj != nil && shadowedObj.Pos() < obj.Pos() {
 					c.addError(obj.Pos(), "moxie: '"+name+"' shadows declaration in enclosing scope")
 					break
 				}

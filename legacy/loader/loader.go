@@ -452,6 +452,12 @@ func (p *Package) Check() error {
 		checker.GoVersion = fmt.Sprintf("go%d.%d", major, minor)
 	}
 	initFileVersions(&p.info)
+	// go/types records a node's scope only when the map exists before the check,
+	// and the shadow rule below reads them: without this the first pass has no
+	// scopes and every shadow goes unreported.
+	if p.info.Scopes == nil {
+		p.info.Scopes = make(map[ast.Node]*types.Scope)
+	}
 
 	// Do typechecking of the package.
 	packageName := "main"
@@ -504,6 +510,17 @@ func (p *Package) Check() error {
 	if err == nil && (p == p.program.MainPkg() || userImportPath(p.ImportPath)) {
 		if apos, isArray := firstArrayType(p.Files); isArray {
 			return fmt.Errorf("%s: fixed-size arrays are not a type: write a slice with its length and capacity", p.program.fset.Position(apos))
+		}
+	}
+
+	// A local declaration may not reuse a name visible from an enclosing scope:
+	// the outer binding would be overwritten and the body would resolve the name
+	// to the wrong object. This reads the FIRST type-check's object info, before
+	// the rewrites below replace it.
+	if err == nil {
+		if spos, sname := firstShadowing(p.Files, &p.info); sname != "" {
+			return fmt.Errorf("%s: '%s' shadows declaration in enclosing scope",
+				p.program.fset.Position(spos), sname)
 		}
 	}
 
