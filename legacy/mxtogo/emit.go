@@ -4809,6 +4809,16 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 			if dest != nil && t != nil && types.AssignableTo(t, dest) {
 				spread[i] = true
 				anySpread = true
+				continue
+			}
+			// A text element in a text destination is a slice of bytes, whatever
+			// go/types says about string-to-[]byte assignment: it is spread, not
+			// one element. Without this the element was coerced to a single byte
+			// and `push(dst, x.String(), ',')` handed Push a []byte where it had
+			// already inferred byte.
+			if isTextish(dest) && isTextish(t) {
+				spread[i] = true
+				anySpread = true
 			}
 		}
 		if !anySpread {
