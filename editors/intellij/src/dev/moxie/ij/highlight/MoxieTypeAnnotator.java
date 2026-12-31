@@ -205,18 +205,6 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             }
             int offset = element.getTextRange().getStartOffset();
             TextAttributesKey key = decide(element);
-            {
-                String t = element.getText();
-                if ("Unmarshal".equals(t) || "scan".equals(t)) {
-                    StringBuilder chain = new StringBuilder();
-                    for (PsiElement q = element; q != null && chain.length() < 200; q = q.getParent()) {
-                        chain.append('/').append(q.getNode() == null ? "null" : q.getNode().getElementType().toString());
-                    }
-                    com.intellij.openapi.diagnostic.Logger.getInstance(MoxieTypeAnnotator.class)
-                            .warn("MOXIEDBG3 " + element.getContainingFile().getName() + ":" + offset
-                                    + " " + t + " key=" + key + " chain=" + chain);
-                }
-            }
             if (key != null) {
                 model.colours.put(offset, key);
             }
@@ -925,6 +913,40 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
         });
     }
     /** True for a `.Name` whose qualifier package declares a type called Name. */
+    /** True for the package part of a qualified type: `text` in `text.Scanner`. */
+    private static boolean isTypeQualifier(PsiElement element) {
+        PsiElement dot = element.getNextSibling();
+        while (dot != null && dot.getText().isBlank()) {
+            dot = dot.getNextSibling();
+        }
+        if (dot == null || !".".equals(dot.getText())) {
+            return false;
+        }
+        PsiElement member = dot.getNextSibling();
+        while (member != null && member.getText().isBlank()) {
+            member = member.getNextSibling();
+        }
+        if (member == null || member.getNode() == null || !isIdentifier(member)) {
+            return false;
+        }
+        PsiFile file = element.getContainingFile();
+        if (file == null) {
+            return false;
+        }
+        dev.moxie.ij.index.MoxieSourceIndex idx =
+                dev.moxie.ij.index.MoxieSourceIndex.getInstance(file.getProject());
+        if (idx == null) {
+            return false;
+        }
+        dev.moxie.ij.index.MoxieResolver resolver =
+                RESOLVERS.computeIfAbsent(file.getProject(),
+                        p -> new dev.moxie.ij.index.MoxieResolver(idx));
+        dev.moxie.ij.index.MoxieDecl decl = resolver.resolve(member);
+        // Go colours the qualifier of a type reference like the type itself; a
+        // qualifier of a function or a field stays plain.
+        return decl != null && decl.kind == dev.moxie.ij.index.MoxieDecl.Kind.TYPE;
+    }
+
     private static boolean isQualifiedType(PsiElement element) {
         PsiElement prev = element.getPrevSibling();
         while (prev != null && prev.getText().isBlank()) {

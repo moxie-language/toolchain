@@ -590,6 +590,11 @@ public final class MoxieParser implements PsiParser {
     }
 
     private void parseResults(PsiBuilder b) {
+        // A result list continues the signature it belongs to, so it shares a line
+        // with it. A `(` at the start of a new line opens the NEXT member's
+        // parameter list: taking it as this member's results swallowed the next
+        // method's name into a RESULT and its parameter into a TYPE_EXPR, which is
+        // what put `Unmarshal` and `scan` under the wrong colours.
         if (b.getTokenType() == LPAREN) {
             PsiBuilder.Marker m = b.mark();
             b.advanceLexer();
@@ -850,6 +855,19 @@ public final class MoxieParser implements PsiParser {
         b.advanceLexer();
     }
 
+    /** True when nothing follows the current token on its line. A `/` starts a
+     * doc comment, which belongs to the next member, so it ends this line too. */
+    private static boolean nameEndsTheLine(PsiBuilder b) {
+        CharSequence text = b.getOriginalText();
+        int off = b.getCurrentOffset() + (b.getTokenText() == null ? 0 : b.getTokenText().length());
+        for (int i = off; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '/') return true;
+            if (!Character.isWhitespace(c)) return false;
+        }
+        return true;
+    }
+
     private void parseFieldList(PsiBuilder b) {
         PsiBuilder.Marker m = b.mark();
         expect(b, LBRACE, "expected '{'");
@@ -899,12 +917,27 @@ public final class MoxieParser implements PsiParser {
             // because `nameThenType` reads the `(` after the name as the start of a
             // type and the whole signature then parses as one parenthesised type -
             // the name landed under a RESULT and its parameters under a TYPE_EXPR.
+            // A lone name in a field list is an embedded type: `JSON` inside an
+            // interface. A field always has a type after its name, so a name whose
+            // line ends here is a type itself and must read gold.
+            if (b.getTokenType() == IDENTIFIER && nameEndsTheLine(b)) {
+                parseType(b);
+                f.done(FIELD);
+                if (b.getTokenType() == SEMI) b.advanceLexer();
+                continue;
+            }
             if (b.getTokenType() == IDENTIFIER && nextIs(b, LPAREN)) {
                 PsiBuilder.Marker n = b.mark();
                 b.advanceLexer();
                 n.done(NAME_DECL);
                 parseParams(b);
-                parseResults(b);
+                // A result list shares the line with the parameter list it extends.
+                // Reading it across a newline took the next member's `(` - which is
+                // how `Unmarshal(scan text.Scanner)` ended up inside Marshal's FIELD,
+                // its name in a RESULT and its parameter in a TYPE_EXPR.
+                if (b.getTokenType() == LPAREN) {
+                    parseResults(b);
+                }
                 f.done(FIELD);
                 if (b.getTokenType() == SEMI) b.advanceLexer();
                 continue;
