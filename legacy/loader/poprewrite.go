@@ -66,19 +66,15 @@ func rewritePopExpressions(files []*ast.File) (n int, bad []token.Pos) {
 							Tok: token.DEFINE,
 							Rhs: []ast.Expr{&ast.IndexExpr{X: cloneExpr(target), Lbrack: call.Lparen, Index: lastIdx}},
 						},
-						&ast.AssignStmt{
-							Lhs: []ast.Expr{cloneExpr(target)},
-							Tok: token.ASSIGN,
-							Rhs: []ast.Expr{&ast.CallExpr{
-								Fun:    ast.NewIdent("resize"),
-								Lparen: call.Lparen,
-								Args: []ast.Expr{cloneExpr(target), &ast.BinaryExpr{
-									X:  &ast.CallExpr{Fun: ast.NewIdent("len"), Lparen: call.Lparen, Args: []ast.Expr{cloneExpr(target)}},
-									Op: token.SUB,
-									Y:  &ast.BasicLit{Kind: token.INT, Value: "1", ValuePos: call.Lparen},
-								}},
+						&ast.ExprStmt{X: &ast.CallExpr{
+							Fun:    ast.NewIdent("resize"),
+							Lparen: call.Lparen,
+							Args: []ast.Expr{cloneExpr(target), &ast.BinaryExpr{
+								X:  &ast.CallExpr{Fun: ast.NewIdent("len"), Lparen: call.Lparen, Args: []ast.Expr{cloneExpr(target)}},
+								Op: token.SUB,
+								Y:  &ast.BasicLit{Kind: token.INT, Value: "1", ValuePos: call.Lparen},
 							}},
-						})
+						}})
 					c.Replace(ast.NewIdent(tmp))
 					n++
 					return false
@@ -105,8 +101,8 @@ func rewritePopExpressions(files []*ast.File) (n int, bad []token.Pos) {
 // rewritePopStatements turns a statement-position pop into an explicit
 // resize assignment:
 //
-//	pop(s)        ->  s = resize(s, len(s)-1)
-//	pop(s, xs...) ->  s = resize(s, len(s)-len(xs))
+//	pop(s)        ->  resize(s, len(s)-1)
+//	pop(s, xs...) ->  resize(s, len(s)-len(xs))
 //
 // pop returns an element, so only the statement form means "shorten the
 // slice"; the second form is the symmetric counterpart of push(s, xs...) and
@@ -152,7 +148,9 @@ func rewritePopStatements(files []*ast.File) (n int, remaining []token.Pos) {
 				lenSelf := &ast.CallExpr{Fun: ast.NewIdent("len"), Lparen: lenPos, Args: []ast.Expr{target}}
 				sub := &ast.BinaryExpr{X: lenSelf, Op: token.SUB, Y: count}
 				resize := &ast.CallExpr{Fun: ast.NewIdent("resize"), Lparen: lenPos, Args: []ast.Expr{target, sub}}
-				blk.List[i] = &ast.AssignStmt{Lhs: []ast.Expr{target}, Tok: token.ASSIGN, TokPos: call.Pos(), Rhs: []ast.Expr{resize}}
+				// resize sets the target's header itself: an assignment of its
+				// result would be a value use, which the checker rejects.
+				blk.List[i] = &ast.ExprStmt{X: resize}
 				n++
 			}
 			return true

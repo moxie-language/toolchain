@@ -205,6 +205,18 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             }
             int offset = element.getTextRange().getStartOffset();
             TextAttributesKey key = decide(element);
+            {
+                String t = element.getText();
+                if ("Unmarshal".equals(t) || "scan".equals(t)) {
+                    StringBuilder chain = new StringBuilder();
+                    for (PsiElement q = element; q != null && chain.length() < 200; q = q.getParent()) {
+                        chain.append('/').append(q.getNode() == null ? "null" : q.getNode().getElementType().toString());
+                    }
+                    com.intellij.openapi.diagnostic.Logger.getInstance(MoxieTypeAnnotator.class)
+                            .warn("MOXIEDBG3 " + element.getContainingFile().getName() + ":" + offset
+                                    + " " + t + " key=" + key + " chain=" + chain);
+                }
+            }
             if (key != null) {
                 model.colours.put(offset, key);
             }
@@ -397,11 +409,10 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     if (isCall(element)) {
                         return MoxieSyntaxHighlighter.FUNCTION;
                     }
-                    // Moxie has no mutable package state: a package-level name cannot
-                    // be written after init, so it is a constant whatever its
-                    // declaration says, and it takes the constant colour that Go
-                    // reserves for `const`.
-                    return MoxieSyntaxHighlighter.CONSTANT;
+                    // Otherwise plain, like a Go package variable. The colour that
+                    // marks a constant belongs to a `const` declaration, not to every
+                    // package-level name: `id = "id"` reads as a var.
+                    return null;
             }
         }
         // A qualifier is a name, never a type: `time` in `time.Time` sits inside a
@@ -429,9 +440,12 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
             return null;
         }
         if (isPackageBinding(element, file)) {
-            // The declaration of a package-level name, and any use the resolver did
-            // not resolve: a constant, for the same reason as the BINDING case.
-            return MoxieSyntaxHighlighter.CONSTANT;
+            // The declaration of a package-level name the resolver did not resolve:
+            // the constant colour only when the declaration says `const`.
+            if (declaredConst(element)) {
+                return MoxieSyntaxHighlighter.CONSTANT;
+            }
+            return null;
         }
         if (isScopedReference(element, text)) {
             return MoxieSyntaxHighlighter.PARAMETER;
@@ -676,6 +690,18 @@ public final class MoxieTypeAnnotator implements Annotator, com.intellij.openapi
                     || t == MoxieElementTypes.RECEIVER) return true;
             if (t == MoxieElementTypes.FUNC_DECL || t == MoxieElementTypes.FUNC_LIT
                     || t == MoxieElementTypes.BLOCK) return false;
+        }
+        return false;
+    }
+
+    /** True when the SPEC holding this name sits under a `const` declaration. */
+    private static boolean declaredConst(PsiElement element) {
+        for (PsiElement p = element; p != null; p = p.getParent()) {
+            if (p.getNode() == null) return false;
+            IElementType t = p.getNode().getElementType();
+            if (t == MoxieElementTypes.CONST_DECL) return true;
+            if (t == MoxieElementTypes.VAR_DECL) return false;
+            if (p instanceof PsiFile) return false;
         }
         return false;
     }

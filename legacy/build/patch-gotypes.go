@@ -636,7 +636,9 @@ func patchMoxieSliceBuiltins(dir string) {
 			check.recordBuiltinType(call.Fun, makeSig(x.typ, args[0].typ))
 		}
 	case _Resize:
-		// resize(s, n) returns s with length n. The n argument is
+		// resize(s, n) sets the length of s, which is the caller's header. It is
+		// a statement like push: it has no value.
+		// The n argument is
 		// checked against int32 so untyped constants are converted.
 		if nargs < 2 {
 			return
@@ -645,11 +647,9 @@ func patchMoxieSliceBuiltins(dir string) {
 		// the slice-ness test goes through sliceElem, the same way push does:
 		// time.parseNanoseconds[bytes []byte] resizes its value.
 		if _, err := sliceElem(x); err == nil {
-			x.mode = value
-			x.typ = args[0].typ
+			x.mode = novalue
 		} else if isString(args[0].typ) {
-			x.mode = value
-			x.typ = args[0].typ
+			x.mode = novalue
 		} else {
 			check.errorf(args[0], InvalidCall, invalidOp+"first argument to resize must be a slice, got %s", args[0])
 		}
@@ -660,7 +660,7 @@ func patchMoxieSliceBuiltins(dir string) {
 		if args[1].typ != nil && isInteger(args[1].typ) {
 			lenTyp = args[1].typ
 		}
-		sig := makeSig(x.typ, x.typ, lenTyp)
+		sig := makeSig(args[0].typ, args[0].typ, lenTyp)
 		check.arguments(call, sig, nil, nil, args, nil)
 		if check.recordTypes() {
 			check.recordBuiltinType(call.Fun, sig)

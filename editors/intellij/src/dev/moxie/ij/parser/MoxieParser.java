@@ -854,6 +854,22 @@ public final class MoxieParser implements PsiParser {
         PsiBuilder.Marker m = b.mark();
         expect(b, LBRACE, "expected '{'");
         while (!b.eof() && b.getTokenType() != RBRACE) {
+            // A doc comment is a token, not whitespace, and the automatic
+            // semicolon before it is a token too: a member whose line starts with
+            // either matched none of the branches below and parsed as a type, which
+            // is what put `Unmarshal(scan text.Scanner)` under a RESULT and its
+            // parameter under a TYPE_EXPR.
+            while (!b.eof()) {
+                IElementType t0 = b.getTokenType();
+                if (t0 == SEMI || MoxieTokens.COMMENTS.contains(t0)) {
+                    b.advanceLexer();
+                    continue;
+                }
+                break;
+            }
+            if (b.eof() || b.getTokenType() == RBRACE) {
+                break;
+            }
             PsiBuilder.Marker f = b.mark();
             // A field may carry several names and one type: `F, E, W, I, D, T
             // LevelPrinter`. Each name is a NAME_DECL; without this branch the
