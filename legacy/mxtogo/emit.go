@@ -2990,17 +2990,11 @@ func (e *emitter) assign(c *astutil.Cursor, n *ast.AssignStmt) {
 		}
 	}
 
-	if n.Tok == token.DEFINE && len(e.fnStack) > 0 {
-		if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Error" || sel.Sel.Name == "String") {
-				if t := e.info.TypeOf(n.Rhs[0]); t != nil {
-					if b, ok := t.Underlying().(*types.Basic); ok && b.Kind() == types.String {
-						e.stringVars[e.varOf(id)] = true
-					}
-				}
-			}
-		}
-	}
+	// `s := x.String()` keeps bytes here. Marking the variable a Go string made
+	// every later `resize(s, n)` or `push(s, ...)` a *string where the shim wants
+	// *[]byte, and the conversion belongs at the call that needs a Go string, not
+	// at the assignment. It was the only place the text form was introduced by a
+	// declaration rather than by a boundary.
 	if !e.keptResult(id.Name) && !e.stringVars[e.varOf(id)] {
 		if rt := e.info.TypeOf(n.Rhs[0]); rt != nil {
 			if b, ok := rt.Underlying().(*types.Basic); ok && b.Kind() == types.String {
