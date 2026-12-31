@@ -87,18 +87,7 @@ func filterStringByteMismatch(errs []error) []error {
 // variable that is never read is dead code. The rewriting that made them spurious is gone, so the
 // errors are reported as the compiler finds them.
 func filterNoNewVarErrors(errs []error) []error {
-	var out []error
-	for _, e := range errs {
-		// "declared and not used" is kept filtered: the ported math code keeps constants it does
-		// not read (Huge in j0.mx, Two53 in lgamma.mx) and the tree builds today. A dead local
-		// is worth reporting, but not in a checker that cannot build the tree afterwards - that
-		// one waits for the cleanup.
-		if strings.Contains(e.Error(), "declared and not used") {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out
+	return errs
 }
 
 // filterUndefinedSliceAlloc drops go/types "undefined: __slicealloc" and
