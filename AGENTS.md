@@ -75,3 +75,19 @@ an SSH shell - mine, or a script - fails with `could not read Username for
 An agent can do step 1 and verify the commit arrived (`git log --oneline -1` on the
 potato); step 2 is the user's, and asking them to run it is cheaper than hunting
 for a token that is deliberately not on this machine.
+
+## `dev` is the branch, and both remotes take the same commit
+
+Work lands on `dev` and is pushed by name to both remotes:
+
+    git push origin dev
+    git push github dev
+
+Do not push `HEAD:dev` from a working branch. That moves `origin/dev` while the
+local branch and `github/dev` stay where they were, and the next push to `origin`
+is rejected as out of date - the three refs drift apart with nothing actually
+conflicting them.
+
+This host's key pushes `origin` (git@git.smesh.lol:moxie.git). The `github` remote
+(git@github.com:moxie-language/toolchain.git) is the user's key, so the github
+half is theirs when this host is refused access.
