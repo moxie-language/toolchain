@@ -68,15 +68,13 @@ func (p *printer) block(b *syntax.BlockStmt, forceMulti bool) {
 	// An empty body is `{}`: a lone brace pair on three lines says nothing the
 	// two characters do not, and every empty func literal in a struct was
 	// costing four.
-	if int32(len(b.List)) == 0 && !b.HasComment {
-		p.out([]byte("{}"))
-		return
-	}
-	// Any number of simple statements stay on one line when the whole block fits:
+	if int32(len(b.List)) == 0 && !b.HasComment { p.out([]byte("{}")); return }
+	// Any number of simple statements stay on one line when the whole block
+	// fits:
 	// `if start == len(b) { err = ...; return }` is one line because the author
 	// wrote one line, and every statement in it is a single statement that a
-	// reader can hold at once. Only the width, a comment, or a statement that is
-	// itself a block sends it back to one line per statement.
+	// reader can hold at once. Only the width, a comment, or a statement that
+	// is itself a block sends it back to one line per statement.
 	inline := false
 	if !forceMulti && int32(len(b.List)) > 0 && !b.HasComment {
 		inline = true
@@ -112,7 +110,9 @@ func (p *printer) block(b *syntax.BlockStmt, forceMulti bool) {
 	// the block. Left to the next flush they would be emitted after the whole
 	// statement, which both moves them and makes the block print differently on
 	// the next run (a comment inside is what keeps it multi-line).
-	if int32(len(b.List)) > 0 { p.before(b.List[0].Pos()) } else {
+	if int32(len(b.List)) > 0 {
+		p.before(b.List[0].Pos())
+	} else {
 		p.before(b.Rbrace)
 	}
 	for i := int32(0); i < int32(len(b.List)); i++ { p.stmt(b.List[i]) }
@@ -131,6 +131,21 @@ func (p *printer) block(b *syntax.BlockStmt, forceMulti bool) {
 // stmt prints a statement on its own line (or lines), at the current indent.
 func (p *printer) stmt(s syntax.Stmt) {
 	if s.IsNil() { return }
+	// Go out-dents a label by one tab from the statement it names and gives it
+	// a line of its own; the labelled statement keeps the indent of its block.
+	// A label printed inline reads as an expression the next line cannot see.
+	if s.KindOf() == syntax.StmtLabeled {
+		v, _ := syntax.AsLabeledStmt(s)
+		p.before(s.Pos())
+		n := p.indent
+		if n > 0 { n-- }
+		p.indentTo(n)
+		p.name(v.Label)
+		p.out([]byte{':'})
+		p.newline()
+		p.stmt(v.Stmt)
+		return
+	}
 	p.before(s.Pos())
 	p.indentTo(p.indent)
 	line0 := p.lines
@@ -187,17 +202,11 @@ func (p *printer) stmtInline(s syntax.Stmt) {
 			}
 		}
 		p.out([]byte("return"))
-		if !v.Results.IsNil() {
-			p.out([]byte{' '})
-			p.expr(v.Results)
-		}
+		if !v.Results.IsNil() { p.out([]byte{' '}); p.expr(v.Results) }
 	case syntax.StmtBranch:
 		v, _ := syntax.AsBranchStmt(s)
 		p.out([]byte(v.Tok.String()))
-		if v.Label != nil {
-			p.out([]byte{' '})
-			p.name(v.Label)
-		}
+		if v.Label != nil { p.out([]byte{' '}); p.name(v.Label) }
 	case syntax.StmtCall:
 		v, _ := syntax.AsCallStmt(s)
 		p.out([]byte(v.Tok.String()))
@@ -226,26 +235,12 @@ func (p *printer) stmtInline(s syntax.Stmt) {
 func (p *printer) assignStmt(v *syntax.AssignStmt) {
 	p.expr(v.Lhs)
 	if v.Rhs.IsNil() {
-		if v.Op == token.Add {
-			p.out([]byte("++"))
-			return
-		}
-		if v.Op == token.Sub {
-			p.out([]byte("--"))
-			return
-		}
+		if v.Op == token.Add { p.out([]byte("++")); return }
+		if v.Op == token.Sub { p.out([]byte("--")); return }
 		panic("moxiefmt: assignment with no operand and no increment")
 	}
-	if v.Op == 0 {
-		p.out([]byte(" = "))
-		p.expr(v.Rhs)
-		return
-	}
-	if v.Op == token.Def {
-		p.out([]byte(" := "))
-		p.expr(v.Rhs)
-		return
-	}
+	if v.Op == 0 { p.out([]byte(" = ")); p.expr(v.Rhs); return }
+	if v.Op == token.Def { p.out([]byte(" := ")); p.expr(v.Rhs); return }
 	p.out([]byte{' '})
 	p.out([]byte(v.Op.String()))
 	p.out([]byte("= "))
@@ -277,16 +272,15 @@ func (p *printer) declStmt(d *syntax.DeclStmt) {
 	p.out([]byte{')'})
 }
 
-// ifStmt prints an if/else chain with one shape for the whole chain: either every branch is on
-// the line or every branch is on its own lines.
+// ifStmt prints an if/else chain with one shape for the whole chain: either
+// every branch is on the line or every branch is on its own lines.
 //
-// The decision cannot be left to each block. `if a { x } else { y; z; ... }` would put one branch
-// inline and the other on three lines, and a reader then has to work out that the shapes are not
-// alternatives of each other - the short branch simply happened to fit. A chain reads as one
-// statement, so it is measured as one.
-func (p *printer) ifStmt(v *syntax.IfStmt) {
-	p.ifChain(v, false)
-}
+// The decision cannot be left to each block. `if a { x } else { y; z; ... }`
+// would put one branch inline and the other on three lines, and a reader then
+// has to work out that the shapes are not alternatives of each other - the
+// short branch simply happened to fit. A chain reads as one statement, so it is
+// measured as one.
+func (p *printer) ifStmt(v *syntax.IfStmt) { p.ifChain(v, false) }
 
 func (p *printer) ifChain(v *syntax.IfStmt, forceMulti bool) {
 	if !forceMulti {
@@ -316,17 +310,15 @@ func (p *printer) ifChain(v *syntax.IfStmt, forceMulti bool) {
 	}
 }
 
-// ifFitsAs renders the whole chain on one line and reports the scratch printer when it fits.
-// A comment anywhere in the chain disqualifies it: an inline branch has nowhere to put one.
+// ifFitsAs renders the whole chain on one line and reports the scratch printer
+// when it fits.
+// A comment anywhere in the chain disqualifies it: an inline branch has nowhere
+// to put one.
 func (p *printer) ifFitsAs(v *syntax.IfStmt) (q *printer) {
-	if p.hasCommentBetween(v.Pos(), ifChainEnd(v)) {
-		return nil
-	}
+	if p.hasCommentBetween(v.Pos(), ifChainEnd(v)) { return nil }
 	t := newSub(p)
 	t.ifInline(v)
-	if t.col <= maxWidth && t.next == p.next && t.lines == p.lines {
-		return t
-	}
+	if t.col <= maxWidth && t.next == p.next && t.lines == p.lines { return t }
 	p.releaseSub(t)
 	return nil
 }
@@ -334,35 +326,24 @@ func (p *printer) ifFitsAs(v *syntax.IfStmt) (q *printer) {
 // ifInline writes the chain on one line, blocks and all.
 func (p *printer) ifInline(v *syntax.IfStmt) {
 	p.out([]byte("if "))
-	if !v.Init.IsNil() {
-		p.stmtInline(v.Init)
-		p.out([]byte("; "))
-	}
+	if !v.Init.IsNil() { p.stmtInline(v.Init); p.out([]byte("; ")) }
 	p.expr(v.Cond)
 	p.out([]byte{' '})
 	p.blockInline(v.Then)
-	if v.Else.IsNil() {
-		return
-	}
+	if v.Else.IsNil() { return }
 	p.out([]byte(" else "))
 	if v.Else.KindOf() == syntax.StmtBlock {
 		b, _ := syntax.AsBlockStmt(v.Else)
 		p.blockInline(b)
 		return
 	}
-	if inner, ok := syntax.AsIfStmt(v.Else); ok {
-		p.ifInline(inner)
-		return
-	}
+	if inner, ok := syntax.AsIfStmt(v.Else); ok { p.ifInline(inner); return }
 	p.stmtInline(v.Else)
 }
 
 // blockInline writes a brace block on the line it is called from.
 func (p *printer) blockInline(b *syntax.BlockStmt) {
-	if int32(len(b.List)) == 0 {
-		p.out([]byte("{}"))
-		return
-	}
+	if int32(len(b.List)) == 0 { p.out([]byte("{}")); return }
 	p.out([]byte("{ "))
 	for i := int32(0); i < int32(len(b.List)); i++ {
 		if i > 0 { p.out([]byte("; ")) }
@@ -371,18 +352,15 @@ func (p *printer) blockInline(b *syntax.BlockStmt) {
 	p.out([]byte(" }"))
 }
 
-// ifChainEnd is the position just past the chain's last brace, following `else if` to the end.
+// ifChainEnd is the position just past the chain's last brace, following `else
+// if` to the end.
 func ifChainEnd(v *syntax.IfStmt) (end token.Pos) {
-	if v.Else.IsNil() {
-		return v.Then.Rbrace
-	}
+	if v.Else.IsNil() { return v.Then.Rbrace }
 	if v.Else.KindOf() == syntax.StmtBlock {
 		b, _ := syntax.AsBlockStmt(v.Else)
 		return b.Rbrace
 	}
-	if inner, ok := syntax.AsIfStmt(v.Else); ok {
-		return ifChainEnd(inner)
-	}
+	if inner, ok := syntax.AsIfStmt(v.Else); ok { return ifChainEnd(inner) }
 	return v.Then.Rbrace
 }
 
@@ -393,19 +371,13 @@ func (p *printer) ifHead(v *syntax.IfStmt) {
 	// rule exists to prevent.
 	h := newSub(p)
 	h.out([]byte("if "))
-	if !v.Init.IsNil() {
-		h.stmtInline(v.Init)
-		h.out([]byte("; "))
-	}
+	if !v.Init.IsNil() { h.stmtInline(v.Init); h.out([]byte("; ")) }
 	h.expr(v.Cond)
 	fits := h.col + 1 <= maxWidth && h.next == p.next
 	h.releaseSub(h)
 	if fits {
 		p.out([]byte("if "))
-		if !v.Init.IsNil() {
-			p.stmtInline(v.Init)
-			p.out([]byte("; "))
-		}
+		if !v.Init.IsNil() { p.stmtInline(v.Init); p.out([]byte("; ")) }
 		p.expr(v.Cond)
 		return
 	}
@@ -439,8 +411,12 @@ func (p *printer) forHead(v *syntax.ForStmt) {
 		if !v.Post.IsNil() {
 			p.out([]byte("; "))
 			p.stmtInline(v.Post)
-		} else { p.out([]byte{';'}) }
-	} else if !v.Cond.IsNil() { p.expr(v.Cond) }
+		} else {
+			p.out([]byte{';'})
+		}
+	} else if !v.Cond.IsNil() {
+		p.expr(v.Cond)
+	}
 }
 
 func (p *printer) forStmt(v *syntax.ForStmt) {
@@ -513,7 +489,9 @@ func (p *printer) condChain(e syntax.Expr, indent int32) {
 	for i := int32(1); i < int32(len(ops)); i++ {
 		if i - 1 < int32(len(joins)) && joins[i - 1] == token.AndAnd {
 			p.out([]byte(" &&"))
-		} else { p.out([]byte(" ||")) }
+		} else {
+			p.out([]byte(" ||"))
+		}
 		p.newline()
 		p.indentTo(indent)
 		p.expr(ops[i])
@@ -531,14 +509,8 @@ func (p *printer) rangeHead(rc *syntax.RangeClause) {
 
 func (p *printer) switchStmt(v *syntax.SwitchStmt) {
 	p.out([]byte("switch "))
-	if !v.Init.IsNil() {
-		p.stmtInline(v.Init)
-		p.out([]byte("; "))
-	}
-	if !v.Tag.IsNil() {
-		p.expr(v.Tag)
-		p.out([]byte{' '})
-	}
+	if !v.Init.IsNil() { p.stmtInline(v.Init); p.out([]byte("; ")) }
+	if !v.Tag.IsNil() { p.expr(v.Tag); p.out([]byte{' '}) }
 	p.out([]byte("{"))
 	p.newline()
 	// A case clause is printed at the switch's own indent and indents only its
@@ -546,7 +518,7 @@ func (p *printer) switchStmt(v *syntax.SwitchStmt) {
 	// like.
 	for i := int32(0); i < int32(len(v.Body)); i++ {
 		limit := v.Rbrace
-		if i+1 < int32(len(v.Body)) { limit = v.Body[i+1].Pos() }
+		if i + 1 < int32(len(v.Body)) { limit = v.Body[i + 1].Pos() }
 		p.caseClause(v.Body[i], limit)
 	}
 	p.indentTo(p.indent)
@@ -558,16 +530,24 @@ func (p *printer) caseHead(cases syntax.Expr) {
 	if !cases.IsNil() {
 		p.out([]byte("case "))
 		p.expr(cases)
-	} else { p.out([]byte("default")) }
+	} else {
+		p.out([]byte("default"))
+	}
 }
 
 // caseFitsAs renders a whole case clause on one line and returns the buffer
 // when it fits in the margin with no comment in it. A comment keeps the clause
 // multi-line, because it has to sit on a line of its own or after the statement
 // it describes.
-func (p *printer) caseFitsAs(c *syntax.CaseClause, limit token.Pos) (q *printer) {
-	// A comment anywhere in the clause keeps it multi-line. The trial below renders statements
-	// without flushing comments, so the cursor cannot notice one on its own.
+func (p *printer) caseFitsAs(
+	c *syntax.CaseClause,
+	limit token.Pos,
+) (
+	q *printer,
+) {
+	// A comment anywhere in the clause keeps it multi-line. The trial below
+	// renders statements without flushing comments, so the cursor cannot notice
+	// one on its own.
 	if int32(len(c.Body)) == 0 || p.hasCommentBetween(c.Pos(), limit) {
 		return nil
 	}
@@ -598,8 +578,9 @@ func (p *printer) caseClause(c *syntax.CaseClause, limit token.Pos) {
 	p.newline()
 	p.indent++
 	for i := int32(0); i < int32(len(c.Body)); i++ {
-		// A comment before a statement in the clause describes that statement and belongs at the
-		// body's indent. Left to the enclosing flush it was emitted after the whole switch.
+		// A comment before a statement in the clause describes that statement
+		// and belongs at the body's indent. Left to the enclosing flush it was
+		// emitted after the whole switch.
 		p.before(c.Body[i].Pos())
 		p.stmt(c.Body[i])
 	}
@@ -613,7 +594,7 @@ func (p *printer) selectStmt(v *syntax.SelectStmt) {
 	p.newline()
 	for i := int32(0); i < int32(len(v.Body)); i++ {
 		limit := v.Rbrace
-		if i+1 < int32(len(v.Body)) { limit = v.Body[i+1].Pos() }
+		if i + 1 < int32(len(v.Body)) { limit = v.Body[i + 1].Pos() }
 		p.commClause(v.Body[i], limit)
 	}
 	p.indentTo(p.indent)
@@ -632,7 +613,9 @@ func (p *printer) commClause(c *syntax.CommClause, limit token.Pos) {
 	if !c.Comm.IsNil() {
 		p.out([]byte("case "))
 		p.stmtInline(c.Comm)
-	} else { p.out([]byte("default")) }
+	} else {
+		p.out([]byte("default"))
+	}
 	p.out([]byte{':'})
 	p.trailingComment(c.Pos().Line())
 	p.newline()
@@ -653,7 +636,9 @@ func (p *printer) commFits(c *syntax.CommClause, limit token.Pos) (q *printer) {
 	if !c.Comm.IsNil() {
 		t.out([]byte("case "))
 		t.stmtInline(c.Comm)
-	} else { t.out([]byte("default")) }
+	} else {
+		t.out([]byte("default"))
+	}
 	t.out([]byte(": "))
 	_list := c.Body
 	for i := int32(0); i < int32(len(_list)); i++ {

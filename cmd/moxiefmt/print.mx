@@ -107,7 +107,8 @@ func newPrinterIn(arena *runtime.Arena, hint int32) (p *printer) {
 	storage := []byte{}
 	if hint > 0 {
 		raw := runtime.ArenaAlloc(arena, uintptr(hint))
-		storage = resize(unsafe.Slice((*byte)(raw), hint), 0)
+		storage = unsafe.Slice((*byte)(raw), hint)
+		resize(storage, 0)
 	}
 	p = (*printer)(runtime.ArenaAlloc(arena, unsafe.Sizeof(printer{})))
 	*p = printer{buf: bytes.NewBufferArena(storage, arena), arena: arena}
@@ -131,7 +132,9 @@ func (p *printer) out(s []byte) {
 			// pasted into a block that had already been judged one line.
 			p.lines++
 			p.col = 0
-		} else if s[i] == '\t' { p.col = (p.col / tabWidth + 1) * tabWidth } else {
+		} else if s[i] == '\t' {
+			p.col = (p.col / tabWidth + 1) * tabWidth
+		} else {
 			p.col++
 		}
 	}
@@ -139,22 +142,20 @@ func (p *printer) out(s []byte) {
 
 func (p *printer) outTab() { p.out([]byte{'\t'}) }
 
-func (p *printer) newline() {
-	p.out([]byte{'\n'})
-	p.col = 0
-}
+func (p *printer) newline() { p.out([]byte{'\n'}); p.col = 0 }
 
 func (p *printer) indentTo(n int32) {
 	for p.col < n * tabWidth { p.outTab() }
 }
 
-// commentIndent is the indentation a comment is printed at: its own source column, capped at the
-// indent of the code it sits in.
+// commentIndent is the indentation a comment is printed at: its own source
+// column, capped at the indent of the code it sits in.
 //
-// Outdenting is kept, because a comment at the start of the line is often there on purpose - it is
-// how a block of code is commented out, and it is what the comment action produces. Indenting past
-// the code is not kept: a comment written four tabs deep inside a function body describes that
-// body, and leaving it there reads as if it belonged to a block that does not exist.
+// Outdenting is kept, because a comment at the start of the line is often there
+// on purpose - it is how a block of code is commented out, and it is what the
+// comment action produces. Indenting past the code is not kept: a comment
+// written four tabs deep inside a function body describes that body, and
+// leaving it there reads as if it belonged to a block that does not exist.
 func (p *printer) commentIndent(c *syntax.Comment, structural int32) (n int32) {
 	col := c.Slash.Col()
 	own := int32(0)
@@ -163,8 +164,8 @@ func (p *printer) commentIndent(c *syntax.Comment, structural int32) (n int32) {
 	return structural
 }
 
-// indentCols writes n tabs, which is what a source column counts: the lexer advances one column
-// per tab, so a comment at column 5 sits under four tabs.
+// indentCols writes n tabs, which is what a source column counts: the lexer
+// advances one column per tab, so a comment at column 5 sits under four tabs.
 func (p *printer) indentCols(n int32) {
 	for i := int32(0); i < n; i++ { p.outTab() }
 }
@@ -188,11 +189,7 @@ func (p *printer) before(pos token.Pos) {
 func (p *printer) emitComment(c *syntax.Comment, indent int32) {
 	indent = p.commentIndent(c, indent)
 	p.indentCols(indent)
-	if commentPreformatted(c.Text) {
-		p.out(c.Text)
-		p.newline()
-		return
-	}
+	if commentPreformatted(c.Text) { p.out(c.Text); p.newline(); return }
 	if body, isPara := commentBody(c.Text); isPara {
 		p.outWrapped(body, indent)
 		return
@@ -261,11 +258,11 @@ func (p *printer) emitCommentRun(indent int32, limit token.Pos) {
 			cc.Slash.Line() != last + 1 ||
 			len(body) == 0 ||
 			commentPreformatted(cc.Text) ||
-			!joinable { break }
-		if len(para) > 0 { push(para, ' ') }
-		for i := int32(0); i < int32(len(body)); i++ {
-			push(para, body[i])
+			!joinable {
+			break
 		}
+		if len(para) > 0 { push(para, ' ') }
+		for i := int32(0); i < int32(len(body)); i++ { push(para, body[i]) }
 		last = cc.Slash.Line()
 		joinable = !endsSentence(body)
 		p.next++
@@ -334,11 +331,13 @@ func commentBody(text []byte) (body []byte, ok bool) {
 	return body, true
 }
 
-// commentPreformatted reports a comment line that is laid out on purpose: `//` then a space then
-// another space or a tab. That is how a code sample, a table or an aligned list is written, and
-// joining such lines into a paragraph rewraps them into one - the indentation that carried the
-// meaning is the first thing to go. These lines are printed exactly as they stand, and they end
-// the paragraph above them so that prose cannot swallow the first line of the block.
+// commentPreformatted reports a comment line that is laid out on purpose: `//`
+// then a space then another space or a tab. That is how a code sample, a table
+// or an aligned list is written, and joining such lines into a paragraph
+// rewraps them into one - the indentation that carried the meaning is the first
+// thing to go. These lines are printed exactly as they stand, and they end the
+// paragraph above them so that prose cannot swallow the first line of the
+// block.
 func commentPreformatted(text []byte) (ok bool) {
 	if len(text) < 4 || text[0] != '/' || text[1] != '/' || text[2] != ' ' {
 		return false
@@ -358,10 +357,7 @@ func (p *printer) outWrapped(body []byte, indent int32) {
 	start := int32(0)
 	for i := int32(0); i <= int32(len(body)); i++ {
 		if i < int32(len(body)) && body[i] != ' ' { continue }
-		if i == start {
-			start = i + 1
-			continue
-		}
+		if i == start { start = i + 1; continue }
 		word := body[start:i]
 		if !firstOnLine && lineLen + 1 + int32(len(word)) > room {
 			p.newline()
@@ -370,10 +366,7 @@ func (p *printer) outWrapped(body []byte, indent int32) {
 			lineLen = int32(len(prefix))
 			firstOnLine = true
 		}
-		if !firstOnLine {
-			p.out([]byte{' '})
-			lineLen++
-		}
+		if !firstOnLine { p.out([]byte{' '}); lineLen++ }
 		p.out(word)
 		lineLen += int32(len(word))
 		firstOnLine = false
@@ -408,12 +401,7 @@ func normalise(out []byte) (dst []byte) {
 	n := int32(0)
 	blank := false
 	for i := int32(0); i < int32(len(out)); i++ {
-		if out[i] != '\n' {
-			dst[n] = out[i]
-			n++
-			blank = false
-			continue
-		}
+		if out[i] != '\n' { dst[n] = out[i]; n++; blank = false; continue }
 		// What is on the line just written?
 		j := n - 1
 		for j >= 0 && dst[j] != '\n' { j-- }
@@ -436,7 +424,9 @@ func normalise(out []byte) (dst []byte) {
 		last := line[len(line) - 1]
 		if (last == '{' || last == '(') &&
 			i + 1 < int32(len(out)) &&
-			out[i + 1] == '\n' { continue }
+			out[i + 1] == '\n' {
+			continue
+		}
 		dst[n] = out[i]
 		n++
 	}
@@ -515,10 +505,7 @@ func (p *printer) decls(list []syntax.Decl) {
 }
 
 func (p *printer) declGroup(list []syntax.Decl) {
-	if list[0].KindOf() == syntax.DeclImport {
-		p.importGroup(list)
-		return
-	}
+	if list[0].KindOf() == syntax.DeclImport { p.importGroup(list); return }
 	g := groupOf(list[0])
 	// What precedes the opening paren is outside the group; comments after it
 	// are inside, and are flushed once the keyword has been printed.
@@ -548,7 +535,8 @@ func (p *printer) declGroup(list []syntax.Decl) {
 		// last comment.
 		if p.cmtLine < list[i].Pos().Line() { p.cmtLine = list[i].Pos().Line() }
 	}
-	// A comment between the last spec and the closing paren is inside the group.
+	// A comment between the last spec and the closing paren is inside the
+	// group.
 	if g != nil && g.End.IsKnown() { p.before(g.End) }
 	p.indent--
 	p.indentTo(p.indent)
@@ -581,33 +569,18 @@ func (p *printer) spec(d syntax.Decl) {
 	switch d.KindOf() {
 	case syntax.DeclImport:
 		v, _ := syntax.AsImportDecl(d)
-		if v.LocalPkgName != nil {
-			p.name(v.LocalPkgName)
-			p.out([]byte{' '})
-		}
+		if v.LocalPkgName != nil { p.name(v.LocalPkgName); p.out([]byte{' '}) }
 		if v.Path != nil { p.out([]byte(v.Path.Value)) }
 	case syntax.DeclConst:
 		v, _ := syntax.AsConstDecl(d)
 		p.names(v.NameList)
-		if !v.Type.IsNil() {
-			p.out([]byte{' '})
-			p.expr(v.Type)
-		}
-		if !v.Values.IsNil() {
-			p.out([]byte(" = "))
-			p.expr(v.Values)
-		}
+		if !v.Type.IsNil() { p.out([]byte{' '}); p.expr(v.Type) }
+		if !v.Values.IsNil() { p.out([]byte(" = ")); p.expr(v.Values) }
 	case syntax.DeclVar:
 		v, _ := syntax.AsVarDecl(d)
 		p.names(v.NameList)
-		if !v.Type.IsNil() {
-			p.out([]byte{' '})
-			p.expr(v.Type)
-		}
-		if !v.Values.IsNil() {
-			p.out([]byte(" = "))
-			p.expr(v.Values)
-		}
+		if !v.Type.IsNil() { p.out([]byte{' '}); p.expr(v.Type) }
+		if !v.Values.IsNil() { p.out([]byte(" = ")); p.expr(v.Values) }
 	case syntax.DeclType:
 		v, _ := syntax.AsTypeDecl(d)
 		p.name(v.Name)
@@ -645,10 +618,7 @@ func (p *printer) funcDecl(d *syntax.FuncDecl) {
 	h.releaseSub(h)
 	if fits {
 		p.funcHead(d)
-		if d.Body != nil {
-			p.out([]byte{' '})
-			p.block(d.Body, false)
-		}
+		if d.Body != nil { p.out([]byte{' '}); p.block(d.Body, false) }
 		p.newline()
 		return
 	}
@@ -670,10 +640,7 @@ func (p *printer) funcDecl(d *syntax.FuncDecl) {
 		p.fieldListTail(d.Type.ParamList, "(", ")")
 		p.fieldListTail(d.Type.ResultList, " (", ")")
 	}
-	if d.Body != nil {
-		p.out([]byte{' '})
-		p.block(d.Body, false)
-	}
+	if d.Body != nil { p.out([]byte{' '}); p.block(d.Body, false) }
 	p.newline()
 }
 
@@ -685,10 +652,7 @@ func (p *printer) fieldListTail(
 	open string,
 	closing string,
 ) {
-	if int32(len(list)) == 0 {
-		if open == "(" { p.out([]byte("()")) }
-		return
-	}
+	if int32(len(list)) == 0 { if open == "(" { p.out([]byte("()")) }; return }
 	p.out([]byte(open))
 	p.newline()
 	p.indent++
@@ -750,10 +714,7 @@ func (p *printer) expr(e syntax.Expr) {
 		p.expr(v.Index[0])
 		p.out([]byte{':'})
 		p.expr(v.Index[1])
-		if !v.Index[2].IsNil() {
-			p.out([]byte{':'})
-			p.expr(v.Index[2])
-		}
+		if !v.Index[2].IsNil() { p.out([]byte{':'}); p.expr(v.Index[2]) }
 		p.out([]byte{']'})
 	case syntax.ExprCall:
 		v, _ := syntax.AsCallExpr(e)
@@ -811,11 +772,7 @@ func (p *printer) expr(e syntax.Expr) {
 		p.out([]byte{')'})
 	case syntax.ExprOperation:
 		v, _ := syntax.AsOperation(e)
-		if v.Y.IsNil() {
-			p.out([]byte(v.Op.String()))
-			p.expr(v.X)
-			return
-		}
+		if v.Y.IsNil() { p.out([]byte(v.Op.String())); p.expr(v.X); return }
 		// A conjunction that does not fit is one term per line, with the
 		// operator at the end of the line it continues from - `Off < Fatal &&`
 		// then the next term indented one level. Comparison operators stay
@@ -848,10 +805,7 @@ func (p *printer) expr(e syntax.Expr) {
 				// The kind is checked before AsOperation: an operand is a
 				// different node kind (a unary op, a call, a literal), and the
 				// walk stops at the leftmost one.
-				if cur.KindOf() != syntax.ExprOperation {
-					terms = cur
-					break
-				}
+				if cur.KindOf() != syntax.ExprOperation { terms = cur; break }
 				o, ok := syntax.AsOperation(cur)
 				if !ok || o.X.IsNil() || o.Y.IsNil() || o.Op != v.Op {
 					terms = cur
@@ -944,9 +898,13 @@ func (p *printer) expr(e syntax.Expr) {
 		p.expr(v.Value)
 	case syntax.ExprChanType:
 		v, _ := syntax.AsChanType(e)
-		if v.Dir == syntax.RecvOnly { p.out([]byte("<-chan ")) } else if v.Dir == syntax.SendOnly {
+		if v.Dir == syntax.RecvOnly {
+			p.out([]byte("<-chan "))
+		} else if v.Dir == syntax.SendOnly {
 			p.out([]byte("chan<- "))
-		} else { p.out([]byte("chan ")) }
+		} else {
+			p.out([]byte("chan "))
+		}
 		p.expr(v.Elem)
 	case syntax.ExprStructType:
 		v, _ := syntax.AsStructType(e)
@@ -972,10 +930,7 @@ func (p *printer) expr(e syntax.Expr) {
 		}
 	case syntax.ExprTypeSwitchGuard:
 		v, _ := syntax.AsTypeSwitchGuard(e)
-		if v.Lhs != nil {
-			p.name(v.Lhs)
-			p.out([]byte(" := "))
-		}
+		if v.Lhs != nil { p.name(v.Lhs); p.out([]byte(" := ")) }
 		p.expr(v.X)
 		p.out([]byte(".(type)"))
 	case syntax.ExprAssert:
@@ -1067,16 +1022,16 @@ func (p *printer) fields(list []*syntax.Field) {
 		if i > 0 { p.out([]byte(", ")) }
 		// A run of names that share one type is one specifier: the parser gives
 		// every name in the run the same Type node, so an identical position is
-		// the evidence that the source wrote `h, rem string`. Printing each field
-		// with its own copy of the type rewrote it as `h string, rem string`,
-		// which says the same thing at greater length and is not what was typed.
+		// the evidence that the source wrote `h, rem string`. Printing each
+		// field with its own copy of the type rewrote it as `h string, rem
+		// string`, which says the same thing at greater length and is not what
+		// was typed.
 		j := i
 		if list[i].Name != nil && !list[i].Type.IsNil() {
-			for j + 1 < int32(len(list)) && list[j + 1].Name != nil &&
+			for j + 1 < int32(len(list)) &&
+				list[j + 1].Name != nil &&
 				!list[j + 1].Type.IsNil() &&
-				list[j + 1].Type.Pos() == list[i].Type.Pos() {
-				j++
-			}
+				list[j + 1].Type.Pos() == list[i].Type.Pos() { j++ }
 		}
 		if j > i {
 			for k := i; k <= j; k++ {
@@ -1094,10 +1049,7 @@ func (p *printer) fields(list []*syntax.Field) {
 
 func (p *printer) field(f *syntax.Field) {
 	if f == nil { return }
-	if f.Name != nil {
-		p.name(f.Name)
-		p.out([]byte{' '})
-	}
+	if f.Name != nil { p.name(f.Name); p.out([]byte{' '}) }
 	p.expr(f.Type)
 }
 
@@ -1107,10 +1059,7 @@ func (p *printer) field(f *syntax.Field) {
 // struct form has it.
 func (p *printer) ifaceField(f *syntax.Field) {
 	if f == nil { return }
-	if f.Name == nil {
-		p.expr(f.Type)
-		return
-	}
+	if f.Name == nil { p.expr(f.Type); return }
 	p.name(f.Name)
 	if f.Type.KindOf() == syntax.ExprFuncType {
 		ft, _ := syntax.AsFuncType(f.Type)
@@ -1121,12 +1070,14 @@ func (p *printer) ifaceField(f *syntax.Field) {
 	p.expr(f.Type)
 }
 
-// noCommentsInside reports whether a struct or interface body holds no comment at
-// all, which is what allows the one-line form. A comment has no place in it, and
-// a body printed inline left its comments to be flushed after the closing brace.
+// noCommentsInside reports whether a struct or interface body holds no comment
+// at all, which is what allows the one-line form. A comment has no place in it,
+// and a body printed inline left its comments to be flushed after the closing
+// brace.
 func (p *printer) noCommentsInside(list []*syntax.Field) (yes bool) {
 	for i := int32(0); i < int32(len(list)); i++ {
-		if p.hasNextComment(list[i].Pos()) || p.hasCommentOnLine(list[i].Pos().Line()) {
+		if p.hasNextComment(list[i].Pos()) ||
+			p.hasCommentOnLine(list[i].Pos().Line()) {
 			return false
 		}
 	}
@@ -1156,8 +1107,9 @@ func (p *printer) fieldList(
 	p.newline()
 	p.indent++
 	for i := int32(0); i < int32(len(list)); i++ {
-		// A comment above a field belongs to that field, and this is where it has
-		// to be flushed: at the field's own position and at the body's indent.
+		// A comment above a field belongs to that field, and this is where it
+		// has to be flushed: at the field's own position and at the body's
+		// indent.
 		// Never flushing it here is what moved interface and struct member
 		// documentation outside the block, after the closing brace.
 		p.before(list[i].Pos())
@@ -1205,9 +1157,9 @@ func (p *printer) fieldList(
 		}
 		p.trailingComment(list[i].Pos().Line())
 		p.newline()
-		// The next member's comment is its own block: the source lines between are
-		// code, not a paragraph break, and leaving the cursor set put a blank line
-		// above every documented member.
+		// The next member's comment is its own block: the source lines between
+		// are code, not a paragraph break, and leaving the cursor set put a
+		// blank line above every documented member.
 		p.cmtLine = 0
 	}
 	p.indent--
@@ -1215,24 +1167,26 @@ func (p *printer) fieldList(
 }
 
 // importEntry is one import spec with the comments that travel with it.
-type importEntry struct {
-	spec  syntax.Decl
-	path  []byte
-	lead  []*syntax.Comment
+type importEntry struct{
+	spec syntax.Decl
+	path []byte
+	lead []*syntax.Comment
 	trail *syntax.Comment
-	line  uint32
-	run   int32
+	line uint32
+	run int32
 }
 
 // importGroup prints an import block sorted by path.
 //
-// The sort key is the path literal, never the alias: an aliased import is where the name the
-// package chose would collide, so ordering by the alias would order by a name the path does not
-// have. A blank line separates groups in an import block - the standard library above, the
-// module's own packages below - and the sort runs within each group, so that structure survives.
+// The sort key is the path literal, never the alias: an aliased import is where
+// the name the package chose would collide, so ordering by the alias would
+// order by a name the path does not have. A blank line separates groups in an
+// import block - the standard library above, the module's own packages below -
+// and the sort runs within each group, so that structure survives.
 //
-// A comment travels with the spec it was written against, because sorting by path while leaving
-// comments in place would move each comment to whatever import took its line.
+// A comment travels with the spec it was written against, because sorting by
+// path while leaving comments in place would move each comment to whatever
+// import took its line.
 func (p *printer) importGroup(list []syntax.Decl) {
 	g := groupOf(list[0])
 	if g != nil && g.Start.IsKnown() { p.before(g.Start) }
@@ -1240,12 +1194,15 @@ func (p *printer) importGroup(list []syntax.Decl) {
 	p.newline()
 	p.indent++
 	entries := p.importEntries(list, g)
-	// Sort within each run of specs separated by a blank line. The runs are sorted IN PLACE:
-	// a sub-slice is a copy in this language, so sorting entries[from:to] would have sorted
-	// nothing at all.
+	// Sort within each run of specs separated by a blank line. The runs are
+	// sorted IN PLACE:
+	// a sub-slice is a copy in this language, so sorting entries[from:to] would
+	// have sorted nothing at all.
 	from := int32(0)
 	for i := int32(1); i <= int32(len(entries)); i++ {
-		if i < int32(len(entries)) && entries[i].run == entries[from].run { continue }
+		if i < int32(len(entries)) && entries[i].run == entries[from].run {
+			continue
+		}
 		sortImportRun(entries, from, i)
 		from = i
 	}
@@ -1257,10 +1214,7 @@ func (p *printer) importGroup(list []syntax.Decl) {
 		p.emitCommentList(e.lead, p.indent)
 		p.indentTo(p.indent)
 		p.spec(e.spec)
-		if e.trail != nil {
-			p.out([]byte{' '})
-			p.out(e.trail.Text)
-		}
+		if e.trail != nil { p.out([]byte{' '}); p.out(e.trail.Text) }
 		p.newline()
 	}
 	p.indent--
@@ -1269,8 +1223,14 @@ func (p *printer) importGroup(list []syntax.Decl) {
 	p.newline()
 }
 
-// importEntries pairs each spec with the comments in the group, in source order.
-func (p *printer) importEntries(list []syntax.Decl, g *syntax.Group) (out []importEntry) {
+// importEntries pairs each spec with the comments in the group, in source
+// order.
+func (p *printer) importEntries(
+	list []syntax.Decl,
+	g *syntax.Group,
+) (
+	out []importEntry,
+) {
 	var gc []*syntax.Comment
 	for p.next < int32(len(p.comments)) {
 		c := p.comments[p.next]
@@ -1284,9 +1244,10 @@ func (p *printer) importEntries(list []syntax.Decl, g *syntax.Group) (out []impo
 	}
 	used := int32(0)
 	var run int32
-	// A run is broken by a BLANK line in the source, and a comment line is not one. Measuring the
-	// gap between two specs alone put a second blank line above a spec whose comment now sat
-	// between them, so the pass was not a fixed point.
+	// A run is broken by a BLANK line in the source, and a comment line is not
+	// one. Measuring the gap between two specs alone put a second blank line
+	// above a spec whose comment now sat between them, so the pass was not a
+	// fixed point.
 	lastLine := uint32(0)
 	seen := false
 	for i := int32(0); i < int32(len(list)); i++ {
@@ -1318,7 +1279,8 @@ func (p *printer) importEntries(list []syntax.Decl, g *syntax.Group) (out []impo
 	return out
 }
 
-// emitCommentList prints comments that are already selected, without moving the file's cursor.
+// emitCommentList prints comments that are already selected, without moving the
+// file's cursor.
 func (p *printer) emitCommentList(cs []*syntax.Comment, indent int32) {
 	if len(cs) == 0 { return }
 	savedComments := p.comments
@@ -1332,8 +1294,9 @@ func (p *printer) emitCommentList(cs []*syntax.Comment, indent int32) {
 	p.next = savedNext
 }
 
-// sortImportRun sorts the entries between from and to by path, stably, so two imports of the
-// same path keep their relative order. It sorts the caller's slice in place.
+// sortImportRun sorts the entries between from and to by path, stably, so two
+// imports of the same path keep their relative order. It sorts the caller's
+// slice in place.
 func sortImportRun(e []importEntry, from, to int32) {
 	for i := from + 1; i < to; i++ {
 		x := e[i]
@@ -1346,15 +1309,13 @@ func sortImportRun(e []importEntry, from, to int32) {
 	}
 }
 
-// comparePath orders two import paths byte-wise, the order a sorted list is read in.
+// comparePath orders two import paths byte-wise, the order a sorted list is
+// read in.
 func comparePath(a, b []byte) (r int32) {
 	n := len(a)
 	if len(b) < n { n = len(b) }
 	for i := int32(0); i < int32(n); i++ {
-		if a[i] != b[i] {
-			if a[i] < b[i] { return -1 }
-			return 1
-		}
+		if a[i] != b[i] { if a[i] < b[i] { return -1 }; return 1 }
 	}
 	if len(a) < len(b) { return -1 }
 	if len(a) > len(b) { return 1 }
