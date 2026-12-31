@@ -55,39 +55,34 @@ arguments, and generated code and hand-written code diverge in layout even when
 they agree in meaning. One tool, run every time, keeps the diff about the
 change.
 
-## Pushing repos whose credentials live on the potato's desktop session
+## Pushing: sync to the potato, push from the potato
 
-The `moxielang.dev` tree is pushed from the potato, not from this host: its remote
-is `https://moxielang.dev` and the credential helper reads the desktop keyring, so
-an SSH shell - mine, or a script - fails with `could not read Username for
-'https://github.com'`. The workaround is not a workaround, it is the route:
+Every shared repo is pushed **from the potato**, not from the machine the agent
+works on. The potato is the host whose keys are authorised for both remotes
+(`git@git.smesh.lol:moxie.git` and `git@github.com:moxie-language/toolchain.git`),
+so a push from anywhere else fails with `Please make sure you have the correct
+access rights` and looks like a credential problem when it is a key problem. Do
+not hunt for tokens: move the work to the potato.
 
-1. Sync the repo to the potato, `.git` included:
+`dev` is the branch, and both remotes take the same commit:
 
-       rsync -a --exclude '.dsh' ~/moxie/moxielang.dev/ \
-             potato-wg:/home/mleku/moxie/moxielang.dev/
-       ssh potato-wg 'chown -R mleku:mleku /home/mleku/moxie/moxielang.dev'
+    # 1. on the work host, sync the repo to the potato, .git included
+    rsync -a --exclude '.dsh' ~/moxie/git.smesh.lol/moxie/ \
+          potato-wg:/home/mleku/moxie/git.smesh.lol/moxie/
+    ssh potato-wg 'chown -R mleku:mleku /home/mleku/moxie/git.smesh.lol/moxie'
 
-2. Push from the potato **in the user's own desktop session** - a terminal there,
-   or the IDE's git tool window - because that is the context the keyring answers
-   in. `git -C ~/moxie/moxielang.dev push origin HEAD`, then the second remote.
+    # 2. on the potato: fast-forward, then push by name to both remotes
+    ssh potato-wg 'cd ~/moxie/git.smesh.lol/moxie \
+        && git fetch origin && git merge --ff-only origin/dev \
+        && git push origin dev && git push github dev'
 
-An agent can do step 1 and verify the commit arrived (`git log --oneline -1` on the
-potato); step 2 is the user's, and asking them to run it is cheaper than hunting
-for a token that is deliberately not on this machine.
+The same shape for `moxielang.dev`, whose remote is `https://moxielang.dev` and
+whose credential helper needs the potato's desktop session:
 
-## `dev` is the branch, and both remotes take the same commit
+    rsync -a --exclude '.dsh' ~/moxielang.dev/ \
+          potato-wg:/home/mleku/moxie/moxielang.dev/
+    ssh potato-wg 'cd ~/moxie/moxielang.dev && git push origin HEAD'
 
-Work lands on `dev` and is pushed by name to both remotes:
-
-    git push origin dev
-    git push github dev
-
-Do not push `HEAD:dev` from a working branch. That moves `origin/dev` while the
+Never push `HEAD:dev` from a working branch. That moves `origin/dev` while the
 local branch and `github/dev` stay where they were, and the next push to `origin`
-is rejected as out of date - the three refs drift apart with nothing actually
-conflicting them.
-
-This host's key pushes `origin` (git@git.smesh.lol:moxie.git). The `github` remote
-(git@github.com:moxie-language/toolchain.git) is the user's key, so the github
-half is theirs when this host is refused access.
+is rejected as out of date with nothing actually conflicting.
