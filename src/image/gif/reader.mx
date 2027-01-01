@@ -320,32 +320,34 @@ func (d *decoder) readImageDescriptor(keepAllFrames bool) (out error) {
 	if err != nil { return err }
 	useLocalColorTable := d.imageFields & fColorTable != 0
 	if useLocalColorTable {
-		m.Palette, err = d.readColorTable(d.imageFields)
+		var cols []color.Color
+		cols, err = d.readColorTable(d.imageFields)
 		if err != nil { return err }
+		m.Palette = image.NewPalette(cols)
 	} else {
 		if d.globalColorTable == nil {
 			return errors.New("gif: no color table")
 		}
-		m.Palette = d.globalColorTable
+		m.Palette = image.NewPalette(d.globalColorTable)
 	}
 	if d.hasTransparentIndex {
 		if !useLocalColorTable {
 			// Clone the global color table.
 			__pv2 := []color.Color(nil)
 			push(__pv2, d.globalColorTable...)
-			m.Palette = __pv2
+			m.Palette = image.NewPalette(__pv2)
 		}
-		if ti := int32(d.transparentIndex); ti < len(m.Palette) {
-			m.Palette[ti] = &color.RGBA{}
+		if ti := int32(d.transparentIndex); ti < m.Palette.Len() {
+			m.Palette.Colors()[ti] = &color.RGBA{}
 		} else {
 			// The transparentIndex is out of range, which is an error according
 			// to the spec, but Firefox and Google Chrome seem OK with this, so
 			// we enlarge the palette with transparent colors. See
 			// golang.org/issue/15059.
 			p := []color.Color{:ti + 1}
-			copy(p, m.Palette)
-			for i := len(m.Palette); i < len(p); i++ { p[i] = &color.RGBA{} }
-			m.Palette = p
+			copy(p, m.Palette.Colors())
+			for i := m.Palette.Len(); i < len(p); i++ { p[i] = &color.RGBA{} }
+			m.Palette = image.NewPalette(p)
 		}
 	}
 	litWidth, err := readByte(d.r)
@@ -388,9 +390,9 @@ func (d *decoder) readImageDescriptor(keepAllFrames bool) (out error) {
 		return fmt.Errorf("gif: reading image data: %v", rerr)
 	}
 	// Check that the color indexes are inside the palette.
-	if len(m.Palette) < 256 {
+	if m.Palette.Len() < 256 {
 		for _, pixel := range m.Pix {
-			if int32(pixel) >= len(m.Palette) { return errBadPixel }
+			if int32(pixel) >= m.Palette.Len() { return errBadPixel }
 		}
 	}
 	// Undo the interlacing if necessary.
@@ -519,7 +521,7 @@ func DecodeAll(r io.Reader) (out *GIF, derr error) {
 	d := decoder{tmp: []byte{:gifScratchLen}}
 	if err := d.decode(r, false, true); err != nil { return nil, err }
 	gif := &GIF{Image: d.image, LoopCount: d.loopCount, Delay: d.delay, Disposal: d.disposal, Config: image.Config{
-		ColorModel: image.Palette(d.globalColorTable),
+		ColorModel: image.NewPalette(d.globalColorTable),
 		Width: d.width,
 		Height: d.height,
 	}, BackgroundIndex: d.backgroundIndex}
@@ -534,7 +536,7 @@ func DecodeConfig(r io.Reader) (cfg image.Config, derr error) {
 		return image.Config{}, err
 	}
 	return image.Config{
-		ColorModel: image.Palette(d.globalColorTable),
+		ColorModel: image.NewPalette(d.globalColorTable),
 		Width: d.width,
 		Height: d.height,
 	},

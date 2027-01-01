@@ -960,23 +960,36 @@ func NewCMYK(r Rectangle) (out *CMYK) {
 	}
 }
 
-// Palette is a palette of colors: a named slice, and the three methods are what
-// makes a Palette a [color.Model]. A value receiver is a reference receiver for
-// a named slice, so Convert and Index see the caller's colors.
-type Palette []color.Color
+// Palette is a palette of colors: a struct around the colors, because a named
+// slice type is not allowed and the three methods are what makes a Palette a
+// [color.Model].
+type Palette struct{ c []color.Color }
+
+// NewPalette wraps colors as a Palette. The wrapper keeps the caller's slice,
+// it does not copy it.
+func NewPalette(c []color.Color) (p Palette) {
+	p.c = c
+	return
+}
+
+// Colors returns the palette's colors, in order.
+func (p *Palette) Colors() (out []color.Color) { return p.c }
+
+// Resize sets the palette's length to n, keeping the first n colors.
+func (p *Palette) Resize(n int32) { resize(p.c, n) }
 
 // Len returns the number of colors in the palette.
-func (p Palette) Len() (out int32) { return len(p) }
+func (p *Palette) Len() (out int32) { return len(p.c) }
 
 // Index returns the index of the palette color closest to c in Euclidean
 // R,G,B,A space.
-func (p Palette) Index(c color.Color) (out int32) {
-	return color.PaletteIndex(p, c)
+func (p *Palette) Index(c color.Color) (out int32) {
+	return color.PaletteIndex(p.c, c)
 }
 
 // Convert returns the palette color closest to c.
-func (p Palette) Convert(c color.Color) (out color.Color) {
-	return color.PaletteConvert(p, c)
+func (p *Palette) Convert(c color.Color) (out color.Color) {
+	return color.PaletteConvert(p.c, c)
 }
 
 // Paletted is an in-memory image of uint8 indices into a given palette.
@@ -1000,18 +1013,18 @@ func (p *Paletted) ColorModel() (out color.Model) { return &p.Palette }
 func (p *Paletted) Bounds() (out Rectangle) { return p.Rect }
 
 func (p *Paletted) At(x int32, y int32) (out color.Color) {
-	if len(p.Palette) == 0 { return nil }
-	if !(Point{x, y}.In(p.Rect)) { return p.Palette[0] }
+	if p.Palette.Len() == 0 { return nil }
+	if !(Point{x, y}.In(p.Rect)) { return p.Palette.Colors()[0] }
 	i := p.PixOffset(x, y)
-	return p.Palette[p.Pix[i]]
+	return p.Palette.Colors()[p.Pix[i]]
 }
 
 func (p *Paletted) RGBA64At(x int32, y int32) (out color.RGBA64) {
-	if len(p.Palette) == 0 { return color.RGBA64{} }
+	if p.Palette.Len() == 0 { return color.RGBA64{} }
 	c := color.Color(nil)
-	if !(Point{x, y}.In(p.Rect)) { c = p.Palette[0] } else {
+	if !(Point{x, y}.In(p.Rect)) { c = p.Palette.Colors()[0] } else {
 		i := p.PixOffset(x, y)
-		c = p.Palette[p.Pix[i]]
+		c = p.Palette.Colors()[p.Pix[i]]
 	}
 	r, g, b, a := c.RGBA()
 	return color.RGBA64{uint16(r), uint16(g), uint16(b), uint16(a)}
@@ -1026,13 +1039,13 @@ func (p *Paletted) PixOffset(x int32, y int32) (out int32) {
 func (p *Paletted) Set(x int32, y int32, c color.Color) {
 	if !(Point{x, y}.In(p.Rect)) { return }
 	i := p.PixOffset(x, y)
-	p.Pix[i] = uint8(color.PaletteIndex(p.Palette, c))
+	p.Pix[i] = uint8(color.PaletteIndex(p.Palette.Colors(), c))
 }
 
 func (p *Paletted) SetRGBA64(x int32, y int32, c color.RGBA64) {
 	if !(Point{x, y}.In(p.Rect)) { return }
 	i := p.PixOffset(x, y)
-	p.Pix[i] = uint8(color.PaletteIndex(p.Palette, c))
+	p.Pix[i] = uint8(color.PaletteIndex(p.Palette.Colors(), c))
 }
 
 func (p *Paletted) ColorIndexAt(x int32, y int32) (out uint8) {
@@ -1073,7 +1086,7 @@ func (p *Paletted) Opaque() (out bool) {
 		i0 += p.Stride
 		i1 += p.Stride
 	}
-	for i, c := range p.Palette {
+	for i, c := range p.Palette.Colors() {
 		if !present[i] { continue }
 		_, _, _, a := c.RGBA()
 		if a != 0xffff { return false }
@@ -1088,6 +1101,6 @@ func NewPaletted(r Rectangle, p []color.Color) (out *Paletted) {
 		Pix: []uint8{:pixelBufferLength(1, r, "Paletted")},
 		Stride: 1 * r.Dx(),
 		Rect: r,
-		Palette: Palette(p),
+		Palette: NewPalette(p),
 	}
 }

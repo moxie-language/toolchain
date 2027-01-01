@@ -114,9 +114,9 @@ func (e *encoder) writeHeader() {
 	byteorder.LEPutUint16At(e.buf, 0, uint16(e.g.Config.Width))
 	byteorder.LEPutUint16At(e.buf, 2, uint16(e.g.Config.Height))
 	e.write(e.buf[:4])
-	if gp, ok := e.g.Config.ColorModel.(image.Palette); ok && len(gp) > 0 {
-		p := gp
-		paddedSize := log2(len(p)) // Size of Global Color Table: 2^(1+n).
+	if gp, ok := e.g.Config.ColorModel.(*image.Palette); ok && gp.Len() > 0 {
+		p := gp.Colors()
+		paddedSize := log2(gp.Len()) // Size of Global Color Table: 2^(1+n).
 		e.buf[0] = fColorTable | uint8(paddedSize)
 		e.buf[1] = e.g.BackgroundIndex
 		e.buf[2] = 0x00 // Pixel Aspect Ratio.
@@ -211,7 +211,7 @@ func (e *encoder) writeImageBlock(
 	disposal byte,
 ) {
 	if e.err != nil { return }
-	if len(pm.Palette) == 0 {
+	if pm.Palette.Len() == 0 {
 		e.err = errors.New("gif: cannot encode image block with empty palette")
 		return
 	}
@@ -228,7 +228,7 @@ func (e *encoder) writeImageBlock(
 		return
 	}
 	transparentIndex := -1
-	for i, c := range pm.Palette {
+	for i, c := range pm.Palette.Colors() {
 		if c == nil {
 			e.err = errors.New("gif: cannot encode color table with nil entries")
 			return
@@ -263,14 +263,14 @@ func (e *encoder) writeImageBlock(
 	// global palette, we can check a couple things. First, do they actually
 	// point to the same []color.Color? If so, they are equal so long as the
 	// frame's palette is not longer than the global palette...
-	paddedSize := log2(len(pm.Palette)) // Size of Local Color Table: 2^(1+n).
-	if gp, ok := e.g.Config.ColorModel.(image.Palette);
+	paddedSize := log2(pm.Palette.Len()) // Size of Local Color Table: 2^(1+n).
+	if gp, ok := e.g.Config.ColorModel.(*image.Palette);
 		ok &&
-		len(pm.Palette) <= len(gp) &&
-		&gp[0] == &pm.Palette[0] {
+		pm.Palette.Len() <= gp.Len() &&
+		&gp.Colors()[0] == &pm.Palette.Colors()[0] {
 		e.writeByte(0) // Use the global color table.
 	} else {
-		ct, err := encodeColorTable(e.localColorTable[:], pm.Palette, paddedSize)
+		ct, err := encodeColorTable(e.localColorTable[:], pm.Palette.Colors(), paddedSize)
 		if err != nil {
 			if e.err == nil { e.err = err }
 			return
@@ -279,7 +279,7 @@ func (e *encoder) writeImageBlock(
 		// palette, but it might be a copy, possibly with one value turned into
 		// transparency by DecodeAll.
 		if ct <= e.globalCT &&
-			e.colorTablesMatch(len(pm.Palette), transparentIndex) {
+			e.colorTablesMatch(pm.Palette.Len(), transparentIndex) {
 			e.writeByte(0) // Use the global color table.
 		} else {
 			// Use a local color table.
@@ -356,7 +356,7 @@ func EncodeAll(w io.Writer, g *GIF) (out error) {
 		e.g.Config.Width = p.X
 		e.g.Config.Height = p.Y
 	} else if e.g.Config.ColorModel != nil {
-		if _, ok := e.g.Config.ColorModel.(image.Palette); !ok {
+		if _, ok := e.g.Config.ColorModel.(*image.Palette); !ok {
 			return errors.New("gif: GIF color model must be an image.Palette")
 		}
 	}
@@ -389,14 +389,14 @@ func Encode(w io.Writer, m image.Image, o *Options) (out error) {
 	// slice type with a Convert method, and Moxie has neither, so a color.Model
 	// can never be a palette. A *image.Paletted is the only image whose pixels
 	// are already indices, and it is handled above.
-	if pm == nil || len(pm.Palette) > opts.NumColors {
+	if pm == nil || pm.Palette.Len() > opts.NumColors {
 		// Set pm to be a palettedized copy of m, including its bounds, which
 		// might not start at (0, 0).
 		//
 		// TODO: Pick a better sub-sample of the Plan 9 palette.
 		pm = image.NewPaletted(b, palette.Plan9()[:opts.NumColors])
 		if opts.Quantizer != nil {
-			pm.Palette = opts.Quantizer.Quantize([]color.Color{:0:opts.NumColors}, m)
+			pm.Palette = image.NewPalette(opts.Quantizer.Quantize([]color.Color{:0:opts.NumColors}, m))
 		}
 		opts.Drawer.Draw(pm, b, m, b.Min)
 	}
