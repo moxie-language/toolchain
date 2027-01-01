@@ -67,7 +67,8 @@ not hunt for tokens: move the work to the potato.
 `dev` is the branch, and both remotes take the same commit:
 
     # 1. on the work host, sync the repo to the potato, .git included
-    rsync -a --exclude '.dsh' ~/moxie/git.smesh.lol/moxie/ \
+    rsync -a --exclude '.dsh' --exclude tmp --exclude '*.bc' \
+          ~/moxie/git.smesh.lol/moxie/ \
           potato-wg:/home/mleku/moxie/git.smesh.lol/moxie/
     ssh potato-wg 'chown -R mleku:mleku /home/mleku/moxie/git.smesh.lol/moxie'
 
@@ -75,6 +76,9 @@ not hunt for tokens: move the work to the potato.
     ssh potato-wg 'cd ~/moxie/git.smesh.lol/moxie \
         && git fetch origin && git merge --ff-only origin/dev \
         && git push origin dev && git push github dev'
+
+The `tmp` exclusion is not optional: that directory is 65 GB of scratch, and a
+sync that includes it runs for hours instead of seconds.
 
 The same shape for `moxielang.dev`, whose remote is `https://moxielang.dev` and
 whose credential helper needs the potato's desktop session:
