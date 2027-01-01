@@ -524,6 +524,15 @@ func (p *Package) Check() error {
 		}
 	}
 
+	// A channel type cannot be named: the buffer is part of the type, and a name
+	// hides it. See firstNamedChan.
+	if err == nil {
+		if cpos, cname := firstNamedChan(p.Files, &p.info); cname != "" {
+			return fmt.Errorf("%s: channel type %s cannot be named: write chan T{:N} where it is used, so the buffer is stated",
+				p.program.fset.Position(cpos), cname)
+		}
+	}
+
 	// A value receiver over a named slice/map is a reference receiver: rewrite
 	// it to a pointer receiver with (*name) uses, exactly as stage4 treats it.
 	// This runs on the FIRST type-check's object info, so shadowing is exact;

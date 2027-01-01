@@ -3200,19 +3200,21 @@ func http2httpCodeString(code int32) (rs string) {
 // from pkg io
 type http2stringWriter interface{ WriteString(s []byte) (n int32, err error) }
 
-// A closeWaiter is a channel that goes from open to closed exactly once.
-type http2closeWaiter chan struct{}
+// A closeWaiter is a channel that goes from open to closed exactly once. The
+// channel is a field, not the type: a channel type cannot be named, because its
+// buffer is part of what it is.
+type http2closeWaiter struct {
+	ch chan struct{}
+}
 
 // Init makes a closeWaiter usable.
-// It exists because so a closeWaiter value can be placed inside a larger struct
-// and have the Mutex and Cond's memory in the same allocation.
-func (cw *http2closeWaiter) Init() { *cw = chan struct{}{} }
+func (cw *http2closeWaiter) Init() { cw.ch = chan struct{}{} }
 
 // Close marks the closeWaiter as closed and unblocks any waiters.
-func (cw *http2closeWaiter) Close() { close(*cw) }
+func (cw *http2closeWaiter) Close() { close(cw.ch) }
 
 // Wait waits for the closeWaiter to become closed.
-func (cw *http2closeWaiter) Wait() { <-*cw }
+func (cw *http2closeWaiter) Wait() { <-cw.ch }
 
 // bufferedWriter is a buffered writer that writes to w.
 // Its buffered writer is lazily allocated as needed, to minimize idle memory
@@ -4744,7 +4746,7 @@ func (sc *http2serverConn) writeDataFromHandler(
 	select {
 	case err = <-ch:
 	case <-sc.doneServing: return http2errClientDisconnected
-	case <-stream.cw:
+	case <-stream.cw.ch:
 		// If both ch and stream.cw were ready (as might happen on the final
 		// Write after an http.Handler ends), prefer the write result. Otherwise
 		// this might just be us successfully closing the stream.
@@ -5918,7 +5920,7 @@ func (sc *http2serverConn) writeHeaders(
 		select {
 		case err := <-errc: return err
 		case <-sc.doneServing: return http2errClientDisconnected
-		case <-st.cw: return http2errStreamClosed
+		case <-st.cw.ch: return http2errStreamClosed
 		}
 	}
 	return nil
@@ -6288,7 +6290,7 @@ func (w *http2responseWriter) FlushError() (rerr error) {
 		_, err = http2chunkWriter{rws}.Write(nil)
 		if err == nil {
 			select {
-			case <-rws.stream.cw: err = rws.stream.closeErr
+			case <-rws.stream.cw.ch: err = rws.stream.closeErr
 			default:
 			}
 		}
@@ -6493,12 +6495,12 @@ func (w *http2responseWriter) Push(
 	}
 	select {
 	case <-sc.doneServing: return http2errClientDisconnected
-	case <-st.cw: return http2errStreamClosed
+	case <-st.cw.ch: return http2errStreamClosed
 	case sc.serveMsgCh <- msg:
 	}
 	select {
 	case <-sc.doneServing: return http2errClientDisconnected
-	case <-st.cw: return http2errStreamClosed
+	case <-st.cw.ch: return http2errStreamClosed
 	case er9 := <-msg.done: return er9
 	}
 }
