@@ -524,12 +524,13 @@ func (p *Package) Check() error {
 		}
 	}
 
-	// A channel type cannot be named: the buffer is part of the type, and a name
-	// hides it. See firstNamedChan.
-	if err == nil {
-		if cpos, cname := firstNamedChan(p.Files, &p.info); cname != "" {
-			return fmt.Errorf("%s: channel type %s cannot be named: write chan T{:N} where it is used, so the buffer is stated",
-				p.program.fset.Position(cpos), cname)
+	// A channel, slice or map type cannot be named: its API is its spelling, and
+	// a name hides it. See firstNamedAggregate. The builtin package is where
+	// string itself is defined as []byte.
+	if err == nil && p.ImportPath != "builtin" {
+		if apos, aname := firstNamedAggregate(p.Files, &p.info); aname != "" {
+			return fmt.Errorf("%s: type %s cannot be named over a channel, slice or map: its API is its spelling, so write it out or wrap it in a struct",
+				p.program.fset.Position(apos), aname)
 		}
 	}
 
