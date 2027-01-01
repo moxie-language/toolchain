@@ -793,6 +793,18 @@ may be constrained by:
 - a type-set constraint, e.g. `cmp.Ordered` (`~int32 | ~int8 | ~int16 | ~int64 | ~uint32 | ~uint8 | ~uint16 | ~uint64 | ~uintptr | ~float32 | ~float64 | ~string`), or
 - a method interface with at least one method.
 
+The stdlib carries three type sets in `src/cmp`, and the split is worth knowing
+before writing a fourth: `Ordered` for anything comparable with `<` (the sort and
+min/max cases), `Unsigned` when a negative is a corrupt value rather than a
+possible one, and `Integer` when one function must take both - a JSON encoder that
+writes a `uint16` kind and an `int64` timestamp. The reason `Integer` is not just
+`Unsigned` with a conversion is that `[]int64` and `[]uint64` are different slice
+types with no conversion between them, so `Unsigned` would force every timestamp
+call site to build a copied slice. Formatting inside a generic goes through a
+concrete width (`int64(v).String()`): a type parameter's method set comes from its
+constraint and the builtin stringers are rewritten only for a CONCRETE receiver,
+so `v.String()` is not callable however the constraint is written.
+
 Never `any` / `interface{}` as a constraint. Never `any` / `interface{}` as a
 field, parameter, or return type.
 
