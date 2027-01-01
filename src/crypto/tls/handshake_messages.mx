@@ -41,19 +41,28 @@ func readUint64(s *cryptobyte.String, out *uint64) (rok bool) {
 // readUint8LengthPrefixed acts like s.ReadUint8LengthPrefixed, but targets a
 // []byte instead of a cryptobyte.String.
 func readUint8LengthPrefixed(s *cryptobyte.String, out *[]byte) (rok bool) {
-	return s.ReadUint8LengthPrefixed((*cryptobyte.String)(out))
+	var v cryptobyte.String
+	if !s.ReadUint8LengthPrefixed(&v) { return false }
+	*out = v.Bytes()
+	return true
 }
 
 // readUint16LengthPrefixed acts like s.ReadUint16LengthPrefixed, but targets a
 // []byte instead of a cryptobyte.String.
 func readUint16LengthPrefixed(s *cryptobyte.String, out *[]byte) (rok bool) {
-	return s.ReadUint16LengthPrefixed((*cryptobyte.String)(out))
+	var v cryptobyte.String
+	if !s.ReadUint16LengthPrefixed(&v) { return false }
+	*out = v.Bytes()
+	return true
 }
 
 // readUint24LengthPrefixed acts like s.ReadUint24LengthPrefixed, but targets a
 // []byte instead of a cryptobyte.String.
 func readUint24LengthPrefixed(s *cryptobyte.String, out *[]byte) (rok bool) {
-	return s.ReadUint24LengthPrefixed((*cryptobyte.String)(out))
+	var v cryptobyte.String
+	if !s.ReadUint24LengthPrefixed(&v) { return false }
+	*out = v.Bytes()
+	return true
 }
 
 type clientHelloMsg struct{
@@ -378,7 +387,7 @@ func (m *clientHelloMsg) updateBinders(pskBinders [][]byte) (rerr error) {
 
 func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 	*m = clientHelloMsg{original: data}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	if !s.Skip(4) ||
 		!s.ReadUint16(&m.vers) ||
 		!s.ReadBytes(&m.random, 32) ||
@@ -446,7 +455,7 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 					// Multiple names of the same name_type are prohibited.
 					return false
 				}
-				m.serverName = []byte(serverName)
+				m.serverName = []byte(serverName.Bytes())
 				// An SNI value may not include a trailing dot.
 				if bytes.HasSuffix(m.serverName, ".") { return false }
 			}
@@ -472,7 +481,7 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 		case extensionSessionTicket:
 			// RFC 5077, Section 3.2
 			m.ticketSupported = true
-			extData.ReadBytes(&m.sessionTicket, len(extData))
+			extData.ReadBytes(&m.sessionTicket, extData.Len())
 		case extensionSignatureAlgorithms:
 			// RFC 5246, Section 7.4.1.4.1
 			if !extData.ReadUint16LengthPrefixed(&sigAndAlgs) ||
@@ -506,7 +515,7 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 				if !protoList.ReadUint8LengthPrefixed(&proto) || proto.Empty() {
 					return false
 				}
-				push(m.alpnProtocols, []byte(proto))
+				push(m.alpnProtocols, []byte(proto.Bytes()))
 			}
 		case extensionSCT: m.scts = true
 		// RFC 6962, Section 3.3.1
@@ -540,7 +549,7 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 			// RFC 8446, Section 4.2.9
 			if !readUint8LengthPrefixed(&extData, &m.pskModes) { return false }
 		case extensionQUICTransportParameters:
-			m.quicTransportParameters = []byte{:len(extData)}
+			m.quicTransportParameters = []byte{:extData.Len()}
 			if !extData.CopyBytes(m.quicTransportParameters) { return false }
 		case extensionPreSharedKey:
 			// RFC 8446, Section 4.2.11
@@ -564,7 +573,7 @@ func (m *clientHelloMsg) unmarshal(data []byte) (rok bool) {
 				push(m.pskBinders, binder)
 			}
 		case extensionEncryptedClientHello:
-			if !extData.ReadBytes(&m.encryptedClientHello, len(extData)) {
+			if !extData.ReadBytes(&m.encryptedClientHello, extData.Len()) {
 				return false
 			}
 		default: continue
@@ -756,7 +765,7 @@ func (m *serverHelloMsg) marshal() (rb []byte, rerr error) {
 
 func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 	*m = serverHelloMsg{original: data}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	if !s.Skip(4) ||
 		!s.ReadUint16(&m.vers) ||
 		!s.ReadBytes(&m.random, 32) ||
@@ -799,7 +808,7 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 			if !protoList.ReadUint8LengthPrefixed(&proto) ||
 				proto.Empty() ||
 				!protoList.Empty() { return false }
-			m.alpnProtocol = []byte(proto)
+			m.alpnProtocol = []byte(proto.Bytes())
 		case extensionSCT:
 			if !extData.ReadUint16LengthPrefixed(&sctList) || sctList.Empty() {
 				return false
@@ -818,7 +827,7 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 		case extensionKeyShare:
 			// This extension has different formats in SH and HRR, accept either
 			// and let the handshake logic decide. See RFC 8446, Section 4.2.8.
-			if len(extData) == 2 {
+			if extData.Len() == 2 {
 				if !extData.ReadUint16((*uint16)(&m.selectedGroup)) {
 					return false
 				}
@@ -836,10 +845,10 @@ func (m *serverHelloMsg) unmarshal(data []byte) (rok bool) {
 			if !readUint8LengthPrefixed(&extData, &m.supportedPoints) ||
 				len(m.supportedPoints) == 0 { return false }
 		case extensionEncryptedClientHello: // encrypted_client_hello
-			m.encryptedClientHello = []byte{:len(extData)}
+			m.encryptedClientHello = []byte{:extData.Len()}
 			if !extData.CopyBytes(m.encryptedClientHello) { return false }
 		case extensionServerName:
-			if len(extData) != 0 { return false }
+			if extData.Len() != 0 { return false }
 			m.serverNameAck = true
 		default: continue
 		}
@@ -904,7 +913,7 @@ func (m *encryptedExtensionsMsg) marshal() (rb []byte, rerr error) {
 
 func (m *encryptedExtensionsMsg) unmarshal(data []byte) (rok bool) {
 	*m = encryptedExtensionsMsg{}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var extensions cryptobyte.String
 	if !s.Skip(4) || !s.ReadUint16LengthPrefixed(&extensions) || !s.Empty() {
 		// message type and uint24 length field
@@ -927,17 +936,17 @@ func (m *encryptedExtensionsMsg) unmarshal(data []byte) (rok bool) {
 			if !protoList.ReadUint8LengthPrefixed(&proto) ||
 				proto.Empty() ||
 				!protoList.Empty() { return false }
-			m.alpnProtocol = []byte(proto)
+			m.alpnProtocol = []byte(proto.Bytes())
 		case extensionQUICTransportParameters:
-			m.quicTransportParameters = []byte{:len(extData)}
+			m.quicTransportParameters = []byte{:extData.Len()}
 			if !extData.CopyBytes(m.quicTransportParameters) { return false }
 		case extensionEarlyData: m.earlyData = true
 		// RFC 8446, Section 4.2.10
 		case extensionEncryptedClientHello:
-			m.echRetryConfigs = []byte{:len(extData)}
+			m.echRetryConfigs = []byte{:extData.Len()}
 			if !extData.CopyBytes(m.echRetryConfigs) { return false }
 		case extensionServerName:
-			if len(extData) != 0 { return false }
+			if extData.Len() != 0 { return false }
 			m.serverNameAck = true
 		default: continue
 		}
@@ -971,7 +980,7 @@ func (m *keyUpdateMsg) marshal() (rb []byte, rerr error) {
 }
 
 func (m *keyUpdateMsg) unmarshal(data []byte) (rok bool) {
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var updateRequested uint8
 	if !s.Skip(4) || !s.ReadUint8(&updateRequested) || !s.Empty() {
 		// message type and uint24 length field
@@ -1019,7 +1028,7 @@ func (m *newSessionTicketMsgTLS13) marshal() (rb []byte, rerr error) {
 
 func (m *newSessionTicketMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = newSessionTicketMsgTLS13{}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var extensions cryptobyte.String
 	if !s.Skip(4) ||
 		!s.ReadUint32(&m.lifetime) ||
@@ -1115,7 +1124,7 @@ func (m *certificateRequestMsgTLS13) marshal() (rb []byte, rerr error) {
 
 func (m *certificateRequestMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = certificateRequestMsgTLS13{}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var ctxBlob, extensions cryptobyte.String
 	if !s.Skip(4) ||
 		!s.ReadUint8LengthPrefixed(&ctxBlob) ||
@@ -1284,7 +1293,7 @@ func marshalCertificate(b *cryptobyte.Builder, certificate Certificate) {
 
 func (m *certificateMsgTLS13) unmarshal(data []byte) (rok bool) {
 	*m = certificateMsgTLS13{}
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var ctxBlob cryptobyte.String
 	if !s.Skip(4) ||
 		!s.ReadUint8LengthPrefixed(&ctxBlob) ||
@@ -1383,7 +1392,7 @@ func (m *certificateStatusMsg) marshal() (rb []byte, rerr error) {
 }
 
 func (m *certificateStatusMsg) unmarshal(data []byte) (rok bool) {
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	var statusType uint8
 	if !s.Skip(4) ||
 		!s.ReadUint8(&statusType) ||
@@ -1442,7 +1451,7 @@ func (m *finishedMsg) marshal() (rb []byte, rerr error) {
 }
 
 func (m *finishedMsg) unmarshal(data []byte) (rok bool) {
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	return s.Skip(1) && readUint24LengthPrefixed(&s, &m.verifyData) && s.Empty()
 }
 
@@ -1570,7 +1579,7 @@ func (m *certificateVerifyMsg) marshal() (rb []byte, rerr error) {
 }
 
 func (m *certificateVerifyMsg) unmarshal(data []byte) (rok bool) {
-	s := cryptobyte.String(data)
+	s := cryptobyte.StringOf(data)
 	if !s.Skip(4) {
 		// message type and uint24 length field
 		return false

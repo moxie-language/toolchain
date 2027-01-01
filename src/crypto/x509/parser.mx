@@ -164,7 +164,7 @@ func parseName(
 					errors.New("x509: invalid RDNSequence: invalid attribute value")
 			}
 			var err error
-			attr.Value, err = parseASN1String(valueTag, rawValue)
+			attr.Value, err = parseASN1String(valueTag, rawValue.Bytes())
 			if err != nil {
 				return nil,
 					fmt.Errorf("x509: invalid RDNSequence: invalid attribute value: %s", err)
@@ -193,7 +193,7 @@ func parseAI(
 		return ai, errors.New("x509: malformed parameters")
 	}
 	ai.Parameters.Tag = int32(tag)
-	ai.Parameters.FullBytes = params
+	ai.Parameters.FullBytes = params.Bytes()
 	return ai, nil
 }
 
@@ -246,7 +246,7 @@ func parseExtension(
 	if !der.ReadASN1(&val, cryptobyte_asn1.OCTET_STRING) {
 		return ext, errors.New("x509: malformed extension value field")
 	}
-	ext.Value = val
+	ext.Value = val.Bytes()
 	return ext, nil
 }
 
@@ -258,7 +258,7 @@ func parsePublicKey(
 ) {
 	oid := keyData.Algorithm.Algorithm
 	params := keyData.Algorithm.Parameters
-	der := cryptobyte.String(keyData.PublicKey.RightAlign())
+	der := cryptobyte.StringOf(keyData.PublicKey.RightAlign())
 	switch {
 	case oid.Equal(_oidPublicKeyRSA()):
 		// RSA public keys must have a NULL in the parameters.
@@ -286,7 +286,7 @@ func parsePublicKey(
 		pub := &rsa.PublicKey{E: p.E, N: p.N}
 		return pub, nil
 	case oid.Equal(_oidPublicKeyECDSA()):
-		paramsDer := cryptobyte.String(params.FullBytes)
+		paramsDer := cryptobyte.StringOf(params.FullBytes)
 		namedCurveOID := &asn1.ObjectIdentifier{}
 		if !paramsDer.ReadASN1ObjectIdentifier(namedCurveOID) {
 			return nil, errors.New("x509: invalid ECDSA parameters")
@@ -295,7 +295,7 @@ func parsePublicKey(
 		if namedCurve == nil {
 			return nil, errors.New("x509: unsupported elliptic curve")
 		}
-		x, y := elliptic.Unmarshal(namedCurve, der)
+		x, y := elliptic.Unmarshal(namedCurve, der.Bytes())
 		if x == nil {
 			return nil,
 				errors.New("x509: failed to unmarshal elliptic curve point")
@@ -309,10 +309,10 @@ func parsePublicKey(
 			return nil,
 				errors.New("x509: Ed25519 key encoded with illegal parameters")
 		}
-		if len(der) != ed25519.PublicKeySize {
+		if der.Len() != ed25519.PublicKeySize {
 			return nil, errors.New("x509: wrong Ed25519 public key size")
 		}
-		pub := ed25519.PublicKeyOf(der)
+		pub := ed25519.PublicKeyOf(der.Bytes())
 		return &pub, nil
 	case oid.Equal(_oidPublicKeyX25519()):
 		// RFC 8410, Section 3 > For all of the OIDs, the parameters MUST be
@@ -321,7 +321,7 @@ func parsePublicKey(
 			return nil,
 				errors.New("x509: X25519 key encoded with illegal parameters")
 		}
-		return ecdh.X25519().NewPublicKey(der)
+		return ecdh.X25519().NewPublicKey(der.Bytes())
 	case oid.Equal(_oidPublicKeyDSA()):
 		y := &big.Int{}
 		if !der.ReadASN1Integer(unsafe.TypeOf(*y), unsafe.Pointer(y)) {
@@ -332,7 +332,7 @@ func parsePublicKey(
 			Q: &big.Int{},
 			G: &big.Int{},
 		}}
-		paramsDer := cryptobyte.String(params.FullBytes)
+		paramsDer := cryptobyte.StringOf(params.FullBytes)
 		if !paramsDer.ReadASN1(&paramsDer, cryptobyte_asn1.SEQUENCE) ||
 			!paramsDer.ReadASN1Integer(unsafe.TypeOf(*pub.Parameters.P), unsafe.Pointer(pub.Parameters.P)) ||
 			!paramsDer.ReadASN1Integer(unsafe.TypeOf(*pub.Parameters.Q), unsafe.Pointer(pub.Parameters.Q)) ||
@@ -415,7 +415,8 @@ type sanEntry struct{ tag int32; data []byte }
 // released block still held its bytes) and every later one produced garbage SAN
 // names - "certificate is valid for <recycled bytes>, not i.nostr.build" - so
 // every proxied image returned 502 after the first (region.md 0.3af).
-func forEachSAN(der cryptobyte.String) (rentries []sanEntry, rerr error) {
+func forEachSAN(raw []byte) (rentries []sanEntry, rerr error) {
+	der := cryptobyte.StringOf(raw)
 	if !der.ReadASN1(&der, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: invalid subject alternative names")
 	}
@@ -425,15 +426,15 @@ func forEachSAN(der cryptobyte.String) (rentries []sanEntry, rerr error) {
 		if !der.ReadAnyASN1(&san, &tag) {
 			return nil, errors.New("x509: invalid subject alternative name")
 		}
-		data := []byte{:len(san)}
-		copy(data, san)
+		data := []byte{:san.Len()}
+		copy(data, san.Bytes())
 		push(rentries, sanEntry{tag: int32(tag ^ 0x80), data: data})
 	}
 	return rentries, nil
 }
 
 func parseSANExtension(
-	der cryptobyte.String,
+	der []byte,
 ) (
 	dnsNames [][]byte,
 	emailAddresses [][]byte,
@@ -514,7 +515,7 @@ func parseAuthorityKeyIdentifier(e pkix.Extension) (rb []byte, rerr error) {
 		return nil,
 			errors.New("x509: authority key identifier incorrectly marked critical")
 	}
-	val := cryptobyte.String(e.Value)
+	val := cryptobyte.StringOf(e.Value)
 	var akid cryptobyte.String
 	if !val.ReadASN1(&akid, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: invalid authority key identifier")
@@ -523,7 +524,7 @@ func parseAuthorityKeyIdentifier(e pkix.Extension) (rb []byte, rerr error) {
 		if !akid.ReadASN1(&akid, cryptobyte_asn1.Tag(0).ContextSpecific()) {
 			return nil, errors.New("x509: invalid authority key identifier")
 		}
-		return akid, nil
+		return akid.Bytes(), nil
 	}
 	return nil, nil
 }
@@ -570,11 +571,11 @@ func parseCertificatePoliciesExtension(
 			!cp.ReadASN1(&OIDBytes, cryptobyte_asn1.OBJECT_IDENTIFIER) {
 			return nil, errors.New("x509: invalid certificate policies")
 		}
-		if seenOIDs[string(OIDBytes)] {
+		if seenOIDs[string(OIDBytes.Bytes())] {
 			return nil, errors.New("x509: invalid certificate policies")
 		}
-		seenOIDs[string(OIDBytes)] = true
-		oid, ok := newOIDFromDER(OIDBytes)
+		seenOIDs[string(OIDBytes.Bytes())] = true
+		oid, ok := newOIDFromDER(OIDBytes.Bytes())
 		if !ok { return nil, errors.New("x509: invalid certificate policies") }
 		push(oids, oid)
 	}
@@ -629,7 +630,7 @@ func parseNameConstraintsExtension(
 	// DEFAULT 0, maximum [1] BaseDistance OPTIONAL }
 	//
 	// BaseDistance ::= INTEGER (0..MAX)
-	outer := cryptobyte.String(e.Value)
+	outer := cryptobyte.StringOf(e.Value)
 	var toplevel, permitted, excluded cryptobyte.String
 	var havePermitted, haveExcluded bool
 	if !outer.ReadASN1(&toplevel, cryptobyte_asn1.SEQUENCE) ||
@@ -641,8 +642,8 @@ func parseNameConstraintsExtension(
 	}
 	if !havePermitted &&
 		!haveExcluded ||
-		len(permitted) == 0 &&
-		len(excluded) == 0 {
+		permitted.Len() == 0 &&
+		excluded.Len() == 0 {
 		// From RFC 5280, Section 4.2.1.10:
 		// "either the permittedSubtrees field or the excludedSubtrees MUST be
 		// present"
@@ -668,7 +669,7 @@ func parseNameConstraintsExtension(
 			)
 			switch tag {
 			case dnsTag:
-				domain := string(value)
+				domain := string(value.Bytes())
 				if err3 := isIA5String(domain); err3 != nil {
 					return nil,
 						nil,
@@ -685,11 +686,11 @@ func parseNameConstraintsExtension(
 				}
 				push(dnsNames, domain)
 			case ipTag:
-				l := len(value)
+				l := value.Len()
 				var ip, mask []byte
 				switch l {
-				case 8: ip = value[:4]; mask = value[4:]
-				case 32: ip = value[:16]; mask = value[16:]
+				case 8: ip = value.Bytes()[:4]; mask = value.Bytes()[4:]
+				case 32: ip = value.Bytes()[:16]; mask = value.Bytes()[16:]
 				default:
 					return nil,
 						nil,
@@ -709,7 +710,7 @@ func parseNameConstraintsExtension(
 					Mask: net.IPMask(mask),
 				})
 			case emailTag:
-				constraint := string(value)
+				constraint := string(value.Bytes())
 				if err2 := isIA5String(constraint); err2 != nil {
 					return nil,
 						nil,
@@ -738,7 +739,7 @@ func parseNameConstraintsExtension(
 				}
 				push(emails, constraint)
 			case uriTag:
-				domain := string(value)
+				domain := string(value.Bytes())
 				if err1 := isIA5String(domain); err1 != nil {
 					return nil,
 						nil,
@@ -793,10 +794,10 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 		if len(e.Id) == 4 && e.Id[0] == 2 && e.Id[1] == 5 && e.Id[2] == 29 {
 			switch e.Id[3] {
 			case 15:
-				p.KeyUsage, err = parseKeyUsageExtension(e.Value)
+				p.KeyUsage, err = parseKeyUsageExtension(cryptobyte.StringOf(e.Value))
 				if err != nil { return nil, err }
 			case 19:
-				p.IsCA, p.MaxPathLen, err = parseBasicConstraintsExtension(e.Value)
+				p.IsCA, p.MaxPathLen, err = parseBasicConstraintsExtension(cryptobyte.StringOf(e.Value))
 				if err != nil { return nil, err }
 				p.BasicConstraintsValid = true
 				p.MaxPathLenZero = p.MaxPathLen == 0
@@ -836,7 +837,7 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 				//
 				// DistributionPointName ::= CHOICE { fullName [0] GeneralNames,
 				// nameRelativeToCRLIssuer [1] RelativeDistinguishedName }
-				val := cryptobyte.String(e.Value)
+				val := cryptobyte.StringOf(e.Value)
 				if !val.ReadASN1(&val, cryptobyte_asn1.SEQUENCE) {
 					return nil,
 						errors.New("x509: invalid CRL distribution points")
@@ -867,14 +868,14 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 							return nil,
 								errors.New("x509: invalid CRL distribution point")
 						}
-						push(p.CRLDistributionPoints, string(uri))
+						push(p.CRLDistributionPoints, string(uri.Bytes()))
 					}
 				}
 			case 35:
 				p.AuthorityKeyId, err = parseAuthorityKeyIdentifier(e)
 				if err != nil { return nil, err }
 			case 36:
-				val := cryptobyte.String(e.Value)
+				val := cryptobyte.StringOf(e.Value)
 				if !val.ReadASN1(&val, cryptobyte_asn1.SEQUENCE) {
 					return nil,
 						errors.New("x509: invalid policy constraints extension")
@@ -908,7 +909,7 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 					p.InhibitPolicyMappingZero = p.InhibitPolicyMapping == 0
 				}
 			case 37:
-				p.ExtKeyUsage, p.UnknownExtKeyUsage, err = parseExtKeyUsageExtension(e.Value)
+				p.ExtKeyUsage, p.UnknownExtKeyUsage, err = parseExtKeyUsageExtension(cryptobyte.StringOf(e.Value))
 				if len(p.ExtKeyUsage) > 0 {
 				}
 				if err != nil { return nil, err }
@@ -918,15 +919,15 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 					return nil,
 						errors.New("x509: subject key identifier incorrectly marked critical")
 				}
-				val := cryptobyte.String(e.Value)
+				val := cryptobyte.StringOf(e.Value)
 				var skid cryptobyte.String
 				if !val.ReadASN1(&skid, cryptobyte_asn1.OCTET_STRING) {
 					return nil,
 						errors.New("x509: invalid subject key identifier")
 				}
-				p.SubjectKeyId = skid
+				p.SubjectKeyId = skid.Bytes()
 			case 32:
-				p.Policies, err = parseCertificatePoliciesExtension(e.Value)
+				p.Policies, err = parseCertificatePoliciesExtension(cryptobyte.StringOf(e.Value))
 				if err != nil { return nil, err }
 				p.PolicyIdentifiers = []asn1.ObjectIdentifier{:0:len(p.Policies)}
 				for _, oid2 := range p.Policies {
@@ -935,7 +936,7 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 					}
 				}
 			case 33:
-				val := cryptobyte.String(e.Value)
+				val := cryptobyte.StringOf(e.Value)
 				if !val.ReadASN1(&val, cryptobyte_asn1.SEQUENCE) {
 					return nil,
 						errors.New("x509: invalid policy mappings extension")
@@ -950,11 +951,11 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 							errors.New("x509: invalid policy mappings extension")
 					}
 					push(p.PolicyMappings, PolicyMapping{OID{
-						issuer,
-					}, OID{subject}})
+						issuer.Bytes(),
+					}, OID{subject.Bytes()}})
 				}
 			case 54:
-				val := cryptobyte.String(e.Value)
+				val := cryptobyte.StringOf(e.Value)
 				if !val.ReadASN1Integer(unsafe.TypeOf(p.InhibitAnyPolicy), unsafe.Pointer(&p.InhibitAnyPolicy)) {
 					return nil,
 						errors.New("x509: invalid inhibit any policy extension")
@@ -970,7 +971,7 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 				return nil,
 					errors.New("x509: authority info access incorrectly marked critical")
 			}
-			val := cryptobyte.String(e.Value)
+			val := cryptobyte.StringOf(e.Value)
 			if !val.ReadASN1(&val, cryptobyte_asn1.SEQUENCE) {
 				return nil, errors.New("x509: invalid authority info access")
 			}
@@ -994,9 +995,9 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 				}
 				switch {
 				case method.Equal(_oidAuthorityInfoAccessOcsp()):
-					push(p.OCSPServer, string(aiaDER))
+					push(p.OCSPServer, string(aiaDER.Bytes()))
 				case method.Equal(_oidAuthorityInfoAccessIssuers()):
-					push(p.IssuingCertificateURL, string(aiaDER))
+					push(p.IssuingCertificateURL, string(aiaDER.Bytes()))
 				}
 			}
 		} else {
@@ -1014,14 +1015,14 @@ func processExtensions(out *Certificate) (rout *Certificate, rerr error) {
 
 func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	cert := &Certificate{}
-	input := cryptobyte.String(der)
+	input := cryptobyte.StringOf(der)
 	// we read the SEQUENCE including length and tag bytes so that we can
 	// populate Certificate.Raw, before unwrapping the SEQUENCE so it can be
 	// operated on
 	if !input.ReadASN1Element(&input, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed certificate")
 	}
-	cert.Raw = input
+	cert.Raw = input.Bytes()
 	if !input.ReadASN1(&input, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed certificate")
 	}
@@ -1031,7 +1032,7 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	if !input.ReadASN1Element(&tbs, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed tbs certificate")
 	}
-	cert.RawTBSCertificate = tbs
+	cert.RawTBSCertificate = tbs.Bytes()
 	if !tbs.ReadASN1(&tbs, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed tbs certificate")
 	}
@@ -1062,7 +1063,7 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	if !input.ReadASN1(&outerSigAISeq, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed algorithm identifier")
 	}
-	if !bytes.Equal(outerSigAISeq, sigAISeq) {
+	if !bytes.Equal(outerSigAISeq.Bytes(), sigAISeq.Bytes()) {
 		return nil,
 			errors.New("x509: inner and outer signature algorithm identifiers don't match")
 	}
@@ -1073,7 +1074,7 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	if !tbs.ReadASN1Element(&issuerSeq, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed issuer")
 	}
-	cert.RawIssuer = issuerSeq
+	cert.RawIssuer = issuerSeq.Bytes()
 	issuerRDNs, err4 := parseName(issuerSeq)
 	if err4 != nil { return nil, err4 }
 	cert.Issuer.FillFromRDNSequence(issuerRDNs)
@@ -1087,7 +1088,7 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	if !tbs.ReadASN1Element(&subjectSeq, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed issuer")
 	}
-	cert.RawSubject = subjectSeq
+	cert.RawSubject = subjectSeq.Bytes()
 	subjectRDNs, err3 := parseName(subjectSeq)
 	if err3 != nil { return nil, err3 }
 	cert.Subject.FillFromRDNSequence(subjectRDNs)
@@ -1095,7 +1096,7 @@ func parseCertificate(der []byte) (rcertificate *Certificate, rerr error) {
 	if !tbs.ReadASN1Element(&spki, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed spki")
 	}
-	cert.RawSubjectPublicKeyInfo = spki
+	cert.RawSubjectPublicKeyInfo = spki.Bytes()
 	if !spki.ReadASN1(&spki, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed spki")
 	}
@@ -1332,14 +1333,14 @@ func ParseRevocationList(
 	rerr error,
 ) {
 	rl := &RevocationList{}
-	input := cryptobyte.String(der)
+	input := cryptobyte.StringOf(der)
 	// we read the SEQUENCE including length and tag bytes so that we can
 	// populate RevocationList.Raw, before unwrapping the SEQUENCE so it can be
 	// operated on
 	if !input.ReadASN1Element(&input, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed crl")
 	}
-	rl.Raw = input
+	rl.Raw = input.Bytes()
 	if !input.ReadASN1(&input, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed crl")
 	}
@@ -1349,7 +1350,7 @@ func ParseRevocationList(
 	if !input.ReadASN1Element(&tbs, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed tbs crl")
 	}
-	rl.RawTBSRevocationList = tbs
+	rl.RawTBSRevocationList = tbs.Bytes()
 	if !tbs.ReadASN1(&tbs, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed tbs crl")
 	}
@@ -1373,7 +1374,7 @@ func ParseRevocationList(
 	if !input.ReadASN1(&outerSigAISeq, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed algorithm identifier")
 	}
-	if !bytes.Equal(outerSigAISeq, sigAISeq) {
+	if !bytes.Equal(outerSigAISeq.Bytes(), sigAISeq.Bytes()) {
 		return nil,
 			errors.New("x509: inner and outer signature algorithm identifiers don't match")
 	}
@@ -1389,7 +1390,7 @@ func ParseRevocationList(
 	if !tbs.ReadASN1Element(&issuerSeq, cryptobyte_asn1.SEQUENCE) {
 		return nil, errors.New("x509: malformed issuer")
 	}
-	rl.RawIssuer = issuerSeq
+	rl.RawIssuer = issuerSeq.Bytes()
 	issuerRDNs, err3 := parseName(issuerSeq)
 	if err3 != nil { return nil, err3 }
 	rl.Issuer.FillFromRDNSequence(issuerRDNs)
@@ -1411,7 +1412,7 @@ func ParseRevocationList(
 			if !revokedSeq.ReadASN1Element(&certSeq, cryptobyte_asn1.SEQUENCE) {
 				return nil, errors.New("x509: malformed crl")
 			}
-			rce.Raw = certSeq
+			rce.Raw = certSeq.Bytes()
 			if !certSeq.ReadASN1(&certSeq, cryptobyte_asn1.SEQUENCE) {
 				return nil, errors.New("x509: malformed crl")
 			}
@@ -1435,7 +1436,7 @@ func ParseRevocationList(
 					ext, err1 := parseExtension(extension)
 					if err1 != nil { return nil, err1 }
 					if ext.Id.Equal(_oidExtensionReasonCode()) {
-						val := cryptobyte.String(ext.Value)
+						val := cryptobyte.StringOf(ext.Value)
 						if !val.ReadASN1Enum(&rce.ReasonCode) {
 							return nil,
 								fmt.Errorf("x509: malformed reasonCode extension")
@@ -1473,7 +1474,7 @@ func ParseRevocationList(
 				rl.AuthorityKeyId, err2 = parseAuthorityKeyIdentifier(ext)
 				if err2 != nil { return nil, err2 }
 			} else if ext.Id.Equal(_oidExtensionCRLNumber()) {
-				value := cryptobyte.String(ext.Value)
+				value := cryptobyte.StringOf(ext.Value)
 				rl.Number = &big.Int{}
 				if !value.ReadASN1Integer(unsafe.TypeOf(*rl.Number), unsafe.Pointer(rl.Number)) {
 					return nil, errors.New("x509: malformed crl number")

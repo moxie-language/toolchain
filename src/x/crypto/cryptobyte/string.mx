@@ -20,8 +20,23 @@ package cryptobyte
 import "unsafe"
 
 // String represents a string of bytes. It provides methods for parsing
-// fixed-length and length-prefixed values from it.
-type String []byte
+// fixed-length and length-prefixed values from it. The cursor is a struct
+// around the remaining bytes, because a named slice type is not allowed and the
+// methods mutate the cursor.
+type String struct{ b []byte }
+
+// StringOf returns b as a cursor positioned at its first byte. The cursor
+// keeps b, it does not copy it.
+func StringOf(b []byte) (s String) {
+	s.b = b
+	return
+}
+
+// Bytes returns the bytes the cursor has not consumed.
+func (s *String) Bytes() (out []byte) { return s.b }
+
+// Len returns the number of bytes the cursor has not consumed.
+func (s *String) Len() (out int32) { return len(s.b) }
 
 // A String is a CURSOR over bytes the caller owns, not a slice the cursor takes
 // a piece of. The difference is not style: x[a:b] in Moxie allocates and
@@ -54,18 +69,18 @@ func viewFrom(b []byte, n int32) (v []byte) {
 // read advances a String by n bytes and returns them. If less than n bytes
 // remain, it returns nil.
 func (s *String) read(n int32) (out []byte) {
-	if len(*s) < n || n < 0 { return nil }
-	v := viewOf(*s, n)
-	*s = viewFrom(*s, n)
+	if len(s.b) < n || n < 0 { return nil }
+	v := viewOf(s.b, n)
+	s.b = viewFrom(s.b, n)
 	return v
 }
 
 // readOK is like read but returns a bool to handle moxie's nil-empty-slice
 // identity.
 func (s *String) readOK(n int32) (out []byte, res bool) {
-	if len(*s) < n || n < 0 { return nil, false }
-	v := viewOf(*s, n)
-	*s = viewFrom(*s, n)
+	if len(s.b) < n || n < 0 { return nil, false }
+	v := viewOf(s.b, n)
+	s.b = viewFrom(s.b, n)
 	return v, true
 }
 
@@ -151,7 +166,7 @@ func (s *String) readLengthPrefixed(lenLen int32, outChild *String) (out bool) {
 	}
 	v, ok := s.readOK(int32(length))
 	if !ok { return false }
-	*outChild = v
+	outChild.b = v
 	return true
 }
 
@@ -194,4 +209,4 @@ func (s *String) CopyBytes(out []byte) (res bool) {
 }
 
 // Empty reports whether the string does not contain any bytes.
-func (s *String) Empty() (out bool) { return len(*s) == 0 }
+func (s *String) Empty() (out bool) { return len(s.b) == 0 }
