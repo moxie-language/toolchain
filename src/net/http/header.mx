@@ -19,21 +19,25 @@ import (
 //
 // The keys should be in canonical form, as returned by [CanonicalHeaderKey].
 //
-// Header is a named map type, map[string][][]byte: it is written Header{...},
-// converted with Header(...), read with h[key], and its operations are the
-// methods Add, Set, Get, Values, Del, Write, WriteSubset and Clone. The
-// receiver is a map header, so the methods mutate the caller's map. See
-// url.Values and textproto.MIMEHeader for the same shape.
-type Header map[string][][]byte
+// The map is wrapped in a struct because a named map type is not allowed; the
+// field is exported because indexing the map is the API. See url.Values and
+// textproto.MIMEHeader for the same shape.
+type Header struct{ M map[string][][]byte }
+
+// HeaderOf returns m as a Header. The wrapper keeps m, it does not copy it.
+func HeaderOf(m map[string][][]byte) (h Header) {
+	h.M = m
+	return
+}
 
 // Add adds the key, value pair to the header.
 // It appends to any existing values associated with key.
 // The key is case insensitive; it is canonicalized by [CanonicalHeaderKey].
 func (h *Header) Add(key string, value string) {
 	ck := textproto.CanonicalMIMEHeaderKey(key)
-	v := (*h)[ck]
+	v := h.M[ck]
 	push(v, value)
-	(*h)[ck] = v
+	h.M[ck] = v
 }
 
 // Set sets the header entries associated with key to the single element value.
@@ -41,7 +45,7 @@ func (h *Header) Add(key string, value string) {
 // insensitive; it is canonicalized by [textproto.CanonicalMIMEHeaderKey].
 // To use non-canonical keys, assign to the map directly.
 func (h *Header) Set(key string, value string) {
-	(*h)[textproto.CanonicalMIMEHeaderKey(key)] = [][]byte{value}
+	h.M[textproto.CanonicalMIMEHeaderKey(key)] = [][]byte{value}
 }
 
 // Get gets the first value associated with the given key. If there are no
@@ -50,8 +54,8 @@ func (h *Header) Set(key string, value string) {
 // canonicalize the provided key. Get assumes that all keys are stored in
 // canonical form. To use non-canonical keys, access the map directly.
 func (h *Header) Get(key string) (rs string) {
-	if *h == nil { return "" }
-	v := (*h)[textproto.CanonicalMIMEHeaderKey(key)]
+	if h.M == nil { return "" }
+	v := h.M[textproto.CanonicalMIMEHeaderKey(key)]
 	if len(v) == 0 { return "" }
 	return v[0]
 }
@@ -62,27 +66,27 @@ func (h *Header) Get(key string) (rs string) {
 // directly.
 // The returned slice is not a copy.
 func (h *Header) Values(key string) (rbyte [][]byte) {
-	if *h == nil { return nil }
-	return (*h)[textproto.CanonicalMIMEHeaderKey(key)]
+	if h.M == nil { return nil }
+	return h.M[textproto.CanonicalMIMEHeaderKey(key)]
 }
 
 // get is like Get, but key must already be in CanonicalHeaderKey form.
 func headerGet(h Header, key string) (rs string) {
-	if v := h[key]; len(v) > 0 { return v[0] }
+	if v := h.M[key]; len(v) > 0 { return v[0] }
 	return ""
 }
 
 // has reports whether h has the provided key defined, even if it's set to
 // 0-length slice.
 func headerHas(h Header, key string) (rok bool) {
-	_, ok := h[key]
+	_, ok := h.M[key]
 	return ok
 }
 
 // Del deletes the values associated with key.
 // The key is case insensitive; it is canonicalized by [CanonicalHeaderKey].
 func (h *Header) Del(key string) {
-	delete(*h, textproto.CanonicalMIMEHeaderKey(key))
+	delete(h.M, textproto.CanonicalMIMEHeaderKey(key))
 }
 
 // Write writes a header in wire format.
@@ -100,21 +104,21 @@ func headerWrite(
 
 // Clone returns a copy of h or nil if h is nil.
 func (h *Header) Clone() (rheader Header) {
-	if *h == nil { return nil }
+	if h.M == nil { return Header{} }
 	// Find total number of values.
 	nv := 0
-	for _, vv := range *h { nv += len(vv) }
+	for _, vv := range (*h).M { nv += len(vv) }
 	sv := [][]byte{:nv} // shared backing array for headers' values
-	h2 := Header{}
-	for k, vv := range *h {
+	h2 := Header{M: map[string][][]byte{}}
+	for k, vv := range (*h).M {
 		if vv == nil {
 			// Preserve nil values. ReverseProxy distinguishes between nil and
 			// zero-length header values.
-			h2[k] = nil
+			h2.M[k] = nil
 			continue
 		}
 		n := copy(sv, vv)
-		h2[k] = sv[:n:n]
+		h2.M[k] = sv[:n:n]
 		sv = sv[n:]
 	}
 	return h2
@@ -162,9 +166,9 @@ func headerSortedKeyValues(
 	hs *headerSorter,
 ) {
 	hs = &headerSorter{}
-	if cap(hs.kvs) < len(h) { hs.kvs = []keyValues{:0:len(h)} }
+	if cap(hs.kvs) < len(h.M) { hs.kvs = []keyValues{:0:len(h.M)} }
 	kvs = hs.kvs[:0]
-	for k, vv := range h {
+	for k, vv := range h.M {
 		if !exclude[k] { push(kvs, keyValues{k, vv}) }
 	}
 	hs.kvs = kvs

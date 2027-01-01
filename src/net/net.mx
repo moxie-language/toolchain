@@ -843,9 +843,15 @@ type buffersWriter interface{ writeBuffers(*Buffers) (int64, error) }
 // On certain machines, for certain types of connections, this is optimized into
 // an OS-specific batch write operation (such as "writev").
 //
-// It is a named slice type: Read and WriteTo consume the runs they write, and
-// the pointer receiver gives those methods the caller's value.
-type Buffers [][]byte
+// The runs are wrapped in a struct because a named slice type is not allowed;
+// the field is exported because the runs are the API.
+type Buffers struct{ B [][]byte }
+
+// BuffersOf returns b as a Buffers. The wrapper keeps b, it does not copy it.
+func BuffersOf(b [][]byte) (v Buffers) {
+	v.B = b
+	return
+}
 
 // WriteTo writes contents of the buffers to w.
 //
@@ -858,7 +864,7 @@ func (v *Buffers) WriteTo(w io.Writer) (n int64, err error) {
 	// Scalars: declared once, no allocation either way.
 	var nb int32
 	var err1 error
-	for _, b := range *v {
+	for _, b := range v.B {
 		nb, err1 = w.Write(b)
 		n += int64(nb)
 		if err1 != nil {
@@ -881,12 +887,12 @@ func (v *Buffers) Read(p []byte) (n int32, err error) {
 	// under the slice rule, so only the first run reached the caller's buffer
 	// and the rest of the drained runs were lost.
 	var n0 int32
-	for n < int32(len(p)) && len(*v) > 0 {
-		n0 = mxutil.CopyAt(p, n, (*v)[0])
+	for n < int32(len(p)) && len(v.B) > 0 {
+		n0 = mxutil.CopyAt(p, n, v.B[0])
 		v.consume(int64(n0))
 		n += n0
 	}
-	if len(*v) == 0 { err = io.EOF }
+	if len(v.B) == 0 { err = io.EOF }
 	return
 }
 
@@ -894,14 +900,14 @@ func (v *Buffers) consume(n int64) {
 	// Declared outside the loop: a declaration in the body of a self-mutating
 	// method allocates in the sovereign arena on every iteration.
 	var ln0 int64
-	for len(*v) > 0 {
-		ln0 = int64(len((*v)[0]))
+	for len(v.B) > 0 {
+		ln0 = int64(len(v.B[0]))
 		if ln0 > n {
-			(*v)[0] = (*v)[0][n:]
+			v.B[0] = v.B[0][n:]
 			return
 		}
 		n -= ln0
-		(*v)[0] = nil
-		*v = (*v)[1:]
+		v.B[0] = nil
+		v.B = v.B[1:]
 	}
 }

@@ -332,7 +332,7 @@ func (cw *chunkWriter) close() {
 		bw := cw.res.conn.bufw // conn's bufio writer
 		// zero chunk to mark EOF
 		bw.WriteString("0\r\n")
-		if trailers := cw.res.finalTrailers(); trailers != nil {
+		if trailers := cw.res.finalTrailers(); trailers.M != nil {
 			trailers.Write(bw) // the writer handles noting errors
 		}
 		// final blank line after the trailers (whether present or not)
@@ -446,15 +446,15 @@ TrailerPrefix = "Trailer:"
 // if the Handler set any trailers.
 func (w *response) finalTrailers() (rheader Header) {
 	var t Header
-	for k, vv := range w.handlerHeader {
+	for k, vv := range w.handlerHeader.M {
 		if kk, found := bytes.CutPrefix(k, TrailerPrefix); found {
-			if t == nil { t = Header{} }
-			t[kk] = vv
+			if t.M == nil { t.M = map[string][][]byte{} }
+			t.M[kk] = vv
 		}
 	}
 	for _, k := range w.trailers {
-		if t == nil { t = Header{} }
-		for _, v := range w.handlerHeader[k] { t.Add(k, v) }
+		if t.M == nil { t.M = map[string][][]byte{} }
+		for _, v := range w.handlerHeader.M[k] { t.Add(k, v) }
 	}
 	return t
 }
@@ -839,7 +839,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
 	}
 	c.lastMethod = req.Method
 	c.r.setInfiniteReadLimit()
-	hosts, haveHost := req.Header["Host"]
+	hosts, haveHost := req.Header.M["Host"]
 	isH2Upgrade := req.isH2Upgrade()
 	if req.ProtoAtLeast(1, 1) &&
 		(!haveHost || len(hosts) == 0) &&
@@ -850,7 +850,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
 	if len(hosts) == 1 && !httpguts.ValidHostHeader(hosts[0]) {
 		return nil, badRequestError("malformed Host header")
 	}
-	for k, vv := range req.Header {
+	for k, vv := range req.Header.M {
 		if !httpguts.ValidHeaderFieldName(k) {
 			return nil, badRequestError("invalid header name")
 		}
@@ -860,7 +860,7 @@ func (c *conn) readRequest(ctx context.Context) (w *response, err error) {
 			}
 		}
 	}
-	delete(req.Header, "Host")
+	delete(req.Header.M, "Host")
 	ctx, cancelCtx := context.WithCancel(ctx)
 	req.ctx = ctx
 	req.server = c.server
@@ -909,7 +909,7 @@ func http1ServerSupportsRequest(req *Request) (rok bool) {
 }
 
 func (w *response) Header() (rheader Header) {
-	if w.cw.header == nil && w.wroteHeader && !w.cw.wroteHeader {
+	if w.cw.header.M == nil && w.wroteHeader && !w.cw.wroteHeader {
 		// Accessing the header between logically writing it and physically
 		// writing it means we need to allocate a clone to snapshot the
 		// logically written state.
@@ -991,7 +991,7 @@ func (w *response) WriteHeader(code int32) {
 	}
 	w.wroteHeader = true
 	w.status = code
-	if w.calledHeader && w.cw.header == nil {
+	if w.calledHeader && w.cw.header.M == nil {
 		w.cw.header = w.handlerHeader.Clone()
 	}
 	if cl := headerGet(w.handlerHeader, "Content-Length"); cl != "" {
@@ -1076,7 +1076,7 @@ func delHeaderExcluded(
 		header.Del(key)
 		return
 	}
-	if _, ok := header[key]; !ok { return }
+	if _, ok := header.M[key]; !ok { return }
 	if *excludeHeader == nil { *excludeHeader = map[string]bool{} }
 	(*excludeHeader)[key] = true
 }
@@ -1092,20 +1092,20 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 	// map is created lazily for WriteSubset to remove headers. The setHeader
 	// struct holds headers we need to add.
 	header := cw.header
-	owned := header != nil
+	owned := header.M != nil
 	if !owned { header = w.handlerHeader }
 	var excludeHeader map[string]bool
 	var setHeader extraHeader
 	// Don't write out the fake "Trailer:foo" keys. See TrailerPrefix.
 	trailers := false
-	for k := range cw.header {
+	for k := range cw.header.M {
 		if bytes.HasPrefix(k, TrailerPrefix) {
 			if excludeHeader == nil { excludeHeader = map[string]bool{} }
 			excludeHeader[k] = true
 			trailers = true
 		}
 	}
-	for _, v := range cw.header["Trailer"] {
+	for _, v := range cw.header.M["Trailer"] {
 		trailers = true
 		foreachHeaderElement(v, cw.res)
 	}
@@ -1150,7 +1150,7 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 	hasCL := w.contentLength != -1
 	if w.wants10KeepAlive &&
 		(isHEAD || hasCL || !bodyAllowedForStatus(w.status)) {
-		_, connectionHeaderSet := header["Connection"]
+		_, connectionHeaderSet := header.M["Connection"]
 		if !connectionHeaderSet { setHeader.connection = "keep-alive" }
 	} else if !w.req.ProtoAtLeast(1, 1) || w.wantsClose {
 		w.closeAfterReply = true
@@ -1247,7 +1247,7 @@ func (cw *chunkWriter) writeHeader(p []byte) {
 	code := w.status
 	if bodyAllowedForStatus(code) {
 		// If no content type, apply sniffing algorithm to body.
-		_, haveType := header["Content-Type"]
+		_, haveType := header.M["Content-Type"]
 		// If the Content-Encoding was set and is non-blank, we shouldn't sniff
 		// the body. See Issue 31753.
 		ce := header.Get("Content-Encoding")
@@ -2103,7 +2103,7 @@ func Redirect(w ResponseWriter, r *Request, ur2 string, code int32) {
 	// RFC 7231 notes that a short HTML body is usually included in the response
 	// because older user agents may not understand 301/307.
 	// Do it only if the request didn't already have a Content-Type header.
-	_, hadCT := h["Content-Type"]
+	_, hadCT := h.M["Content-Type"]
 	h.Set("Location", hexEscapeNonASCII(ur2))
 	if !hadCT && (r.Method == "GET" || r.Method == "HEAD") {
 		h.Set("Content-Type", "text/html; charset=utf-8")
@@ -3444,7 +3444,7 @@ func (h *timeoutHandler) ServeHTTP(w ResponseWriter, r *Request) {
 	select {
 	case <-done:
 		dst := w.Header()
-		maps.Copy(dst, tw.h)
+		maps.Copy(dst.M, tw.h.M)
 		if !tw.wroteHeader { tw.code = StatusOK }
 		w.WriteHeader(tw.code)
 		w.Write(tw.wbuf.Bytes())

@@ -129,7 +129,7 @@ func newTransferWriter(r httpMsg) (t *transferWriter, err error) {
 		}
 	}
 	// Sanitize Trailer
-	if !chunked(t.TransferEncoding) { t.Trailer = nil }
+	if !chunked(t.TransferEncoding) { t.Trailer = Header{} }
 	return t, nil
 }
 
@@ -281,9 +281,9 @@ func (t *transferWriter) writeHeader(
 		}
 	}
 	// Write Trailer header
-	if t.Trailer != nil {
-		keys := [][]byte{:0:len(t.Trailer)}
-		for k := range t.Trailer {
+	if t.Trailer.M != nil {
+		keys := [][]byte{:0:len(t.Trailer.M)}
+		for k := range t.Trailer.M {
 			k = CanonicalHeaderKey(k)
 			switch k {
 			case "Transfer-Encoding", "Trailer", "Content-Length":
@@ -357,7 +357,7 @@ func (t *transferWriter) writeBody(w io.Writer) (err error) {
 	}
 	if !t.ResponseToHEAD && chunked(t.TransferEncoding) {
 		// Write Trailer header
-		if t.Trailer != nil {
+		if t.Trailer.M != nil {
 			if er3 := t.Trailer.Write(w); er3 != nil { return er3 }
 		}
 		// Last chunk, empty trailer
@@ -484,7 +484,7 @@ func readTransfer(msg httpMsg, r *bufio.Reader) (err error) {
 	realLength, err := fixLength(isResponse, t.StatusCode, t.RequestMethod, t.Header, t.Chunked)
 	if err != nil { return err }
 	if isResponse && t.RequestMethod == "HEAD" {
-		if n, er5 := parseContentLength(t.Header["Content-Length"]); er5 != nil {
+		if n, er5 := parseContentLength(t.Header.M["Content-Length"]); er5 != nil {
 			return er5
 		} else { t.ContentLength = n }
 	} else { t.ContentLength = realLength }
@@ -573,9 +573,9 @@ func isUnsupportedTEError(err error) (rok bool) {
 
 // parseTransferEncoding sets t.Chunked based on the Transfer-Encoding header.
 func (t *transferReader) parseTransferEncoding() (rerr error) {
-	raw, present := t.Header["Transfer-Encoding"]
+	raw, present := t.Header.M["Transfer-Encoding"]
 	if !present { return nil }
-	delete(t.Header, "Transfer-Encoding")
+	delete(t.Header.M, "Transfer-Encoding")
 	// Issue 12785; ignore Transfer-Encoding on HTTP/1.0 requests.
 	if !t.protoAtLeast(1, 1) { return nil }
 	// Like nginx, we only support a single Transfer-Encoding header field, and
@@ -610,7 +610,7 @@ func fixLength(
 	err error,
 ) {
 	isRequest := !isResponse
-	contentLens := header["Content-Length"]
+	contentLens := header.M["Content-Length"]
 	// Hardening against HTTP request smuggling
 	if len(contentLens) > 1 {
 		// Per RFC 7230 Section 3.3.2, prevent multiple Content-Length headers
@@ -627,7 +627,7 @@ func fixLength(
 		// deduplicate Content-Length
 		header.Del("Content-Length")
 		header.Add("Content-Length", first)
-		contentLens = header["Content-Length"]
+		contentLens = header.M["Content-Length"]
 	}
 	// Reject requests with invalid Content-Length headers.
 	if len(contentLens) > 0 {
@@ -684,7 +684,7 @@ func shouldClose(
 	rok bool,
 ) {
 	if major < 1 { return true }
-	conv := header["Connection"]
+	conv := header.M["Connection"]
 	hasClose := httpguts.HeaderValuesContainsToken(conv, "close")
 	if major == 1 && minor == 0 {
 		return hasClose || !httpguts.HeaderValuesContainsToken(conv, "keep-alive")
@@ -695,8 +695,8 @@ func shouldClose(
 
 // Parse the trailer header.
 func fixTrailer(header Header, chunke3 bool) (rheader Header, rerr error) {
-	vv, ok := header["Trailer"]
-	if !ok { return nil, nil }
+	vv, ok := header.M["Trailer"]
+	if !ok { return Header{}, nil }
 	if !chunke3 {
 		// Trailer and no chunking:
 		// this is an invalid use case for trailer header.
@@ -705,15 +705,15 @@ func fixTrailer(header Header, chunke3 bool) (rheader Header, rerr error) {
 		// The Trailer header will be kept in Response.Header but not populate
 		// Response.Trailer.
 		// See issue #27197.
-		return nil, nil
+		return Header{}, nil
 	}
 	header.Del("Trailer")
 	sink := &trailerSink{trailer: Header{}}
 	for _, v := range vv { foreachHeaderElement(v, sink) }
 	trailer := sink.trailer
 	err := sink.err
-	if err != nil { return nil, err }
-	if len(trailer) == 0 { return nil, nil }
+	if err != nil { return Header{}, err }
+	if len(trailer.M) == 0 { return Header{}, nil }
 	return trailer, nil
 }
 
@@ -731,7 +731,7 @@ func (s *trailerSink) declareTrailer(key string) {
 			return
 		}
 	}
-	s.trailer[key] = nil
+	s.trailer.M[key] = nil
 }
 
 // body turns a Reader into a ReadCloser.
@@ -855,11 +855,11 @@ func (b *body) readTrailer() (rerr error) {
 }
 
 func mergeSetHeader(dst *Header, src Header) {
-	if *dst == nil {
+	if dst.M == nil {
 		*dst = src
 		return
 	}
-	maps.Copy(*dst, src)
+	maps.Copy(dst.M, src.M)
 }
 
 // unreadDataSizeLocked returns the number of bytes of unread input.
