@@ -85,6 +85,7 @@ func main() {
 	patchBuiltinMethods(dstDir)
 	patchPtrRecvMethodSet(dstDir)
 	patchArrayCapNegative(dstDir)
+	patchTextCap(dstDir)
 	patchRangeIndexType(dstDir)
 	patchNamedTypeAssignability(dstDir)
 	patchCompositeStringerAssignable(dstDir)
@@ -891,6 +892,22 @@ func patchPanicRecoverString(dir string) {
 		"\tcase _Recover:\n\t\t// recover() interface{}\n\t\tx.mode = value\n\t\tx.typ = &emptyInterface",
 		"\tcase _Recover:\n\t\t// recover() string\n\t\tx.mode = value\n\t\tx.typ = Typ[String]")
 
+	mustWrite(f, src)
+}
+
+// patchTextCap lets cap() take text. In Moxie a string is a []byte, so its
+// capacity is its length and cap(s) is as well defined as len(s); Go rejects the
+// argument outright, and the check ran before any lowering could rewrite it.
+func patchTextCap(dir string) {
+	f := filepath.Join(dir, "builtins.go")
+	src := mustRead(f)
+	// The concrete case and the type-parameter predicate both gate on id == _Len.
+	src = mustReplace(f, src,
+		"\t\tcase *Basic:\n\t\t\tif isString(t) && id == _Len {",
+		"\t\tcase *Basic:\n\t\t\tif isString(t) {")
+	src = mustReplace(f, src,
+		"\t\t\t\tcase *Basic:\n\t\t\t\t\tif isString(t) && id == _Len {",
+		"\t\t\t\tcase *Basic:\n\t\t\t\t\tif isString(t) {")
 	mustWrite(f, src)
 }
 
