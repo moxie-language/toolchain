@@ -5,13 +5,6 @@
 package mxsrc
 
 // JoinChunks concatenates byte slices in one allocation.
-// chunkList accumulates the pieces a rewrite assembles. add hides the one push,
-// so the builder carries a name instead of a bare [][]byte it only ever appends
-// to.
-type chunkList [][]byte
-
-func (l chunkList) add(v []byte) { growChunkList(&l, v) }
-
 func JoinChunks(chunks [][]byte) (r []byte) {
 	n := int32(0)
 	for _, c := range chunks { n += len(c) }
@@ -511,23 +504,23 @@ func findMatchingBrace(src []byte, openIdx int32) (n int32) {
 
 func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 	chanKw := []byte("chan ")
-	var chunks chunkList
+	var chunks [][]byte
 	started := false
 	i := 0
 	for i < len(src) {
 		idx := findCodeMarker(src, i, chanKw)
 		if idx < 0 {
-			if started { chunks.add(src[i:]) }
+			if started { growChunkList(&chunks, src[i:]) }
 			break
 		}
 		j := idx + 5
 		for j < len(src) && (src[j] == ' ' || src[j] == '\t') { j++ }
 		if j >= len(src) {
-			if started { chunks.add(src[i:]) }
+			if started { growChunkList(&chunks, src[i:]) }
 			break
 		}
 		if src[j] == '<' && j + 1 < len(src) && src[j + 1] == '-' {
-			if started { chunks.add(src[i:j + 2]) }
+			if started { growChunkList(&chunks, src[i:j + 2]) }
 			i = j + 2
 			continue
 		}
@@ -539,7 +532,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 		}
 		if j >= len(src) || src[j] != '{' {
 			if !started { i = idx + 4 } else {
-				chunks.add(src[i:idx + 4])
+				growChunkList(&chunks, src[i:idx + 4])
 				i = idx + 4
 			}
 			continue
@@ -551,7 +544,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			typeClose := findMatchingBrace(src, braceOpen)
 			if typeClose < 0 {
 				if !started { i = idx + 4 } else {
-					chunks.add(src[i:idx + 4])
+					growChunkList(&chunks, src[i:idx + 4])
 					i = idx + 4
 				}
 				continue
@@ -559,7 +552,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			k := typeClose + 1
 			if k >= len(src) || src[k] != '{' {
 				if !started { i = typeClose + 1 } else {
-					chunks.add(src[i:typeClose + 1])
+					growChunkList(&chunks, src[i:typeClose + 1])
 					i = typeClose + 1
 				}
 				continue
@@ -569,7 +562,7 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 		closeIdx := findMatchingBrace(src, braceOpen)
 		if closeIdx < 0 {
 			if !started { i = idx + 4 } else {
-				chunks.add(src[i:idx + 4])
+				growChunkList(&chunks, src[i:idx + 4])
 				i = idx + 4
 			}
 			continue
@@ -585,24 +578,24 @@ func RewriteChanMakeLiterals(src []byte) (buf []byte) {
 			resize(chanType, len(chanType) - 1)
 		}
 		if !started {
-			chunks.add(src[:idx])
+			growChunkList(&chunks, src[:idx])
 			started = true
-		} else { chunks.add(src[i:idx]) }
+		} else { growChunkList(&chunks, src[i:idx]) }
 		// chan T{depth, budget}: the second field is the PER-MESSAGE byte
 		// budget, which the ring is sized from. It is an ordinary expression,
 		// so relay policy read from config can set it at run time. A channel
 		// with no stated depth still gets one slot.
 		depth, budget := splitChanSpec(inner)
 		if len(depth) == 0 { depth = []byte("1") }
-		chunks.add([]byte("__slicealloc("))
-		chunks.add(chanType)
-		chunks.add([]byte(", "))
-		chunks.add(depth)
+		growChunkList(&chunks, []byte("__slicealloc("))
+		growChunkList(&chunks, chanType)
+		growChunkList(&chunks, []byte(", "))
+		growChunkList(&chunks, depth)
 		if len(budget) > 0 {
-			chunks.add([]byte(", "))
-			chunks.add(budget)
+			growChunkList(&chunks, []byte(", "))
+			growChunkList(&chunks, budget)
 		}
-		chunks.add([]byte(")"))
+		growChunkList(&chunks, []byte(")"))
 		i = closeIdx + 1
 	}
 	if !started { return src }
@@ -650,7 +643,7 @@ func splitChanSpec(inner []byte) (depth []byte, budget []byte) {
 // Newlines in the replaced range are re-emitted so diagnostics keep their line
 // numbers.
 func RewriteEdgeDecls(src []byte) (buf []byte) {
-	var chunks chunkList
+	var chunks [][]byte
 	i := int32(0)
 	last := int32(0)
 	for i < len(src) {
@@ -740,33 +733,33 @@ func RewriteEdgeDecls(src []byte) (buf []byte) {
 		growBytesN(&childType, ", ")
 		growBytesN(&childType, inText)
 		growBytesN(&childType, "]")
-		chunks.add(src[last:pStart])
-		chunks.add([]byte("var "))
-		chunks.add(paren)
-		chunks.add([]byte(" Edge["))
-		chunks.add(types)
-		chunks.add([]byte("]; var "))
-		chunks.add(cname)
-		chunks.add([]byte(" ")) // childType already carries Edge[...]
-		chunks.add(childType)
-		chunks.add([]byte("; __edgealloc(&"))
-		chunks.add(paren)
-		chunks.add([]byte(", &"))
-		chunks.add(cname)
-		chunks.add([]byte(", Edge["))
-		chunks.add(types)
-		chunks.add([]byte("]{}"))
-		chunks.add([]byte(", "))
-		chunks.add(depth)
-		chunks.add([]byte(")"))
+		growChunkList(&chunks, src[last:pStart])
+		growChunkList(&chunks, []byte("var "))
+		growChunkList(&chunks, paren)
+		growChunkList(&chunks, []byte(" Edge["))
+		growChunkList(&chunks, types)
+		growChunkList(&chunks, []byte("]; var "))
+		growChunkList(&chunks, cname)
+		growChunkList(&chunks, []byte(" ")) // childType already carries Edge[...]
+		growChunkList(&chunks, childType)
+		growChunkList(&chunks, []byte("; __edgealloc(&"))
+		growChunkList(&chunks, paren)
+		growChunkList(&chunks, []byte(", &"))
+		growChunkList(&chunks, cname)
+		growChunkList(&chunks, []byte(", Edge["))
+		growChunkList(&chunks, types)
+		growChunkList(&chunks, []byte("]{}"))
+		growChunkList(&chunks, []byte(", "))
+		growChunkList(&chunks, depth)
+		growChunkList(&chunks, []byte(")"))
 		for nl := pStart; nl <= rc; nl++ {
-			if src[nl] == '\n' { chunks.add([]byte("\n")) }
+			if src[nl] == '\n' { growChunkList(&chunks, []byte("\n")) }
 		}
 		last = rc + 1
 		i = rc + 1
 	}
 	if len(chunks) == 0 { return src }
-	chunks.add(src[last:])
+	growChunkList(&chunks, src[last:])
 	return JoinChunks(chunks)
 }
 

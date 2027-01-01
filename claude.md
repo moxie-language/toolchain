@@ -711,26 +711,54 @@ patch, and stage4 must agree or the bootstrap will disagree with the checker.
   in the language, so a distinct-type rule would only force conversions between widths that
   already agree.
 
-## Named Types Over Slices and Maps
+## Named Types Over Channels, Slices and Maps
 
-A name over a slice or map is allowed, and its purpose is the METHOD SET: a
-named slice or map can have methods that an unnamed `[]T` never can. The
-receiver is a pointer like every Moxie receiver, so a method that reslices or
-pushes writes the caller's variable - there is no Go-style "value receiver
-copy" where element writes survive and a rebinding does not. That fork is a
-Go artifact of shared-memory caution; a domain has one thread and no shared
-mutable state, so the pointer is the whole story. Both receiver spellings
-work: a POINTER receiver writes the caller's variable, and a VALUE receiver on
-a named slice or map is a REFERENCE receiver - the value is a header for
-storage the caller owns, so `func (n Names) Add(s string) { n = push(n, s) }`
-writes the caller's header, len and cap. That is not Go's value copy (element
-writes survive, a rebinding does not); a domain has one thread and no shared
-mutable state to guard against. A VALUE receiver on a STRUCT remains a compile
-error: a struct value is a copy, so mutations would be lost.
+A channel, slice or map type cannot be named. The API of those three IS their
+spelling - a channel carries its buffer (`chan T{:N}` says how many messages may
+be outstanding), a slice its element type, a map its key and value - so a name
+hides exactly the thing a reader needs, and a named value then reads like a
+struct when it is not one. The loader refuses the declaration and names it:
 
-An ALIAS of a named slice or map type is that same type (`type A = Names` is
-`Names`), so it carries the same method set; an alias introduces no methods of
-its own and no new type identity.
+    type Foo []int32
+    // error: type Foo cannot be named over a channel, slice or map:
+    // its API is its spelling, so write it out or wrap it in a struct
+
+The rule lives in `legacy/loader/namedaggregate.go` and runs on both the channel
+and the slice/map halves. `src/builtin/builtin.mx` is exempt, because that is
+where `string` itself is declared as `[]byte`.
+
+What to write instead, in the order to reach for it:
+
+- **No method set: write the type out.** `type timedEventArgs []uint64` becomes
+  `[]uint64` at every use. Private builders that only ever grew - `bufList`,
+  `chunkList` - become the plain slice and the existing `grow*` helper at the
+  call site, which is fewer indirections than a name plus a one-line method.
+- **A method set, or an invariant at a boundary: wrap it in a struct.** The
+  aggregate becomes one field, and the methods are the reason the name exists.
+  The field is EXPORTED when indexing the aggregate is part of the API and the
+  caller cannot do without it: `IP.B[i]`, `len(ip.B)`, `Header.M[k]`,
+  `range h.M`. It is unexported with accessors when the aggregate is a cursor or
+  a buffer behind a constructor: `cryptobyte.String` keeps `b` and hands out
+  `Bytes()`, `Len()` and `StringOf`; `image.Palette` keeps `c` and hands out
+  `Colors()`, `Len()` and `NewPalette`. Both spellings are the same rule - the
+  name stays, the slice/map spelling does not.
+
+Two consequences that cost a debugging session each if they are missed:
+
+- **A map-wrapper literal is a nil map.** `Header{}`, `MIMEHeader{}` and
+  `Values{}` have a nil field, so the first `Set`, `Add`, `Clone` or direct
+  write panics with "assignment to entry in nil map". `http.Header.Clone`,
+  `Request.ParseForm` and the multipart writer each had to allocate:
+  `Header{M: map[string][][]byte{}}`. A shared constructor
+  (`http.HeaderOf(m)`, `url.ValuesOf(m)`) keeps the call sites honest.
+- **A pointer receiver is the whole method set.** A struct value is a copy, so a
+  method that mutates must take a pointer, and the interface the type satisfies
+  is then satisfied by `*T` and not `T`. `image.Palette` is a `color.Model`
+  through `*Palette`, and `ed25519.PublicKey` is a `crypto.PublicKey` through
+  `*PublicKey`; every type switch and assertion on those types says so.
+
+An alias (`type A = Names`) introduces no type identity and no methods, so it
+cannot carry the method set a wrapper exists for. It is not the migration path.
 
 ## No Reflect, No Empty Interface (any)
 

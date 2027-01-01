@@ -6,9 +6,9 @@ import (
 	"go/types"
 )
 
-// banNamedSliceMap is true once every declaration in the tree and its mirror has
-// been converted to a struct wrapper or inlined.
-const banNamedSliceMap = false
+// Every declaration in the stdlib tree is converted, so the slice and map half
+// of the rule is on with the channel half.
+const banNamedSliceMap = true
 
 // firstNamedAggregate reports the first declared type whose underlying type is a
 // channel, slice or map.
@@ -47,11 +47,6 @@ func firstNamedAggregate(files []*ast.File, info *types.Info) (token.Pos, string
 				case *types.Chan:
 					return ts.Name.Pos(), ts.Name.Name
 				case *types.Slice, *types.Map:
-					// Slices and maps are banned by the same rule, but the tree
-					// still carries 50 declarations of them and 6 in the
-					// moxielang.dev mirror. The rule turns on with the last of
-					// those converted: a checker that fails every build is not a
-					// rule, it is an outage.
 					if banNamedSliceMap {
 						return ts.Name.Pos(), ts.Name.Name
 					}
