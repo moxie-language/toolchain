@@ -3135,7 +3135,9 @@ func isTextExpr(x ast.Expr) bool {
 			return false
 		}
 		switch sel.Sel.Name {
-		case "Concat", "ConcatN", "Lit":
+		case "Concat", "ConcatN", "Lit", "Text":
+			// Text is the emitter's own text conversion, so a call to it is text
+			// even though go/types has no entry for the rewritten node.
 			return true
 		}
 	}
@@ -4816,7 +4818,7 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 			// one element. Without this the element was coerced to a single byte
 			// and `push(dst, x.String(), ',')` handed Push a []byte where it had
 			// already inferred byte.
-			if isTextish(dest) && isTextish(t) {
+			if isTextish(dest) && (isTextish(t) || e.argIsText(n.Args[i])) {
 				spread[i] = true
 				anySpread = true
 			}
@@ -5403,6 +5405,25 @@ func stringerFor(k types.BasicKind) string {
 }
 
 // isTextish reports whether t is Moxie text: a basic string or a byte slice.
+// argIsText reports whether an argument is text by its syntax when go/types has
+// no entry for it. A slice literal lowered to make([]byte, n) has no recorded
+// type by this point, and treating it as one BYTE made Push take a []byte where
+// it had already inferred byte.
+func (e *emitter) argIsText(x ast.Expr) bool {
+	if isTextish(exprTypeOf(x, e.info)) || isTextExpr(x) {
+		return true
+	}
+	switch v := x.(type) {
+	case *ast.CompositeLit:
+		return isByteSliceTypeExpr(v.Type)
+	case *ast.CallExpr:
+		if id, ok := v.Fun.(*ast.Ident); ok && (id.Name == "make" || id.Name == "__slicealloc") && len(v.Args) > 0 {
+			return isByteSliceTypeExpr(v.Args[0])
+		}
+	}
+	return false
+}
+
 func isTextish(t types.Type) bool {
 	if t == nil {
 		return false
