@@ -23,7 +23,7 @@ type Writer struct{
 	pad int64
 	curr fileWriter
 	hdr Header
-	blk block
+	blk []byte
 	err error
 }
 
@@ -37,7 +37,7 @@ type Writer struct{
 
 // NewWriter creates a new Writer writing to w.
 func NewWriter(w io.Writer) (out *Writer) {
-	return &Writer{w: w, curr: &regFileWriter{w, 0}, blk: block{:blockSize}}
+	return &Writer{w: w, curr: &regFileWriter{w, 0}, blk: []byte{:blockSize}}
 }
 
 type fileWriter interface{
@@ -115,8 +115,8 @@ func (tw *Writer) writeUSTARHeader(hdr *Header) (werr error) {
 	// Pack the main header.
 	var f formatter
 	blk := tw.templateV7Plus(hdr, &f, false, false)
-	f.formatString(blk.toUSTAR().prefix(), namePrefix)
-	blk.setFormat(FormatUSTAR)
+	f.formatString(ustarPrefix(blk), namePrefix)
+	setFormat(blk, FormatUSTAR)
 	if f.err != nil {
 		return f.err // Should never happen since header is validated
 	}
@@ -207,7 +207,7 @@ func (tw *Writer) writePAXHeader(
 	// Pack the main header.
 	var f formatter // Ignore errors since they are expected
 	blk := tw.templateV7Plus(hdr, &f, true, false)
-	blk.setFormat(FormatPAX)
+	setFormat(blk, FormatPAX)
 	if err := tw.writeRawHeader(blk, hdr.Size, hdr.Typeflag); err != nil {
 		return err
 	}
@@ -245,10 +245,10 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 	var spb []byte
 	blk := tw.templateV7Plus(hdr, &f, false, true)
 	if !hdr.AccessTime.IsZero() {
-		f.formatNumeric(blk.toGNU().accessTime(), hdr.AccessTime.Unix())
+		f.formatNumeric(gnuAccessTime(blk), hdr.AccessTime.Unix())
 	}
 	if !hdr.ChangeTime.IsZero() {
-		f.formatNumeric(blk.toGNU().changeTime(), hdr.ChangeTime.Unix())
+		f.formatNumeric(gnuChangeTime(blk), hdr.ChangeTime.Unix())
 	}
 	// TODO(dsnet): Re-enable this when adding sparse support.
 	// See https://golang.org/issue/22735
@@ -274,7 +274,7 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 			}
 			sp2 := formatSPD(spd, blk.GNU().Sparse())
 			for len(sp2) > 0 {
-				spHdr := block{:blockSize}
+				spHdr := []byte{:blockSize}
 				sp2 = formatSPD(sp2, spHdr.Sparse())
 				push(spb, spHdr[:]...)
 			}
@@ -290,7 +290,7 @@ func (tw *Writer) writeGNUHeader(hdr *Header) (werr error) {
 			f.formatNumeric(blk.GNU().RealSize(), realSize)
 		}
 	*/
-	blk.setFormat(FormatGNU)
+	setFormat(blk, FormatGNU)
 	if err := tw.writeRawHeader(blk, hdr.Size, hdr.Typeflag); err != nil {
 		return err
 	}
@@ -324,49 +324,49 @@ func (tw *Writer) templateV7Plus(
 	ascii bool,
 	numeric bool,
 ) (
-	out *block,
+	out []byte,
 ) {
-	tw.blk.reset()
+	resetBlock(tw.blk)
 	modTime := hdr.ModTime
 	if modTime.IsZero() { modTime = time.Unix(0, 0) }
-	v7 := tw.blk.toV7()
-	v7.typeFlag()[0] = hdr.Typeflag
+	v7 := tw.blk
+	v7TypeFlag(v7)[0] = hdr.Typeflag
 	if ascii {
-		f.formatStringASCII(v7.name(), hdr.Name)
-		f.formatStringASCII(v7.linkName(), hdr.Linkname)
+		f.formatStringASCII(v7Name(v7), hdr.Name)
+		f.formatStringASCII(v7LinkName(v7), hdr.Linkname)
 	} else {
-		f.formatString(v7.name(), hdr.Name)
-		f.formatString(v7.linkName(), hdr.Linkname)
+		f.formatString(v7Name(v7), hdr.Name)
+		f.formatString(v7LinkName(v7), hdr.Linkname)
 	}
 	if numeric {
-		f.formatNumeric(v7.mode(), hdr.Mode)
-		f.formatNumeric(v7.uid(), int64(hdr.Uid))
-		f.formatNumeric(v7.gid(), int64(hdr.Gid))
-		f.formatNumeric(v7.size(), hdr.Size)
-		f.formatNumeric(v7.modTime(), modTime.Unix())
+		f.formatNumeric(v7Mode(v7), hdr.Mode)
+		f.formatNumeric(v7Uid(v7), int64(hdr.Uid))
+		f.formatNumeric(v7Gid(v7), int64(hdr.Gid))
+		f.formatNumeric(v7Size(v7), hdr.Size)
+		f.formatNumeric(v7ModTime(v7), modTime.Unix())
 	} else {
-		f.formatOctal(v7.mode(), hdr.Mode)
-		f.formatOctal(v7.uid(), int64(hdr.Uid))
-		f.formatOctal(v7.gid(), int64(hdr.Gid))
-		f.formatOctal(v7.size(), hdr.Size)
-		f.formatOctal(v7.modTime(), modTime.Unix())
+		f.formatOctal(v7Mode(v7), hdr.Mode)
+		f.formatOctal(v7Uid(v7), int64(hdr.Uid))
+		f.formatOctal(v7Gid(v7), int64(hdr.Gid))
+		f.formatOctal(v7Size(v7), hdr.Size)
+		f.formatOctal(v7ModTime(v7), modTime.Unix())
 	}
-	ustar := tw.blk.toUSTAR()
+	ustar := tw.blk
 	if ascii {
-		f.formatStringASCII(ustar.userName(), hdr.Uname)
-		f.formatStringASCII(ustar.groupName(), hdr.Gname)
+		f.formatStringASCII(ustarUserName(ustar), hdr.Uname)
+		f.formatStringASCII(ustarGroupName(ustar), hdr.Gname)
 	} else {
-		f.formatString(ustar.userName(), hdr.Uname)
-		f.formatString(ustar.groupName(), hdr.Gname)
+		f.formatString(ustarUserName(ustar), hdr.Uname)
+		f.formatString(ustarGroupName(ustar), hdr.Gname)
 	}
 	if numeric {
-		f.formatNumeric(ustar.devMajor(), hdr.Devmajor)
-		f.formatNumeric(ustar.devMinor(), hdr.Devminor)
+		f.formatNumeric(ustarDevMajor(ustar), hdr.Devmajor)
+		f.formatNumeric(ustarDevMinor(ustar), hdr.Devminor)
 	} else {
-		f.formatOctal(ustar.devMajor(), hdr.Devmajor)
-		f.formatOctal(ustar.devMinor(), hdr.Devminor)
+		f.formatOctal(ustarDevMajor(ustar), hdr.Devmajor)
+		f.formatOctal(ustarDevMinor(ustar), hdr.Devminor)
 	}
-	return &tw.blk
+	return tw.blk
 }
 
 // writeRawFile writes a minimal file with the given name and flag type.
@@ -380,26 +380,26 @@ func (tw *Writer) writeRawFile(
 ) (
 	werr error,
 ) {
-	tw.blk.reset()
+	resetBlock(tw.blk)
 	// Best effort for the filename.
 	name = toASCII(name)
 	if len(name) > nameSize { resize(name, nameSize) }
 	name = bytes.TrimRight(name, "/")
 	var f formatter
-	v7 := tw.blk.toV7()
-	v7.typeFlag()[0] = flag
-	f.formatString(v7.name(), name)
-	f.formatOctal(v7.mode(), 0)
-	f.formatOctal(v7.uid(), 0)
-	f.formatOctal(v7.gid(), 0)
-	f.formatOctal(v7.size(), int64(len(data))) // Must be < 8GiB
-	f.formatOctal(v7.modTime(), 0)
-	tw.blk.setFormat(format)
+	v7 := tw.blk
+	v7TypeFlag(v7)[0] = flag
+	f.formatString(v7Name(v7), name)
+	f.formatOctal(v7Mode(v7), 0)
+	f.formatOctal(v7Uid(v7), 0)
+	f.formatOctal(v7Gid(v7), 0)
+	f.formatOctal(v7Size(v7), int64(len(data))) // Must be < 8GiB
+	f.formatOctal(v7ModTime(v7), 0)
+	setFormat(tw.blk, format)
 	if f.err != nil {
 		return f.err // Only occurs if size condition is violated
 	}
 	// Write the header and data.
-	if err := tw.writeRawHeader(&tw.blk, int64(len(data)), flag); err != nil {
+	if err := tw.writeRawHeader(tw.blk, int64(len(data)), flag); err != nil {
 		return err
 	}
 	_, cerr := io.WriteString(tw, data)
@@ -410,14 +410,14 @@ func (tw *Writer) writeRawFile(
 // It sets up the Writer such that it can accept a file of the given size.
 // If the flag is a special header-only flag, then the size is treated as zero.
 func (tw *Writer) writeRawHeader(
-	blk *block,
+	blk []byte,
 	size int64,
 	flag byte,
 ) (
 	werr error,
 ) {
 	if err := tw.Flush(); err != nil { return err }
-	if _, err := tw.w.Write(unsafe.Slice(&(*blk)[0], blockSize)); err != nil {
+	if _, err := tw.w.Write(unsafe.Slice(&blk[0], blockSize)); err != nil {
 		return err
 	}
 	if isHeaderOnlyType(flag) { size = 0 }

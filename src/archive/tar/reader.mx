@@ -18,7 +18,7 @@ type Reader struct{
 	r io.Reader
 	pad int64
 	curr fileReader
-	blk block
+	blk []byte
 	err error
 }
 
@@ -36,7 +36,7 @@ type fileReader interface{
 
 // NewReader creates a new [Reader] reading from r.
 func NewReader(r io.Reader) (out *Reader) {
-	return &Reader{r: r, curr: &regFileReader{r, 0}, blk: block{:blockSize}}
+	return &Reader{r: r, curr: &regFileReader{r, 0}, blk: []byte{:blockSize}}
 }
 
 // Next advances to the next entry in the tar archive.
@@ -62,7 +62,7 @@ func (tr *Reader) next() (h *Header, rerr error) {
 	var gnuLongName, gnuLongLink []byte
 	var err error
 	var hdr *Header
-	var rawHdr block
+	var rawHdr []byte
 	var realname []byte
 	var p parser
 	// Externally, Next iterates through the tar archive as if it is a series of
@@ -154,7 +154,7 @@ func (tr *Reader) handleRegularFile(hdr *Header) (rerr error) {
 
 // handleSparseFile checks if the current file is a sparse format of any type
 // and sets the curr reader appropriately.
-func (tr *Reader) handleSparseFile(hdr *Header, rawHdr block) (rerr error) {
+func (tr *Reader) handleSparseFile(hdr *Header, rawHdr []byte) (rerr error) {
 	var spd []sparseEntry
 	var err error
 	if hdr.Typeflag == TypeGNUSparse {
@@ -284,7 +284,7 @@ func parsePAX(r io.Reader) (out map[string][]byte, rerr error) {
 // - Exactly 0 bytes are read and EOF is hit.
 // - Exactly 1 block of zeros is read and EOF is hit.
 // - At least 2 blocks of zeros are read.
-func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
+func (tr *Reader) readHeader() (h *Header, raw []byte, rerr error) {
 	// Two blocks of zero bytes marks the end of the archive.
 	if _, err := io.ReadFull(tr.r, unsafe.Slice(&tr.blk[0], blockSize));
 		err != nil {
@@ -301,53 +301,53 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 		return nil, nil, ErrHeader // Zero block and then non-zero block
 	}
 	// Verify the header matches a known format.
-	format := tr.blk.getFormat()
+	format := getFormat(tr.blk)
 	if format == FormatUnknown { return nil, nil, ErrHeader }
 	var p parser
 	hdr := &Header{}
 	// Unpack the V7 header.
-	v7 := tr.blk.toV7()
-	hdr.Typeflag = v7.typeFlag()[0]
-	hdr.Name = p.parseString(v7.name())
-	hdr.Linkname = p.parseString(v7.linkName())
-	hdr.Size = p.parseNumeric(v7.size())
-	hdr.Mode = p.parseNumeric(v7.mode())
-	hdr.Uid = int32(p.parseNumeric(v7.uid()))
-	hdr.Gid = int32(p.parseNumeric(v7.gid()))
-	hdr.ModTime = time.Unix(p.parseNumeric(v7.modTime()), 0)
+	v7 := tr.blk
+	hdr.Typeflag = v7TypeFlag(v7)[0]
+	hdr.Name = p.parseString(v7Name(v7))
+	hdr.Linkname = p.parseString(v7LinkName(v7))
+	hdr.Size = p.parseNumeric(v7Size(v7))
+	hdr.Mode = p.parseNumeric(v7Mode(v7))
+	hdr.Uid = int32(p.parseNumeric(v7Uid(v7)))
+	hdr.Gid = int32(p.parseNumeric(v7Gid(v7)))
+	hdr.ModTime = time.Unix(p.parseNumeric(v7ModTime(v7)), 0)
 	// Unpack format specific fields.
 	if format > formatV7 {
-		ustar := tr.blk.toUSTAR()
-		hdr.Uname = p.parseString(ustar.userName())
-		hdr.Gname = p.parseString(ustar.groupName())
-		hdr.Devmajor = p.parseNumeric(ustar.devMajor())
-		hdr.Devminor = p.parseNumeric(ustar.devMinor())
+		ustar := tr.blk
+		hdr.Uname = p.parseString(ustarUserName(ustar))
+		hdr.Gname = p.parseString(ustarGroupName(ustar))
+		hdr.Devmajor = p.parseNumeric(ustarDevMajor(ustar))
+		hdr.Devminor = p.parseNumeric(ustarDevMinor(ustar))
 		var prefix []byte
 		switch {
 		case format.has(FormatUSTAR | FormatPAX):
 			hdr.Format = format
-			prefix = p.parseString(ustar.prefix())
+			prefix = p.parseString(ustarPrefix(ustar))
 			// For Format detection, check if block is properly formatted since
 			// the parser is more liberal than what USTAR actually permits.
 			if bytes.IndexFunc(tr.blk[:], notASCII) >= 0 {
 				hdr.Format = FormatUnknown // Non-ASCII characters in block.
 			}
-			if !(nulTerminated(v7.size()) && nulTerminated(v7.mode()) && nulTerminated(v7.uid()) && nulTerminated(v7.gid()) && nulTerminated(v7.modTime()) && nulTerminated(ustar.devMajor()) && nulTerminated(ustar.devMinor())) {
+			if !(nulTerminated(v7Size(v7)) && nulTerminated(v7Mode(v7)) && nulTerminated(v7Uid(v7)) && nulTerminated(v7Gid(v7)) && nulTerminated(v7ModTime(v7)) && nulTerminated(ustarDevMajor(ustar)) && nulTerminated(ustarDevMinor(ustar))) {
 				hdr.Format = FormatUnknown // Numeric fields must end in NUL
 			}
 		case format.has(formatSTAR):
-			star := tr.blk.toSTAR()
-			prefix = p.parseString(star.prefix())
-			hdr.AccessTime = time.Unix(p.parseNumeric(star.accessTime()), 0)
-			hdr.ChangeTime = time.Unix(p.parseNumeric(star.changeTime()), 0)
+			star := tr.blk
+			prefix = p.parseString(starPrefix(star))
+			hdr.AccessTime = time.Unix(p.parseNumeric(starAccessTime(star)), 0)
+			hdr.ChangeTime = time.Unix(p.parseNumeric(starChangeTime(star)), 0)
 		case format.has(FormatGNU):
 			hdr.Format = format
 			var p2 parser
-			gnu := tr.blk.toGNU()
-			if b := gnu.accessTime(); b[0] != 0 {
+			gnu := tr.blk
+			if b := gnuAccessTime(gnu); b[0] != 0 {
 				hdr.AccessTime = time.Unix(p2.parseNumeric(b), 0)
 			}
-			if b := gnu.changeTime(); b[0] != 0 {
+			if b := gnuChangeTime(gnu); b[0] != 0 {
 				hdr.ChangeTime = time.Unix(p2.parseNumeric(b), 0)
 			}
 			// Prior to Go1.8, the Writer had a bug where it would output an
@@ -373,7 +373,7 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 			// https://golang.org/issues/21005
 			if p2.err != nil {
 				hdr.AccessTime, hdr.ChangeTime = time.Time{}, time.Time{}
-				if s := p.parseString(ustar.prefix()); isASCII(s) { prefix = s }
+				if s := p.parseString(ustarPrefix(ustar)); isASCII(s) { prefix = s }
 				hdr.Format = FormatUnknown // Buggy file is not GNU
 			}
 		}
@@ -392,7 +392,7 @@ func (tr *Reader) readHeader() (h *Header, raw block, rerr error) {
 // This method mutates blk in the process.
 func (tr *Reader) readOldGNUSparseMap(
 	hdr *Header,
-	blk block,
+	blk []byte,
 ) (
 	out []sparseEntry,
 	rerr error,
@@ -400,12 +400,12 @@ func (tr *Reader) readOldGNUSparseMap(
 	// Make sure that the input format is GNU.
 	// Unfortunately, the STAR format also has a sparse header format that uses
 	// the same type flag but has a completely different layout.
-	if blk.getFormat() != FormatGNU { return nil, ErrHeader }
+	if getFormat(blk) != FormatGNU { return nil, ErrHeader }
 	hdr.Format.mayOnlyBe(FormatGNU)
 	var p parser
-	hdr.Size = p.parseNumeric(blk.toGNU().realSize())
+	hdr.Size = p.parseNumeric(gnuRealSize(blk))
 	if p.err != nil { return nil, p.err }
-	s := blk.toGNU().sparse()
+	s := gnuSparse(blk)
 	spd := []sparseEntry{:0:sparseArrayMaxEntries(s)}
 	for  {
 		for i := 0; i < sparseArrayMaxEntries(s); i++ {
@@ -423,7 +423,7 @@ func (tr *Reader) readOldGNUSparseMap(
 			// entries.
 			if _, err := mustReadFull(tr.r, unsafe.Slice(&blk[0], blockSize));
 				err != nil { return nil, err }
-			s = blk.toSparse()
+			s = blk
 			continue
 		}
 		return spd, nil // Done
@@ -437,7 +437,7 @@ type sparseMapReader struct{
 	r io.Reader
 	cntNewline int64
 	buf bytes.Buffer
-	blk block
+	blk []byte
 	totalSize int32
 }
 
@@ -477,7 +477,7 @@ func (sr *sparseMapReader) nextToken() (tok []byte) {
 // format. However, the GNU tar utility itself outputs these values in decimal.
 // As such, this library treats values as being encoded in decimal.
 func readGNUSparseMap1x0(r io.Reader) (out []sparseEntry, rerr error) {
-	sr := sparseMapReader{blk: block{:blockSize}}
+	sr := sparseMapReader{blk: []byte{:blockSize}}
 	sr.r = r
 	// Parse for the number of entries.
 	// Use integer overflow resistant math to check this.

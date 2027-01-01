@@ -155,39 +155,29 @@ func blockPadding(offset int64) (n int64) {
 	return -offset & (int64(blockSize) - 1)
 }
 
-func _zeroBlock() (out []byte) {
-	b := block{:blockSize}
-	return b[:]
-}
+func _zeroBlock() (out []byte) { return []byte{:blockSize} }
 
-type block []byte
-
-// Convert block to any number of formats.
-func (b block) toV7() (v7 headerV7) { return headerV7(b) }
-
-func (b block) toGNU() (gnu headerGNU) { return headerGNU(b) }
-
-func (b block) toSTAR() (star headerSTAR) { return headerSTAR(b) }
-
-func (b block) toUSTAR() (ustar headerUSTAR) { return headerUSTAR(b) }
-
-func (b block) toSparse() (s []byte) { return b }
+// A tar header is a fixed layout over one 512-byte block. The block and the
+// format views are plain []byte with their accessors as free functions: a named
+// slice type is not allowed, and a struct wrapper would be copied by the return
+// protocol, so a write through a field view would land in the copy instead of
+// the block.
 
 // getFormat checks that the block is a valid tar header based on the checksum.
 // It then attempts to guess the specific format based on magic values.
 // If the checksum fails, then FormatUnknown is returned.
-func (b block) getFormat() (format Format) {
+func getFormat(b []byte) (format Format) {
 	// Verify checksum.
 	var p parser
-	value := p.parseOctal(b.toV7().chksum())
-	chksum1, chksum2 := b.computeChecksum()
+	value := p.parseOctal(v7Chksum(b))
+	chksum1, chksum2 := computeChecksum(b)
 	if p.err != nil || (value != chksum1 && value != chksum2) {
 		return FormatUnknown
 	}
 	// Guess the magic values.
-	magic := []byte(b.toUSTAR().magic())
-	version := []byte(b.toUSTAR().version())
-	trailer := []byte(b.toSTAR().trailer())
+	magic := []byte(ustarMagic(b))
+	version := []byte(ustarVersion(b))
+	trailer := []byte(starTrailer(b))
 	switch {
 	case magic == magicUSTAR && trailer == trailerSTAR: return formatSTAR
 	case magic == magicUSTAR: return FormatUSTAR | FormatPAX
@@ -198,29 +188,29 @@ func (b block) getFormat() (format Format) {
 
 // setFormat writes the magic values necessary for specified format and then
 // updates the checksum accordingly.
-func (b *block) setFormat(format Format) {
+func setFormat(b []byte, format Format) {
 	// Set the magic values.
 	switch {
 	case format.has(formatV7):
 
 	// Do nothing.
 	case format.has(FormatGNU):
-		copy((*b).toGNU().magic(), magicGNU)
-		copy((*b).toGNU().version(), versionGNU)
+		copy(gnuMagic(b), magicGNU)
+		copy(gnuVersion(b), versionGNU)
 	case format.has(formatSTAR):
-		copy((*b).toSTAR().magic(), magicUSTAR)
-		copy((*b).toSTAR().version(), versionUSTAR)
-		copy((*b).toSTAR().trailer(), trailerSTAR)
+		copy(starMagic(b), magicUSTAR)
+		copy(starVersion(b), versionUSTAR)
+		copy(starTrailer(b), trailerSTAR)
 	case format.has(FormatUSTAR | FormatPAX):
-		copy((*b).toUSTAR().magic(), magicUSTAR)
-		copy((*b).toUSTAR().version(), versionUSTAR)
+		copy(ustarMagic(b), magicUSTAR)
+		copy(ustarVersion(b), versionUSTAR)
 	default: panic("invalid format")
 	}
 	// Update checksum.
 	// This field is special in that it is terminated by a NULL then space.
 	var f formatter
-	field := (*b).toV7().chksum()
-	chksum, _ := (*b).computeChecksum() // Possible values are 256..128776
+	field := v7Chksum(b)
+	chksum, _ := computeChecksum(b) // Possible values are 256..128776
 	f.formatOctal(unsafe.Slice(&field[0], 7), chksum) // Never fails since 128776 < 262143
 	field[7] = ' '
 }
@@ -229,7 +219,7 @@ func (b *block) setFormat(format Format) {
 // POSIX specifies a sum of the unsigned byte values, but the Sun tar used
 // signed byte values.
 // We compute and return both.
-func (b block) computeChecksum() (unsigned int64, signed int64) {
+func computeChecksum(b []byte) (unsigned int64, signed int64) {
 	for i := int32(0); i < blockSize; i++ {
 		c := b[i]
 		if 148 <= i && i < 156 {
@@ -242,95 +232,81 @@ func (b block) computeChecksum() (unsigned int64, signed int64) {
 }
 
 // reset clears the block with all zeros.
-func (b *block) reset() {
-	for i := range *b { (*b)[i] = 0 }
+func resetBlock(b []byte) {
+	for i := range b { b[i] = 0 }
 }
 
-type headerV7 []byte
+func v7Name(h []byte) (b []byte) { return unsafe.Slice(&h[000], 100) }
 
-func (h headerV7) name() (b []byte) { return unsafe.Slice(&h[000], 100) }
+func v7Mode(h []byte) (b []byte) { return unsafe.Slice(&h[100], 8) }
 
-func (h headerV7) mode() (b []byte) { return unsafe.Slice(&h[100], 8) }
+func v7Uid(h []byte) (b []byte) { return unsafe.Slice(&h[108], 8) }
 
-func (h headerV7) uid() (b []byte) { return unsafe.Slice(&h[108], 8) }
+func v7Gid(h []byte) (b []byte) { return unsafe.Slice(&h[116], 8) }
 
-func (h headerV7) gid() (b []byte) { return unsafe.Slice(&h[116], 8) }
+func v7Size(h []byte) (b []byte) { return unsafe.Slice(&h[124], 12) }
 
-func (h headerV7) size() (b []byte) { return unsafe.Slice(&h[124], 12) }
+func v7ModTime(h []byte) (b []byte) { return unsafe.Slice(&h[136], 12) }
 
-func (h headerV7) modTime() (b []byte) { return unsafe.Slice(&h[136], 12) }
+func v7Chksum(h []byte) (b []byte) { return unsafe.Slice(&h[148], 8) }
 
-func (h headerV7) chksum() (b []byte) { return unsafe.Slice(&h[148], 8) }
+func v7TypeFlag(h []byte) (b []byte) { return unsafe.Slice(&h[156], 1) }
 
-func (h headerV7) typeFlag() (b []byte) { return unsafe.Slice(&h[156], 1) }
+func v7LinkName(h []byte) (b []byte) { return unsafe.Slice(&h[157], 100) }
 
-func (h headerV7) linkName() (b []byte) { return unsafe.Slice(&h[157], 100) }
+func gnuMagic(h []byte) (b []byte) { return unsafe.Slice(&h[257], 6) }
 
-type headerGNU []byte
+func gnuVersion(h []byte) (b []byte) { return unsafe.Slice(&h[263], 2) }
 
-func (h headerGNU) v7() (v7 headerV7) { return headerV7(h) }
+func gnuUserName(h []byte) (b []byte) { return unsafe.Slice(&h[265], 32) }
 
-func (h headerGNU) magic() (b []byte) { return unsafe.Slice(&h[257], 6) }
+func gnuGroupName(h []byte) (b []byte) { return unsafe.Slice(&h[297], 32) }
 
-func (h headerGNU) version() (b []byte) { return unsafe.Slice(&h[263], 2) }
+func gnuDevMajor(h []byte) (b []byte) { return unsafe.Slice(&h[329], 8) }
 
-func (h headerGNU) userName() (b []byte) { return unsafe.Slice(&h[265], 32) }
+func gnuDevMinor(h []byte) (b []byte) { return unsafe.Slice(&h[337], 8) }
 
-func (h headerGNU) groupName() (b []byte) { return unsafe.Slice(&h[297], 32) }
+func gnuAccessTime(h []byte) (b []byte) { return unsafe.Slice(&h[345], 12) }
 
-func (h headerGNU) devMajor() (b []byte) { return unsafe.Slice(&h[329], 8) }
+func gnuChangeTime(h []byte) (b []byte) { return unsafe.Slice(&h[357], 12) }
 
-func (h headerGNU) devMinor() (b []byte) { return unsafe.Slice(&h[337], 8) }
+func gnuSparse(h []byte) (s []byte) { return h[386:][:24 * 4 + 1] }
 
-func (h headerGNU) accessTime() (b []byte) { return unsafe.Slice(&h[345], 12) }
+func gnuRealSize(h []byte) (b []byte) { return unsafe.Slice(&h[483], 12) }
 
-func (h headerGNU) changeTime() (b []byte) { return unsafe.Slice(&h[357], 12) }
+func starMagic(h []byte) (b []byte) { return unsafe.Slice(&h[257], 6) }
 
-func (h headerGNU) sparse() (s []byte) { return h[386:][:24 * 4 + 1] }
+func starVersion(h []byte) (b []byte) { return unsafe.Slice(&h[263], 2) }
 
-func (h headerGNU) realSize() (b []byte) { return unsafe.Slice(&h[483], 12) }
+func starUserName(h []byte) (b []byte) { return unsafe.Slice(&h[265], 32) }
 
-type headerSTAR []byte
+func starGroupName(h []byte) (b []byte) { return unsafe.Slice(&h[297], 32) }
 
-func (h headerSTAR) v7() (v7 headerV7) { return headerV7(h) }
+func starDevMajor(h []byte) (b []byte) { return unsafe.Slice(&h[329], 8) }
 
-func (h headerSTAR) magic() (b []byte) { return unsafe.Slice(&h[257], 6) }
+func starDevMinor(h []byte) (b []byte) { return unsafe.Slice(&h[337], 8) }
 
-func (h headerSTAR) version() (b []byte) { return unsafe.Slice(&h[263], 2) }
+func starPrefix(h []byte) (b []byte) { return unsafe.Slice(&h[345], 131) }
 
-func (h headerSTAR) userName() (b []byte) { return unsafe.Slice(&h[265], 32) }
+func starAccessTime(h []byte) (b []byte) { return unsafe.Slice(&h[476], 12) }
 
-func (h headerSTAR) groupName() (b []byte) { return unsafe.Slice(&h[297], 32) }
+func starChangeTime(h []byte) (b []byte) { return unsafe.Slice(&h[488], 12) }
 
-func (h headerSTAR) devMajor() (b []byte) { return unsafe.Slice(&h[329], 8) }
+func starTrailer(h []byte) (b []byte) { return unsafe.Slice(&h[508], 4) }
 
-func (h headerSTAR) devMinor() (b []byte) { return unsafe.Slice(&h[337], 8) }
+func ustarMagic(h []byte) (b []byte) { return unsafe.Slice(&h[257], 6) }
 
-func (h headerSTAR) prefix() (b []byte) { return unsafe.Slice(&h[345], 131) }
+func ustarVersion(h []byte) (b []byte) { return unsafe.Slice(&h[263], 2) }
 
-func (h headerSTAR) accessTime() (b []byte) { return unsafe.Slice(&h[476], 12) }
+func ustarUserName(h []byte) (b []byte) { return unsafe.Slice(&h[265], 32) }
 
-func (h headerSTAR) changeTime() (b []byte) { return unsafe.Slice(&h[488], 12) }
+func ustarGroupName(h []byte) (b []byte) { return unsafe.Slice(&h[297], 32) }
 
-func (h headerSTAR) trailer() (b []byte) { return unsafe.Slice(&h[508], 4) }
+func ustarDevMajor(h []byte) (b []byte) { return unsafe.Slice(&h[329], 8) }
 
-type headerUSTAR []byte
+func ustarDevMinor(h []byte) (b []byte) { return unsafe.Slice(&h[337], 8) }
 
-func (h headerUSTAR) v7() (v7 headerV7) { return headerV7(h) }
-
-func (h headerUSTAR) magic() (b []byte) { return unsafe.Slice(&h[257], 6) }
-
-func (h headerUSTAR) version() (b []byte) { return unsafe.Slice(&h[263], 2) }
-
-func (h headerUSTAR) userName() (b []byte) { return unsafe.Slice(&h[265], 32) }
-
-func (h headerUSTAR) groupName() (b []byte) { return unsafe.Slice(&h[297], 32) }
-
-func (h headerUSTAR) devMajor() (b []byte) { return unsafe.Slice(&h[329], 8) }
-
-func (h headerUSTAR) devMinor() (b []byte) { return unsafe.Slice(&h[337], 8) }
-
-func (h headerUSTAR) prefix() (b []byte) { return unsafe.Slice(&h[345], 155) }
+func ustarPrefix(h []byte) (b []byte) { return unsafe.Slice(&h[345], 155) }
 
 // The raw sparse-map region of a GNU header and its 24-byte entries are plain
 // []byte. Moxie rejects a named slice type, so the former type's methods became

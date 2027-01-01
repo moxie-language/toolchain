@@ -454,36 +454,36 @@ func (q *P256Point) Select(
 // p256OrdElement is a P-256 scalar field element in [0, ord(G)-1] in the
 // Montgomery domain (with R 2²⁵⁶) as four uint64 limbs in little-endian
 // order.
-type p256OrdElement []uint64
+type p256OrdElement struct{ limbs []uint64 }
 
 // SetBytes sets s to the big-endian value of x, reducing it as necessary.
 func (s *p256OrdElement) SetBytes(x []byte) (ret0 *p256OrdElement, ret1 error) {
 	if len(x) != 32 { return nil, errors.New("invalid scalar length") }
-	(*s)[0] = byteorder.BEUint64At(x, 24)
-	(*s)[1] = byteorder.BEUint64At(x, 16)
-	(*s)[2] = byteorder.BEUint64At(x, 8)
-	(*s)[3] = byteorder.BEUint64At(x, 0)
+	s.limbs[0] = byteorder.BEUint64At(x, 24)
+	s.limbs[1] = byteorder.BEUint64At(x, 16)
+	s.limbs[2] = byteorder.BEUint64At(x, 8)
+	s.limbs[3] = byteorder.BEUint64At(x, 0)
 	// Ensure s is in the range [0, ord(G)-1]. Since 2 * ord(G) > 2²⁵⁶, we
 	// can just conditionally subtract ord(G), keeping the result if it doesn't
 	// underflow.
-	t0, b := bits.Sub64((*s)[0], 0xf3b9cac2fc632551, 0)
-	t1, b := bits.Sub64((*s)[1], 0xbce6faada7179e84, b)
-	t2, b := bits.Sub64((*s)[2], 0xffffffffffffffff, b)
-	t3, b := bits.Sub64((*s)[3], 0xffffffff00000000, b)
+	t0, b := bits.Sub64(s.limbs[0], 0xf3b9cac2fc632551, 0)
+	t1, b := bits.Sub64(s.limbs[1], 0xbce6faada7179e84, b)
+	t2, b := bits.Sub64(s.limbs[2], 0xffffffffffffffff, b)
+	t3, b := bits.Sub64(s.limbs[3], 0xffffffff00000000, b)
 	tMask := b - 1 // zero if subtraction underflowed
-	(*s)[0] ^= (t0 ^ (*s)[0]) & tMask
-	(*s)[1] ^= (t1 ^ (*s)[1]) & tMask
-	(*s)[2] ^= (t2 ^ (*s)[2]) & tMask
-	(*s)[3] ^= (t3 ^ (*s)[3]) & tMask
+	s.limbs[0] ^= (t0 ^ s.limbs[0]) & tMask
+	s.limbs[1] ^= (t1 ^ s.limbs[1]) & tMask
+	s.limbs[2] ^= (t2 ^ s.limbs[2]) & tMask
+	s.limbs[3] ^= (t3 ^ s.limbs[3]) & tMask
 	return s, nil
 }
 
 func (s *p256OrdElement) Bytes() (ret0 []byte) {
 	out := []byte{:32}
-	byteorder.BEPutUint64At(out[:], 24, (*s)[0])
-	byteorder.BEPutUint64At(out[:], 16, (*s)[1])
-	byteorder.BEPutUint64At(out[:], 8, (*s)[2])
-	byteorder.BEPutUint64At(out[:], 0, (*s)[3])
+	byteorder.BEPutUint64At(out[:], 24, s.limbs[0])
+	byteorder.BEPutUint64At(out[:], 16, s.limbs[1])
+	byteorder.BEPutUint64At(out[:], 8, s.limbs[2])
+	byteorder.BEPutUint64At(out[:], 0, s.limbs[3])
 	return out[:]
 }
 
@@ -492,9 +492,9 @@ func (s *p256OrdElement) Bytes() (ret0 []byte) {
 func (s *p256OrdElement) Rsh(n int32) (ret0 uint64) {
 	i := n / 64
 	n = n % 64
-	res := (*s)[i] >> n
+	res := s.limbs[i] >> n
 	// Shift in the more significant limb, if present.
-	if j := i + 1; j < len(*s) { res |= (*s)[j] << (64 - n) }
+	if j := i + 1; j < len(s.limbs) { res |= s.limbs[j] << (64 - n) }
 	return res
 }
 
@@ -502,30 +502,29 @@ func (s *p256OrdElement) Rsh(n int32) (ret0 uint64) {
 // at an index offset of -1 so [8]P is at index 7, P is at 0, and [16]P is at
 // 15.
 // [0]P is the point at infinity and it's not stored.
-type p256Table []P256Point
+type p256Table struct{ points []P256Point }
 
 // Select selects the n-th multiple of the table base point into p. It works in
 // constant time. n must be in [0, 16]. If n is 0, p is set to the identity
 // point.
-func (table p256Table) Select(p *P256Point, n uint8) {
+func (table *p256Table) Select(p *P256Point, n uint8) {
 	if n > 16 {
 		panic("nistec: internal error: p256Table called with out-of-bounds value")
 	}
 	p.Set(NewP256Point())
 	for i := uint8(1); i <= 16; i++ {
 		cond := subtle.ConstantTimeByteEq(i, n)
-		p.Select(&table[i - 1], p, cond)
+		p.Select(&table.points[i - 1], p, cond)
 	}
 }
 
 // Compute populates the table to the first 16 multiples of q.
-func (table p256Table) Compute(q *P256Point) (ret0 p256Table) {
-	table[0].Set(q)
+func (table *p256Table) Compute(q *P256Point) {
+	table.points[0].Set(q)
 	for i := 1; i < 16; i += 2 {
-		table[i].Double(&table[i / 2])
-		if i + 1 < 16 { table[i + 1].Add(&table[i], q) }
+		table.points[i].Double(&table.points[i / 2])
+		if i + 1 < 16 { table.points[i + 1].Add(&table.points[i], q) }
 	}
-	return table
 }
 
 func boothW5(in uint64) (ret0 uint8, ret1 int32) {
@@ -546,7 +545,7 @@ func (p *P256Point) ScalarMult(
 	ret0 *P256Point,
 	ret1 error,
 ) {
-	sord := p256OrdElement{:4}
+	sord := p256OrdElement{limbs: []uint64{:4}}
 	s, err := sord.SetBytes(scalar)
 	if err != nil { return nil, err }
 	// Start scanning the window from the most significant bits. We move by 5
@@ -558,7 +557,7 @@ func (p *P256Point) ScalarMult(
 	_ = sign
 	// Neither Select nor Add have exceptions for the point at infinity /
 	// selector zero, so we don't need to check for it here or in the loop.
-	table := p256Table{:16}
+	table := p256Table{points: []P256Point{:16}}
 	table.Compute(q)
 	table.Select(p, sel)
 	t := NewP256Point()
@@ -572,7 +571,7 @@ func (p *P256Point) ScalarMult(
 		if index >= 0 { sel, sign = boothW5(s.Rsh(index) & 0b111111) } else {
 			// Booth encoding considers a virtual zero bit at index -1, so we
 			// shift left the least significant limb.
-			wvalue := ((*s)[0] << 1) & 0b111111
+			wvalue := (s.limbs[0] << 1) & 0b111111
 			sel, sign = boothW5(wvalue)
 		}
 		table.Select(t, sel)
