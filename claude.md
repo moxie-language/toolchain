@@ -597,8 +597,25 @@ Moxie has no such bookkeeping to dodge.
   A map element cannot be a reference (`m[k] = push(m[k], v)` never writes the
   element), so the shape is a local:
   `s := m[k]; push(s, v); m[k] = s`.
-- **Slices compare with `==` / `!=`.** With no reflect and no empty interface,
-  that is the comparison there is.
+- **Slices compare with `==` / `!=`, and text compares with `<`.**
+  `==`/`!=` compare any two slices element by element, content not identity.
+  On TEXT - `string` and `[]byte`, which are one type - `<`, `<=`, `>`, `>=`
+  are also defined and are lexicographic byte order, lowered to
+  `moxierun.BytesLess`. They are not defined on any other slice: `a < b` on
+  `[]int32` is "operator < not defined on slice". So a byte comparison needs no
+  `bytes.Compare` call; `bytes.Compare` is for a three-way result.
+- **The sort surface has no `sort.Slice`.** `sort.Sort` takes a `sort.Interface`
+  (`Len`/`Less`/`Swap`), which a slice cannot implement because a slice type
+  cannot be named, so a container that wants it is a struct wrapper carrying the
+  slice and passed as `&wrapper`. The generic route is
+  `slices.SortFunc[S ~[]E, E comparable](x S, less func(ea, eb E) int32)`, which
+  works for `[]uint16` and `[]int32` but NOT when `E` is itself a slice: `E` =
+  `[]string` infers `S` as `[][][]byte` and the `~[]E` bound rejects it. Text
+  has its own concrete sorters for that reason - `slices.SortBytes([][]byte)`
+  and `sort.Strings([][]byte)`, which is the one to call when the import is
+  `sort`. A tag list (`[][]string`) needs a concrete function, and the in-place
+  shape is an insertion sort with an OFFSET parameter, because `v[1:]` would sort
+  a copy.
 - **`string` and `[]byte` are one type.** `len`, indexing, slicing and
   assignment work the same on both spellings.
 - **Strings are mutable.** There is no immutable-string contract to preserve,
