@@ -42,13 +42,18 @@ func _precomputedTags() (m map[string]Hash) {
 ErrHashStrSize error
 
 // Hash is used in several of the bitcoin messages and common structures. It
-// typically represents the double sha256 of data.
-type Hash []byte
+// typically represents the double sha256 of data. The type is a struct around
+// its 32 bytes: a named slice type is not allowed, and the methods are the
+// point of the name.
+type Hash struct{ b []byte }
+
+// Bytes returns the hash as a byte slice.
+func (hash *Hash) Bytes() (out []byte) { return hash.b }
 
 // hashOf converts a 32-byte digest into a Hash.
 func hashOf(b []byte) (h Hash) {
-	h = []byte{:HashSize}
-	copy(h, b)
+	h.b = []byte{:HashSize}
+	copy(h.b, b)
 	return h
 }
 
@@ -68,7 +73,7 @@ func (hash *Hash) String() (s string) {
 // the same bytes rather than calling this method.
 func (hash *Hash) CloneBytes() (b []byte) {
 	newHash := []byte{:HashSize}
-	copy(newHash, *hash)
+	copy(newHash, hash.b)
 	return newHash
 }
 
@@ -79,16 +84,16 @@ func (hash *Hash) SetBytes(newHash []byte) (derr error) {
 	if nhlen != HashSize {
 		return fmt.Errorf("invalid hash length of %v, want %v", nhlen, HashSize)
 	}
-	*hash = []byte{:HashSize}
-	copy(*hash, newHash)
+	hash.b = []byte{:HashSize}
+	copy(hash.b, newHash)
 	return nil
 }
 
 // IsEqual returns true if target is the same as hash.
 func (hash *Hash) IsEqual(target *Hash) (ok bool) {
-	if *hash == nil && target == nil { return true }
-	if *hash == nil || target == nil { return false }
-	return *hash == *target
+	if hash.b == nil && target.b == nil { return true }
+	if hash.b == nil || target.b == nil { return false }
+	return hash.b == target.b
 }
 
 // MarshalJSON serialises the hash as a JSON appropriate string value.
@@ -110,7 +115,7 @@ func (hash *Hash) UnmarshalJSON(input []byte) (derr error) {
 	}
 	newHash, err := NewHashFromStr(string(input))
 	if err != nil { return err }
-	return hash.SetBytes(*newHash)
+	return hash.SetBytes(newHash.b)
 }
 
 // NewHash returns a new Hash from a byte slice. An error is returned if the
@@ -132,8 +137,8 @@ func TaggedHash(tag []byte, msgs ...[]byte) (out *Hash) {
 	if !ok { shaTag = hashOf(sha256.Sum256(tag)) }
 	// h = sha256(sha256(tag) || sha256(tag) || msg)
 	h := sha256.New()
-	h.Write(shaTag[:])
-	h.Write(shaTag[:])
+	h.Write(shaTag.b[:])
+	h.Write(shaTag.b[:])
 	for _, msg := range msgs { h.Write(msg) }
 	taggedHash := h.Sum(nil)
 	// The function can't error out since the above hash is guaranteed to be 32
@@ -156,7 +161,7 @@ func NewHashFromStr(hash string) (out *Hash, derr error) {
 // Decode decodes the byte-reversed hexadecimal string encoding of a Hash to a
 // destination.
 func Decode(dst *Hash, src string) (derr error) {
-	*dst = []byte{:HashSize}
+	dst.b = []byte{:HashSize}
 	// Return error if hash string is too long.
 	if len(src) > MaxHashStringSize { return ErrHashStrSize }
 	// Hex decoder expects the hash to be a multiple of two. When not, pad with
@@ -177,7 +182,7 @@ func Decode(dst *Hash, src string) (derr error) {
 	// Reverse copy from the temporary hash to destination. Because the
 	// temporary was zeroed, the written result will be correctly padded.
 	for i, b := range reversedHash[:HashSize / 2] {
-		(*dst)[i], (*dst)[HashSize - 1 - i] = reversedHash[HashSize - 1 - i], b
+		dst.b[i], dst.b[HashSize - 1 - i] = reversedHash[HashSize - 1 - i], b
 	}
 	return nil
 }

@@ -42,51 +42,65 @@ SignatureSize = 64
 // key representations used by RFC 8032.
 SeedSize = 32
 
-// PublicKey is the type of Ed25519 public keys.
-type PublicKey []byte
+// PublicKey is the type of Ed25519 public keys: a struct around the raw bytes,
+// because a named slice type is not allowed and the methods are the point of
+// the name.
+type PublicKey struct{ b []byte }
 
-// PublicKeyOf returns b as a PublicKey. A caller that holds the raw key bytes
-// names the type through this constructor; it is the shape the mls code calls,
-// and it predates PublicKey being a named slice.
-func PublicKeyOf(b []byte) (out PublicKey) { return PublicKey(b) }
+// PublicKeyOf returns b as a PublicKey. The wrapper keeps b, it does not copy
+// it.
+func PublicKeyOf(b []byte) (out PublicKey) {
+	out.b = b
+	return
+}
 
 // Bytes returns the raw key bytes.
-func (k *PublicKey) Bytes() (b []byte) { return *k }
+func (k *PublicKey) Bytes() (b []byte) { return k.b }
 
 // Equal reports whether pub and x have the same value.
 func (pub *PublicKey) Equal(x crypto.PublicKey) (okay bool) {
-	xx, ok := x.(PublicKey)
+	xx, ok := x.(*PublicKey)
 	if !ok { return false }
-	return subtle.ConstantTimeCompare(*pub, []byte(xx)) == 1
+	return subtle.ConstantTimeCompare(pub.b, xx.b) == 1
 }
 
 // PrivateKey is the type of Ed25519 private keys. It implements
-// [crypto.Signer].
-type PrivateKey []byte
+// [crypto.Signer]. It is a struct around the raw bytes for the same reason as
+// PublicKey.
+type PrivateKey struct{ b []byte }
+
+// PrivateKeyOf returns b as a PrivateKey. The wrapper keeps b, it does not copy
+// it.
+func PrivateKeyOf(b []byte) (out PrivateKey) {
+	out.b = b
+	return
+}
 
 // Bytes returns the raw key bytes.
-func (k *PrivateKey) Bytes() (b []byte) { return *k }
+func (k *PrivateKey) Bytes() (b []byte) { return k.b }
 
 // Public returns the [PublicKey] corresponding to priv.
 func (priv *PrivateKey) Public() (out crypto.PublicKey) {
 	publicKey := []byte{:PublicKeySize}
-	mxutil.CopyFrom(publicKey, *priv, 32)
-	return PublicKey(publicKey)
+	mxutil.CopyFrom(publicKey, priv.b, PublicKeySize)
+	pub := PublicKeyOf(publicKey)
+	return &pub
 }
 
 // Equal reports whether priv and x have the same value.
 func (priv *PrivateKey) Equal(x crypto.PrivateKey) (okay bool) {
-	xx, ok := x.(PrivateKey)
+	xx, ok := x.(*PrivateKey)
 	if !ok { return false }
-	return subtle.ConstantTimeCompare(*priv, []byte(xx)) == 1
+	return subtle.ConstantTimeCompare(priv.b, xx.b) == 1
 }
 
 // Seed returns the private key seed corresponding to priv. It is provided for
 // interoperability with RFC 8032. RFC 8032's private keys correspond to seeds
 // in this package.
 func (priv *PrivateKey) Seed() (b []byte) {
-	resize((*priv)[:SeedSize], SeedSize)
-	return (*priv)[:SeedSize]
+	b = []byte{:SeedSize}
+	copy(b, priv.b)
+	return b
 }
 
 // Sign signs the given message with priv. rand is ignored and can be nil.
@@ -106,7 +120,7 @@ func (priv *PrivateKey) Sign(
 	signature []byte,
 	err error,
 ) {
-	k, err := ed25519.NewPrivateKey(*priv)
+	k, err := ed25519.NewPrivateKey(priv.b)
 	if err != nil { return nil, err }
 	hash := opts.HashFunc()
 	context := ""
@@ -152,8 +166,8 @@ func GenerateKey(rand io.Reader) (out PublicKey, res PrivateKey, derr error) {
 		return PublicKey{}, PrivateKey{}, err
 	}
 	privateKey := NewKeyFromSeed(seed)
-	publicKey := privateKey.Public().(PublicKey)
-	return publicKey, privateKey, nil
+	publicKey := privateKey.Public().(*PublicKey)
+	return *publicKey, privateKey, nil
 }
 
 // NewKeyFromSeed calculates a private key from a seed. It will panic if
@@ -164,7 +178,7 @@ func NewKeyFromSeed(seed []byte) (out PrivateKey) {
 	// stack-allocated.
 	privateKey := []byte{:PrivateKeySize}
 	newKeyFromSeed(privateKey, seed)
-	return PrivateKey(privateKey)
+	return PrivateKeyOf(privateKey)
 }
 
 func newKeyFromSeed(privateKey []byte, seed []byte) {
@@ -188,7 +202,7 @@ func Sign(privateKey PrivateKey, message []byte) (b []byte) {
 }
 
 func sign(signature []byte, privateKey PrivateKey, message []byte) {
-	k, err := ed25519.NewPrivateKey(privateKey)
+	k, err := ed25519.NewPrivateKey(privateKey.b)
 	if err != nil { panic("ed25519: bad private key: " | err.String()) }
 	sig := ed25519.Sign(k, message)
 	copy(signature, sig)
@@ -224,10 +238,10 @@ func VerifyWithOptions(
 ) (
 	derr error,
 ) {
-	if l := len(publicKey); l != PublicKeySize {
+	if l := len(publicKey.b); l != PublicKeySize {
 		panic("ed25519: bad public key length: " | strconv.Itoa(l))
 	}
-	k, err := ed25519.NewPublicKey(publicKey)
+	k, err := ed25519.NewPublicKey(publicKey.b)
 	if err != nil { return err }
 	switch {
 	case opts.Hash == crypto.SHA512: // Ed25519ph
