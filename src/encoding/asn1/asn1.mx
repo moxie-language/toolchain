@@ -229,14 +229,15 @@ func (oi *ObjectIdentifier) Equal(other ObjectIdentifier) (ok bool) {
 }
 
 func (oi *ObjectIdentifier) String() (out string) {
-	var s bytes.Buffer
-	s.Grow(32)
-	buf := []byte{:0:19}
+	// AppendInt grows the slice it is given, so the result has to be kept: a
+	// call whose return is dropped appends every later component onto the
+	// previous ones' digits.
+	buf := []byte{:0:32}
 	for i, v := range oi.ids {
-		if i > 0 { s.WriteByte('.') }
-		s.Write(strconv.AppendInt(buf, int64(v), 10))
+		if i > 0 { push(buf, '.') }
+		buf = strconv.AppendInt(buf, int64(v), 10)
 	}
-	return s.String()
+	return string(buf)
 }
 
 // parseObjectIdentifier parses an OBJECT IDENTIFIER from the given bytes and
@@ -522,7 +523,20 @@ type RawValue struct{
 //
 // RawContent's descriptor identity is what _rawContentsTC relies on for
 // first-field detection; a named slice type has one.
-type RawContent []byte
+type RawContent struct{ b []byte }
+
+// RawContentOf returns b as RawContent. The wrapper keeps b, it does not copy
+// it.
+func RawContentOf(b []byte) (rc RawContent) {
+	rc.b = b
+	return
+}
+
+// Bytes returns the raw DER bytes.
+func (rc *RawContent) Bytes() (out []byte) { return rc.b }
+
+// Len returns the number of raw bytes.
+func (rc *RawContent) Len() (out int32) { return len(rc.b) }
 
 // Tagging
 
@@ -948,7 +962,7 @@ func parseFrameInit(
 		}
 		start := int32(0)
 		if typ.numField() > 0 && typ.fieldType(0) == _rawContentsTC() {
-			rc := RawContent(arenaBytes(a, data[initOffset:offset]))
+			rc := RawContentOf(arenaBytes(a, data[initOffset:offset]))
 			*(*RawContent)(unsafe.Add(ptr, typ.fieldOffset(0))) = rc
 			start = 1
 		}
