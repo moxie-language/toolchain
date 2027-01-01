@@ -99,7 +99,7 @@ func checkRefGlobalWrites(fset *token.FileSet, progs []*Program, emitted map[str
 				return true
 			}
 			for i, a := range call.Args {
-				if !refParamAt(cf.sig, i) || !cf.writes(i) {
+				if !refParamAt(cfn, cf.sig, i) || !cf.writes(i) {
 					continue
 				}
 				// A subslice is a copy: whatever the callee writes lands in the
@@ -165,7 +165,7 @@ func analyseRefWrites(info *types.Info, fn *types.Func, body *ast.BlockStmt) *re
 			}
 			csig := sigOf(cfn.Type())
 			for i, a := range v.Args {
-				if !refParamAt(csig, i) {
+				if !refParamAt(cfn, csig, i) {
 					continue
 				}
 				if p, ok := paramOf(info, a, params); ok {

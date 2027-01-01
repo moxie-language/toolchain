@@ -1,14 +1,27 @@
-// A generic function keeps value parameters. Its own type parameter can be a
-// slice (`S ~[]E`), and Go cannot convert *S to *[]E, so one ABI at the
-// declaration and another at an instantiated call site would not compile. The
-// cost is visible here: the push inside the generic function changes nothing in
-// the caller, and this fixture pins that so it cannot drift silently.
+// A slice parameter of a generic function is a reference parameter like any
+// other: the declaration takes *[]E and the instantiated call site passes the
+// address, so a push inside the generic body writes the caller's header.
+//
+// The exclusion is decided per parameter over the whole program. A parameter
+// that some call hands a TYPE PARAMETER to stays on the value convention: the
+// address it would take is *S, which Go cannot convert to *[]E, so `fillNamed`
+// changes nothing in its caller. A callee handed a type parameter by one call
+// keeps the value ABI for every call, which is what `relay` pins.
 //:feature push
 package main
 
 import "cmp"
 
 func fill[E cmp.Ordered](xs []E) { push(xs, E(7)) }
+
+func fillNamed[S ~[]int32](s S) { push(s, 9) }
+
+// A concrete slice type in a generic body is a reference parameter as well.
+func fillConcrete[E cmp.Ordered](xs []int32, v E) { push(xs, int32(11)) }
+
+func relay[S ~[]int32](s S) { fill(int32s(s)) }
+
+func int32s[S ~[]int32](s S) (out []int32) { return []int32(s) }
 
 func main() {
 	select {
@@ -18,4 +31,13 @@ func main() {
 	var s []int32
 	fill(s)
 	println("generic", len(s))
+	var t []int32
+	fillNamed(t)
+	println("named-type-param", len(t))
+	var u []int32
+	fillConcrete(u, int32(0))
+	println("concrete-in-generic", len(u))
+	var w []int32
+	relay(w)
+	println("relay", len(w))
 }

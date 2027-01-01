@@ -259,6 +259,11 @@ func EmitWithCache(p *Program, outDir string, pc *PackageCache) error {
 		}
 	}
 	collectCustomParams(p, union)
+	// Which generic parameters can be reference parameters is a whole-program
+	// answer: one call that hands a type parameter to a `[]E` parameter forces it
+	// onto the value convention everywhere, and the declaration and every call
+	// site must read the same answer (genabic.go).
+	valueOnlyParams = valueOnlySliceParams(progs, union)
 	if bad := checkRefGlobalWrites(p.Fset, progs, union); len(bad) > 0 {
 		return errors.New(strings.Join(bad, "; "))
 	}
@@ -1871,13 +1876,13 @@ type emitter struct {
 	// deferredSelects are the select statements whose lowering runs after the
 	// reference pass, so no pass rewrites a shared arm body afterwards.
 	deferredSelects map[*ast.SelectStmt]bool
-	usedLabel   map[string]bool
-	file        *ast.File
-	usesReflect bool
-	labelSeq    int
-	usesRun     bool
-	chanSeq     int
-	errs        []string
+	usedLabel       map[string]bool
+	file            *ast.File
+	usesReflect     bool
+	labelSeq        int
+	usesRun         bool
+	chanSeq         int
+	errs            []string
 }
 
 func (e *emitter) err(pos token.Pos, format string, args ...any) {

@@ -91,6 +91,38 @@ func exportedDecl(doc *ast.CommentGroup) bool {
 	return false
 }
 
+// hasTypeParam reports whether t names a type parameter anywhere. A call site in
+// a non-generic function cannot spell such a type, so the address is taken
+// without a written conversion.
+func hasTypeParam(t types.Type) bool {
+	switch x := t.(type) {
+	case nil:
+		return false
+	case *types.TypeParam:
+		return true
+	case *types.Pointer:
+		return hasTypeParam(x.Elem())
+	case *types.Slice:
+		return hasTypeParam(x.Elem())
+	case *types.Array:
+		return hasTypeParam(x.Elem())
+	case *types.Map:
+		return hasTypeParam(x.Key()) || hasTypeParam(x.Elem())
+	case *types.Chan:
+		return hasTypeParam(x.Elem())
+	case *types.Named:
+		if args := x.TypeArgs(); args != nil {
+			for i := 0; i < args.Len(); i++ {
+				if hasTypeParam(args.At(i)) {
+					return true
+				}
+			}
+		}
+		return hasTypeParam(x.Underlying())
+	}
+	return false
+}
+
 func refParamType(t types.Type) bool {
 	if t == nil {
 		return false
@@ -109,17 +141,24 @@ func refParamType(t types.Type) bool {
 }
 
 // refParamAt reports whether parameter i of sig is a reference parameter. A
-// variadic parameter is not (the call materialises the slice), and neither is
-// any parameter of a generic function (Go cannot convert *S to *[]E, so one ABI
-// at a declaration and another at an instantiated call site would not compile).
-func refParamAt(sig *types.Signature, i int) bool {
+// variadic parameter is not (the call materialises the slice).
+//
+// A generic function decides per parameter: its `[]E` parameter is a reference
+// parameter, because `*[]E` is an ordinary Go pointer type and the instantiated
+// call site passes the address like any other call. The exception is a parameter
+// the program hands a type parameter to - the address would be `*S`, which Go
+// cannot convert to `*[]E` - and valueOnlyParams carries that answer so the
+// declaration and every call site agree (genabic.go). A parameter whose own type
+// IS a type parameter never qualifies: refParamType sees a constraint under it,
+// not a slice.
+func refParamAt(fn *types.Func, sig *types.Signature, i int) bool {
 	if sig == nil || i < 0 || i >= sig.Params().Len() {
 		return false
 	}
 	if sig.Variadic() && i == sig.Params().Len()-1 {
 		return false
 	}
-	if sig.TypeParams().Len() > 0 {
+	if valueOnlyParam(fn, i) {
 		return false
 	}
 	return refParamType(sig.Params().At(i).Type())
@@ -158,6 +197,7 @@ type refPass struct {
 	// whose declaration spells the type is []byte, but a define takes the type
 	// of its right-hand side, and a String() or Error() result is a Go string.
 	goString map[*types.Var]bool
+	mapped   map[*ast.FuncType]bool
 	pending  []ast.Stmt
 	seq      int
 }
@@ -188,14 +228,6 @@ func (e *emitter) refParams(file *ast.File) {
 		// parameters.
 		if e.natives[fn] {
 			p.skip[fd.Type] = true
-		}
-		// A generic function keeps value parameters. Its own type parameter can
-		// be a slice (`S ~[]E`), and Go cannot convert *S to *[]E: one ABI at
-		// the declaration and a different one at the instantiated call site
-		// would not compile, so the whole function stays on the value
-		// convention.
-		if ft := fd.Type; ft.TypeParams != nil && len(ft.TypeParams.List) > 0 {
-			p.skip[ft] = true
 		}
 	}
 	p.signatures(file)
@@ -263,33 +295,52 @@ func (p *refPass) signatures(file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch d := n.(type) {
 		case *ast.FuncDecl:
+			var fn *types.Func
+			if f, ok := p.info.Defs[d.Name].(*types.Func); ok {
+				fn = f
+			}
 			if !p.skip[d.Type] {
-				p.mapParams(d.Type, true)
+				p.mapParams(d.Type, true, fn)
 			}
 		case *ast.FuncLit:
-			p.mapParams(d.Type, true)
+			p.mapParams(d.Type, true, nil)
 		case *ast.FuncType:
-			if !p.skip[d] {
-				p.mapParams(d, false)
+			// A declaration's own signature is mapped with its function, which
+			// carries the whole-program answer. Mapping it again here would
+			// apply the shape rule alone and undo a value-only parameter.
+			if !p.mapped[d] && !p.skip[d] {
+				p.mapParams(d, false, nil)
 			}
 		}
 		return true
 	})
 }
 
-func (p *refPass) mapParams(ft *ast.FuncType, name bool) {
+func (p *refPass) mapParams(ft *ast.FuncType, name bool, fn *types.Func) {
+	if p.mapped == nil {
+		p.mapped = map[*ast.FuncType]bool{}
+	}
+	p.mapped[ft] = true
 	fl := ft.Params
 	if fl == nil {
 		return
 	}
 	names := map[string]bool{}
+	pos := 0
 	for _, f := range fl.List {
+		n := len(f.Names)
+		if n == 0 {
+			n = 1
+		}
 		if _, variadic := f.Type.(*ast.Ellipsis); variadic {
+			pos += n
 			continue
 		}
-		if !p.paramRef(f) {
+		if valueOnlyParam(fn, pos) || !p.paramRef(f) {
+			pos += n
 			continue
 		}
+		pos += n
 		if name {
 			for _, id := range f.Names {
 				if v, ok := p.info.Defs[id].(*types.Var); ok && id.Name != "_" {
@@ -1045,9 +1096,6 @@ func (p *refPass) calleeSig(fn *types.Func, fun ast.Expr) (*types.Signature, []s
 		return nil, nil, false
 	}
 	if p.emitted(fn) {
-		if genericFunc(fn) {
-			return nil, nil, false
-		}
 		return sigOf(fn.Type()), nil, true
 	}
 	if os := sigOf(fn.Type()); os != nil && os.TypeParams().Len() > 0 {
@@ -1062,6 +1110,23 @@ func (p *refPass) calleeSig(fn *types.Func, fun ast.Expr) (*types.Signature, []s
 // declSigOf returns the callee's declared signature, used only to decide which
 // arguments are references: the emitted declaration says whether it has a
 // pointer, and the instantiated signature is what the conversion is spelled with.
+// calleeFn resolves the function a call names, which is what the whole-program
+// parameter-ABI answer is keyed by.
+func (p *refPass) calleeFn(n *ast.CallExpr) *types.Func {
+	switch f := callFun(n.Fun).(type) {
+	case *ast.Ident:
+		if fn, ok := p.info.ObjectOf(f).(*types.Func); ok {
+			return fn
+		}
+		return p.lookupFunc(p.pkg, f.Name)
+	case *ast.SelectorExpr:
+		if fn, ok := p.info.ObjectOf(f.Sel).(*types.Func); ok {
+			return fn
+		}
+	}
+	return nil
+}
+
 func (p *refPass) declSigOf(n *ast.CallExpr) *types.Signature {
 	switch f := callFun(n.Fun).(type) {
 	case *ast.Ident:
@@ -1087,12 +1152,13 @@ func (p *refPass) args(n *ast.CallExpr) {
 		return
 	}
 	decl := p.declSigOf(n)
+	cfn := p.calleeFn(n)
 	at := func(i int) bool {
 		if decl != nil {
-			return refParamAt(decl, i)
+			return refParamAt(cfn, decl, i)
 		}
 		if sig != nil {
-			return refParamAt(sig, i)
+			return refParamAt(cfn, sig, i)
 		}
 		return i < len(table) && table[i] != ""
 	}
@@ -1242,7 +1308,7 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 				// no-op, and skipping it when the type is unknown leaves the
 				// pointer in a named type the callee cannot take.
 				vt := p.info.TypeOf(id)
-				if text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t)))) {
+				if !hasTypeParam(t) && (text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))))) {
 					ct := t
 					if text != "" {
 						ct = types.NewSlice(types.Typ[types.Byte])
@@ -1350,6 +1416,11 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 			// always spell: the declaration is typed, and the value is
 			// converted to it.
 			tt := t
+			if hasTypeParam(tt) && at != nil {
+				// The callee's type parameter is not in scope here: the
+				// temporary takes the argument's instantiated type.
+				tt = at
+			}
 			te := rewriteTypeExpr(p.e.typeExprIn(tt, false))
 			if te == nil && text != "" {
 				// The table knows the parameter's type exactly; an untyped nil
@@ -1399,7 +1470,7 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 	// A text value's emitted Go type is not always its source type: a local
 	// initialised from string(x) keeps x's named type, so the pointer is
 	// converted to the parameter's own spelling.
-	if !fromStar && t != nil && val != nil && (!types.Identical(val, t) || (isTextType(t) && isTextType(val))) {
+	if !fromStar && t != nil && val != nil && !hasTypeParam(t) && (!types.Identical(val, t) || (isTextType(t) && isTextType(val))) {
 		// The emitted parameter is a pointer to the parameter's own type. A
 		// named type over a slice and the slice itself are one type in Moxie,
 		// so the pointer is converted rather than refused. A text value is
@@ -1425,7 +1496,7 @@ func (p *refPass) refArg(a ast.Expr, t types.Type, text string) ast.Expr {
 			// its underlying are one type in Moxie, and Go needs the pointer
 			// converted.
 			vt := p.info.TypeOf(id)
-			if text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t)))) {
+			if !hasTypeParam(t) && (text != "" || (t != nil && (isByteSlice(t) || (vt != nil && !types.Identical(vt, t))))) {
 				ct := t
 				if text != "" {
 					ct = types.NewSlice(types.Typ[types.Byte])
@@ -1548,13 +1619,6 @@ func (e *emitter) moxieFunc(fn *types.Func) bool {
 		return false
 	}
 	return e.emitted[fn.Pkg().Path()]
-}
-
-// genericFunc reports whether a function declares its own type parameters,
-// which is what keeps its parameters on the value convention.
-func genericFunc(fn *types.Func) bool {
-	sig, ok := fn.Type().(*types.Signature)
-	return ok && sig.TypeParams().Len() > 0
 }
 
 // addressable reports whether Go permits &x.
