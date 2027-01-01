@@ -127,6 +127,28 @@ func refParamType(t types.Type) bool {
 	if t == nil {
 		return false
 	}
+	// A type parameter constrained to a slice is a slice: the caller passes
+	// *S, which Go permits, and the runtime helpers dereference it. Go has no
+	// conversion from *S to *[]E, which is why the pointer keeps its type.
+	if tp, ok := t.(*types.TypeParam); ok {
+		if iface, ok := tp.Constraint().Underlying().(*types.Interface); ok {
+			iface.Complete()
+			for i := 0; i < iface.NumEmbeddeds(); i++ {
+				if _, ok := iface.EmbeddedType(i).Underlying().(*types.Slice); ok {
+					return true
+				}
+				u, ok := iface.EmbeddedType(i).(*types.Union)
+				if !ok {
+					continue
+				}
+				for j := 0; j < u.Len(); j++ {
+					if _, ok := u.Term(j).Type().Underlying().(*types.Slice); ok {
+						return true
+					}
+				}
+			}
+		}
+	}
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
 		return true

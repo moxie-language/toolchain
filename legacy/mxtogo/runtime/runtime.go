@@ -96,6 +96,36 @@ func Resize[T any](s_ *[]T, n int32) []T {
 // ResizeTmp is resize for an argument that is not addressable (a call result, a
 // composite literal): there is no variable to write, so the view is returned and
 // nothing is rebound.
+// The G helpers take a pointer to a value whose type is a TYPE PARAMETER
+// constrained to a slice (`S ~[]E`). Go cannot convert *S to *[]E, so the
+// generic Push/Resize cannot be called there, but *S can be dereferenced,
+// appended and stored back - which is what these do. E is inferred from the
+// element argument, so no call site has to spell the instantiation.
+
+// PushG appends to a value whose own type is a type parameter constrained to a
+// slice. It takes and returns S, so the statement rewrite stores the grown
+// header back into the caller's variable - the same shape as Push, which cannot
+// take S because Go has no conversion from S to []E.
+func PushG[S ~[]E, E any](s S, v ...E) (out S) {
+	out = append(s, v...)
+	return
+}
+
+// PopG removes and returns the last element.
+func PopG[S ~[]E, E any](p *S) (out E) {
+	s := *p
+	out = s[len(s)-1]
+	*p = s[:len(s)-1]
+	return
+}
+
+// ResizeG sets the length of a value whose own type is a type parameter
+// constrained to a slice.
+func ResizeG[S ~[]E, E any](s S, n int32) (out S) {
+	out = s[:n]
+	return
+}
+
 func ResizeTmp[T any](s []T, n int32) []T {
 	if n < 0 || int(n) > cap(s) {
 		Fatal(errors.New("slice out of range"))

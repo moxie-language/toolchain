@@ -4809,6 +4809,18 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		// cannot mix the two, so a call that does is folded into one call per
 		// argument: Push(Push(s, a), b...).
 		dest := exprTypeOf(n.Args[0], e.info)
+		if _, isParam := dest.(*types.TypeParam); isParam {
+			// The destination's own type is a type parameter constrained to a
+			// slice. Go cannot convert *S to *[]E, so the pointer keeps its type
+			// and the runtime helper dereferences it and stores the grown header
+			// back through it.
+			n.Fun = e.runSel("PushG")
+			for i := 1; i < len(n.Args); i++ {
+				n.Args[i] = e.asBytes(n.Args[i])
+			}
+			e.interfaceElements(n, 0)
+			break
+		}
 		spread := make([]bool, len(n.Args))
 		anySpread := false
 		for i := 1; i < len(n.Args); i++ {
@@ -4872,6 +4884,13 @@ func (e *emitter) call(c *astutil.Cursor, n *ast.CallExpr) {
 		// keeps the value form, the same exclusion the reference-parameter rule
 		// has for generic functions.
 		_, isTypeParam := e.info.TypeOf(n.Args[0]).(*types.TypeParam)
+		if isTypeParam {
+			// Same reason as push: the header lives in a variable of type S, and
+			// *S can be dereferenced and stored back but never converted to
+			// *[]E.
+			n.Fun = e.runSel("ResizeG")
+			break
+		}
 		if e.info != nil && len(n.Args) > 0 && !isTypeParam && addressable(n.Args[0], e.info) {
 			n.Fun = e.runSel("Resize")
 			n.Args[0] = e.sliceAddrArg(n.Args[0], e.info.TypeOf(n.Args[0]))
