@@ -325,7 +325,9 @@ public final class MoxieParser implements PsiParser {
             b.advanceLexer();
             n.done(NAME_DECL);
         } else {
-            b.error("expected package name");
+            if (!b.eof()) {
+                b.error("expected package name");
+            }
         }
         m.done(PACKAGE_CLAUSE);
     }
@@ -386,7 +388,9 @@ public final class MoxieParser implements PsiParser {
             b.advanceLexer();
             n.done(NAME_DECL);
         } else {
-            b.error("expected type name");
+            if (!b.eof()) {
+                b.error("expected type name");
+            }
         }
         if (b.getTokenType() == ASSIGN) b.advanceLexer(); // alias
         parseType(b);
@@ -453,7 +457,9 @@ public final class MoxieParser implements PsiParser {
             }
             expect(b, RPAREN, "expected ')'");
         } else {
-            b.error("expected '(' after enum");
+            if (!b.eof()) {
+                b.error("expected '(' after enum");
+            }
         }
         m.done(ENUM_DECL);
     }
@@ -1169,7 +1175,15 @@ public final class MoxieParser implements PsiParser {
     private void expect(PsiBuilder b, IElementType t, String message) {
         if (b.getTokenType() == t) {
             b.advanceLexer();
-        } else {
+            return;
+        }
+        // At end of file the parser has simply run out of tokens, and what it says
+        // ("expected '}'") describes the symptom of an earlier lexical error: an
+        // unterminated string swallows the rest of the file, so the first missing
+        // brace is reported at EOF and the real diagnostic - which `mxtogo check`
+        // produces, with a line and column - is buried under it. The checker owns
+        // the verdict; the parser stays quiet at EOF.
+        if (!b.eof()) {
             b.error(message);
         }
     }
