@@ -1,9 +1,12 @@
 package dev.moxie.ij.highlight;
 
 import com.intellij.codeInsight.daemon.LineMarkerInfo;
+import com.intellij.codeInsight.daemon.RelatedItemLineMarkerInfo;
+import com.intellij.codeInsight.daemon.RelatedItemLineMarkerProvider;
 import com.intellij.codeInsight.daemon.LineMarkerProvider;
 import com.intellij.codeInsight.navigation.NavigationGutterIconBuilder;
 import com.intellij.icons.AllIcons;
+import com.intellij.navigation.GotoRelatedItem;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
@@ -40,10 +43,26 @@ import java.util.Set;
  * as well as names, and a mark that is occasionally generous costs less than one
  * that is usually absent.
  */
-public final class MoxieLineMarkers implements LineMarkerProvider {
+public final class MoxieLineMarkers extends RelatedItemLineMarkerProvider {
 
+    /**
+     * The related-item hook, not `getLineMarkerInfo`.
+     *
+     * <p>A marker that carries its own items has to come through this method: the daemon
+     * collects plain line markers and related-item markers by different routes, and a
+     * RelatedItemLineMarkerInfo returned from getLineMarkerInfo is accepted and then never
+     * drawn - the icons vanished with no exception at all.
+     */
     @Override
-    public @Nullable LineMarkerInfo<?> getLineMarkerInfo(@NotNull PsiElement element) {
+    protected void collectNavigationMarkers(@NotNull PsiElement element,
+            @NotNull java.util.Collection<? super RelatedItemLineMarkerInfo<?>> result) {
+        RelatedItemLineMarkerInfo<?> info = markerFor(element);
+        if (info != null) {
+            result.add(info);
+        }
+    }
+
+    private @Nullable RelatedItemLineMarkerInfo<?> markerFor(@NotNull PsiElement element) {
         if (element.getNode() == null
                 || element.getNode().getElementType() != MoxieTokens.IDENTIFIER) {
             return null;
@@ -97,17 +116,127 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
         return out;
     }
 
-    private static @Nullable LineMarkerInfo<?> marker(@NotNull PsiElement element,
-                                                      @NotNull List<PsiElement> targets,
-                                                      @NotNull javax.swing.Icon icon,
-                                                      @NotNull String tooltip) {
+    private static @Nullable RelatedItemLineMarkerInfo<?> marker(@NotNull PsiElement element,
+                                                                 @NotNull List<PsiElement> targets,
+                                                                 @NotNull javax.swing.Icon icon,
+                                                                 @NotNull String tooltip) {
         if (targets.isEmpty()) {
             return null;
         }
-        return NavigationGutterIconBuilder.create(icon)
-                .setTargets(targets)
-                .setTooltipText(tooltip + " " + targets.size())
-                .createLineMarkerInfo(element);
+        List<String> labels = new ArrayList<>();
+        for (PsiElement target : targets) {
+            PsiFile targetFile = target.getContainingFile();
+            String path = targetFile == null || targetFile.getVirtualFile() == null
+                    ? "" : targetFile.getVirtualFile().getPath();
+            labels.add(target.getText() + (path.isEmpty() ? "" : " (" + containerOf(element, target) + ")"));
+        }
+        return relatedMarker(element, targets, icon, tooltip);
+    }
+
+    /**
+     * A gutter mark built as the platform's related-item marker.
+     *
+     * <p>Not a hand-written GutterIconRenderer: the platform casts the renderer to
+     * LineMarkerInfo.LineMarkerGutterIconRenderer and throws a ClassCastException for
+     * anything else, which killed the click and the menu while the icon still drew. The
+     * marker type decides the renderer type, and this one carries its own items, whose
+     * names and containers are what the popup lists.
+     */
+    private static @Nullable RelatedItemLineMarkerInfo<?> relatedMarker(@NotNull PsiElement element,
+                                                            @NotNull List<PsiElement> targets,
+                                                            @NotNull javax.swing.Icon icon,
+                                                            @NotNull String tooltip) {
+        if (targets.isEmpty()) {
+            return null;
+        }
+        List<GotoRelatedItem> items = new ArrayList<>();
+        List<String> labels = new ArrayList<>();
+        for (PsiElement target : targets) {
+            String container = containerOf(element, target);
+            items.add(new MoxieRelatedItem(target, target.getText(), container));
+            labels.add(target.getText() + (container.isEmpty() ? "" : " (in " + container + ")"));
+        }
+        String title = tooltip + " " + items.size();
+        com.intellij.codeInsight.daemon.GutterIconNavigationHandler<PsiElement> handler =
+                (java.awt.event.MouseEvent e, PsiElement el) -> choose(e, targets, labels, title);
+        return new com.intellij.codeInsight.daemon.RelatedItemLineMarkerInfo<PsiElement>(
+                element, element.getTextRange(), icon,
+                com.intellij.codeHighlighting.Pass.UPDATE_ALL, e -> title, handler,
+                com.intellij.openapi.editor.markup.GutterIconRenderer.Alignment.LEFT, items);
+    }
+
+    private static void choose(java.awt.event.MouseEvent e, List<PsiElement> targets,
+                               List<String> labels, String title) {
+        if (targets.size() == 1) {
+            com.intellij.codeInsight.navigation.NavigationUtil
+                    .openFileWithPsiElement(targets.get(0), true, true);
+            return;
+        }
+        com.intellij.openapi.ui.popup.IPopupChooserBuilder<String> builder =
+                com.intellij.openapi.ui.popup.JBPopupFactory.getInstance()
+                        .createPopupChooserBuilder(labels);
+        builder.setTitle(title);
+        builder.setItemChosenCallback((String label) -> {
+            int at = labels.indexOf(label);
+            if (at >= 0) {
+                com.intellij.codeInsight.navigation.NavigationUtil
+                        .openFileWithPsiElement(targets.get(at), true, true);
+            }
+        });
+        com.intellij.openapi.ui.popup.JBPopup popup = builder.createPopup();
+        if (e != null && e.getComponent() != null) {
+            // At the pointer, not underneath the editor component: the click arrives from the
+            // gutter, and showUnderneathOf placed the list at the bottom of the editor, far
+            // from the icon that was clicked.
+            popup.show(new com.intellij.ui.awt.RelativePoint(e.getComponent(), e.getPoint()));
+        }
+    }
+
+    /** A path relative to the project root, which is the shape of an import path here. */
+    private static String shortPath(PsiElement context, String path) {
+        String base = context.getProject() == null ? null : context.getProject().getBasePath();
+        if (base != null && path.startsWith(base)) {
+            String rel = path.substring(base.length());
+            while (rel.startsWith("/")) {
+                rel = rel.substring(1);
+            }
+            int slash = rel.lastIndexOf('/');
+            return slash > 0 ? rel.substring(0, slash) : rel;
+        }
+        int slash = path.lastIndexOf('/');
+        if (slash < 0) {
+            return path;
+        }
+        int prev = path.lastIndexOf('/', slash - 1);
+        return prev < 0 ? path.substring(0, slash) : path.substring(prev + 1, slash);
+    }
+
+    /**
+     * Where a target lives, as the popup's "(in ...)" line: its package directory relative
+     * to the project root, which is the shape of an import path here.
+     */
+    private static String containerOf(PsiElement context, PsiElement target) {
+        PsiFile file = target.getContainingFile();
+        if (file == null || file.getVirtualFile() == null) {
+            return "";
+        }
+        String path = file.getVirtualFile().getPath();
+        String base = context.getProject() == null ? null : context.getProject().getBasePath();
+        if (base != null && path.startsWith(base)) {
+            String rel = path.substring(base.length());
+            while (rel.startsWith("/")) {
+                rel = rel.substring(1);
+            }
+            int slash = rel.lastIndexOf('/');
+            return slash > 0 ? rel.substring(0, slash) : rel;
+        }
+        // Not under this project: the toolchain, or a checkout named on MOXIEPATH.
+        int slash = path.lastIndexOf('/');
+        if (slash < 0) {
+            return path;
+        }
+        int prev = path.lastIndexOf('/', slash - 1);
+        return prev < 0 ? path.substring(0, slash) : path.substring(prev + 1, slash);
     }
 
     private static void add(List<PsiElement> into, @Nullable PsiElement element) {
