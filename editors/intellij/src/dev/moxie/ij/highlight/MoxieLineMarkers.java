@@ -46,9 +46,32 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
     private static final Logger LOG = Logger.getInstance(MoxieLineMarkers.class);
     private static final java.util.concurrent.atomic.AtomicInteger SEEN =
             new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger CALLS =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     @Override
     public @Nullable LineMarkerInfo<?> getLineMarkerInfo(@NotNull PsiElement element) {
+        // ERROR, not INFO: the earlier INFO probes said nothing and there was no way to tell
+        // "the provider was never asked" from "asked and matched nothing". Three lines per
+        // session at ERROR level cannot be missed.
+        int call = CALLS.incrementAndGet();
+        if (call <= 8) {
+            StringBuilder chain = new StringBuilder();
+            PsiElement up = element;
+            for (int d = 0; d < 5 && up != null; d++) {
+                String text = up.getText();
+                chain.append(" <").append(up.getNode() == null ? "?" : up.getNode().getElementType())
+                        .append(':').append(text.length() > 18 ? text.substring(0, 18) + ".." : text)
+                        .append('>');
+                up = up.getParent();
+            }
+            LOG.error("MOXIEMARKCHAIN " + chain);
+        }
+        if (call <= 3 || call % 2000 == 0) {
+            LOG.error("MOXIEMARKPING call=" + call + " leaf="
+                    + (element.getNode() == null ? "null" : element.getNode().getElementType())
+                    + " file=" + element.getContainingFile().getName());
+        }
 
         if (element.getNode() == null
                 || element.getNode().getElementType() != MoxieTokens.IDENTIFIER) {
@@ -59,21 +82,23 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
         if (file == null || owner == null || owner.getNode() == null) {
             return null;
         }
-        // The identifier's parent is the NAME_DECL wrapper, not the declaration: the log
-        // showed `leaf=identifier parent=NAME_DECL` for every name in a file. Step out of it,
-        // otherwise no branch below can ever match and every file looks marker-free.
-        if (owner.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
-            owner = owner.getParent();
-            if (owner == null || owner.getNode() == null) {
-                return null;
-            }
-        }
+        // The identifier's parent is a wrapper, not the declaration. The log showed
+        // `leaf=identifier parent=NAME_DECL` and the declaration one level above that, and the
+        // parser wraps in more than one way, so walk out to the first declaration-shaped
+        // ancestor rather than assuming exactly one NAME_DECL. Guessing the wrapper is what
+        // made every branch below unreachable.
+        owner = enclosingDecl(element);
         String name = element.getText();
         if (name.isEmpty()) {
             return null;
         }
         IElementType type = owner.getNode().getElementType();
         List<PsiFile> pkg = packageFiles(file);
+        if (SEEN.incrementAndGet() <= 40) {
+            LOG.info("MOXIEMARK visit " + type + " [" + name + "] in "
+                    + file.getName() + " kind=" + bodyKind(owner)
+                    + " recv=" + (receiverOf(owner) != null));
+        }
 
         if (type == MoxieElementTypes.TYPE_DECL && "struct".equals(bodyKind(owner))) {
             // A struct: the interfaces whose methods it all has.
@@ -166,6 +191,20 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
                     .setTargets(targets)
                     .setTooltipText("implemented by")
                     .createLineMarkerInfo(element);
+        }
+        return null;
+    }
+
+    /** The declaration a name belongs to: the first TYPE_DECL, FUNC_DECL or FIELD above it. */
+    private static @Nullable PsiElement enclosingDecl(PsiElement leaf) {
+        PsiElement up = leaf.getParent();
+        for (int depth = 0; depth < 5 && up != null && up.getNode() != null; depth++) {
+            IElementType t = up.getNode().getElementType();
+            if (t == MoxieElementTypes.TYPE_DECL || t == MoxieElementTypes.FUNC_DECL
+                    || t == MoxieElementTypes.FIELD) {
+                return up;
+            }
+            up = up.getParent();
         }
         return null;
     }
