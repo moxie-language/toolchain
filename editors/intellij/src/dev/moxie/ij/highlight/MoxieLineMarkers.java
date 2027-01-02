@@ -58,52 +58,43 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
             return null;
         }
         MoxieSourceIndex index = MoxieSourceIndex.getInstance(file.getProject());
+        String dir = file.getVirtualFile() == null ? null : index.dirOf(file.getVirtualFile());
+        if (dir == null) {
+            return null;
+        }
         IElementType type = owner.getNode().getElementType();
 
         if (type == MoxieElementTypes.TYPE_DECL) {
             String kind = bodyKind(owner);
             if ("struct".equals(kind)) {
-                Set<String> have = index.methodNamesOf(name);
-                if (have.isEmpty()) {
-                    return null;
-                }
-                List<PsiElement> targets = new ArrayList<>();
-                for (String iface : index.interfaceNames()) {
-                    Set<String> want = index.interfaceMethodNames(iface);
-                    if (!want.isEmpty() && have.containsAll(want)) {
-                        add(targets, resolve(file, index.typeDeclOf(iface)));
-                    }
-                }
-                return marker(element, targets, AllIcons.Gutter.ImplementedMethod, "implements");
+                return marker(element, resolveAll(file, index.interfacesOf(dir, name)),
+                        AllIcons.Gutter.ImplementedMethod, "implements");
             }
             if ("interface".equals(kind)) {
-                Set<String> want = index.interfaceMethodNames(name);
-                if (want.isEmpty()) {
-                    return null;
-                }
-                List<PsiElement> targets = new ArrayList<>();
-                for (String other : index.declaredTypeNames()) {
-                    if (index.methodNamesOf(other).containsAll(want)) {
-                        add(targets, resolve(file, index.typeDeclOf(other)));
-                    }
-                }
-                return marker(element, targets, AllIcons.Gutter.ImplementedMethod,
-                        "implemented by");
+                return marker(element, resolveAll(file, index.implementorsOf(dir, name)),
+                        AllIcons.Gutter.ImplementedMethod, "implemented by");
             }
             return null;
         }
 
         if (type == MoxieElementTypes.FUNC_DECL && receiverOf(owner) != null) {
-            List<PsiElement> targets = new ArrayList<>();
-            for (String iface : index.interfaceNames()) {
-                if (index.interfaceMethodNames(iface).contains(name)) {
-                    add(targets, resolve(file, index.typeDeclOf(iface)));
-                }
+            String recvType = receiverTypeName(receiverOf(owner));
+            if (recvType == null) {
+                return null;
             }
-            return marker(element, targets, AllIcons.Gutter.ImplementingMethod,
-                    "satisfies the interface method");
+            return marker(element, resolveAll(file,
+                            index.interfacesOfDeclaring(dir, recvType, name)),
+                    AllIcons.Gutter.ImplementingMethod, "satisfies the interface method");
         }
         return null;
+    }
+
+    private static List<PsiElement> resolveAll(PsiFile context, List<MoxieDecl> decls) {
+        List<PsiElement> out = new ArrayList<>();
+        for (MoxieDecl decl : decls) {
+            add(out, resolve(context, decl));
+        }
+        return out;
     }
 
     private static @Nullable LineMarkerInfo<?> marker(@NotNull PsiElement element,
@@ -152,6 +143,29 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
             up = up.getParent();
         }
         return null;
+    }
+
+    /** The receiver's type name, without the pointer star. */
+    private static @Nullable String receiverTypeName(PsiElement recv) {
+        String text = recv.getText();
+        int at = text.indexOf(')');
+        String head = at >= 0 ? text.substring(0, at) : text;
+        int last = -1;
+        for (int i = 0; i < head.length(); i++) {
+            char c = head.charAt(i);
+            if (Character.isLetterOrDigit(c) || c == '_') {
+                last = i;
+            }
+        }
+        if (last < 0) {
+            return null;
+        }
+        int start = last;
+        while (start > 0 && (Character.isLetterOrDigit(head.charAt(start - 1))
+                || head.charAt(start - 1) == '_')) {
+            start--;
+        }
+        return head.substring(start, last + 1);
     }
 
     /** "interface", "struct" or null, from the keyword that opens the type body. */

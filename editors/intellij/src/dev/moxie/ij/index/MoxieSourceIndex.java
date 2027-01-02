@@ -96,10 +96,116 @@ public final class MoxieSourceIndex implements DumbAware {
      * the same assumption the struct tables above already make, and in this tree the
      * names are unique.
      */
-    private static final Map<String, Set<String>> typeMethods = new ConcurrentHashMap<>();
-    private static final Map<String, Set<String>> interfaceMethods = new ConcurrentHashMap<>();
-    private static final Map<String, Set<String>> interfaceEmbeds = new ConcurrentHashMap<>();
-    private static final Map<String, MoxieDecl> typeDecls = new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, Set<String>>> pkgTypeMethods =
+            new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, Set<String>>> pkgInterfaceMethods =
+            new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, Set<String>>> pkgInterfaceEmbeds =
+            new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, MoxieDecl>> pkgTypeDecls =
+            new ConcurrentHashMap<>();
+
+    /**
+     * A method's identity: name, parameter types and result types, with parameter NAMES
+     * removed.
+     *
+     * <p>Names alone are not enough - `Marshal(dst string)` and `Marshal(b *Builder)` are
+     * different methods, and matching on the name reported a type as implementing an
+     * interface it had nothing to do with. Parameter names differ legitimately between an
+     * interface and its implementation, so only the types are comparable.
+     */
+    private static @Nullable String methodSig(String text, List<Integer> starts,
+                                              List<IElementType> types, List<String> texts,
+                                              int nameIdx) {
+        if (nameIdx + 1 >= types.size() || types.get(nameIdx + 1) != MoxieTokens.LPAREN) {
+            return null;
+        }
+        int open = nameIdx + 1;
+        int close = matching(types, open);
+        if (close <= open) {
+            return null;
+        }
+        String params = text.substring(starts.get(open) + 1, Math.min(starts.get(close), text.length()));
+        String results = "";
+        int after = close + 1;
+        if (after < types.size() && types.get(after) == MoxieTokens.LPAREN) {
+            int rclose = matching(types, after);
+            if (rclose > after) {
+                results = text.substring(starts.get(after) + 1,
+                        Math.min(starts.get(rclose), text.length()));
+            }
+        } else if (after < types.size() && types.get(after) != MoxieTokens.LBRACE
+                && types.get(after) != MoxieTokens.SEMI
+                && !lineStart(text, starts, after)) {
+            results = texts.get(after);
+        }
+        return texts.get(nameIdx) + "(" + typeList(params) + ")(" + typeList(results) + ")";
+    }
+
+    /** "dst string, w io.Writer" -> "string,io.Writer": drop each parameter's name. */
+    private static String typeList(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        List<String> items = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        int depth = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '[' || c == '(' || c == '{') {
+                depth++;
+            } else if (c == ']' || c == ')' || c == '}') {
+                depth--;
+            }
+            if (c == ',' && depth == 0) {
+                items.add(typeOnly(cur.toString()));
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(c);
+        }
+        if (cur.toString().trim().length() > 0) {
+            items.add(typeOnly(cur.toString()));
+        }
+        List<String> kept = new ArrayList<>();
+        for (String item : items) {
+            if (!item.isEmpty()) {
+                kept.add(item);
+            }
+        }
+        return String.join(",", kept);
+    }
+
+    /** One parameter's type, with the parameter's name removed when there is one. */
+    private static String typeOnly(String item) {
+        String t = item.trim().replaceAll("\\s+", " ");
+        if (t.isEmpty()) {
+            return "";
+        }
+        // A type that starts with a bracket, star, or map/func/chan keyword has no name.
+        char c = t.charAt(0);
+        if (c == '[' || c == '*' || c == '&' || t.startsWith("map[") || t.startsWith("func(")
+                || t.startsWith("chan ") || t.startsWith("interface{") || t.startsWith("struct{")) {
+            return t;
+        }
+        int space = t.indexOf(' ');
+        if (space < 0) {
+            return t;
+        }
+        String rest = t.substring(space + 1).trim();
+        return rest.isEmpty() ? t : rest;
+    }
+
+    private static String dirOf(String path) {
+        int slash = path == null ? -1 : path.lastIndexOf('/');
+        return slash > 0 ? path.substring(0, slash) : "";
+    }
+
+    private static void recordMethod(String path, String typeName, String method) {
+        pkgTypeMethods.computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                .computeIfAbsent(typeName, x -> ConcurrentHashMap.newKeySet())
+                .add(method);
+    }
     /** Type names whose underlying type is a function. */
     private static final Set<String> funcTypes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Package-scope bindings and their declared type, where one is written. */
@@ -356,7 +462,8 @@ public final class MoxieSourceIndex implements DumbAware {
                         if (tj == MoxieTokens.RBRACE) { depth--; continue; }
                         if (depth == 0 && tj == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
                             into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
-                            typeDecls.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
+                            pkgTypeDecls.computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                                    .put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
                             recordTypeShape(text, types, starts, texts, path, texts.get(j), j);
                         }
                     }
@@ -365,7 +472,8 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
                 if (types.get(i + 1) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
-                    typeDecls.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
+                    pkgTypeDecls.computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                            .put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
                     recordTypeShape(text, types, starts, texts, path, texts.get(i + 1), i + 1);
                     // Past the type's body, so a struct's fields are not read as
                     // package-scope bindings.
@@ -400,8 +508,8 @@ public final class MoxieSourceIndex implements DumbAware {
                 if (j < n && types.get(j) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.FUNC, path, starts.get(j)));
                     if (recvType != null) {
-                        typeMethods.computeIfAbsent(recvType, x -> ConcurrentHashMap.newKeySet())
-                                .add(texts.get(j));
+                        String sig = methodSig(text, starts, types, texts, j);
+                        recordMethod(path, recvType, sig == null ? texts.get(j) : sig);
                     }
                     j++;
                 }
@@ -550,8 +658,9 @@ public final class MoxieSourceIndex implements DumbAware {
                 fieldType = names.get(0);
             }
             if (iface) {
-                Set<String> methods = interfaceMethods.computeIfAbsent(
-                        typeName, x -> ConcurrentHashMap.newKeySet());
+                Set<String> methods = pkgInterfaceMethods
+                        .computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                        .computeIfAbsent(typeName, x -> ConcurrentHashMap.newKeySet());
                 // A method is a name followed by '('; an embedded interface is a name with
                 // nothing after it. Both arrive as one "field", and the parenthesis is what
                 // separates them.
@@ -559,10 +668,13 @@ public final class MoxieSourceIndex implements DumbAware {
                     int at2 = nameAt.get(q);
                     boolean isMethod = at2 + 1 < n && types.get(at2 + 1) == MoxieTokens.LPAREN;
                     if (isMethod) {
-                        methods.add(names.get(q));
+                        String sig = methodSig(text, starts, types, texts, at2);
+                        methods.add(sig == null ? names.get(q) : sig);
                     } else {
-                        interfaceEmbeds.computeIfAbsent(typeName,
-                                x -> ConcurrentHashMap.newKeySet()).add(names.get(q));
+                        pkgInterfaceEmbeds
+                                .computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                                .computeIfAbsent(typeName, x -> ConcurrentHashMap.newKeySet())
+                                .add(names.get(q));
                     }
                 }
                 if (k < end && types.get(k) == MoxieTokens.SEMI) {
@@ -590,52 +702,142 @@ public final class MoxieSourceIndex implements DumbAware {
         }
     }
 
-    /** Method names declared with a receiver of this type. */
-    public Set<String> methodNamesOf(String typeName) {
-        Set<String> direct = typeMethods.get(typeName);
+    /** Method names declared with a receiver of this type in this package. */
+    public Set<String> methodNamesOf(String dir, String typeName) {
+        Map<String, Set<String>> pkg = pkgTypeMethods.get(dir);
+        Set<String> direct = pkg == null ? null : pkg.get(typeName);
         return direct == null ? Set.of() : direct;
     }
 
     /** Method names an interface requires, embedded interfaces included. */
-    public Set<String> interfaceMethodNames(String typeName) {
+    public Set<String> interfaceMethodNames(String dir, String typeName) {
         Set<String> out = ConcurrentHashMap.newKeySet();
-        collectInterfaceMethods(typeName, out, ConcurrentHashMap.newKeySet());
+        collectInterfaceMethods(dir, typeName, out, ConcurrentHashMap.newKeySet());
         return out;
     }
 
-    private void collectInterfaceMethods(String typeName, Set<String> out, Set<String> visited) {
-        if (typeName == null || !visited.add(typeName)) {
+    private void collectInterfaceMethods(String dir, String typeName, Set<String> out,
+                                         Set<String> visited) {
+        if (typeName == null || !visited.add(dir + "#" + typeName)) {
             return;
         }
-        Set<String> direct = interfaceMethods.get(typeName);
+        Map<String, Set<String>> methods = pkgInterfaceMethods.get(dir);
+        Set<String> direct = methods == null ? null : methods.get(typeName);
         if (direct != null) {
             out.addAll(direct);
         }
-        Set<String> embeds = interfaceEmbeds.get(typeName);
-        if (embeds != null) {
-            for (String e : embeds) {
-                String bare = e;
-                while (bare.startsWith("*") || bare.startsWith("&")) {
-                    bare = bare.substring(1);
+        Map<String, Set<String>> embeds = pkgInterfaceEmbeds.get(dir);
+        Set<String> embedded = embeds == null ? null : embeds.get(typeName);
+        if (embedded == null) {
+            return;
+        }
+        for (String e : embedded) {
+            String bare = e;
+            while (bare.startsWith("*") || bare.startsWith("&")) {
+                bare = bare.substring(1);
+            }
+            if (pkgInterfaceMethods.get(dir) != null
+                    && pkgInterfaceMethods.get(dir).containsKey(bare)) {
+                collectInterfaceMethods(dir, bare, out, visited);
+                continue;
+            }
+            for (String other : pkgInterfaceMethods.keySet()) {
+                if (pkgInterfaceMethods.get(other).containsKey(bare)) {
+                    collectInterfaceMethods(other, bare, out, visited);
                 }
-                collectInterfaceMethods(bare, out, visited);
             }
         }
     }
 
-    /** Every interface the index has seen, by name. */
-    public Set<String> interfaceNames() {
-        return interfaceMethods.keySet();
+    /**
+     * Interfaces whose methods this type has, in any package.
+     *
+     * <p>Keyed by package because a type NAME is not a type: `G` in one package and `G`
+     * in another are unrelated, and a first version keyed by name alone reported `G` as
+     * implementing every interface whose method names some other `G` happened to share.
+     */
+    public List<MoxieDecl> interfacesOf(String dir, String typeName) {
+        Set<String> have = methodNamesOf(dir, typeName);
+        List<MoxieDecl> out = new ArrayList<>();
+        if (have.isEmpty()) {
+            return out;
+        }
+        for (String ifaceDir : pkgInterfaceMethods.keySet()) {
+            for (String iface : pkgInterfaceMethods.get(ifaceDir).keySet()) {
+                Set<String> want = interfaceMethodNames(ifaceDir, iface);
+                if (!want.isEmpty() && have.containsAll(want)) {
+                    MoxieDecl decl = typeDeclOf(ifaceDir, iface);
+                    if (decl != null) {
+                        out.add(decl);
+                    }
+                }
+            }
+        }
+        return out;
     }
 
-    /** Every type the index has seen, by name. */
-    public Set<String> declaredTypeNames() {
-        return typeDecls.keySet();
+    /** Types in any package whose methods cover this interface. */
+    public List<MoxieDecl> implementorsOf(String dir, String typeName) {
+        Set<String> want = interfaceMethodNames(dir, typeName);
+        List<MoxieDecl> out = new ArrayList<>();
+        if (want.isEmpty()) {
+            return out;
+        }
+        for (String pkg : pkgTypeMethods.keySet()) {
+            for (String other : pkgTypeMethods.get(pkg).keySet()) {
+                if (methodNamesOf(pkg, other).containsAll(want)) {
+                    MoxieDecl decl = typeDeclOf(pkg, other);
+                    if (decl != null) {
+                        out.add(decl);
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Interfaces this type satisfies that declare {@code method}.
+     *
+     * <p>A method's mark must answer "which interface does THIS method fulfil", not "which
+     * interfaces anywhere have a method of this name": `Envelope` requires `Marshal`, but a
+     * type with only `Marshal` and `Unmarshal` implements `JSON` and nothing else.
+     */
+    public List<MoxieDecl> interfacesOfDeclaring(String dir, String typeName, String method) {
+        Set<String> have = methodNamesOf(dir, typeName);
+        List<MoxieDecl> out = new ArrayList<>();
+        if (have.isEmpty()) {
+            return out;
+        }
+        for (String ifaceDir : pkgInterfaceMethods.keySet()) {
+            for (String iface : pkgInterfaceMethods.get(ifaceDir).keySet()) {
+                Set<String> want = interfaceMethodNames(ifaceDir, iface);
+                if (want.isEmpty() || !declaresMethod(want, method) || !have.containsAll(want)) {
+                    continue;
+                }
+                MoxieDecl decl = typeDeclOf(ifaceDir, iface);
+                if (decl != null) {
+                    out.add(decl);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** True when the signature set has a method of this name, whatever its parameters. */
+    public static boolean declaresMethod(Set<String> signatures, String methodName) {
+        for (String sig : signatures) {
+            if (sig.startsWith(methodName + "(")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Where a type is declared, or null. */
-    public @Nullable MoxieDecl typeDeclOf(String typeName) {
-        return typeDecls.get(typeName);
+    public @Nullable MoxieDecl typeDeclOf(String dir, String typeName) {
+        Map<String, MoxieDecl> pkg = pkgTypeDecls.get(dir);
+        return pkg == null ? null : pkg.get(typeName);
     }
 
     /** Where a struct field is declared, or null when the struct or the field is unknown. */
