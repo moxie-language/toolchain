@@ -84,6 +84,22 @@ public final class MoxieSourceIndex implements DumbAware {
      * body, so it records them together.
      */
     private static final Map<String, Map<String, MoxieDecl>> structFieldDecls = new ConcurrentHashMap<>();
+
+    /**
+     * Method sets, so the editor can answer "does this type implement that interface"
+     * without walking every file's PSI on every pass.
+     *
+     * <p>`typeMethods` is keyed by the receiver's type name (`func (g *G) Marshal(...)`
+     * contributes to `G`), `interfaceMethods` by the interface's name, and `typeDecls`
+     * remembers where each type is declared so a marker can navigate to it. Keying by
+     * name alone means two packages with a type of the same name share an entry; that is
+     * the same assumption the struct tables above already make, and in this tree the
+     * names are unique.
+     */
+    private static final Map<String, Set<String>> typeMethods = new ConcurrentHashMap<>();
+    private static final Map<String, Set<String>> interfaceMethods = new ConcurrentHashMap<>();
+    private static final Map<String, Set<String>> interfaceEmbeds = new ConcurrentHashMap<>();
+    private static final Map<String, MoxieDecl> typeDecls = new ConcurrentHashMap<>();
     /** Type names whose underlying type is a function. */
     private static final Set<String> funcTypes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Package-scope bindings and their declared type, where one is written. */
@@ -340,6 +356,7 @@ public final class MoxieSourceIndex implements DumbAware {
                         if (tj == MoxieTokens.RBRACE) { depth--; continue; }
                         if (depth == 0 && tj == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
                             into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
+                            typeDecls.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
                             recordTypeShape(text, types, starts, texts, path, texts.get(j), j);
                         }
                     }
@@ -348,6 +365,7 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
                 if (types.get(i + 1) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
+                    typeDecls.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
                     recordTypeShape(text, types, starts, texts, path, texts.get(i + 1), i + 1);
                     // Past the type's body, so a struct's fields are not read as
                     // package-scope bindings.
@@ -367,11 +385,24 @@ public final class MoxieSourceIndex implements DumbAware {
             }
             if (t == MoxieTokens.FUNC && i + 1 < n) {
                 int j = i + 1;
+                String recvType = null;
                 if (types.get(j) == MoxieTokens.LPAREN) {
-                    j = matching(types, j) + 1;
+                    int close = matching(types, j);
+                    // The receiver's type is the last identifier before the ')', which is
+                    // `G` in `(g *G)` and `G` in `(G)`.
+                    for (int m = j + 1; m < close; m++) {
+                        if (types.get(m) == MoxieTokens.IDENTIFIER) {
+                            recvType = texts.get(m);
+                        }
+                    }
+                    j = close + 1;
                 }
                 if (j < n && types.get(j) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.FUNC, path, starts.get(j)));
+                    if (recvType != null) {
+                        typeMethods.computeIfAbsent(recvType, x -> ConcurrentHashMap.newKeySet())
+                                .add(texts.get(j));
+                    }
                     j++;
                 }
                 i = skipBody(types, j);
@@ -448,7 +479,10 @@ public final class MoxieSourceIndex implements DumbAware {
             funcTypes.add(typeName);
             return;
         }
-        if (after != MoxieTokens.STRUCT) {
+        // Interfaces have a body worth reading too: their methods are the other half of the
+        // implements relation. This returned for anything that was not a struct, which is why
+        // the interface tables stayed empty and no gutter mark could ever be computed.
+        if (after != MoxieTokens.STRUCT && after != MoxieTokens.INTERFACE) {
             return;
         }
         int brace = -1;
@@ -465,6 +499,13 @@ public final class MoxieSourceIndex implements DumbAware {
             return;
         }
         int end = matching(types, brace);
+        boolean iface = false;
+        for (int q = name + 1; q < brace; q++) {
+            if (types.get(q) == MoxieTokens.INTERFACE) {
+                iface = true;
+                break;
+            }
+        }
         Map<String, String> fields = new HashMap<>();
         int k = brace + 1;
         while (k < end) {
@@ -508,6 +549,27 @@ public final class MoxieSourceIndex implements DumbAware {
                 // An embedded field: the name is the type.
                 fieldType = names.get(0);
             }
+            if (iface) {
+                Set<String> methods = interfaceMethods.computeIfAbsent(
+                        typeName, x -> ConcurrentHashMap.newKeySet());
+                // A method is a name followed by '('; an embedded interface is a name with
+                // nothing after it. Both arrive as one "field", and the parenthesis is what
+                // separates them.
+                for (int q = 0; q < names.size(); q++) {
+                    int at2 = nameAt.get(q);
+                    boolean isMethod = at2 + 1 < n && types.get(at2 + 1) == MoxieTokens.LPAREN;
+                    if (isMethod) {
+                        methods.add(names.get(q));
+                    } else {
+                        interfaceEmbeds.computeIfAbsent(typeName,
+                                x -> ConcurrentHashMap.newKeySet()).add(names.get(q));
+                    }
+                }
+                if (k < end && types.get(k) == MoxieTokens.SEMI) {
+                    k++;
+                }
+                continue;
+            }
             if (fieldType != null) {
                 Map<String, MoxieDecl> decls = structFieldDecls.computeIfAbsent(
                         typeName, x -> new ConcurrentHashMap<>());
@@ -526,6 +588,54 @@ public final class MoxieSourceIndex implements DumbAware {
         if (!fields.isEmpty()) {
             structFields.put(typeName, fields);
         }
+    }
+
+    /** Method names declared with a receiver of this type. */
+    public Set<String> methodNamesOf(String typeName) {
+        Set<String> direct = typeMethods.get(typeName);
+        return direct == null ? Set.of() : direct;
+    }
+
+    /** Method names an interface requires, embedded interfaces included. */
+    public Set<String> interfaceMethodNames(String typeName) {
+        Set<String> out = ConcurrentHashMap.newKeySet();
+        collectInterfaceMethods(typeName, out, ConcurrentHashMap.newKeySet());
+        return out;
+    }
+
+    private void collectInterfaceMethods(String typeName, Set<String> out, Set<String> visited) {
+        if (typeName == null || !visited.add(typeName)) {
+            return;
+        }
+        Set<String> direct = interfaceMethods.get(typeName);
+        if (direct != null) {
+            out.addAll(direct);
+        }
+        Set<String> embeds = interfaceEmbeds.get(typeName);
+        if (embeds != null) {
+            for (String e : embeds) {
+                String bare = e;
+                while (bare.startsWith("*") || bare.startsWith("&")) {
+                    bare = bare.substring(1);
+                }
+                collectInterfaceMethods(bare, out, visited);
+            }
+        }
+    }
+
+    /** Every interface the index has seen, by name. */
+    public Set<String> interfaceNames() {
+        return interfaceMethods.keySet();
+    }
+
+    /** Every type the index has seen, by name. */
+    public Set<String> declaredTypeNames() {
+        return typeDecls.keySet();
+    }
+
+    /** Where a type is declared, or null. */
+    public @Nullable MoxieDecl typeDeclOf(String typeName) {
+        return typeDecls.get(typeName);
     }
 
     /** Where a struct field is declared, or null when the struct or the field is unknown. */
@@ -723,6 +833,23 @@ public final class MoxieSourceIndex implements DumbAware {
             }
         }
         if (hasSource) {
+            // Read the files here, not only their directory name. The implements relation is
+            // project-wide - `event.E` implements `codec.JSON`, and neither package is the
+            // other's neighbour - so the method and interface tables have to be filled before
+            // any marker is computed. The walk already visits every package once; scanning
+            // there costs one pass at startup and nothing per keystroke.
+            Map<String, MoxieDecl> throwaway = new HashMap<>();
+            for (File f : files) {
+                if (!f.getName().endsWith(".mx")) {
+                    continue;
+                }
+                try {
+                    scan(f.getPath(), new String(java.nio.file.Files.readAllBytes(f.toPath())),
+                            throwaway);
+                } catch (java.io.IOException ignored) {
+                    // An unreadable file is skipped here; the per-directory scan reports it.
+                }
+            }
             // The first directory with a given name wins: roots are ordered
             // toolchain-first, which is the resolution order the compiler uses.
             into.putIfAbsent(dir.getName(), dir.getPath());

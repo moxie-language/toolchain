@@ -251,18 +251,9 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         CACHE.put(key, new Cached(stamp, out));
     }
 
-    private static final java.util.concurrent.atomic.AtomicInteger APPLIES =
-            new java.util.concurrent.atomic.AtomicInteger();
-
     @Override
     public void apply(@NotNull PsiFile file, @Nullable List<Diag> diagnostics,
                       @NotNull AnnotationHolder holder) {
-        int n = APPLIES.incrementAndGet();
-        if (n <= 3) {
-            com.intellij.openapi.diagnostic.Logger.getInstance(MoxieCheckAnnotator.class)
-                    .error("MOXIEPING annotate-apply=" + n + " file=" + file.getName()
-                            + " diags=" + (diagnostics == null ? "null" : diagnostics.size()));
-        }
         if (diagnostics == null || diagnostics.isEmpty() || file.getVirtualFile() == null) {
             return;
         }
