@@ -49,14 +49,7 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
 
     @Override
     public @Nullable LineMarkerInfo<?> getLineMarkerInfo(@NotNull PsiElement element) {
-        if (SEEN.incrementAndGet() <= 60) {
-            PsiElement parent = element.getParent();
-            LOG.info("MOXIEMARK leaf=" + (element.getNode() == null ? "null"
-                    : element.getNode().getElementType())
-                    + " text=[" + element.getText() + "] parent="
-                    + (parent == null || parent.getNode() == null ? "null"
-                    : parent.getNode().getElementType()));
-        }
+
         if (element.getNode() == null
                 || element.getNode().getElementType() != MoxieTokens.IDENTIFIER) {
             return null;
@@ -65,6 +58,15 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
         PsiElement owner = element.getParent();
         if (file == null || owner == null || owner.getNode() == null) {
             return null;
+        }
+        // The identifier's parent is the NAME_DECL wrapper, not the declaration: the log
+        // showed `leaf=identifier parent=NAME_DECL` for every name in a file. Step out of it,
+        // otherwise no branch below can ever match and every file looks marker-free.
+        if (owner.getNode().getElementType() == MoxieElementTypes.NAME_DECL) {
+            owner = owner.getParent();
+            if (owner == null || owner.getNode() == null) {
+                return null;
+            }
         }
         String name = element.getText();
         if (name.isEmpty()) {
@@ -102,6 +104,7 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
             if (targets.isEmpty()) {
                 return null;
             }
+            LOG.info("MOXIEMARK struct " + name + " implements " + count);
             return NavigationGutterIconBuilder.create(AllIcons.Gutter.ImplementedMethod)
                     .setTargets(targets)
                     .setTooltipText("implements " + count + (count == 1 ? " interface" : " interfaces"))
@@ -134,6 +137,7 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
             if (targets.isEmpty()) {
                 return null;
             }
+            LOG.info("MOXIEMARK method " + name + " targets " + targets.size());
             return NavigationGutterIconBuilder.create(AllIcons.Gutter.ImplementingMethod)
                     .setTargets(targets)
                     .setTooltipText("satisfies the interface method")
@@ -157,6 +161,7 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
             if (targets.isEmpty()) {
                 return null;
             }
+            LOG.info("MOXIEMARK iface-method " + name + " targets " + targets.size());
             return NavigationGutterIconBuilder.create(AllIcons.Gutter.ImplementedMethod)
                     .setTargets(targets)
                     .setTooltipText("implemented by")
