@@ -4,6 +4,7 @@ import com.intellij.codeInsight.daemon.LineMarkerInfo;
 import com.intellij.codeInsight.daemon.LineMarkerProvider;
 import com.intellij.codeInsight.navigation.NavigationGutterIconBuilder;
 import com.intellij.icons.AllIcons;
+import com.intellij.openapi.diagnostic.Logger;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
@@ -37,8 +38,25 @@ import java.util.Set;
  */
 public final class MoxieLineMarkers implements LineMarkerProvider {
 
+    /**
+     * Temporary diagnostic. The gutter marks did not appear and there was no way to tell a
+     * provider that never ran from one that ran and found nothing; this names both. Remove once
+     * the marks are confirmed.
+     */
+    private static final Logger LOG = Logger.getInstance(MoxieLineMarkers.class);
+    private static final java.util.concurrent.atomic.AtomicInteger SEEN =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     @Override
     public @Nullable LineMarkerInfo<?> getLineMarkerInfo(@NotNull PsiElement element) {
+        if (SEEN.incrementAndGet() <= 60) {
+            PsiElement parent = element.getParent();
+            LOG.info("MOXIEMARK leaf=" + (element.getNode() == null ? "null"
+                    : element.getNode().getElementType())
+                    + " text=[" + element.getText() + "] parent="
+                    + (parent == null || parent.getNode() == null ? "null"
+                    : parent.getNode().getElementType()));
+        }
         if (element.getNode() == null
                 || element.getNode().getElementType() != MoxieTokens.IDENTIFIER) {
             return null;
