@@ -83,7 +83,7 @@ public final class MoxieLineMarkers implements LineMarkerProvider {
                 return null;
             }
             return marker(element, resolveAll(file,
-                            index.interfacesOfDeclaring(dir, recvType, name)),
+                            index.methodDeclsSatisfiedBy(dir, recvType, name)),
                     AllIcons.Gutter.ImplementingMethod, "satisfies the interface method");
         }
         return null;

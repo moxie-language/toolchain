@@ -104,6 +104,8 @@ public final class MoxieSourceIndex implements DumbAware {
             new ConcurrentHashMap<>();
     private static final Map<String, Map<String, MoxieDecl>> pkgTypeDecls =
             new ConcurrentHashMap<>();
+    private static final Map<String, Map<String, Map<String, MoxieDecl>>> pkgIfaceMethodDecls =
+            new ConcurrentHashMap<>();
 
     /**
      * A method's identity: name, parameter types and result types, with parameter NAMES
@@ -669,7 +671,16 @@ public final class MoxieSourceIndex implements DumbAware {
                     boolean isMethod = at2 + 1 < n && types.get(at2 + 1) == MoxieTokens.LPAREN;
                     if (isMethod) {
                         String sig = methodSig(text, starts, types, texts, at2);
-                        methods.add(sig == null ? names.get(q) : sig);
+                        String key = sig == null ? names.get(q) : sig;
+                        methods.add(key);
+                        // Where the method itself is declared: a mark on `E.Marshal` should
+                        // land on `Marshal(dst string)` in the interface, not on the
+                        // interface's name. The type declaration is the wrong end of it.
+                        pkgIfaceMethodDecls
+                                .computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
+                                .computeIfAbsent(typeName, x -> new ConcurrentHashMap<>())
+                                .put(key, new MoxieDecl(MoxieDecl.Kind.BINDING, path,
+                                        starts.get(at2)));
                     } else {
                         pkgInterfaceEmbeds
                                 .computeIfAbsent(dirOf(path), x -> new ConcurrentHashMap<>())
@@ -818,6 +829,40 @@ public final class MoxieSourceIndex implements DumbAware {
                 MoxieDecl decl = typeDeclOf(ifaceDir, iface);
                 if (decl != null) {
                     out.add(decl);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The declarations of the interface methods this type's {@code method} satisfies.
+     *
+     * <p>Distinct from {@link #interfacesOfDeclaring}, which answers with the interface
+     * types: a gutter mark on a method should navigate to the method it fulfils.
+     */
+    public List<MoxieDecl> methodDeclsSatisfiedBy(String dir, String typeName, String method) {
+        Set<String> have = methodNamesOf(dir, typeName);
+        List<MoxieDecl> out = new ArrayList<>();
+        if (have.isEmpty()) {
+            return out;
+        }
+        for (String ifaceDir : pkgInterfaceMethods.keySet()) {
+            for (String iface : pkgInterfaceMethods.get(ifaceDir).keySet()) {
+                Set<String> want = interfaceMethodNames(ifaceDir, iface);
+                if (want.isEmpty() || !declaresMethod(want, method) || !have.containsAll(want)) {
+                    continue;
+                }
+                Map<String, MoxieDecl> decls = pkgIfaceMethodDecls.get(ifaceDir) == null
+                        ? null : pkgIfaceMethodDecls.get(ifaceDir).get(iface);
+                if (decls == null) {
+                    continue;
+                }
+                for (String sig : want) {
+                    MoxieDecl decl = decls.get(sig);
+                    if (decl != null && sig.startsWith(method + "(") && !out.contains(decl)) {
+                        out.add(decl);
+                    }
                 }
             }
         }
