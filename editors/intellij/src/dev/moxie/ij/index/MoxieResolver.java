@@ -61,6 +61,14 @@ public final class MoxieResolver {
                 dir = index.dirForQualifier(qualifier.getText());
             }
             if (dir == null) {
+                // A field of the receiver's struct type. This is what Ctrl-click means on a
+                // field use - `ev.CreatedAt` should land on the field in `type E struct`, not
+                // on the field's TYPE and not on nothing. Answered before the type-shaped
+                // fallbacks below, because the declaration is more specific than its type.
+                MoxieDecl field = index.fieldDecl(typeOf(qualifier), name);
+                if (field != null) {
+                    return field;
+                }
                 // A member of a value. Its TYPE is the first thing to ask about: a field of a
                 // function type (`Chk` in a LevelPrinter) is declared as a type, and that
                 // declaration is the answer for both the name and its colour.

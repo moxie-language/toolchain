@@ -69,7 +69,14 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
         File dir = new File(file.getVirtualFile().getParent().getPath());
         String binary = binary(project);
         if (binary == null) {
-            return null;
+            // Loud: with no binary there is no checking at all, and silence reads as clean
+            // code. One warning naming the setting is the difference between "nothing is
+            // wrong" and "nothing is running".
+            List<Diag> none = new ArrayList<>();
+            none.add(new Diag(file.getVirtualFile().getPath(), 0, 0,
+                    "no moxie checker found: set the toolchain root in Settings > Tools > Moxie,"
+                            + " or put mxtogo on PATH"));
+            return none;
         }
         // The daemon re-runs a pass for reasons other than an edit, and a full package
         // type check is about a second. The answer for an unchanged document is the same
@@ -195,6 +202,11 @@ public final class MoxieCheckAnnotator extends ExternalAnnotator<PsiFile, List<M
             handler.startNotify();
             if (!handler.waitFor(20000)) {
                 handler.destroyProcess();
+                // A check that never returned left no diagnostics, which is indistinguishable
+                // from a clean file. Report the timeout so the absence is explained.
+                out.add(new Diag(file.getVirtualFile().getPath(), 0, 0,
+                        "moxie check did not finish within 20s: no diagnostics are shown for this file"));
+                CACHE.put(key, new Cached(stamp, out));
                 return;
             }
             String output = text.toString();

@@ -73,6 +73,17 @@ public final class MoxieSourceIndex implements DumbAware {
 
     /** Struct type name to field name to that field's type name. */
     private static final Map<String, Map<String, String>> structFields = new ConcurrentHashMap<>();
+
+    /**
+     * Where each struct field is declared, keyed by struct type then field name.
+     *
+     * <p>{@link #structFields} answers "what type is this field", which is what colouring
+     * and member-typing need; navigation needs the other half - the file and offset of the
+     * FIELD token itself, so Ctrl-click on `ev.CreatedAt` lands on `CreatedAt int64` in the
+     * struct declaration. The scanner already has both facts in hand while it walks the
+     * body, so it records them together.
+     */
+    private static final Map<String, Map<String, MoxieDecl>> structFieldDecls = new ConcurrentHashMap<>();
     /** Type names whose underlying type is a function. */
     private static final Set<String> funcTypes = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Package-scope bindings and their declared type, where one is written. */
@@ -329,7 +340,7 @@ public final class MoxieSourceIndex implements DumbAware {
                         if (tj == MoxieTokens.RBRACE) { depth--; continue; }
                         if (depth == 0 && tj == MoxieTokens.IDENTIFIER && lineStart(text, starts, j)) {
                             into.put(texts.get(j), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(j)));
-                            recordTypeShape(types, texts, texts.get(j), j);
+                            recordTypeShape(text, types, starts, texts, path, texts.get(j), j);
                         }
                     }
                     i = end + 1;
@@ -337,7 +348,7 @@ public final class MoxieSourceIndex implements DumbAware {
                 }
                 if (types.get(i + 1) == MoxieTokens.IDENTIFIER) {
                     into.put(texts.get(i + 1), new MoxieDecl(MoxieDecl.Kind.TYPE, path, starts.get(i + 1)));
-                    recordTypeShape(types, texts, texts.get(i + 1), i + 1);
+                    recordTypeShape(text, types, starts, texts, path, texts.get(i + 1), i + 1);
                     // Past the type's body, so a struct's fields are not read as
                     // package-scope bindings.
                     i = skipBody(types, i + 2);
@@ -424,7 +435,9 @@ public final class MoxieSourceIndex implements DumbAware {
      * `l.F.Chk` names a function: `Chk` is a field of `LevelPrinter` whose type is
      * the function type `Chk`, while `F` is a field whose type is a struct.
      */
-    private static void recordTypeShape(java.util.List<IElementType> types, java.util.List<String> texts,
+    private static void recordTypeShape(String text, java.util.List<IElementType> types,
+                                        java.util.List<Integer> starts,
+                                        java.util.List<String> texts, String path,
                                         String typeName, int name) {
         int n = types.size();
         if (name + 1 >= n) {
@@ -456,8 +469,10 @@ public final class MoxieSourceIndex implements DumbAware {
         int k = brace + 1;
         while (k < end) {
             java.util.List<String> names = new java.util.ArrayList<>();
+            java.util.List<Integer> nameAt = new java.util.ArrayList<>();
             while (k < end && types.get(k) == MoxieTokens.IDENTIFIER) {
                 names.add(texts.get(k));
+                nameAt.add(k);
                 k++;
                 if (k < end && types.get(k) == MoxieTokens.COMMA) {
                     k++;
@@ -471,7 +486,18 @@ public final class MoxieSourceIndex implements DumbAware {
             }
             String fieldType = null;
             while (k < end && types.get(k) != MoxieTokens.SEMI) {
-                if (fieldType == null && types.get(k) == MoxieTokens.IDENTIFIER) {
+                // A field ends at a newline: the lexer emits no SEMI inside a struct body, so
+                // without this the type of `ID, Pubkey []byte` ran on into the next field and
+                // every following field's type was shifted by one - `CreatedAt int64` recorded
+                // its type as the NEXT field's name.
+                if (k > brace + 1 && lineStart(text, starts, k)) {
+                    break;
+                }
+                // A builtin type name is its own token (`[]byte`, `string`, `error`), not an
+                // IDENTIFIER, so asking only for identifiers skipped it and took the next
+                // field's name as the type.
+                if (fieldType == null && (types.get(k) == MoxieTokens.IDENTIFIER
+                        || MoxieTokens.BUILTINS.containsKey(texts.get(k)))) {
                     fieldType = texts.get(k);
                 } else if (fieldType == null && types.get(k) == MoxieTokens.FUNC) {
                     fieldType = "func";
@@ -483,8 +509,14 @@ public final class MoxieSourceIndex implements DumbAware {
                 fieldType = names.get(0);
             }
             if (fieldType != null) {
-                for (String nm : names) {
+                Map<String, MoxieDecl> decls = structFieldDecls.computeIfAbsent(
+                        typeName, x -> new ConcurrentHashMap<>());
+                for (int q = 0; q < names.size(); q++) {
+                    String nm = names.get(q);
                     fields.put(nm, fieldType);
+                    if (path != null && q < nameAt.size()) {
+                        decls.put(nm, new MoxieDecl(MoxieDecl.Kind.BINDING, path, starts.get(nameAt.get(q))));
+                    }
                 }
             }
             if (k < end && types.get(k) == MoxieTokens.SEMI) {
@@ -494,6 +526,19 @@ public final class MoxieSourceIndex implements DumbAware {
         if (!fields.isEmpty()) {
             structFields.put(typeName, fields);
         }
+    }
+
+    /** Where a struct field is declared, or null when the struct or the field is unknown. */
+    public @Nullable MoxieDecl fieldDecl(String structType, String field) {
+        if (structType == null || field == null) {
+            return null;
+        }
+        String bare = structType;
+        while (bare.startsWith("*") || bare.startsWith("&")) {
+            bare = bare.substring(1);
+        }
+        Map<String, MoxieDecl> decls = structFieldDecls.get(bare);
+        return decls == null ? null : decls.get(field);
     }
 
     /** The declared type of a struct field, or null. */
